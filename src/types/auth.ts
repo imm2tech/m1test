@@ -65,6 +65,7 @@ export interface LinkedChildSummary {
   lastLoginAt: string | null;
   profile: StudentProfile;
   history: ExamSession[];
+  activeSessions?: ExamSession[];
   dailyPretest: Partial<DailyPretestState>;
   studyPlan: Partial<StudyPlanState>;
   wrongBook: Record<string, WrongAnswerEntry>;

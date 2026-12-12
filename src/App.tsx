@@ -461,8 +461,11 @@ export default function App() {
         dailyPretest: target.dailyPretest,
         studyPlan: target.studyPlan,
         targetSchools: target.targetSchools,
-      }).catch(() => {
-        // Silent retry on next mutation
+      }).catch((err) => {
+        console.error('[Firestore Sync] Failed to save student state/history:', err);
+        setExamErrorBanner(
+          'ไม่สามารถบันทึกประวัติการสอบขึ้นระบบคลาวด์ได้ชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+        );
       });
     },
     [authUser, hydratedUserId]

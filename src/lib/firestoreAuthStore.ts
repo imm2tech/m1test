@@ -17,6 +17,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  FieldValue,
   Timestamp,
   collection,
   deleteDoc,
@@ -147,6 +148,7 @@ let cachedSharedQuestions: {
   pending: Question[];
 } | null = null;
 const syncedExamHistoryIdsByUser = new Map<string, Set<string>>();
+const inFlightExamHistoryIdsByUser = new Map<string, Set<string>>();
 const lastStudentStateHashByUser = new Map<string, string>();
 
 // Client-side rate limit guard (complements Firebase Auth built-in abuse protection)
@@ -166,15 +168,26 @@ function recordFailedLoginAttempt(): void {
   loginAttemptTimestamps.push(Date.now());
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function stripUndefined<T>(value: T): T {
   if (value === undefined) return null as unknown as T;
   if (value === null || typeof value !== 'object') return value;
-  if (value instanceof Timestamp) return value;
+  if (value instanceof Timestamp || value instanceof FieldValue || value instanceof Date) {
+    return value;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefined(item)) as unknown as T;
   }
+  if (!isPlainObject(value)) {
+    return value;
+  }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(value)) {
     if (v !== undefined) {
       out[k] = stripUndefined(v);
     }
@@ -379,6 +392,7 @@ export function clearFirestoreClientCaches(): void {
   cachedCurrentUser = null;
   cachedSharedQuestions = null;
   syncedExamHistoryIdsByUser.clear();
+  inFlightExamHistoryIdsByUser.clear();
   lastStudentStateHashByUser.clear();
 }
 
@@ -1096,8 +1110,13 @@ export async function saveStudentStateFirestore(payload: {
   const stateChanged = lastStudentStateHashByUser.get(uid) !== nextHash;
 
   const syncedSet = syncedExamHistoryIdsByUser.get(uid) ?? new Set<string>();
+  const inFlightSet = inFlightExamHistoryIdsByUser.get(uid) ?? new Set<string>();
   const newHistoryItems = (Array.isArray(payload.history) ? (payload.history as ExamSession[]) : [])
-    .filter((s) => s && typeof s.id === 'string' && !syncedSet.has(sanitizeDocId(s.id, 'sess')))
+    .filter((s) => {
+      if (!s || typeof s.id !== 'string') return false;
+      const safeId = sanitizeDocId(s.id, 'sess');
+      return !syncedSet.has(safeId) && !inFlightSet.has(safeId);
+    })
     .slice(0, 25);
 
   if (!stateChanged && newHistoryItems.length === 0) {
@@ -1121,36 +1140,55 @@ export async function saveStudentStateFirestore(payload: {
 
   if (newHistoryItems.length > 0) {
     const batch = writeBatch(firestoreDb);
+    const queuedSafeIds: string[] = [];
     for (const sess of newHistoryItems) {
       const safeId = sanitizeDocId(sess.id, 'sess');
+      if (inFlightSet.has(safeId) || syncedSet.has(safeId)) continue;
+      inFlightSet.add(safeId);
+      queuedSafeIds.push(safeId);
       const ref = doc(firestoreDb, 'student_states', uid, 'exam_history', safeId);
-      batch.set(
-        ref,
-        stripUndefined({
-          id: safeId,
-          ownerUid: uid,
-          mode: String(sess.mode || 'practice').slice(0, 32),
-          title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
-          subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
-          score: Number(sess.score) || 0,
-          totalQuestions: Number(sess.totalQuestions) || 0,
-          accuracy: Math.max(0, Math.min(100, Number(sess.accuracy) || 0)),
-          elapsedSec: Math.max(0, Number(sess.elapsedSec) || 0),
-          completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
-          sessionData: sess,
-          createdAt: serverTimestamp(),
-        })
-      );
+      const cleanSessionData = stripUndefined(sess);
+      batch.set(ref, {
+        id: safeId,
+        ownerUid: uid,
+        mode: String(sess.mode || 'practice').slice(0, 32),
+        title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
+        subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
+        score: Math.max(0, Number.isFinite(Number(sess.score)) ? Number(sess.score) : 0),
+        totalQuestions: Math.max(
+          0,
+          Number.isFinite(Number(sess.totalQuestions)) ? Number(sess.totalQuestions) : 0
+        ),
+        accuracy: Math.max(
+          0,
+          Math.min(100, Number.isFinite(Number(sess.accuracy)) ? Number(sess.accuracy) : 0)
+        ),
+        elapsedSec: Math.max(
+          0,
+          Number.isFinite(Number(sess.elapsedSec)) ? Number(sess.elapsedSec) : 0
+        ),
+        completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
+        sessionData: cleanSessionData,
+        createdAt: serverTimestamp(),
+      });
     }
-    try {
-      await batch.commit();
-      recordFirestoreWrite(newHistoryItems.length, true);
-      for (const sess of newHistoryItems) {
-        syncedSet.add(sanitizeDocId(sess.id, 'sess'));
+    inFlightExamHistoryIdsByUser.set(uid, inFlightSet);
+
+    if (queuedSafeIds.length > 0) {
+      try {
+        await batch.commit();
+        recordFirestoreWrite(queuedSafeIds.length, true);
+        for (const safeId of queuedSafeIds) {
+          syncedSet.add(safeId);
+        }
+        syncedExamHistoryIdsByUser.set(uid, syncedSet);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `student_states/${uid}/exam_history`);
+      } finally {
+        for (const safeId of queuedSafeIds) {
+          inFlightSet.delete(safeId);
+        }
       }
-      syncedExamHistoryIdsByUser.set(uid, syncedSet);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `student_states/${uid}/exam_history`);
     }
   }
 
@@ -1458,6 +1496,9 @@ export async function getParentChildrenFirestore(): Promise<{ children: LinkedCh
           dailyGoalQuestions: 15,
         },
         history,
+        activeSessions: Array.isArray(stateData.activeSessions)
+          ? (stateData.activeSessions as ExamSession[])
+          : [],
         dailyPretest: (stateData.dailyPretest as LinkedChildSummary['dailyPretest']) ?? {},
         studyPlan: (stateData.studyPlan as LinkedChildSummary['studyPlan']) ?? {},
         wrongBook: (stateData.wrongBook as LinkedChildSummary['wrongBook']) ?? {},
@@ -1591,20 +1632,17 @@ export async function queueAdminQuestionsFirestore(
   const batch = writeBatch(firestoreDb);
   for (const q of sliced) {
     const safeId = sanitizeDocId(q.id, 'q');
-    batch.set(
-      doc(firestoreDb, 'shared_questions', safeId),
-      stripUndefined({
-        id: safeId,
-        code: String(q.code || safeId).slice(0, 64),
-        reviewStatus: 'pending_review',
-        subject: String(q.subject || 'math').slice(0, 32),
-        difficulty: String(q.difficulty || 'NORMAL').slice(0, 32),
-        questionData: { ...q, id: safeId, reviewStatus: 'pending_review' },
-        createdByUid: fbUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+    batch.set(doc(firestoreDb, 'shared_questions', safeId), {
+      id: safeId,
+      code: String(q.code || safeId).slice(0, 64),
+      reviewStatus: 'pending_review',
+      subject: String(q.subject || 'math').slice(0, 32),
+      difficulty: String(q.difficulty || 'NORMAL').slice(0, 32),
+      questionData: stripUndefined({ ...q, id: safeId, reviewStatus: 'pending_review' }),
+      createdByUid: fbUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
   try {
     await batch.commit();
@@ -2495,9 +2533,8 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
     const existingSt = await getDoc(stRef);
     recordFirestoreRead(1);
     if (!existingSt.exists()) {
-      await setDoc(
-        stRef,
-        stripUndefined({
+      await setDoc(stRef, {
+        ...stripUndefined({
           ownerUid: safeUid,
           profile: st.profile || {},
           activeSessions: (st.activeSessions || []).slice(0, 20),
@@ -2506,10 +2543,10 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
           studyPlan: st.studyPlan || {},
           targetSchools: (st.targetSchools || []).slice(0, 30),
           ...(st.legacyClaimedAt ? { legacyClaimedAt: st.legacyClaimedAt.slice(0, 64) } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
+        }),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       recordFirestoreWrite(1);
       migratedStates += 1;
     }
@@ -2521,23 +2558,20 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
         const hExist = await getDoc(hRef);
         recordFirestoreRead(1);
         if (hExist.exists()) continue;
-        await setDoc(
-          hRef,
-          stripUndefined({
-            id: safeSessId,
-            ownerUid: safeUid,
-            mode: String(sess.mode || 'practice').slice(0, 32),
-            title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
-            subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
-            score: Number(sess.score) || 0,
-            totalQuestions: Number(sess.totalQuestions) || 0,
-            accuracy: Math.max(0, Math.min(100, Number(sess.accuracy) || 0)),
-            elapsedSec: Math.max(0, Number(sess.elapsedSec) || 0),
-            completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
-            sessionData: sess,
-            createdAt: serverTimestamp(),
-          })
-        );
+        await setDoc(hRef, {
+          id: safeSessId,
+          ownerUid: safeUid,
+          mode: String(sess.mode || 'practice').slice(0, 32),
+          title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
+          subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
+          score: Math.max(0, Number(sess.score) || 0),
+          totalQuestions: Math.max(0, Number(sess.totalQuestions) || 0),
+          accuracy: Math.max(0, Math.min(100, Number(sess.accuracy) || 0)),
+          elapsedSec: Math.max(0, Number(sess.elapsedSec) || 0),
+          completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
+          sessionData: stripUndefined(sess),
+          createdAt: serverTimestamp(),
+        });
         recordFirestoreWrite(1);
         migratedExamHistory += 1;
       }

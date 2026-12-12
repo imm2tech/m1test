@@ -111,6 +111,9 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         name: selectedChild.profile?.name || selectedChild.displayName,
       },
       history: Array.isArray(selectedChild.history) ? selectedChild.history : [],
+      activeSessions: Array.isArray(selectedChild.activeSessions)
+        ? selectedChild.activeSessions.filter((s) => s && s.status !== 'completed')
+        : [],
       wrongBook: selectedChild.wrongBook ?? {},
       dailyPretest: {
         ...db.dailyPretest,
@@ -331,7 +334,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            แดชบอร์ดผู้ปกครอง (Parent Dashboard V3.0.4)
+            แดชบอร์ดผู้ปกครอง (Parent Dashboard V3.0.5)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             เชื่อมต่อและติดตามผลบุตรหลานได้หลายคนแบบแยกบัญชีอิสระ รายงานรายวัน รายสัปดาห์ รายเดือน ครบทั้ง 6 วิชา และตั้งเป้าหมายการเรียน
@@ -567,6 +570,51 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
             </div>
           </div>
 
+          {/* Active / Unsubmitted Exam Notice for Parents */}
+          {viewDb.activeSessions.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+                  <Clock className="h-4 w-4 text-amber-600" />
+                  <span>
+                    ชุดข้อสอบที่กำลังทำ / ยังไม่กดส่ง ({viewDb.activeSessions.length} ชุด)
+                  </span>
+                </div>
+                <span className="text-xs text-amber-800">
+                  คะแนนจะถูกคำนวณเข้าสถิติเมื่อนักเรียนกดส่งข้อสอบ
+                </span>
+              </div>
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {viewDb.activeSessions.slice(0, 4).map((sess) => {
+                  const answeredCount = Object.values(sess.attempts || {}).filter(
+                    (a) => a && (a.selectedIndex !== null || a.textAnswer || a.isUnknown)
+                  ).length;
+                  return (
+                    <div
+                      key={sess.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-amber-200/80 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-900">{sess.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          อัปเดตล่าสุด {formatDateTimeTh(sess.updatedAt)}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right font-mono tabular-nums">
+                        <div className="font-bold text-amber-700">
+                          ทำแล้ว {answeredCount}/{sess.totalQuestions} ข้อ
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatSeconds(sess.elapsedSec)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Transparent Readiness Assessment Panel */}
           <div className="rounded-xl border border-slate-200 bg-white p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -780,6 +828,78 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                         />
                       </LineChart>
                     </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              {/* Recent Completed Exam History Table */}
+              <div className="rounded-xl border border-slate-200 bg-white p-6">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    ประวัติการสอบล่าสุดของบุตรหลาน ({viewDb.history.length} ชุด)
+                  </h2>
+                  <span className="text-xs text-slate-500">อัปเดตจากผลสอบจริงบนคลาวด์</span>
+                </div>
+                {viewDb.history.length === 0 ? (
+                  <div className="mt-4 rounded-lg border border-dashed border-slate-200 py-6 text-center text-xs text-slate-500">
+                    ยังไม่มีรายการสอบที่กดส่งเรียบร้อยแล้ว
+                  </div>
+                ) : (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-slate-500">
+                          <th className="py-2 pr-3">ชุดข้อสอบ</th>
+                          <th className="py-2 pr-3">วันเวลาที่ส่ง</th>
+                          <th className="py-2 pr-3 text-right">คะแนน</th>
+                          <th className="py-2 pr-3 text-right">เวลา</th>
+                          <th className="py-2 text-right">ความโปร่งใส</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {viewDb.history.slice(0, 12).map((h) => (
+                          <tr key={h.id}>
+                            <td className="py-2.5 pr-3 font-medium text-slate-900">{h.title}</td>
+                            <td className="py-2.5 pr-3 whitespace-nowrap text-slate-500">
+                              {formatDateTimeTh(h.completedAt ?? h.updatedAt)}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono font-semibold tabular-nums">
+                              <span
+                                className={
+                                  h.accuracy >= 75
+                                    ? 'text-emerald-700'
+                                    : h.accuracy >= 50
+                                      ? 'text-amber-700'
+                                      : 'text-red-600'
+                                }
+                              >
+                                {h.score}/{h.totalQuestions} ({h.accuracy}%)
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums">
+                              {formatSeconds(h.elapsedSec)}
+                            </td>
+                            <td className="py-2.5 text-right whitespace-nowrap">
+                              {h.integrity?.violationLocked ? (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
+                                  ล็อก(สลับจอ 3x)
+                                </span>
+                              ) : h.integrity?.idleLocked ? (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
+                                  ล็อก(นิ่ง 5 น.)
+                                </span>
+                              ) : h.integrity?.integrityLevel === 'WARNING' ? (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                  ควรตรวจสอบ
+                                </span>
+                              ) : (
+                                <span className="font-medium text-emerald-700">ปกติ</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>
