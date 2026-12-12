@@ -66,13 +66,16 @@ interface ExamRunnerProps {
   onSyncProgress?: (
     session: ExamSession,
     flagUpdate?: { questionId: string; flagged: boolean },
-    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' }
+    integrityEvent?: {
+      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
+    }
   ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
   onExitToHub: () => void;
 }
 
 const IDLE_LOCK_SECONDS = 5 * 60; // 5 minutes (300 seconds) inactivity auto-lock
+const MAX_STRICT_VIOLATIONS = 3; // Auto-lock & auto-submit after 3 tab-switch / fullscreen-exit violations
 
 export const ExamRunner: React.FC<ExamRunnerProps> = ({
   session,
@@ -86,6 +89,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onCompleteSession,
   onExitToHub,
 }) => {
+  const secureMode = isSecureExamMode(session.mode);
   const [showHint, setShowHint] = useState(false);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [lastSavedFlash, setLastSavedFlash] = useState<string>('');
@@ -93,8 +97,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [strictGateCleared, setStrictGateCleared] = useState<boolean>(
+    () => !isSecureExamMode(session.mode) || session.status === 'completed'
+  );
+  const [fullscreenUnsupportedNote, setFullscreenUnsupportedNote] = useState<boolean>(false);
   const [idleRemainingSec, setIdleRemainingSec] = useState<number>(IDLE_LOCK_SECONDS);
   const [isIdleLocked, setIsIdleLocked] = useState<boolean>(false);
+  const [isViolationLocked, setIsViolationLocked] = useState<boolean>(false);
   const lastTabSwitchMsRef = useRef<number>(0);
   const enteredFullscreenRef = useRef<boolean>(false);
   const lastActivityMsRef = useRef<number>(Date.now());
@@ -112,17 +121,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const currentQuestion = questionMap.get(currentQId);
   const currentAttempt = session.attempts[currentQId];
 
-  const secureMode = isSecureExamMode(session.mode);
   const isPracticeInstant = !secureMode;
   const isSpeedMode = session.mode === 'speed';
+  const isLocked = isIdleLocked || isViolationLocked;
+  const strictViolationsCount =
+    (session.integrity?.tabSwitchCount ?? 0) + (session.integrity?.fullscreenExitCount ?? 0);
 
   const recordIntegrityEvent = useCallback(
     (
-      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock',
+      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock',
       alertText: string
     ) => {
       const latest = sessionRef.current;
-      if (latest.status !== 'in_progress' || latest.isPaused) return;
+      if (latest.status !== 'in_progress' || latest.isPaused || idleLockedTriggeredRef.current) return;
       const prev: ExamIntegritySummary = latest.integrity ?? {
         choicesShuffled: isSecureExamMode(latest.mode),
         tabSwitchCount: 0,
@@ -132,41 +143,81 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         sameChoiceStreakMax: 0,
         guessingFlag: false,
         idleLocked: false,
+        violationLocked: false,
         integrityLevel: 'CLEAN',
         notes: [],
       };
+      const nextTab = prev.tabSwitchCount + (type === 'tab_switch' ? 1 : 0);
+      const nextFs = prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0);
+      const nextCopy = prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0);
+      const combinedViolations = nextTab + nextFs;
+      const reachedViolationLimit =
+        isSecureExamMode(latest.mode) &&
+        (type === 'tab_switch' || type === 'fullscreen_exit') &&
+        combinedViolations >= MAX_STRICT_VIOLATIONS;
+
       const nextIntegrity: ExamIntegritySummary = {
         ...prev,
-        tabSwitchCount: prev.tabSwitchCount + (type === 'tab_switch' ? 1 : 0),
-        copyAttemptCount: prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0),
-        fullscreenExitCount: prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0),
+        tabSwitchCount: nextTab,
+        copyAttemptCount: nextCopy,
+        fullscreenExitCount: nextFs,
         idleLocked: prev.idleLocked || type === 'idle_lock',
+        violationLocked: prev.violationLocked || type === 'violation_lock' || reachedViolationLimit,
+        integrityLevel: reachedViolationLimit ? 'WARNING' : prev.integrityLevel,
       };
       const updated: ExamSession = {
         ...latest,
+        updatedAt: new Date().toISOString(),
         integrity: nextIntegrity,
       };
+
+      if (reachedViolationLimit) {
+        idleLockedTriggeredRef.current = true;
+        setIsViolationLocked(true);
+        onUpdateSession(updated);
+        setIntegrityAlert(
+          `ล็อกข้อสอบทันที: ตรวจพบการสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ`
+        );
+        if (updated.serverManaged && onSyncProgress) {
+          onSyncProgress(updated, undefined, { type: 'violation_lock' });
+        }
+        void onCompleteSession(updated);
+        return;
+      }
+
       onUpdateSession(updated);
       setIntegrityAlert(alertText);
       if (updated.serverManaged && onSyncProgress) {
         onSyncProgress(updated, undefined, { type });
       }
     },
-    [onUpdateSession, onSyncProgress]
+    [onUpdateSession, onSyncProgress, onCompleteSession]
   );
 
   // Anti-cheat listener: detect tab switch / window blur & fullscreen exit in secure exam modes
   useEffect(() => {
-    if (!secureMode || session.status !== 'in_progress' || session.isPaused) return;
+    if (
+      !secureMode ||
+      !strictGateCleared ||
+      session.status !== 'in_progress' ||
+      session.isPaused ||
+      isLocked
+    ) {
+      return;
+    }
 
     const triggerTabSwitch = () => {
+      if (idleLockedTriggeredRef.current) return;
       const now = Date.now();
       if (now - lastTabSwitchMsRef.current < 2500) return;
       lastTabSwitchMsRef.current = now;
-      const nextCount = (sessionRef.current.integrity?.tabSwitchCount ?? 0) + 1;
+      const prevTotal =
+        (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
+        (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
+      const nextTotal = prevTotal + 1;
       recordIntegrityEvent(
         'tab_switch',
-        `ตรวจพบการสลับหน้าจอหรือออกจากหน้าสอบ (ครั้งที่ ${nextCount}) — ระบบบันทึกไว้ในรายงานผลสอบแล้ว`
+        `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ตรวจพบการสลับหน้าจอหรือออกจากหน้าสอบ — หากครบ ${MAX_STRICT_VIOLATIONS} ครั้งระบบจะล็อกและส่งข้อสอบทันที`
       );
     };
 
@@ -183,10 +234,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       setIsFullscreen(activeFs);
       if (activeFs) {
         enteredFullscreenRef.current = true;
-      } else if (enteredFullscreenRef.current) {
+      } else if (enteredFullscreenRef.current && !idleLockedTriggeredRef.current) {
+        const prevTotal =
+          (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
+          (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
+        const nextTotal = prevTotal + 1;
         recordIntegrityEvent(
           'fullscreen_exit',
-          'ออกจากโหมดเต็มจอระหว่างทำข้อสอบ — ระบบบันทึกเหตุการณ์ไว้ในรายงานผลสอบแล้ว'
+          `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ — หากครบ ${MAX_STRICT_VIOLATIONS} ครั้งระบบจะล็อกและส่งข้อสอบทันที`
         );
       }
     };
@@ -199,7 +254,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       window.removeEventListener('blur', onWindowBlur);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
-  }, [secureMode, session.status, session.isPaused, recordIntegrityEvent]);
+  }, [secureMode, strictGateCleared, session.status, session.isPaused, isLocked, recordIntegrityEvent]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -208,7 +263,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         enteredFullscreenRef.current = true;
         setIsFullscreen(true);
       } else {
-        enteredFullscreenRef.current = false;
         await document.exitFullscreen();
         setIsFullscreen(false);
       }
@@ -217,17 +271,41 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Reset idle lock state whenever a different session is opened
+  const handleEnterStrictExam = async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+        enteredFullscreenRef.current = true;
+        setIsFullscreen(true);
+      }
+    } catch {
+      setFullscreenUnsupportedNote(true);
+    }
+    lastActivityMsRef.current = Date.now();
+    setIdleRemainingSec(IDLE_LOCK_SECONDS);
+    setStrictGateCleared(true);
+  };
+
+  // Reset lock & strict gate state whenever a different session is opened
   useEffect(() => {
     idleLockedTriggeredRef.current = false;
     setIsIdleLocked(false);
+    setIsViolationLocked(false);
+    setFullscreenUnsupportedNote(false);
+    setStrictGateCleared(!isSecureExamMode(session.mode) || session.status === 'completed');
     lastActivityMsRef.current = Date.now();
     setIdleRemainingSec(IDLE_LOCK_SECONDS);
-  }, [session.id]);
+  }, [session.id, session.mode, session.status]);
 
   // 5-minute inactivity countdown & immediate auto-lock (wall-clock accurate even across background tabs)
   useEffect(() => {
-    if (session.status !== 'in_progress' || session.isPaused || isSubmitting || isIdleLocked) {
+    if (
+      session.status !== 'in_progress' ||
+      session.isPaused ||
+      !strictGateCleared ||
+      isSubmitting ||
+      isLocked
+    ) {
       return;
     }
 
@@ -293,8 +371,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   }, [
     session.status,
     session.isPaused,
+    strictGateCleared,
     isSubmitting,
-    isIdleLocked,
+    isLocked,
     onUpdateSession,
     onSyncProgress,
     onCompleteSession,
@@ -307,11 +386,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   }, [session.currentIndex, currentQId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Phase 6: Wall-clock accurate timer (Date.now() delta + visibilitychange recovery for mobile sleep/background tabs).
-  // Strictly freezes delta while paused so paused intervals are never counted.
+  // Strictly freezes delta while paused or on Strict Exam Entry Gate.
   const lastTickMsRef = useRef<number>(Date.now());
 
   useEffect(() => {
-    if (session.status !== 'in_progress' || session.isPaused || !currentQId || isSubmitting) return;
+    if (
+      session.status !== 'in_progress' ||
+      session.isPaused ||
+      !strictGateCleared ||
+      !currentQId ||
+      isSubmitting ||
+      isLocked
+    ) {
+      return;
+    }
 
     lastTickMsRef.current = Date.now();
 
@@ -364,7 +452,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [session.status, session.isPaused, currentQId, isSubmitting, onUpdateSession, onCompleteSession]);
+  }, [
+    session.status,
+    session.isPaused,
+    strictGateCleared,
+    currentQId,
+    isSubmitting,
+    isLocked,
+    onUpdateSession,
+    onCompleteSession,
+  ]);
 
   // Periodic server progress heartbeat every 15 seconds while in progress
   useEffect(() => {
@@ -821,6 +918,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     ล็อกอัตโนมัติ (ไม่ทำข้อสอบภายใน 5 นาที)
                   </span>
                 )}
+                {session.integrity.violationLocked && (
+                  <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 font-semibold text-red-700">
+                    <ShieldAlert className="h-3 w-3" />
+                    ล็อกอัตโนมัติ (สลับจอ/ออกเต็มจอครบ 3 ครั้ง)
+                  </span>
+                )}
               </div>
               {session.integrity.notes && session.integrity.notes.length > 0 && (
                 <ul className="mt-2 list-disc pl-5 text-xs text-slate-700 space-y-0.5">
@@ -891,6 +994,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   };
 
   const handleTogglePause = () => {
+    if (secureMode || isLocked) return;
     const updated: ExamSession = { ...session, isPaused: !session.isPaused };
     triggerAutoSave(
       updated,
@@ -902,6 +1006,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   };
 
   const handleSaveAndExit = () => {
+    if (secureMode || isLocked) return;
     const paused: ExamSession = {
       ...session,
       isPaused: true,
@@ -915,6 +1020,69 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   };
 
   const unansweredCount = session.totalQuestions - answeredCount;
+
+  // Strict Exam Mode Mandatory Fullscreen Entry Gate
+  if (secureMode && !strictGateCleared && session.status === 'in_progress') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="flex items-center gap-3">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-[#0F4C81]">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-[#0F4C81]">
+              โหมดสอบเข้มงวด (Strict Exam Mode)
+            </div>
+            <h2 className="mt-0.5 text-xl font-bold text-slate-900">{session.title}</h2>
+          </div>
+        </div>
+
+        <p className="mt-4 text-sm leading-relaxed text-slate-600">
+          เพื่อความยุติธรรมและฝึกบรรยากาศห้องสอบจริง ระบบได้เปิดใช้งานมาตรการคุมสอบเข้มงวดสำหรับชุดข้อสอบนี้:
+        </p>
+
+        <ul className="mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
+          <li className="flex items-start gap-2.5">
+            <Maximize2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0F4C81]" />
+            <span>
+              <strong>บังคับเข้าโหมดเต็มจอ:</strong> กรุณาทำข้อสอบแบบเต็มหน้าจอและไม่เปิดแท็บหรือโปรแกรมอื่นระหว่างสอบ
+            </span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <span>
+              <strong>สลับหน้าจอหรือออกจากเต็มจอครบ 3 ครั้ง = ล็อกทันที:</strong> ระบบจะปิดการทำข้อสอบและส่งคำตอบตรวจอัตโนมัติพร้อมแจ้งผู้ปกครองและแอดมิน
+            </span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              <strong>ไม่มีปุ่มหยุดเวลา/พักไว้ก่อน + ล็อกหากนิ่ง 5 นาที:</strong> เวลาสอบเดินต่อเนื่องและห้ามคัดลอกหรือคลิกขวาโจทย์
+            </span>
+          </li>
+        </ul>
+
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onExitToHub}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            กลับไปหน้าศูนย์สอบ
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleEnterStrictExam()}
+            className="inline-flex min-h-[46px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0B3A63]"
+          >
+            <Maximize2 className="h-4 w-4" />
+            เข้าสู่โหมดเต็มจอและเริ่มทำข้อสอบ ({session.totalQuestions} ข้อ)
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -995,15 +1163,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             {/* 5-Minute Inactivity Countdown Badge */}
             <div
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
-                isIdleLocked || idleRemainingSec <= 60
-                  ? 'border-red-300 bg-red-50 text-red-700 animate-pulse'
+                isLocked || idleRemainingSec <= 60
+                  ? 'border-red-300 bg-red-50 text-red-700'
                   : 'border-slate-200 bg-slate-50 text-slate-700'
               }`}
               title="หากไม่มีการทำข้อสอบครบ 5 นาที ระบบจะล็อกและส่งข้อสอบอัตโนมัติทันที"
             >
               <Lock className="h-3.5 w-3.5" />
               <span>
-                {isIdleLocked
+                {isLocked
                   ? 'ล็อกข้อสอบแล้ว'
                   : idleRemainingSec <= 60
                     ? `จะล็อกใน ${formatSeconds(idleRemainingSec)}`
@@ -1012,49 +1180,71 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
 
             {secureMode && (
-              <button
-                type="button"
-                onClick={() => void handleToggleFullscreen()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                title="เข้าสู่หรือออกจากโหมดเต็มจอระหว่างทำข้อสอบ"
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
+              <>
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                    strictViolationsCount >= 2
+                      ? 'border-red-300 bg-red-50 text-red-700'
+                      : strictViolationsCount >= 1
+                        ? 'border-amber-300 bg-amber-50 text-amber-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                  title="จำนวนครั้งที่สลับหน้าจอหรือออกจากเต็มจอ (ครบ 3 ครั้งล็อกทันที)"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  <span>
+                    สลับจอ {strictViolationsCount}/{MAX_STRICT_VIOLATIONS}
+                  </span>
+                </div>
+
+                {!isFullscreen && !fullscreenUnsupportedNote && (
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => void handleToggleFullscreen()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap"
+                    title="กลับเข้าสู่โหมดเต็มจอ"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    กลับเต็มจอ
+                  </button>
                 )}
-                {isFullscreen ? 'ออกเต็มจอ' : 'เต็มจอ'}
-              </button>
+              </>
+            )}
+
+            {/* Pause & Save-Exit are disabled/hidden in Strict Exam Mode */}
+            {!secureMode && (
+              <>
+                <button
+                  type="button"
+                  disabled={isLocked}
+                  onClick={handleTogglePause}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {session.isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                  {session.isPaused ? 'ทำต่อ' : 'หยุดเวลา'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isLocked}
+                  onClick={handleSaveAndExit}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  พักไว้ก่อน
+                </button>
+              </>
             )}
 
             <button
               type="button"
-              disabled={isIdleLocked}
-              onClick={handleTogglePause}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              {session.isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-              {session.isPaused ? 'ทำต่อ' : 'หยุดเวลา'}
-            </button>
-
-            <button
-              type="button"
-              disabled={isIdleLocked}
-              onClick={handleSaveAndExit}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Save className="h-3.5 w-3.5" />
-              พักไว้ก่อน
-            </button>
-
-            <button
-              type="button"
-              disabled={isSubmitting || isIdleLocked}
+              disabled={isSubmitting || isLocked}
               onClick={() => setConfirmSubmit(true)}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
             >
               <Send className="h-3.5 w-3.5" />
-              {isSubmitting || isIdleLocked ? 'กำลังตรวจ...' : 'ส่งข้อสอบ'}
+              {isSubmitting || isLocked ? 'กำลังตรวจ...' : 'ส่งข้อสอบ'}
             </button>
           </div>
         </div>
@@ -1118,13 +1308,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
       )}
 
-      {/* 5-Minute Inactivity Auto-Lock Warning / Lock Banner */}
-      {isIdleLocked && (
+      {/* 5-Minute Inactivity / 3-Violation Auto-Lock Warning & Lock Banner */}
+      {isLocked && (
         <div className="flex items-start gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3.5 text-xs text-red-900">
           <Lock className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
           <div>
             <div className="text-sm font-bold text-red-800">
-              ข้อสอบถูกล็อกทันทีเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที
+              {isViolationLocked
+                ? `ข้อสอบถูกล็อกทันทีเนื่องจากสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง`
+                : 'ข้อสอบถูกล็อกทันทีเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที'}
             </div>
             <div className="mt-0.5">
               ระบบปิดการแก้ไขคำตอบและกำลังส่งคำตอบที่ทำไว้ทั้งหมดเข้าตรวจคะแนนอัตโนมัติ
@@ -1133,7 +1325,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
       )}
 
-      {!isIdleLocked && idleRemainingSec <= 60 && !session.isPaused && (
+      {!isLocked && idleRemainingSec <= 60 && !session.isPaused && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
           <div className="flex items-start gap-2">
             <Lock className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
@@ -1162,13 +1354,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       {/* Main Split Stage: Question Card + Navigator */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          {isIdleLocked ? (
+          {isLocked ? (
             <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-red-200 bg-white p-8 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
                 <Lock className="h-7 w-7" />
               </div>
               <h3 className="mt-4 text-lg font-bold text-red-800">
-                ล็อกข้อสอบอัตโนมัติแล้ว (ไม่มีการทำข้อสอบเกิน 5 นาที)
+                {isViolationLocked
+                  ? `ล็อกข้อสอบอัตโนมัติแล้ว (สลับหน้าจอ/ออกเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+                  : 'ล็อกข้อสอบอัตโนมัติแล้ว (ไม่มีการทำข้อสอบเกิน 5 นาที)'}
               </h3>
               <p className="mt-1 max-w-md text-sm text-slate-600">
                 ระบบไม่สามารถให้แก้ไขคำตอบต่อได้ และกำลังส่งคำตอบที่ทำไว้ทั้งหมดเพื่อสรุปผลสอบ...

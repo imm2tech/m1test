@@ -916,7 +916,9 @@ export default function App() {
     (
       session: ExamSession,
       flagUpdate?: { questionId: string; flagged: boolean },
-      integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' }
+      integrityEvent?: {
+        type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
+      }
     ) => {
       if (!session.serverManaged || session.status !== 'in_progress') return;
       const questionTimes: Record<string, number> = {};
@@ -929,6 +931,7 @@ export default function App() {
             copyAttemptCount: session.integrity.copyAttemptCount,
             fullscreenExitCount: session.integrity.fullscreenExitCount,
             idleLocked: Boolean(session.integrity.idleLocked),
+            violationLocked: Boolean(session.integrity.violationLocked),
           }
         : undefined;
       void syncSecureExamProgress(session.id, {
@@ -987,6 +990,7 @@ export default function App() {
                 copyAttemptCount: finalRaw.integrity.copyAttemptCount,
                 fullscreenExitCount: finalRaw.integrity.fullscreenExitCount,
                 idleLocked: Boolean(finalRaw.integrity.idleLocked),
+                violationLocked: Boolean(finalRaw.integrity.violationLocked),
               }
             : undefined;
           const res = await submitSecureExamSession(finalRaw.id, {
@@ -1742,6 +1746,7 @@ export default function App() {
                   onStartFilteredExam={(config) => handleStartConfiguredExam(config)}
                   onResumeSession={handleResumeSession}
                   onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
+                  onUpdateProfile={handleUpdateProfile}
                 />
               )}
 

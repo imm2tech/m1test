@@ -856,6 +856,9 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                       const totalIdleLocks = recentWithIntegrity.filter(
                         (h) => h.integrity?.idleLocked
                       ).length;
+                      const totalViolationLocks = recentWithIntegrity.filter(
+                        (h) => h.integrity?.violationLocked
+                      ).length;
                       const hasWarning = recentWithIntegrity.some(
                         (h) => h.integrity?.integrityLevel === 'WARNING'
                       );
@@ -879,6 +882,11 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                             {totalIdleLocks > 0 && (
                               <span className="font-bold text-red-700">
                                 ล็อกอัตโนมัติ (นิ่งเกิน 5 นาที): {totalIdleLocks} ครั้ง
+                              </span>
+                            )}
+                            {totalViolationLocks > 0 && (
+                              <span className="font-bold text-red-700">
+                                ล็อกอัตโนมัติ (สลับจอครบ 3 ครั้ง): {totalViolationLocks} ครั้ง
                               </span>
                             )}
                           </div>

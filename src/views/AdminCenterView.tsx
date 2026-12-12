@@ -2392,6 +2392,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                   }`}
                                   title={(ig.notes ?? []).join(' · ')}
                                 >
+                                  {ig.violationLocked ? 'ล็อก(สลับจอ3x) · ' : ''}
                                   {ig.idleLocked ? 'ล็อกอัตโนมัติ(5น.) · ' : ''}
                                   สลับจอ {ig.tabSwitchCount} · เร็วผิดปกติ {ig.rapidGuessCount}
                                 </span>

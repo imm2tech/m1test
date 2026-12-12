@@ -203,6 +203,7 @@ function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary 
     sameChoiceStreakMax: 0,
     guessingFlag: false,
     idleLocked: false,
+    violationLocked: false,
     integrityLevel: 'CLEAN',
     notes: [],
   };
@@ -225,6 +226,7 @@ function parseIntegrityState(
         sameChoiceStreakMax: Math.max(0, Number(parsed.sameChoiceStreakMax) || 0),
         guessingFlag: Boolean(parsed.guessingFlag),
         idleLocked: Boolean(parsed.idleLocked),
+        violationLocked: Boolean(parsed.violationLocked),
         integrityLevel:
           parsed.integrityLevel === 'WARNING' || parsed.integrityLevel === 'NOTICE'
             ? parsed.integrityLevel
@@ -306,9 +308,16 @@ function computeFinalIntegritySummary(
   if (base.idleLocked) {
     notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที');
   }
+  if (base.violationLocked) {
+    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากสลับหน้าจอหรือออกจากโหมดเต็มจอครบ 3 ครั้ง');
+  }
 
   const integrityLevel: ExamIntegritySummary['integrityLevel'] =
-    base.idleLocked || base.tabSwitchCount >= 2 || base.copyAttemptCount >= 2 || guessingFlag
+    base.idleLocked ||
+    base.violationLocked ||
+    base.tabSwitchCount >= 2 ||
+    base.copyAttemptCount >= 2 ||
+    guessingFlag
       ? 'WARNING'
       : base.tabSwitchCount >= 1 || base.copyAttemptCount >= 1 || rapidGuessCount >= 2
         ? 'NOTICE'
@@ -1840,8 +1849,15 @@ export function createSecureExamRouter(
       typeof req.body?.currentIndex === 'number' && Number.isInteger(req.body.currentIndex)
         ? Math.max(0, Math.min(questionIds.length - 1, req.body.currentIndex))
         : row.current_index;
+    // Strict Exam Mode: disallow pausing on server in secure exam sessions
     const isPaused =
-      typeof req.body?.isPaused === 'boolean' ? (req.body.isPaused ? 1 : 0) : row.is_paused;
+      row.is_secure_mode === 1
+        ? 0
+        : typeof req.body?.isPaused === 'boolean'
+          ? req.body.isPaused
+            ? 1
+            : 0
+          : row.is_paused;
 
     // Anti-cheat integrity telemetry (strictly monotonic increments on server)
     const integrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
@@ -1881,6 +1897,17 @@ export function createSecureExamRouter(
         ipAddress: getClientIp(req),
         detail: `Exam ${sessionId} automatically locked after 5 minutes of inactivity`,
       });
+    } else if (evtType === 'violation_lock') {
+      integrity.violationLocked = true;
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_VIOLATION_LOCKED',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Exam ${sessionId} automatically locked after 3 tab-switch/fullscreen-exit violations`,
+      });
     }
 
     if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
@@ -1905,6 +1932,9 @@ export function createSecureExamRouter(
       }
       if (c.idleLocked === true) {
         integrity.idleLocked = true;
+      }
+      if (c.violationLocked === true) {
+        integrity.violationLocked = true;
       }
     }
 
@@ -2106,6 +2136,9 @@ export function createSecureExamRouter(
           }
           if (c.idleLocked === true) {
             baseIntegrity.idleLocked = true;
+          }
+          if (c.violationLocked === true) {
+            baseIntegrity.violationLocked = true;
           }
         }
         const finalIntegrity = computeFinalIntegritySummary(

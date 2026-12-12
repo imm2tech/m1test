@@ -210,6 +210,7 @@ export interface ExamIntegritySummary {
   sameChoiceStreakMax: number;
   guessingFlag: boolean;
   idleLocked?: boolean;
+  violationLocked?: boolean;
   integrityLevel: 'CLEAN' | 'NOTICE' | 'WARNING';
   notes?: string[];
 }
@@ -346,6 +347,7 @@ export interface StudentProfile {
   grade: string;
   targetSchool: string;
   dailyGoalQuestions: number;
+  weeklyGoalQuestions?: number;
   parentPin: string;
 }
 

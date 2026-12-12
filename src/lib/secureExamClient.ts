@@ -408,6 +408,7 @@ export async function restoreSecureExamSession(
             copyAttemptCount: session.integrity.copyAttemptCount,
             fullscreenExitCount: session.integrity.fullscreenExitCount,
             idleLocked: Boolean(session.integrity.idleLocked),
+            violationLocked: Boolean(session.integrity.violationLocked),
           }
         : undefined,
     },
@@ -469,12 +470,15 @@ export async function syncSecureExamProgress(
     questionTimes?: Record<string, number>;
     flagQuestionId?: string;
     flagged?: boolean;
-    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' };
+    integrityEvent?: {
+      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
+    };
     integrityCounts?: {
       tabSwitchCount?: number;
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
       idleLocked?: boolean;
+      violationLocked?: boolean;
     };
   }
 ): Promise<{
@@ -499,6 +503,7 @@ export async function submitSecureExamSession(
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
       idleLocked?: boolean;
+      violationLocked?: boolean;
     };
     finalAnswers?: Record<
       string,

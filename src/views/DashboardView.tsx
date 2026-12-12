@@ -13,6 +13,13 @@ import {
   Send,
   SlidersHorizontal,
   Trophy,
+  Target,
+  Bell,
+  Award,
+  BookMarked,
+  Edit3,
+  Check,
+  TrendingUp,
 } from 'lucide-react';
 import {
   BarChart,
@@ -33,6 +40,7 @@ import {
   ModuleKey,
   SUBJECTS,
   SUBJECT_MAP,
+  StudentProfile,
   SubjectKey,
 } from '../types/exam';
 import {
@@ -67,13 +75,45 @@ interface DashboardViewProps {
   }) => void;
   onResumeSession: (session: ExamSession) => void;
   onSubmitInterruptedSession?: (session: ExamSession) => void;
+  onUpdateProfile?: (profile: StudentProfile) => void;
 }
+
+const WEEKLY_PRESETS = [35, 70, 100, 150] as const;
+
+const SUBJECT_ACCENT_STYLES: Record<SubjectKey, { dot: string; softBg: string; text: string }> = {
+  math: { dot: 'bg-sky-500', softBg: 'bg-sky-50/70', text: 'text-sky-800' },
+  science: { dot: 'bg-emerald-500', softBg: 'bg-emerald-50/70', text: 'text-emerald-800' },
+  english: { dot: 'bg-indigo-500', softBg: 'bg-indigo-50/70', text: 'text-indigo-800' },
+  thai: { dot: 'bg-amber-500', softBg: 'bg-amber-50/70', text: 'text-amber-800' },
+  social: { dot: 'bg-rose-500', softBg: 'bg-rose-50/70', text: 'text-rose-800' },
+  aptitude: { dot: 'bg-teal-500', softBg: 'bg-teal-50/70', text: 'text-teal-800' },
+};
 
 function getDateKeyFromIso(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return getLocalDateKey(d);
+}
+
+function getCurrentWeekBounds(): { startMs: number; endMs: number; daysRemaining: number } {
+  const now = new Date();
+  const dayOfWeek = now.getDay(); // 0=Sun..6=Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday, 0, 0, 0, 0);
+  const sundayEnd = new Date(
+    monday.getFullYear(),
+    monday.getMonth(),
+    monday.getDate() + 6,
+    23,
+    59,
+    59,
+    999
+  );
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const daysPassed = Math.floor((todayMidnight.getTime() - monday.getTime()) / 86400000);
+  const daysRemaining = Math.max(1, 7 - daysPassed);
+  return { startMs: monday.getTime(), endMs: sundayEnd.getTime(), daysRemaining };
 }
 
 function countAnsweredInSession(session: ExamSession): number {
@@ -90,6 +130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onStartFilteredExam,
   onResumeSession,
   onSubmitInterruptedSession,
+  onUpdateProfile,
 }) => {
   const analytics = computePerformanceAnalytics(db);
   const readiness = computeReadinessAssessment(db);
@@ -106,6 +147,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [filterMode, setFilterMode] = useState<'practice' | 'exam' | 'speed'>('practice');
   const [filterCount, setFilterCount] = useState<number>(10);
 
+  // Weekly Exam Goal editing state
+  const dailyGoalTarget = Math.max(5, Number(db.profile.dailyGoalQuestions) || 15);
+  const weeklyGoalTarget = Math.max(
+    15,
+    Number(db.profile.weeklyGoalQuestions) || Math.max(70, dailyGoalTarget * 5)
+  );
+  const [editingWeeklyGoal, setEditingWeeklyGoal] = useState(false);
+  const [weeklyGoalDraft, setWeeklyGoalDraft] = useState<number>(weeklyGoalTarget);
+  const [weeklyGoalSavedMsg, setWeeklyGoalSavedMsg] = useState(false);
+
+  useEffect(() => {
+    setWeeklyGoalDraft(weeklyGoalTarget);
+  }, [weeklyGoalTarget]);
+
   // Smooth mount animation for the daily goal SVG ring
   const [ringReady, setRingReady] = useState(false);
   useEffect(() => {
@@ -113,29 +168,90 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return () => window.cancelAnimationFrame(id);
   }, []);
 
-  // Compute today's answered questions (completed exams today + partial progress in active sessions today)
-  const dailyGoalTarget = Math.max(5, Number(db.profile.dailyGoalQuestions) || 15);
-  const todayAnsweredCount = useMemo(() => {
-    let total = 0;
+  // Compute today's & this week's answered questions (completed + active sessions)
+  const { todayAnsweredCount, weeklyAnsweredCount, weekDaysRemaining } = useMemo(() => {
+    const { startMs, endMs, daysRemaining } = getCurrentWeekBounds();
+    let todayTotal = 0;
+    let weekTotal = 0;
+
     for (const h of db.history) {
-      if (getDateKeyFromIso(h.completedAt ?? h.updatedAt) === today) {
-        total += countAnsweredInSession(h);
+      const iso = h.completedAt ?? h.updatedAt;
+      const ans = countAnsweredInSession(h);
+      if (getDateKeyFromIso(iso) === today) {
+        todayTotal += ans;
+      }
+      const ts = new Date(iso).getTime();
+      if (!Number.isNaN(ts) && ts >= startMs && ts <= endMs) {
+        weekTotal += ans;
       }
     }
+
     for (const active of db.activeSessions) {
-      if (getDateKeyFromIso(active.updatedAt) === today) {
-        total += countAnsweredInSession(active);
+      const iso = active.updatedAt;
+      const ans = countAnsweredInSession(active);
+      if (getDateKeyFromIso(iso) === today) {
+        todayTotal += ans;
+      }
+      const ts = new Date(iso).getTime();
+      if (!Number.isNaN(ts) && ts >= startMs && ts <= endMs) {
+        weekTotal += ans;
       }
     }
-    return total;
+
+    return {
+      todayAnsweredCount: todayTotal,
+      weeklyAnsweredCount: weekTotal,
+      weekDaysRemaining: daysRemaining,
+    };
   }, [db.history, db.activeSessions, today]);
 
   const dailyGoalPct = Math.min(100, Math.round((todayAnsweredCount / dailyGoalTarget) * 100));
   const dailyGoalReached = todayAnsweredCount >= dailyGoalTarget;
   const remainingForDailyGoal = Math.max(0, dailyGoalTarget - todayAnsweredCount);
 
+  const weeklyGoalPct = Math.min(100, Math.round((weeklyAnsweredCount / weeklyGoalTarget) * 100));
+  const weeklyGoalReached = weeklyAnsweredCount >= weeklyGoalTarget;
+  const remainingForWeeklyGoal = Math.max(0, weeklyGoalTarget - weeklyAnsweredCount);
+  const weeklyNearGoal = !weeklyGoalReached && weeklyGoalPct >= 75;
+  const recommendedDailyPace = Math.ceil(remainingForWeeklyGoal / Math.max(1, weekDaysRemaining));
+
+  // Best-performing subject & subject needing review
+  const { bestSubjectStat, reviewSubjectStat, reviewSubjectWeakTopics } = useMemo(() => {
+    const practiced = analytics.subjectStats.filter((s) => s.attempted > 0);
+    if (practiced.length === 0) {
+      return {
+        bestSubjectStat: null,
+        reviewSubjectStat: null,
+        reviewSubjectWeakTopics: [] as string[],
+      };
+    }
+    const sortedBest = [...practiced].sort((a, b) => {
+      if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+      return b.attempted - a.attempted;
+    });
+    const best = sortedBest[0];
+
+    const candidatesForReview =
+      practiced.length > 1 ? practiced.filter((s) => s.subject !== best.subject) : practiced;
+    const sortedReview = [...candidatesForReview].sort((a, b) => {
+      if (a.accuracy !== b.accuracy) return a.accuracy - b.accuracy;
+      return b.attempted - a.attempted;
+    });
+    const review = sortedReview[0];
+    const topicsForReview = analytics.topicStats
+      .filter((t) => t.subject === review.subject && (t.status === 'weak' || t.accuracy < 75))
+      .slice(0, 2)
+      .map((t) => t.topic);
+
+    return {
+      bestSubjectStat: best,
+      reviewSubjectStat: review,
+      reviewSubjectWeakTopics: topicsForReview,
+    };
+  }, [analytics.subjectStats, analytics.topicStats]);
+
   // SVG ring geometry
-  const ringSize = 112;
+  const ringSize = 114;
   const ringStroke = 9;
   const ringRadius = (ringSize - ringStroke) / 2;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -154,6 +270,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [db.questions, filterSubject, filterDifficulty]);
 
   const effectiveLaunchCount = Math.min(filterCount, Math.max(1, matchingQuestionCount));
+
+  const handleSaveWeeklyGoal = (nextGoalValue: number) => {
+    const clamped = Math.max(15, Math.min(500, Math.round(nextGoalValue) || 70));
+    setWeeklyGoalDraft(clamped);
+    if (onUpdateProfile) {
+      onUpdateProfile({
+        ...db.profile,
+        weeklyGoalQuestions: clamped,
+      });
+    }
+    setEditingWeeklyGoal(false);
+    setWeeklyGoalSavedMsg(true);
+    window.setTimeout(() => setWeeklyGoalSavedMsg(false), 2200);
+  };
 
   const handleLaunchFiltered = () => {
     if (matchingQuestionCount === 0) return;
@@ -196,33 +326,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Non-blocking Daily Pretest Reminder Banner */}
+      {/* Cheerful Daily Pretest Reminder Banner */}
       {db.dailyPretest.reminderEnabled && !dailyDoneToday && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/70 px-5 py-4 transition-colors duration-200">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-              <Flame className="h-4 w-4 text-amber-600" />
-              แจ้งเตือน Daily Pretest ประจำวัน ({db.dailyPretest.reminderTime} น.) · Streak{' '}
-              {db.dailyPretest.currentStreak} วัน
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50 via-amber-50/70 to-orange-50/40 px-5 py-4 transition-colors duration-200">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+              <Flame className="h-5 w-5" />
             </div>
-            <div className="mt-0.5 text-sm font-medium text-slate-900">
-              ทำข้อสอบอุ่นเครื่องวันนี้ {db.dailyPretest.defaultCount} ข้อ (ครบทั้ง 6 วิชา)
-              {dueReviewCount > 0 ? ` · มีข้อผิดครบกำหนดทบทวน ${dueReviewCount} ข้อ` : ''}
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-amber-900">
+                ภารกิจอุ่นเครื่องประจำวัน ({db.dailyPretest.reminderTime} น.) · ต่อเนื่อง{' '}
+                <span className="font-mono tabular-nums">{db.dailyPretest.currentStreak}</span> วัน
+              </div>
+              <div className="mt-0.5 text-sm font-semibold text-slate-900">
+                มาทำ Daily Pretest วันนี้ {db.dailyPretest.defaultCount} ข้อ (ครบทั้ง 6 วิชา)
+                {dueReviewCount > 0 ? ` · มีข้อผิดรอทบทวน ${dueReviewCount} ข้อ` : ''}
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onNavigate('daily_pretest')}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63] whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5" />
-              ไปทำ Daily Pretest
+              ลุย Daily Pretest
             </button>
             <button
               type="button"
               onClick={() => onNavigate('study_planner')}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-xs font-medium text-amber-900 transition-colors duration-150 hover:bg-amber-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-medium text-amber-900 transition-colors duration-150 hover:bg-amber-50 whitespace-nowrap"
             >
               <Calendar className="h-3.5 w-3.5" />
               แผน 90 วัน ({planOverview.activePhase.titleTh})
@@ -233,14 +367,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Interrupted / In-Progress Exams Banner (Shows ALL cloud-saved active sessions) */}
       {db.activeSessions.length > 0 && (
-        <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-5 transition-all duration-200">
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-5 transition-all duration-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold text-sky-900">
                 พบข้อสอบที่ทำค้างไว้ / บันทึกอัตโนมัติ ({db.activeSessions.length} ชุด)
               </div>
               <p className="mt-0.5 text-xs text-slate-600">
-                คำตอบถูกบันทึกบนคลาวด์แล้ว สามารถกดทำต่อจากข้อเดิมหรือส่งตรวจเท่าที่ทำไปแล้วได้ทันที
+                คำตอบถูกบันทึกบนคลาวด์ไว้ให้แล้ว กดทำต่อจากข้อเดิมหรือส่งตรวจเท่าที่ทำได้เลย
               </p>
             </div>
             <button
@@ -252,7 +386,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          <div className="mt-3 divide-y divide-sky-200/70 rounded-lg border border-sky-200/80 bg-white">
+          <div className="mt-3 divide-y divide-sky-200/70 rounded-xl border border-sky-200/80 bg-white">
             {db.activeSessions.slice(0, 3).map((sess) => {
               const answeredCount = countAnsweredInSession(sess);
               const pct =
@@ -284,7 +418,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onResumeSession(sess)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63] whitespace-nowrap"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63] whitespace-nowrap"
                     >
                       <Play className="h-3.5 w-3.5" />
                       ทำต่อจากเดิม
@@ -293,7 +427,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onSubmitInterruptedSession(sess)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 whitespace-nowrap"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Send className="h-3.5 w-3.5" />
                         ส่งตรวจเท่าที่ทำ
@@ -307,29 +441,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* Hero Greeting + Daily Goal Animated Progress Ring + Primary Quick Actions */}
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
+      {/* Kid-Friendly Bright Hero + Animated Daily Goal Progress Ring */}
+      <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/80 via-white to-emerald-50/40 p-6">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
           <div className="lg:col-span-8">
-            <div className="text-xs text-slate-500">
-              {db.profile.name} · {db.profile.grade} · {db.profile.targetSchool}
+            <div className="text-xs font-medium text-sky-800">
+              {db.profile.name} · {db.profile.grade} · เป้าหมาย: {db.profile.targetSchool}
             </div>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              ศูนย์ควบคุมการเตรียมสอบเข้า ม.1
+            <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+              สวัสดี {db.profile.name}! พร้อมลุยเตรียมสอบเข้า ม.1 กันไหม?
             </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              ฝึกทำข้อสอบมาตรฐานครบ 6 วิชาหลัก (รวมความถนัดและเหตุผล) พร้อมแผนติว 90 วัน (เหลือ{' '}
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
+              ฝึกฝนครบ 6 วิชาหลักแบบสนุกและเห็นผลจริง เหลือเวลาเตรียมตัวอีก{' '}
+              <span className="font-mono font-bold text-[#0F4C81] tabular-nums">
                 {planOverview.daysRemaining}
               </span>{' '}
-              วัน) และวิเคราะห์ผลรายข้อแบบตาราง 5 คอลัมน์
+              วัน เก็บทีละนิดทุกวันก็พร้อมสอบแน่นอน
             </p>
 
-            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => onStartQuickExam('exam', 'all', 25)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] whitespace-nowrap"
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] whitespace-nowrap"
               >
                 <Play className="h-4 w-4" />
                 จำลองสอบ 25 ข้อ
@@ -337,17 +471,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => onStartQuickExam('practice', 'all', 10)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.99] whitespace-nowrap"
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-sky-200 bg-white px-4 py-2.5 text-sm font-semibold text-sky-900 transition-all duration-150 hover:border-sky-300 hover:bg-sky-50/70 active:scale-[0.99] whitespace-nowrap"
               >
-                <BookOpen className="h-4 w-4 text-sky-700" />
-                ฝึกทำพร้อมเฉลย
+                <BookOpen className="h-4 w-4 text-sky-600" />
+                ฝึกทำพร้อมเฉลย 10 ข้อ
               </button>
               <button
                 type="button"
                 onClick={() => onStartQuickExam('speed', 'all', 10)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 active:scale-[0.99] whitespace-nowrap"
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-amber-200 bg-white px-4 py-2.5 text-sm font-semibold text-amber-900 transition-all duration-150 hover:border-amber-300 hover:bg-amber-50/70 active:scale-[0.99] whitespace-nowrap"
               >
-                <Zap className="h-4 w-4 text-amber-600" />
+                <Zap className="h-4 w-4 text-amber-500" />
                 ฝึกความเร็ว 30 วิ/ข้อ
               </button>
             </div>
@@ -355,13 +489,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Animated Daily Goal Progress Ring */}
           <div
-            className={`flex items-center gap-4 rounded-xl border p-4 transition-colors duration-300 lg:col-span-4 ${
+            className={`flex items-center gap-4 rounded-2xl border p-4 transition-colors duration-300 lg:col-span-4 ${
               dailyGoalReached
-                ? 'border-emerald-200 bg-emerald-50/70'
-                : 'border-slate-200 bg-slate-50/70'
+                ? 'border-emerald-200 bg-emerald-50/90'
+                : 'border-sky-200/80 bg-white/95'
             }`}
           >
-            <div className="relative h-[112px] w-[112px] shrink-0">
+            <div className="relative h-[114px] w-[114px] shrink-0">
               <svg
                 width={ringSize}
                 height={ringSize}
@@ -386,7 +520,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   cy={ringSize / 2}
                   r={ringRadius}
                   fill="none"
-                  stroke={dailyGoalReached ? '#D1FAE5' : '#E2E8F0'}
+                  stroke={dailyGoalReached ? '#D1FAE5' : '#E0F2FE'}
                   strokeWidth={ringStroke}
                 />
                 <circle
@@ -394,7 +528,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   cy={ringSize / 2}
                   r={ringRadius}
                   fill="none"
-                  stroke={dailyGoalReached ? '#059669' : '#0F4C81'}
+                  stroke={dailyGoalReached ? '#059669' : '#0284C7'}
                   strokeWidth={ringStroke}
                   strokeLinecap="round"
                   strokeDasharray={ringCircumference}
@@ -424,7 +558,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-slate-500">เป้าหมายรายวันวันนี้</div>
+              <div className="text-xs font-medium text-slate-500">เป้าหมายวันนี้</div>
               <div
                 className={`mt-0.5 text-sm font-bold transition-colors duration-200 ${
                   dailyGoalReached ? 'text-emerald-800' : 'text-slate-900'
@@ -433,7 +567,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {dailyGoalReached ? (
                   <span className="inline-flex items-center gap-1">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    บรรลุเป้าหมายแล้ว!
+                    เก่งมาก! ครบเป้าวันนี้แล้ว
                   </span>
                 ) : (
                   `อีก ${remainingForDailyGoal} ข้อจะครบเป้า`
@@ -446,7 +580,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>{' '}
                 / <span className="font-mono tabular-nums">{dailyGoalTarget}</span> ข้อ
                 {' · '}Streak{' '}
-                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                <span className="font-mono font-semibold text-amber-700 tabular-nums">
                   {db.dailyPretest.currentStreak}
                 </span>{' '}
                 วัน
@@ -455,109 +589,420 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* 4-Column KPI Strip */}
-        <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 lg:grid-cols-4">
-          <div>
+        {/* 4-Column Friendly KPI Strip */}
+        <div className="mt-6 grid grid-cols-2 gap-4 border-t border-sky-100 pt-5 lg:grid-cols-4">
+          <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">ความพร้อมสอบเข้า ม.1</div>
-            <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums sm:text-2xl">
+            <div className="mt-1 font-mono text-xl font-bold text-[#0F4C81] tabular-nums sm:text-2xl">
               {readiness.hasSufficientData && readiness.overallScore !== null
                 ? `${readiness.overallScore}/100`
-                : 'ข้อมูลยังไม่พอ'}
+                : 'กำลังเก็บข้อมูล'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
               ทำแล้ว {analytics.totalAttempts} ข้อ (เกณฑ์ ≥{readiness.minimumAttemptsRequired})
             </div>
           </div>
-          <div>
+          <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">ความแม่นยำเฉลี่ย</div>
-            <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
               {analytics.overallAccuracy}%
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
               จากทั้งหมด {db.history.length} ครั้งที่ส่งตรวจ
             </div>
           </div>
-          <div>
+          <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">เวลาเฉลี่ยต่อข้อ</div>
-            <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <div className="mt-1 font-mono text-2xl font-bold text-sky-700 tabular-nums">
               {analytics.avgTimeSec}s
             </div>
             <div className="mt-0.5 text-xs text-slate-500">เกณฑ์แนะนำ 50–75 วินาที</div>
           </div>
-          <div>
+          <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">สมุดข้อที่เคยผิด</div>
-            <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <div className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
               {unmasteredWrongCount} ข้อ
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
-              {weakTopics.length > 0 ? `พบจุดอ่อน ${weakTopics.length} บท` : 'รอข้อมูลเพิ่มเติม'}
+              {weakTopics.length > 0 ? `มีบทควรทบทวน ${weakTopics.length} บท` : 'พร้อมเก็บคะแนนเพิ่ม'}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Quick Subject & Difficulty Filter Studio */}
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Weekly Exam Goals Module + Strongest & Needs-Review Subject Cards */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Weekly Exam Goals Card */}
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-6">
           <div>
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="h-4 w-4 text-[#0F4C81]" />
-              <h2 className="text-base font-semibold text-slate-900">
-                เลือกฝึกเฉพาะจุดตามวิชาและระดับความยาก
-              </h2>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-[#0F4C81]">
+                  <Target className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    เป้าหมายการทำข้อสอบรายสัปดาห์
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    จันทร์–อาทิตย์นี้ · เหลืออีก {weekDaysRemaining} วัน
+                    {weeklyGoalSavedMsg ? ' · บันทึกเป้าหมายใหม่แล้ว' : ''}
+                  </p>
+                </div>
+              </div>
+              {onUpdateProfile && (
+                <button
+                  type="button"
+                  onClick={() => setEditingWeeklyGoal((prev) => !prev)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  {editingWeeklyGoal ? 'ปิดการตั้งค่า' : 'ปรับเป้าหมาย'}
+                </button>
+              )}
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              กรองวิชาและระดับความยากที่ต้องการ แล้วเริ่มทำได้ทันทีจากหน้าหลัก
-            </p>
+
+            {/* Near-Goal or Goal-Reached Notification Alert */}
+            {weeklyNearGoal && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2.5">
+                  <Bell className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <div className="font-bold">ใกล้ถึงเป้าหมายสัปดาห์นี้แล้ว! ({weeklyGoalPct}%)</div>
+                    <div className="mt-0.5 text-amber-900">
+                      เหลืออีกเพียง{' '}
+                      <strong className="font-mono tabular-nums">{remainingForWeeklyGoal} ข้อ</strong>{' '}
+                      เท่านั้น มาลุยต่ออีกนิดให้ครบเป้ากันเถอะ
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartQuickExam('practice', 'all', Math.min(25, Math.max(5, remainingForWeeklyGoal)))
+                  }
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  ทำอีก {Math.min(25, Math.max(5, remainingForWeeklyGoal))} ข้อ
+                </button>
+              </div>
+            )}
+
+            {weeklyGoalReached && (
+              <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-950">
+                <Trophy className="h-4 w-4 shrink-0 text-emerald-600" />
+                <div>
+                  <span className="font-bold">ยอดเยี่ยมมาก! ทำครบเป้าหมายสัปดาห์นี้แล้ว </span>
+                  <span>
+                    (สะสมแล้ว <strong className="font-mono tabular-nums">{weeklyAnsweredCount}</strong> /{' '}
+                    <span className="font-mono tabular-nums">{weeklyGoalTarget}</span> ข้อ)
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Progress Bar & Metrics */}
+            <div className="mt-5">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                  {weeklyAnsweredCount}{' '}
+                  <span className="text-sm font-medium text-slate-500">
+                    / {weeklyGoalTarget} ข้อ
+                  </span>
+                </div>
+                <div
+                  className={`font-mono text-sm font-bold tabular-nums ${
+                    weeklyGoalReached
+                      ? 'text-emerald-700'
+                      : weeklyNearGoal
+                        ? 'text-amber-700'
+                        : 'text-[#0F4C81]'
+                  }`}
+                >
+                  {weeklyGoalPct}%
+                </div>
+              </div>
+
+              <div className="mt-2.5 h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={`h-full rounded-full transition-all duration-700 ease-out ${
+                    weeklyGoalReached
+                      ? 'bg-emerald-500'
+                      : weeklyNearGoal
+                        ? 'bg-amber-500'
+                        : 'bg-sky-600'
+                  }`}
+                  style={{ width: `${ringReady ? weeklyGoalPct : 0}%` }}
+                />
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span>
+                  {weeklyGoalReached
+                    ? 'ครบเป้าหมายแล้ว ลองเพิ่มเป้าสัปดาห์หน้าได้เลย!'
+                    : `เหลืออีก ${remainingForWeeklyGoal} ข้อ · แนะนำวันละ ~${recommendedDailyPace} ข้อ`}
+                </span>
+                <span className="font-mono tabular-nums text-slate-500">
+                  วันนี้ +{todayAnsweredCount} ข้อ
+                </span>
+              </div>
+            </div>
+
+            {/* Interactive Weekly Goal Editor */}
+            {editingWeeklyGoal && (
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                <div className="text-xs font-semibold text-slate-800">
+                  เลือกจำนวนข้อเป้าหมายต่อสัปดาห์
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {WEEKLY_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleSaveWeeklyGoal(preset)}
+                      className={`min-h-[38px] rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                        weeklyGoalTarget === preset
+                          ? 'bg-[#0F4C81] text-white'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset} ข้อ/สัปดาห์
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <label className="text-xs text-slate-600" htmlFor="custom-weekly-goal">
+                    กำหนดเอง:
+                  </label>
+                  <input
+                    id="custom-weekly-goal"
+                    type="number"
+                    min={15}
+                    max={500}
+                    step={5}
+                    value={weeklyGoalDraft}
+                    onChange={(e) => setWeeklyGoalDraft(Number(e.target.value))}
+                    className="min-h-[38px] w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                  />
+                  <span className="text-xs text-slate-500">ข้อ/สัปดาห์</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveWeeklyGoal(weeklyGoalDraft)}
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    บันทึก
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Best-Performing & Needs-Review Subject Summary Cards */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-6">
+          {/* Strongest Subject Card */}
+          <div className="flex flex-col justify-between rounded-2xl border border-emerald-200/90 bg-gradient-to-b from-emerald-50/70 to-white p-5 transition-all duration-200">
+            <div>
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                  <Award className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-emerald-800">
+                    วิชาที่ทำคะแนนได้ดีที่สุด
+                  </div>
+                  <div className="text-[11px] text-slate-500">จุดแข็งที่ควรรักษาไว้</div>
+                </div>
+              </div>
+
+              {bestSubjectStat ? (
+                <div className="mt-4">
+                  <div className="text-xl font-bold text-slate-900">{bestSubjectStat.nameTh}</div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="font-mono text-3xl font-bold text-emerald-700 tabular-nums">
+                      {bestSubjectStat.accuracy}%
+                    </span>
+                    <span className="text-xs text-slate-500">ความแม่นยำ</span>
+                  </div>
+                  <div className="mt-1.5 text-xs text-slate-600">
+                    ทำไปแล้ว{' '}
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {bestSubjectStat.attempted} ข้อ
+                    </span>{' '}
+                    · เฉลี่ย{' '}
+                    <span className="font-mono tabular-nums">{bestSubjectStat.avgTimeSec}s</span>/ข้อ
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-emerald-900/90">
+                    ทำได้ดีมาก! ลองฝึกโจทย์ระดับเข้มข้น (HARD) เพื่อเก็บคะแนนเต็มในสนามจริง
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <div className="text-sm font-semibold text-slate-800">ยังไม่พบข้อมูลรายวิชา</div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    ลองทำแบบฝึกหัดชุดแรก 6 วิชา ระบบจะวิเคราะห์ทันทีว่าน้องเก่งวิชาไหนที่สุด
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (bestSubjectStat && onStartFilteredExam) {
+                  onStartFilteredExam({
+                    mode: 'practice',
+                    subject: bestSubjectStat.subject,
+                    difficulty: 'HARD',
+                    count: 10,
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    title: `ท้าทายระดับสูง · ${bestSubjectStat.nameTh} (10 ข้อ)`,
+                  });
+                } else {
+                  onStartQuickExam('practice', 'all', 6);
+                }
+              }}
+              className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-emerald-700 whitespace-nowrap"
+            >
+              <TrendingUp className="h-3.5 w-3.5" />
+              {bestSubjectStat ? `ท้าทาย ${bestSubjectStat.nameTh} ระดับสูง` : 'เริ่มทดสอบ 6 วิชา (6 ข้อ)'}
+            </button>
+          </div>
+
+          {/* Needs-Review Subject Card */}
+          <div className="flex flex-col justify-between rounded-2xl border border-amber-200/90 bg-gradient-to-b from-amber-50/70 to-white p-5 transition-all duration-200">
+            <div>
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                  <BookMarked className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-amber-900">
+                    วิชาที่ควรทบทวนเพิ่มเติม
+                  </div>
+                  <div className="text-[11px] text-slate-500">โฟกัสจุดนี้จะดันคะแนนไวที่สุด</div>
+                </div>
+              </div>
+
+              {reviewSubjectStat ? (
+                <div className="mt-4">
+                  <div className="text-xl font-bold text-slate-900">{reviewSubjectStat.nameTh}</div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="font-mono text-3xl font-bold text-amber-700 tabular-nums">
+                      {reviewSubjectStat.accuracy}%
+                    </span>
+                    <span className="text-xs text-slate-500">ความแม่นยำ</span>
+                  </div>
+                  <div className="mt-1.5 text-xs text-slate-600">
+                    ทำไปแล้ว{' '}
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {reviewSubjectStat.attempted} ข้อ
+                    </span>
+                    {reviewSubjectWeakTopics.length > 0 && (
+                      <span> · บทที่ควรเน้น: {reviewSubjectWeakTopics.join(', ')}</span>
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-amber-950/90">
+                    มาทบทวนแบบฝึกพร้อมเฉลยทีละข้อ จะช่วยอุดช่องโหว่และเพิ่มคะแนนได้เร็วมาก
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <div className="text-sm font-semibold text-slate-800">รอผลวิเคราะห์จุดอ่อน</div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    เมื่อส่งข้อสอบแล้ว ระบบจะชี้เป้าวิชาและบทเรียนที่น้องควรอ่านเพิ่มให้ตรงจุดทันที
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onStartQuickExam('practice', reviewSubjectStat ? reviewSubjectStat.subject : 'math', 10)
+              }
+              className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-amber-700 whitespace-nowrap"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              {reviewSubjectStat
+                ? `ติวเสริม ${reviewSubjectStat.nameTh} 10 ข้อ`
+                : 'เริ่มฝึกคณิตศาสตร์ 10 ข้อ'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Subject & Difficulty Filter Studio */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-[#0F4C81]">
+              <SlidersHorizontal className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                เลือกฝึกเฉพาะวิชาและระดับความยาก
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                เลือกวิชา ระดับความยาก และจำนวนข้อที่อยากฝึก แล้วกดเริ่มทำได้ทันที
+              </p>
+            </div>
           </div>
           <div className="font-mono text-xs text-slate-600 tabular-nums">
-            พร้อมใช้งาน{' '}
+            พร้อมให้ฝึก{' '}
             <strong className="text-[#0F4C81]">{matchingQuestionCount} ข้อ</strong>
           </div>
         </div>
 
-        <div className="mt-4 space-y-4">
+        <div className="mt-5 space-y-4">
           {/* Subject Filter Row */}
           <div>
-            <div className="mb-1.5 text-xs font-medium text-slate-600">เลือกวิชา</div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="mb-2 text-xs font-semibold text-slate-700">1. เลือกวิชา</div>
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setFilterSubject('all')}
-                className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
                   filterSubject === 'all'
                     ? 'bg-[#0F4C81] text-white'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
                 }`}
               >
                 ทุกวิชา (6 วิชา)
               </button>
-              {SUBJECTS.map((subj) => (
-                <button
-                  key={subj.key}
-                  type="button"
-                  onClick={() => setFilterSubject(subj.key)}
-                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
-                    filterSubject === subj.key
-                      ? 'bg-[#0F4C81] text-white'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  {subj.nameTh}
-                </button>
-              ))}
+              {SUBJECTS.map((subj) => {
+                const accent = SUBJECT_ACCENT_STYLES[subj.key];
+                const active = filterSubject === subj.key;
+                return (
+                  <button
+                    key={subj.key}
+                    type="button"
+                    onClick={() => setFilterSubject(subj.key)}
+                    className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                      active
+                        ? 'bg-[#0F4C81] text-white'
+                        : `border border-slate-200 ${accent.softBg} ${accent.text} hover:border-sky-300`
+                    }`}
+                  >
+                    {subj.nameTh}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Difficulty + Mode + Count Row */}
           <div className="grid grid-cols-1 gap-4 pt-1 md:grid-cols-12 md:items-end">
             <div className="md:col-span-5">
-              <div className="mb-1.5 text-xs font-medium text-slate-600">ระดับความยาก</div>
+              <div className="mb-2 text-xs font-semibold text-slate-700">2. ระดับความยาก</div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => setFilterDifficulty('all')}
-                  className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                  className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                     filterDifficulty === 'all'
                       ? 'bg-slate-900 text-white'
                       : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -570,7 +1015,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     key={diff}
                     type="button"
                     onClick={() => setFilterDifficulty(diff)}
-                    className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                    className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                       filterDifficulty === diff
                         ? 'bg-slate-900 text-white'
                         : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -583,9 +1028,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="md:col-span-4">
-              <div className="mb-1.5 text-xs font-medium text-slate-600">โหมดและจำนวนข้อ</div>
+              <div className="mb-2 text-xs font-semibold text-slate-700">3. โหมดและจำนวนข้อ</div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1">
                   {(
                     [
                       { key: 'practice', label: 'ฝึกเฉลย' },
@@ -597,9 +1042,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       key={m.key}
                       type="button"
                       onClick={() => setFilterMode(m.key)}
-                      className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                      className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
                         filterMode === m.key
-                          ? 'bg-white text-slate-900 shadow-xs'
+                          ? 'bg-white text-[#0F4C81] shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -612,7 +1057,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   aria-label="เลือกจำนวนข้อ"
                   value={filterCount}
                   onChange={(e) => setFilterCount(Number(e.target.value))}
-                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-800"
+                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1 font-mono text-xs font-semibold text-slate-800"
                 >
                   {[5, 10, 15, 25].map((n) => (
                     <option key={n} value={n}>
@@ -628,7 +1073,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 disabled={matchingQuestionCount === 0}
                 onClick={handleLaunchFiltered}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] disabled:opacity-40 md:w-auto whitespace-nowrap"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] disabled:opacity-40 md:w-auto whitespace-nowrap"
               >
                 <Play className="h-3.5 w-3.5" />
                 เริ่มทำ {matchingQuestionCount > 0 ? `${effectiveLaunchCount} ข้อ` : '0 ข้อ'}
@@ -641,10 +1086,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Main Analytics Split */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Subject Performance Chart */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900">
                 ความแม่นยำแยกรายวิชา (6 วิชาหลัก)
               </h2>
               <p className="text-xs text-slate-500">
@@ -654,7 +1099,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('weak_point')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C81] hover:underline whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F4C81] hover:underline whitespace-nowrap"
             >
               วิเคราะห์จุดอ่อน <ArrowRight className="h-3.5 w-3.5" />
             </button>
@@ -669,12 +1114,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Tooltip
                   formatter={(value: unknown) => [`${value}%`, 'ความแม่นยำ']}
                   contentStyle={{
-                    borderRadius: '8px',
+                    borderRadius: '10px',
                     borderColor: '#E2E8F0',
                     fontSize: '12px',
                   }}
                 />
-                <Bar dataKey="ความแม่นยำ" fill="#0F4C81" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                <Bar dataKey="ความแม่นยำ" fill="#0284C7" radius={[8, 8, 0, 0]} maxBarSize={44} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -682,15 +1127,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3 lg:grid-cols-6">
             {SUBJECTS.map((subj) => {
               const st = analytics.subjectStats.find((s) => s.subject === subj.key);
+              const accent = SUBJECT_ACCENT_STYLES[subj.key];
               return (
                 <button
                   key={subj.key}
                   type="button"
                   onClick={() => onStartQuickExam('practice', subj.key, 10)}
-                  className="rounded-lg border border-slate-200 p-2.5 text-left transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50"
+                  className={`rounded-xl border border-slate-200 p-2.5 text-left transition-all duration-150 hover:border-sky-300 hover:shadow-xs ${accent.softBg}`}
                 >
-                  <div className="text-xs font-semibold text-slate-900">{subj.nameTh}</div>
-                  <div className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
+                  <div className={`text-xs font-bold ${accent.text}`}>{subj.nameTh}</div>
+                  <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
                     {st?.attempted ?? 0} ข้อ · {st?.accuracy ?? 0}%
                   </div>
                 </button>
@@ -701,30 +1147,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {/* Right Column: Recent History (& Admin-only Cloud Status) */}
         <div className="space-y-6 lg:col-span-5">
-          <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">ประวัติการสอบล่าสุด</h2>
+              <h2 className="text-base font-bold text-slate-900">ประวัติการสอบล่าสุด</h2>
               <button
                 type="button"
                 onClick={() => onNavigate('history')}
-                className="text-xs font-medium text-[#0F4C81] hover:underline"
+                className="text-xs font-semibold text-[#0F4C81] hover:underline"
               >
                 ดูทั้งหมด
               </button>
             </div>
 
             {db.history.length === 0 ? (
-              <div className="mt-5 rounded-lg border border-dashed border-slate-200 p-6 text-center">
-                <Clock className="mx-auto h-6 w-6 text-slate-400" />
-                <p className="mt-2 text-sm font-medium text-slate-700">
+              <div className="mt-5 rounded-xl border border-dashed border-sky-200 bg-sky-50/40 p-6 text-center">
+                <Clock className="mx-auto h-6 w-6 text-sky-600" />
+                <p className="mt-2 text-sm font-semibold text-slate-800">
                   {db.activeSessions.length > 0
                     ? `มีข้อสอบทำค้างไว้ ${db.activeSessions.length} ชุด (ยังไม่ได้ส่งตรวจ)`
                     : 'ยังไม่มีประวัติการสอบที่ส่งตรวจแล้ว'}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-600">
                   {db.activeSessions.length > 0
                     ? 'กดทำต่อหรือส่งตรวจจากแถบด้านบนเพื่อบันทึกคะแนนและดูตารางวิเคราะห์ 5 คอลัมน์'
-                    : 'เริ่มทำแบบฝึกหัดหรือจำลองสอบเพื่อบันทึกผลและดูตารางวิเคราะห์ 5 คอลัมน์'}
+                    : 'เริ่มทำแบบฝึกหัดชุดแรก 5 ข้อเพื่อเก็บคะแนนและปลดล็อกกราฟวิเคราะห์'}
                 </p>
                 <button
                   type="button"
@@ -733,7 +1179,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       ? onResumeSession(db.activeSessions[0])
                       : onStartQuickExam('practice', 'all', 5)
                   }
-                  className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63]"
+                  className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63]"
                 >
                   {db.activeSessions[0] ? 'ทำชุดที่ค้างไว้ต่อ' : 'ลองทำชุดทดสอบ 5 ข้อ'}
                 </button>
@@ -743,7 +1189,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {db.history.slice(0, 5).map((item) => (
                   <div key={item.id} className="flex items-center justify-between gap-3 py-3">
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-slate-900">
+                      <div className="truncate text-sm font-semibold text-slate-900">
                         {item.title}
                       </div>
                       <div className="text-xs text-slate-500">
@@ -755,7 +1201,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {item.score}/{item.totalQuestions}
                       </div>
                       <div
-                        className={`font-mono text-xs tabular-nums ${
+                        className={`font-mono text-xs font-semibold tabular-nums ${
                           item.accuracy >= 70 ? 'text-emerald-700' : 'text-amber-700'
                         }`}
                       >
@@ -770,7 +1216,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Cloud & Automation Summary (Strictly Admin/Super Admin ONLY) */}
           {isAdminRole && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Cloud className="h-4 w-4 text-[#0F4C81]" />
