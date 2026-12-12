@@ -54,6 +54,7 @@ import {
   getLocalDateKey,
 } from '../lib/adaptiveEngine';
 import { buildStudyPlanOverview } from '../lib/studyPlanner';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface DashboardViewProps {
   db: AppDatabase;
@@ -271,8 +272,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const effectiveLaunchCount = Math.min(filterCount, Math.max(1, matchingQuestionCount));
 
-  const handleSaveWeeklyGoal = (nextGoalValue: number) => {
-    const clamped = Math.max(15, Math.min(500, Math.round(nextGoalValue) || 70));
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void;
+  } | null>(null);
+
+  const commitWeeklyGoal = (clamped: number) => {
     setWeeklyGoalDraft(clamped);
     if (onUpdateProfile) {
       onUpdateProfile({
@@ -283,6 +292,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setEditingWeeklyGoal(false);
     setWeeklyGoalSavedMsg(true);
     window.setTimeout(() => setWeeklyGoalSavedMsg(false), 2200);
+  };
+
+  const handleSaveWeeklyGoal = (nextGoalValue: number) => {
+    const clamped = Math.max(15, Math.min(500, Math.round(nextGoalValue) || 70));
+    if (clamped === weeklyGoalTarget) {
+      setEditingWeeklyGoal(false);
+      return;
+    }
+    const direction = clamped > weeklyGoalTarget ? 'เพิ่มเป้าหมาย' : 'ลดเป้าหมาย';
+    setPendingConfirm({
+      title: `ยืนยันการ${direction}รายสัปดาห์`,
+      description: `คุณต้องการปรับเป้าหมายการทำข้อสอบรายสัปดาห์จาก ${weeklyGoalTarget} ข้อ เป็น ${clamped} ข้อใช่หรือไม่?`,
+      details: [
+        `เป้าหมายเดิม: ${weeklyGoalTarget} ข้อ/สัปดาห์`,
+        `เป้าหมายใหม่: ${clamped} ข้อ/สัปดาห์`,
+      ],
+      confirmLabel: `ยืนยัน${direction}`,
+      action: () => commitWeeklyGoal(clamped),
+    });
   };
 
   const handleLaunchFiltered = () => {
@@ -426,7 +454,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {onSubmitInterruptedSession && (
                       <button
                         type="button"
-                        onClick={() => onSubmitInterruptedSession(sess)}
+                        onClick={() =>
+                          setPendingConfirm({
+                            title: 'ยืนยันการส่งตรวจข้อสอบที่ทำค้างไว้',
+                            description:
+                              'ข้อที่ยังไม่ได้ตอบจะถูกนับเป็นไม่ได้คะแนน และชุดข้อสอบนี้จะถูกย้ายไปยังประวัติการสอบทันที',
+                            details: [
+                              `ชุดข้อสอบ: ${sess.title}`,
+                              `ตอบไปแล้ว: ${answeredCount}/${sess.totalQuestions} ข้อ (${pct}%)`,
+                            ],
+                            confirmLabel: 'ยืนยันส่งตรวจเท่าที่ทำ',
+                            danger: answeredCount < sess.totalQuestions,
+                            action: () => onSubmitInterruptedSession(sess),
+                          })
+                        }
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Send className="h-3.5 w-3.5" />
@@ -1263,6 +1304,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description ?? ''}
+        details={pendingConfirm?.details}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        danger={pendingConfirm?.danger}
+        onConfirm={() => {
+          const fn = pendingConfirm?.action;
+          setPendingConfirm(null);
+          if (fn) fn();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

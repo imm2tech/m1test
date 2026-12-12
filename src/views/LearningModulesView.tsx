@@ -50,6 +50,7 @@ import {
   fetchAuthorizedQuestionReview,
   getSecureExamResult,
 } from '../lib/secureExamClient';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
@@ -188,6 +189,12 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   onStartWrongRetest,
 }) => {
   const [filter, setFilter] = useState<'due' | 'pending' | 'mastered' | 'all'>('due');
+  const [confirmMasteredTarget, setConfirmMasteredTarget] = useState<{
+    questionId: string;
+    code: string;
+    topic: string;
+    currentlyMastered: boolean;
+  } | null>(null);
   const [loadedReviews, setLoadedReviews] = useState<
     Record<
       string,
@@ -390,7 +397,14 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onToggleMastered(question.id)}
+                    onClick={() =>
+                      setConfirmMasteredTarget({
+                        questionId: question.id,
+                        code: question.code,
+                        topic: question.topic,
+                        currentlyMastered: entry.mastered,
+                      })
+                    }
                     className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap ${
                       entry.mastered
                         ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
@@ -441,6 +455,36 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
           })}
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmMasteredTarget)}
+        title={
+          confirmMasteredTarget?.currentlyMastered
+            ? 'ยืนยันนำข้อสอบกลับเข้าคิวรอทบทวน'
+            : 'ยืนยันเอาข้อสอบออกจากคิวรอทบทวน (เข้าใจแล้ว)'
+        }
+        description={
+          confirmMasteredTarget?.currentlyMastered
+            ? 'ข้อสอบนี้จะถูกนำกลับมาอยู่ในรายการรอทบทวนอีกครั้ง'
+            : 'ข้อสอบนี้จะถูกย้ายไปยังหมวด "เข้าใจแล้ว" และไม่แสดงในคิวทบทวนรายวัน'
+        }
+        details={
+          confirmMasteredTarget
+            ? [`รหัสข้อสอบ: ${confirmMasteredTarget.code}`, `หัวข้อ: ${confirmMasteredTarget.topic}`]
+            : undefined
+        }
+        confirmLabel={
+          confirmMasteredTarget?.currentlyMastered
+            ? 'ยืนยันนำกลับเข้าคิวทบทวน'
+            : 'ยืนยันว่าเข้าใจแล้ว'
+        }
+        onConfirm={() => {
+          if (confirmMasteredTarget) {
+            onToggleMastered(confirmMasteredTarget.questionId);
+          }
+          setConfirmMasteredTarget(null);
+        }}
+        onCancel={() => setConfirmMasteredTarget(null)}
+      />
     </div>
   );
 };
@@ -463,6 +507,14 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(db.history[0]?.id ?? null);
   const [modeFilter, setModeFilter] = useState<string>('all');
+  const [pendingHistoryConfirm, setPendingHistoryConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void;
+  } | null>(null);
   const [loadedResult, setLoadedResult] = useState<{
     sessionId: string;
     session: ExamSession;
@@ -626,7 +678,20 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
                     {onSubmitInterruptedSession && (
                       <button
                         type="button"
-                        onClick={() => onSubmitInterruptedSession(sess)}
+                        onClick={() =>
+                          setPendingHistoryConfirm({
+                            title: 'ยืนยันการส่งตรวจข้อสอบที่ทำค้างไว้',
+                            description:
+                              'ข้อที่ยังไม่ได้ตอบจะไม่ถูกคิดคะแนน และระบบจะบันทึกผลสอบนี้เข้าประวัติทันที',
+                            details: [
+                              `ชุดข้อสอบ: ${sess.title}`,
+                              `ตอบไปแล้ว: ${answeredCount}/${sess.totalQuestions} ข้อ (${pct}%)`,
+                            ],
+                            confirmLabel: 'ยืนยันส่งตรวจเท่าที่ทำ',
+                            danger: answeredCount < sess.totalQuestions,
+                            action: () => onSubmitInterruptedSession(sess),
+                          })
+                        }
                         className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Send className="h-3.5 w-3.5" />
@@ -636,7 +701,20 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
                     {onDeleteActiveSession && (
                       <button
                         type="button"
-                        onClick={() => onDeleteActiveSession(sess.id)}
+                        onClick={() =>
+                          setPendingHistoryConfirm({
+                            title: 'ยืนยันการลบชุดข้อสอบที่ทำค้างไว้',
+                            description:
+                              'ชุดข้อสอบที่ทำค้างไว้และคำตอบที่บันทึกไว้ในชุดนี้จะถูกลบออกถาวร',
+                            details: [
+                              `ชุดข้อสอบ: ${sess.title}`,
+                              `ตอบไปแล้ว: ${answeredCount}/${sess.totalQuestions} ข้อ (${pct}%)`,
+                            ],
+                            confirmLabel: 'ยืนยันลบชุดค้างไว้',
+                            danger: true,
+                            action: () => onDeleteActiveSession(sess.id),
+                          })
+                        }
                         title="ลบชุดที่ทำค้างไว้"
                         className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
                       >
@@ -766,6 +844,21 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
           questionMap={mergedQuestionMap}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingHistoryConfirm)}
+        title={pendingHistoryConfirm?.title ?? ''}
+        description={pendingHistoryConfirm?.description ?? ''}
+        details={pendingHistoryConfirm?.details}
+        confirmLabel={pendingHistoryConfirm?.confirmLabel}
+        danger={pendingHistoryConfirm?.danger}
+        onConfirm={() => {
+          const fn = pendingHistoryConfirm?.action;
+          setPendingHistoryConfirm(null);
+          if (fn) fn();
+        }}
+        onCancel={() => setPendingHistoryConfirm(null)}
+      />
     </div>
   );
 };

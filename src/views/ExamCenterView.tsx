@@ -30,6 +30,7 @@ import {
   formatSeconds,
 } from '../lib/storageEngine';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
@@ -90,6 +91,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   );
   const [speedSec, setSpeedSec] = useState<number>(30);
   const [examMinutes, setExamMinutes] = useState<number>(initialMode === 'full_mock' ? 120 : 30);
+  const [sessionToDelete, setSessionToDelete] = useState<ExamSession | null>(null);
 
   const availableQuestions = db.questions.filter(
     (q) =>
@@ -773,7 +775,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteActiveSession(ses.id)}
+                      onClick={() => setSessionToDelete(ses)}
                       className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600"
                       aria-label="ลบชุดข้อสอบค้างไว้"
                     >
@@ -786,6 +788,29 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(sessionToDelete)}
+        title="ยืนยันการลบชุดข้อสอบที่พักค้างไว้"
+        description="ข้อมูลคำตอบและเวลาของชุดข้อสอบที่พักค้างไว้นี้จะถูกลบออกถาวรและไม่สามารถกู้คืนได้"
+        details={
+          sessionToDelete
+            ? [
+                `ชุดข้อสอบ: ${sessionToDelete.title}`,
+                `จำนวนข้อทั้งหมด: ${sessionToDelete.totalQuestions} ข้อ`,
+              ]
+            : undefined
+        }
+        confirmLabel="ยืนยันลบชุดค้างไว้"
+        danger
+        onConfirm={() => {
+          if (sessionToDelete) {
+            onDeleteActiveSession(sessionToDelete.id);
+          }
+          setSessionToDelete(null);
+        }}
+        onCancel={() => setSessionToDelete(null)}
+      />
     </div>
   );
 };

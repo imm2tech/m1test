@@ -26,6 +26,7 @@ import {
   verifyEmailToken,
 } from '../lib/authClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface AccountSecurityViewProps {
   user: AuthUser;
@@ -55,6 +56,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void | Promise<void>;
+  } | null>(null);
 
   const loadAccountData = async () => {
     try {
@@ -88,7 +97,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
-  const handleRevokeLink = async (linkId: string) => {
+  const executeRevokeLink = async (linkId: string) => {
     setError(null);
     setBusy(true);
     try {
@@ -100,6 +109,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRevokeLink = (link: StudentParentLinkInfo) => {
+    setPendingConfirm({
+      title: 'ยืนยันการยกเลิกเชื่อมต่อผู้ปกครอง',
+      description:
+        'หากยกเลิกการเชื่อมต่อ ผู้ปกครองบัญชีนี้จะไม่สามารถดูความก้าวหน้าและตั้งเป้าหมายการเรียนของคุณได้อีก',
+      details: [`ผู้ปกครอง: ${link.parentName}`, `อีเมล: ${link.parentEmail}`],
+      confirmLabel: 'ยืนยันยกเลิกการเชื่อมต่อ',
+      danger: true,
+      action: () => executeRevokeLink(link.id),
+    });
   };
 
   const handleRequestEmailVerify = async () => {
@@ -134,7 +155,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
-  const handleClaimLegacy = async () => {
+  const executeClaimLegacy = async () => {
     if (!ownershipConfirmed || !legacyPayload) return;
     setError(null);
     setBusy(true);
@@ -153,6 +174,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleClaimLegacy = () => {
+    if (!ownershipConfirmed || !legacyPayload || !legacyLocalRecordSummary) return;
+    setPendingConfirm({
+      title: 'ยืนยันการเพิ่มและโอนย้ายประวัติการสอบเดิม',
+      description:
+        'ระบบจะสำรองข้อมูลเดิมและรวมประวัติการสอบจากเครื่องนี้เข้าสู่บัญชีคลาวด์ของคุณ',
+      details: [
+        `บัญชีปลายทาง: ${user.displayName} (@${user.username})`,
+        `ประวัติการสอบ: ${legacyLocalRecordSummary.historyCount} ชุด · สมุดข้อผิด ${legacyLocalRecordSummary.wrongCount} ข้อ`,
+      ],
+      confirmLabel: 'ยืนยันโอนย้ายข้อมูล',
+      action: () => executeClaimLegacy(),
+    });
   };
 
   const handleExportData = async () => {
@@ -175,7 +211,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
-  const handleRevokeAll = async () => {
+  const executeRevokeAll = async () => {
     setBusy(true);
     try {
       await revokeAllSessions();
@@ -185,8 +221,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
-  const handleDeleteAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRevokeAll = () => {
+    setPendingConfirm({
+      title: 'ยืนยันการยกเลิกเซสชันทุกอุปกรณ์',
+      description:
+        'ระบบจะออกจากระบบในทุกอุปกรณ์รวมถึงอุปกรณ์นี้ทันที คุณจะต้องเข้าสู่ระบบใหม่อีกครั้ง',
+      details: [`จำนวนเซสชันที่ใช้งานอยู่: ${sessions.length} อุปกรณ์`],
+      confirmLabel: 'ยืนยันยกเลิกทุกเซสชัน',
+      danger: true,
+      action: () => executeRevokeAll(),
+    });
+  };
+
+  const executeDeleteAccount = async () => {
     setError(null);
     setBusy(true);
     try {
@@ -200,6 +247,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDeleteAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPendingConfirm({
+      title: 'ยืนยันการลบบัญชีและข้อมูลทั้งหมดถาวร',
+      description:
+        'การดำเนินการนี้ไม่สามารถย้อนกลับได้ โปรไฟล์ ประวัติการสอบ สมุดข้อผิด และการเชื่อมต่อทั้งหมดจะถูกลบอย่างถาวร',
+      details: [`บัญชีที่จะลบ: ${user.displayName} (@${user.username})`, `อีเมล: ${user.email}`],
+      confirmLabel: 'ยืนยันลบบัญชีถาวร',
+      danger: true,
+      action: () => executeDeleteAccount(),
+    });
   };
 
   return (
@@ -401,7 +461,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleRevokeLink(l.id)}
+                      onClick={() => handleRevokeLink(l)}
                       className="rounded-lg border border-red-200 px-3 py-1.5 font-medium text-red-700 hover:bg-red-50"
                     >
                       ยกเลิกการเชื่อมต่อ
@@ -426,7 +486,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void handleRevokeAll()}
+            onClick={() => handleRevokeAll()}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
           >
             <LogOut className="h-3.5 w-3.5" />
@@ -509,6 +569,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           </button>
         </form>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description ?? ''}
+        details={pendingConfirm?.details}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        danger={pendingConfirm?.danger}
+        onConfirm={() => {
+          const fn = pendingConfirm?.action;
+          setPendingConfirm(null);
+          if (fn) void fn();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

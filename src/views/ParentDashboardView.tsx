@@ -47,6 +47,7 @@ import {
   updateParentChildGoals,
 } from '../lib/authClient';
 import { downloadParentProgressPdf } from '../lib/parentReportPdf';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface ParentDashboardViewProps {
   db: AppDatabase;
@@ -75,6 +76,14 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [examDateInput, setExamDateInput] = useState<string>(db.studyPlan.examDate);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void | Promise<void>;
+  } | null>(null);
 
   const refreshChildren = useCallback(async () => {
     if (!isParentRole) return;
@@ -222,10 +231,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     เวลาเฉลี่ย: s.avgTimeSec,
   }));
 
-  const handleLinkChild = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = inviteCodeInput.trim().toUpperCase();
-    if (!cleaned) return;
+  const executeLinkChild = async (cleaned: string) => {
     setLinkingBusy(true);
     setLinkErrorMsg(null);
     setLinkStatusMsg(null);
@@ -244,7 +250,20 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     }
   };
 
-  const handleRevokeChild = async (child: LinkedChildSummary) => {
+  const handleLinkChild = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = inviteCodeInput.trim().toUpperCase();
+    if (!cleaned) return;
+    setPendingConfirm({
+      title: 'ยืนยันการเพิ่มและเชื่อมต่อบัญชีบุตรหลาน',
+      description: 'คุณต้องการใช้รหัสเชิญนี้เพื่อเพิ่มบัญชีนักเรียนเข้าสู่แดชบอร์ดผู้ปกครองใช่หรือไม่?',
+      details: [`รหัสเชิญที่ใช้: ${cleaned}`],
+      confirmLabel: 'ยืนยันเชื่อมต่อนักเรียน',
+      action: () => executeLinkChild(cleaned),
+    });
+  };
+
+  const executeRevokeChild = async (child: LinkedChildSummary) => {
     setLinkingBusy(true);
     setLinkErrorMsg(null);
     setLinkStatusMsg(null);
@@ -259,8 +278,22 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRevokeChild = (child: LinkedChildSummary) => {
+    setPendingConfirm({
+      title: 'ยืนยันการยกเลิกเชื่อมต่อบุตรหลาน',
+      description:
+        'หากยกเลิกการเชื่อมต่อ บัญชีผู้ปกครองนี้จะไม่สามารถดูรายงานหรือแก้ไขเป้าหมายของนักเรียนคนนี้ได้อีกจนกว่าจะเชื่อมรหัสเชิญใหม่',
+      details: [
+        `ชื่อนักเรียน: ${child.displayName} (@${child.username})`,
+        `จำนวนชุดที่สอบแล้ว: ${child.history.length} ชุด`,
+      ],
+      confirmLabel: 'ยืนยันยกเลิกการเชื่อมต่อ',
+      danger: true,
+      action: () => executeRevokeChild(child),
+    });
+  };
+
+  const executeSaveProfile = async () => {
     if (isParentRole && selectedChild) {
       setLinkingBusy(true);
       setLinkErrorMsg(null);
@@ -284,6 +317,30 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     onUpdateProfile(profileForm);
     setSavedNotice('บันทึกข้อมูลเรียบร้อยแล้ว');
     window.setTimeout(() => setSavedNotice(null), 2000);
+  };
+
+  const handleSaveProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const oldDaily = viewDb.profile.dailyGoalQuestions;
+    const newDaily = profileForm.dailyGoalQuestions;
+    const goalDirection =
+      newDaily > oldDaily
+        ? `เพิ่มขึ้น (${oldDaily} → ${newDaily} ข้อ/วัน)`
+        : newDaily < oldDaily
+          ? `ลดลง (${oldDaily} → ${newDaily} ข้อ/วัน)`
+          : `${newDaily} ข้อ/วัน (เท่าเดิม)`;
+
+    setPendingConfirm({
+      title: 'ยืนยันการบันทึก/ปรับเป้าหมายการเรียน',
+      description: `ตรวจสอบรายละเอียดที่เปลี่ยนแปลงของ ${viewDb.profile.name} ก่อนยืนยันบันทึก`,
+      details: [
+        `โรงเรียนเป้าหมาย: ${profileForm.targetSchool || '-'}`,
+        `เป้าหมายการฝึกต่อวัน: ${goalDirection}`,
+        `กำหนดวันสอบเข้า ม.1: ${examDateInput || viewDb.studyPlan.examDate}`,
+      ],
+      confirmLabel: 'ยืนยันบันทึกเป้าหมาย',
+      action: () => executeSaveProfile(),
+    });
   };
 
   const handleDownloadParentReport = () => {
@@ -1141,6 +1198,21 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
           </div>
         </>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description ?? ''}
+        details={pendingConfirm?.details}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        danger={pendingConfirm?.danger}
+        onConfirm={() => {
+          const fn = pendingConfirm?.action;
+          setPendingConfirm(null);
+          if (fn) void fn();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

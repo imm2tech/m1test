@@ -45,6 +45,7 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from '../lib/reminderEngine';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 /* ==================== 1. DAILY PRETEST VIEW ==================== */
 interface DailyPretestViewProps {
@@ -65,6 +66,13 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     getBrowserNotificationPermission()
   );
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    action: () => void;
+  } | null>(null);
   const completedToday = dp.lastCompletedDate === today;
 
   const previewQuestions = useMemo(
@@ -91,6 +99,27 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     onUpdateDailyPretest({ ...dp, ...patch });
   };
 
+  const requestConfirmDailyCountChange = (nextCount: number) => {
+    if (nextCount === dp.defaultCount) {
+      setSelectedCount(nextCount);
+      return;
+    }
+    const dir = nextCount > dp.defaultCount ? 'เพิ่ม' : 'ลด';
+    setPendingConfirm({
+      title: `ยืนยันการ${dir}จำนวนข้อ Daily Pretest`,
+      description: `คุณต้องการเปลี่ยนจำนวนข้อค่าเริ่มต้นของ Daily Pretest จาก ${dp.defaultCount} ข้อ เป็น ${nextCount} ข้อใช่หรือไม่?`,
+      details: [
+        `ค่าเดิม: ${dp.defaultCount} ข้อ`,
+        `ค่าใหม่: ${nextCount} ข้อ (กระจายครบ 6 วิชา)`,
+      ],
+      confirmLabel: `ยืนยัน${dir}เป็น ${nextCount} ข้อ`,
+      action: () => {
+        setSelectedCount(nextCount);
+        handleSavePrefs({ defaultCount: nextCount });
+      },
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -105,12 +134,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
 
         <button
           type="button"
-          onClick={() => {
-            if (selectedCount !== dp.defaultCount) {
-              handleSavePrefs({ defaultCount: selectedCount });
-            }
-            onStartDailyPretest(selectedCount);
-          }}
+          onClick={() => onStartDailyPretest(selectedCount)}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
         >
           <Play className="h-4 w-4" />
@@ -185,10 +209,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
               <button
                 key={n}
                 type="button"
-                onClick={() => {
-                  setSelectedCount(n);
-                  handleSavePrefs({ defaultCount: n });
-                }}
+                onClick={() => requestConfirmDailyCountChange(n)}
                 className={`min-h-[38px] rounded-lg border px-3.5 py-1.5 font-mono text-xs font-semibold ${
                   selectedCount === n
                     ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
@@ -198,6 +219,15 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                 {n} ข้อ{n === 6 ? ' (เริ่มต้น)' : ''}
               </button>
             ))}
+            {selectedCount !== dp.defaultCount && (
+              <button
+                type="button"
+                onClick={() => requestConfirmDailyCountChange(selectedCount)}
+                className="min-h-[38px] rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                บันทึกค่าเริ่มต้น ({selectedCount} ข้อ)
+              </button>
+            )}
           </div>
 
           <div className="border-t border-slate-100 pt-4">
@@ -230,7 +260,17 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                 <input
                   type="checkbox"
                   checked={dp.reminderEnabled}
-                  onChange={(e) => handleSavePrefs({ reminderEnabled: e.target.checked })}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    setPendingConfirm({
+                      title: nextVal ? 'ยืนยันเปิดการแจ้งเตือนประจำวัน' : 'ยืนยันปิดการแจ้งเตือนประจำวัน',
+                      description: nextVal
+                        ? 'ระบบจะแสดงแถบเตือนและแจ้งเตือนเมื่อถึงเวลาทำ Daily Pretest'
+                        : 'ระบบจะหยุดแสดงแถบแจ้งเตือน Daily Pretest ประจำวัน',
+                      confirmLabel: nextVal ? 'ยืนยันเปิดแจ้งเตือน' : 'ยืนยันปิดแจ้งเตือน',
+                      action: () => handleSavePrefs({ reminderEnabled: nextVal }),
+                    });
+                  }}
                   className="h-4 w-4 accent-[#0F4C81]"
                 />
               </label>
@@ -239,7 +279,16 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                 <input
                   type="time"
                   value={dp.reminderTime}
-                  onChange={(e) => handleSavePrefs({ reminderTime: e.target.value })}
+                  onChange={(e) => {
+                    const nextTime = e.target.value;
+                    if (!nextTime || nextTime === dp.reminderTime) return;
+                    setPendingConfirm({
+                      title: 'ยืนยันเปลี่ยนเวลาแจ้งเตือน Daily Pretest',
+                      description: `คุณต้องการเปลี่ยนเวลาฝึกเป้าหมายประจำวันจาก ${dp.reminderTime} น. เป็น ${nextTime} น. ใช่หรือไม่?`,
+                      confirmLabel: 'ยืนยันเปลี่ยนเวลา',
+                      action: () => handleSavePrefs({ reminderTime: nextTime }),
+                    });
+                  }}
                   className="min-h-[38px] rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
                 />
               </div>
@@ -336,6 +385,20 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description ?? ''}
+        details={pendingConfirm?.details}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        onConfirm={() => {
+          const fn = pendingConfirm?.action;
+          setPendingConfirm(null);
+          if (fn) fn();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };
@@ -358,6 +421,27 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
   const [plannerNotifPerm, setPlannerNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
+  const [examDateDraft, setExamDateDraft] = useState(db.studyPlan.examDate);
+  const [baseDailyDraft, setBaseDailyDraft] = useState(db.studyPlan.baseDailyQuestions);
+  const [autoAdjustDraft, setAutoAdjustDraft] = useState(db.studyPlan.autoAdjustWorkload);
+  const [pendingPlanConfirm, setPendingPlanConfirm] = useState<{
+    title: string;
+    description: string;
+    details: string[];
+    action: () => void;
+  } | null>(null);
+
+  React.useEffect(() => {
+    setExamDateDraft(db.studyPlan.examDate);
+    setBaseDailyDraft(db.studyPlan.baseDailyQuestions);
+    setAutoAdjustDraft(db.studyPlan.autoAdjustWorkload);
+  }, [db.studyPlan.examDate, db.studyPlan.baseDailyQuestions, db.studyPlan.autoAdjustWorkload]);
+
+  const hasPlanChanges =
+    examDateDraft !== db.studyPlan.examDate ||
+    baseDailyDraft !== db.studyPlan.baseDailyQuestions ||
+    autoAdjustDraft !== db.studyPlan.autoAdjustWorkload;
+
   const primarySchool = db.targetSchools.find((s) => s.selected) ?? null;
   const readiness = useMemo(
     () => computeReadinessAssessment(db, primarySchool),
@@ -450,42 +534,83 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
           <label className="text-xs font-medium text-slate-700">กำหนดวันสอบเป้าหมาย</label>
           <input
             type="date"
-            value={db.studyPlan.examDate}
+            value={examDateDraft}
             onChange={(e) => {
               if (!e.target.value) return;
-              onUpdateStudyPlan({ ...db.studyPlan, examDate: e.target.value });
+              setExamDateDraft(e.target.value);
             }}
             className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
           />
         </div>
         <div className="space-y-2">
           <label className="text-xs font-medium text-slate-700">
-            ปริมาณงานฐาน/วัน ({db.studyPlan.baseDailyQuestions} ข้อ)
+            ปริมาณงานฐาน/วัน ({baseDailyDraft} ข้อ)
           </label>
           <input
             type="number"
             min={6}
             max={60}
-            value={db.studyPlan.baseDailyQuestions}
+            value={baseDailyDraft}
             onChange={(e) =>
-              onUpdateStudyPlan({
-                ...db.studyPlan,
-                baseDailyQuestions: Math.max(6, Math.min(60, Number(e.target.value) || 20)),
-              })
+              setBaseDailyDraft(Math.max(6, Math.min(60, Number(e.target.value) || 20)))
             }
             className="min-h-[36px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
           />
           <label className="flex items-center gap-2 text-xs text-slate-700">
             <input
               type="checkbox"
-              checked={db.studyPlan.autoAdjustWorkload}
-              onChange={(e) =>
-                onUpdateStudyPlan({ ...db.studyPlan, autoAdjustWorkload: e.target.checked })
-              }
+              checked={autoAdjustDraft}
+              onChange={(e) => setAutoAdjustDraft(e.target.checked)}
               className="h-3.5 w-3.5 accent-[#0F4C81]"
             />
             ปรับภาระงานรายวันอัตโนมัติ
           </label>
+          {hasPlanChanges && (
+            <div className="flex items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const clamped = Math.max(6, Math.min(60, Math.round(baseDailyDraft) || 20));
+                  const dir =
+                    clamped > db.studyPlan.baseDailyQuestions
+                      ? `เพิ่มขึ้น (${db.studyPlan.baseDailyQuestions} → ${clamped} ข้อ/วัน)`
+                      : clamped < db.studyPlan.baseDailyQuestions
+                        ? `ลดลง (${db.studyPlan.baseDailyQuestions} → ${clamped} ข้อ/วัน)`
+                        : `${clamped} ข้อ/วัน (เท่าเดิม)`;
+                  setPendingPlanConfirm({
+                    title: 'ยืนยันการปรับแผนการเรียน 90 วัน',
+                    description: 'ตรวจสอบการเปลี่ยนแปลงวันสอบและปริมาณงานรายวันก่อนบันทึก',
+                    details: [
+                      `วันสอบเป้าหมาย: ${db.studyPlan.examDate} → ${examDateDraft}`,
+                      `ปริมาณงานฐาน/วัน: ${dir}`,
+                      `ปรับภาระงานอัตโนมัติ: ${autoAdjustDraft ? 'เปิด' : 'ปิด'}`,
+                    ],
+                    action: () =>
+                      onUpdateStudyPlan({
+                        ...db.studyPlan,
+                        examDate: examDateDraft,
+                        baseDailyQuestions: clamped,
+                        autoAdjustWorkload: autoAdjustDraft,
+                      }),
+                  });
+                }}
+                className="inline-flex min-h-[32px] items-center rounded-lg bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                บันทึกการปรับแผน
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExamDateDraft(db.studyPlan.examDate);
+                  setBaseDailyDraft(db.studyPlan.baseDailyQuestions);
+                  setAutoAdjustDraft(db.studyPlan.autoAdjustWorkload);
+                }}
+                className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -655,6 +780,20 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingPlanConfirm)}
+        title={pendingPlanConfirm?.title ?? ''}
+        description={pendingPlanConfirm?.description ?? ''}
+        details={pendingPlanConfirm?.details}
+        confirmLabel="ยืนยันบันทึกแผน"
+        onConfirm={() => {
+          const fn = pendingPlanConfirm?.action;
+          setPendingPlanConfirm(null);
+          if (fn) fn();
+        }}
+        onCancel={() => setPendingPlanConfirm(null)}
+      />
     </div>
   );
 };
@@ -671,6 +810,14 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
 }) => {
   const [editing, setEditing] = useState<TargetSchool | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [pendingSchoolConfirm, setPendingSchoolConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void;
+  } | null>(null);
 
   const selectedCount = db.targetSchools.filter((s) => s.selected).length;
 
@@ -712,18 +859,54 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
     const next = exists
       ? db.targetSchools.map((s) => (s.id === updated.id ? updated : s))
       : [updated, ...db.targetSchools];
-    onUpdateTargetSchools(next);
-    setEditing(null);
+
+    setPendingSchoolConfirm({
+      title: exists ? 'ยืนยันการแก้ไขข้อมูลโรงเรียนเป้าหมาย' : 'ยืนยันการเพิ่มโรงเรียนเป้าหมายใหม่',
+      description: exists
+        ? `คุณต้องการบันทึกการเปลี่ยนแปลงข้อมูลของ "${updated.schoolName}" ใช่หรือไม่?`
+        : `คุณต้องการเพิ่ม "${updated.schoolName}" เข้าสู่รายการโรงเรียนเป้าหมายใช่หรือไม่?`,
+      details: [
+        `โรงเรียน: ${updated.schoolName}`,
+        `แผน/โครงการ: ${updated.program || '-'}`,
+        `วันสอบ: ${updated.examDate || '-'}`,
+      ],
+      confirmLabel: exists ? 'ยืนยันบันทึกการแก้ไข' : 'ยืนยันเพิ่มโรงเรียน',
+      action: () => {
+        onUpdateTargetSchools(next);
+        setEditing(null);
+      },
+    });
   };
 
   const toggleSelect = (id: string) => {
-    onUpdateTargetSchools(
-      db.targetSchools.map((s) => (s.id === id ? { ...s, selected: !s.selected } : s))
-    );
+    const target = db.targetSchools.find((s) => s.id === id);
+    if (!target) return;
+    const willSelect = !target.selected;
+    setPendingSchoolConfirm({
+      title: willSelect ? 'ยืนยันเลือกเป็นโรงเรียนเป้าหมาย' : 'ยืนยันเอาออกจากรายการเป้าหมาย',
+      description: willSelect
+        ? `คุณต้องการเพิ่ม "${target.schoolName}" เข้าในรายชื่อโรงเรียนเป้าหมายหลักใช่หรือไม่?`
+        : `คุณต้องการนำ "${target.schoolName}" ออกจากรายชื่อโรงเรียนเป้าหมายหลักใช่หรือไม่?`,
+      confirmLabel: willSelect ? 'ยืนยันเพิ่มเป้าหมาย' : 'ยืนยันเอาออก',
+      danger: !willSelect,
+      action: () =>
+        onUpdateTargetSchools(
+          db.targetSchools.map((s) => (s.id === id ? { ...s, selected: willSelect } : s))
+        ),
+    });
   };
 
   const deleteSchool = (id: string) => {
-    onUpdateTargetSchools(db.targetSchools.filter((s) => s.id !== id));
+    const target = db.targetSchools.find((s) => s.id === id);
+    if (!target) return;
+    setPendingSchoolConfirm({
+      title: 'ยืนยันการลบโรงเรียนเป้าหมาย',
+      description: `คุณต้องการลบ "${target.schoolName}" ออกจากฐานข้อมูลโรงเรียนเป้าหมายของคุณอย่างถาวรใช่หรือไม่?`,
+      details: [`โรงเรียน: ${target.schoolName}`, `โครงการ: ${target.program || '-'}`],
+      confirmLabel: 'ยืนยันลบโรงเรียนนี้',
+      danger: true,
+      action: () => onUpdateTargetSchools(db.targetSchools.filter((s) => s.id !== id)),
+    });
   };
 
   return (
@@ -1008,6 +1191,21 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingSchoolConfirm)}
+        title={pendingSchoolConfirm?.title ?? ''}
+        description={pendingSchoolConfirm?.description ?? ''}
+        details={pendingSchoolConfirm?.details}
+        confirmLabel={pendingSchoolConfirm?.confirmLabel}
+        danger={pendingSchoolConfirm?.danger}
+        onConfirm={() => {
+          const fn = pendingSchoolConfirm?.action;
+          setPendingSchoolConfirm(null);
+          if (fn) fn();
+        }}
+        onCancel={() => setPendingSchoolConfirm(null)}
+      />
     </div>
   );
 };
@@ -1027,6 +1225,11 @@ export const LearningResourcesView: React.FC<LearningResourcesViewProps> = ({
   const [importJson, setImportJson] = useState('');
   const [legalAttested, setLegalAttested] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    questions: Question[];
+    resourceRec: LearningResourceItem;
+    rejectedCount: number;
+  } | null>(null);
 
   const visibleResources = db.learningResources.filter(
     (r) => subjectFilter === 'all' || r.subject === 'all' || r.subject === subjectFilter
@@ -1064,11 +1267,10 @@ export const LearningResourcesView: React.FC<LearningResourcesViewProps> = ({
       importedQuestionCount: res.imported.length,
       createdAt: new Date().toISOString(),
     };
-    onImportQuestionsToReview(res.imported, resourceRec);
-    setImportJson('');
-    setImportFeedback({
-      ok: true,
-      msg: `นำเข้าสำเร็จ ${res.imported.length} ข้อ (ตัดรายการซ้ำ/ไม่สมบูรณ์ออก ${res.rejectedCount} ข้อ) — ส่งเข้าคิวตรวจสอบใน Question Bank แล้ว`,
+    setPendingImport({
+      questions: res.imported,
+      resourceRec,
+      rejectedCount: res.rejectedCount,
     });
   };
 
@@ -1232,6 +1434,34 @@ export const LearningResourcesView: React.FC<LearningResourcesViewProps> = ({
           ตรวจสอบและนำเข้าสู่คิว Review Queue
         </button>
       </form>
+
+      <ConfirmDialog
+        open={Boolean(pendingImport)}
+        title="ยืนยันการนำเข้าชุดข้อสอบเข้าสู่ระบบ"
+        description="ตรวจสอบจำนวนข้อสอบที่ผ่านเกณฑ์ก่อนเพิ่มเข้าสู่คิวตรวจสอบ (Review Queue)"
+        details={
+          pendingImport
+            ? [
+                `แหล่งที่มา: ${pendingImport.resourceRec.title}`,
+                `จำนวนที่ผ่านเกณฑ์: ${pendingImport.questions.length} ข้อ`,
+                `ตัดรายการซ้ำ/ไม่สมบูรณ์ออก: ${pendingImport.rejectedCount} ข้อ`,
+              ]
+            : undefined
+        }
+        confirmLabel="ยืนยันนำเข้าข้อสอบ"
+        onConfirm={() => {
+          if (pendingImport) {
+            onImportQuestionsToReview(pendingImport.questions, pendingImport.resourceRec);
+            setImportJson('');
+            setImportFeedback({
+              ok: true,
+              msg: `นำเข้าสำเร็จ ${pendingImport.questions.length} ข้อ (ตัดรายการซ้ำ/ไม่สมบูรณ์ออก ${pendingImport.rejectedCount} ข้อ) — ส่งเข้าคิวตรวจสอบใน Question Bank แล้ว`,
+            });
+          }
+          setPendingImport(null);
+        }}
+        onCancel={() => setPendingImport(null)}
+      />
     </div>
   );
 };
