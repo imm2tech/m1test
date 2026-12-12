@@ -1,0 +1,603 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Play,
+  Clock,
+  Zap,
+  BookOpen,
+  Trash2,
+  CheckSquare,
+  Target,
+  GraduationCap,
+  Flame,
+  ShieldCheck,
+  WifiOff,
+  Award,
+} from 'lucide-react';
+import {
+  AppDatabase,
+  DIFFICULTY_LABELS,
+  DIFFICULTY_ORDER,
+  Difficulty,
+  ExamModeType,
+  ExamSession,
+  SUBJECTS,
+  SubjectKey,
+  isSecureExamMode,
+} from '../types/exam';
+import {
+  computePerformanceAnalytics,
+  formatDateTimeTh,
+  formatSeconds,
+} from '../lib/storageEngine';
+import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+
+interface ExamCenterViewProps {
+  db: AppDatabase;
+  defaultMode?: ExamModeType;
+  onStartConfiguredExam: (config: {
+    mode: ExamModeType;
+    subject: SubjectKey | 'all';
+    difficulty?: Difficulty | 'all';
+    count: number;
+    timeLimitSec: number | null;
+    perQuestionTargetSec: number | null;
+    title: string;
+  }) => void;
+  onStartOfflinePractice?: () => void;
+  onStartRemedialExam?: (title: string, questionIds: string[]) => void;
+  onResumeSession: (session: ExamSession) => void;
+  onDeleteActiveSession: (sessionId: string) => void;
+}
+
+type PrimaryCenterMode =
+  | 'practice'
+  | 'learning'
+  | 'speed'
+  | 'daily_pretest'
+  | 'exam'
+  | 'full_mock';
+
+export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
+  db,
+  defaultMode = 'exam',
+  onStartConfiguredExam,
+  onStartOfflinePractice,
+  onStartRemedialExam,
+  onResumeSession,
+  onDeleteActiveSession,
+}) => {
+  const initialMode: PrimaryCenterMode =
+    defaultMode === 'practice' ||
+    defaultMode === 'learning' ||
+    defaultMode === 'speed' ||
+    defaultMode === 'daily_pretest' ||
+    defaultMode === 'full_mock'
+      ? defaultMode
+      : 'exam';
+
+  const [mode, setMode] = useState<PrimaryCenterMode>(initialMode);
+  const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
+  const [difficulty, setDifficulty] = useState<Difficulty | 'all'>('all');
+  const [count, setCount] = useState<number>(
+    initialMode === 'full_mock'
+      ? 100
+      : initialMode === 'daily_pretest'
+        ? 6
+        : initialMode === 'exam'
+          ? 25
+          : 10
+  );
+  const [speedSec, setSpeedSec] = useState<number>(30);
+  const [examMinutes, setExamMinutes] = useState<number>(initialMode === 'full_mock' ? 120 : 30);
+
+  const availableQuestions = db.questions.filter(
+    (q) =>
+      q.active &&
+      (subject === 'all' || q.subject === subject) &&
+      (difficulty === 'all' || q.difficulty === difficulty)
+  );
+  const effectiveCount =
+    mode === 'full_mock'
+      ? Math.min(100, db.questions.filter((q) => q.active).length)
+      : Math.min(count, availableQuestions.length);
+
+  const remedialIds = useMemo(() => {
+    const analytics = computePerformanceAnalytics(db);
+    const weakTopicIds = analytics.topicStats
+      .filter((t) => t.status === 'weak')
+      .flatMap((t) => t.questionIds);
+    const unmasteredWrongIds = Object.values(db.wrongBook)
+      .filter((w) => !w.mastered)
+      .map((w) => w.questionId);
+    const merged = Array.from(new Set([...unmasteredWrongIds, ...weakTopicIds]));
+    if (merged.length > 0) return merged.slice(0, 20);
+    return db.questions
+      .filter((q) => q.active && (q.difficulty === 'HARD' || q.difficulty === 'EXPERT'))
+      .slice(0, 20)
+      .map((q) => q.id);
+  }, [db]);
+
+  const handleLaunch = () => {
+    if (effectiveCount <= 0) return;
+    const subjLabel =
+      mode === 'full_mock' || mode === 'daily_pretest' || subject === 'all'
+        ? 'รวม 6 วิชา'
+        : SUBJECTS.find((s) => s.key === subject)?.nameTh ?? '';
+
+    const diffTag = difficulty === 'all' ? '' : ` [${DIFFICULTY_LABELS[difficulty]}]`;
+    const modeTitle =
+      mode === 'full_mock'
+        ? `จำลองสอบใหญ่เข้า ม.1 ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
+        : mode === 'exam'
+          ? `จำลองสอบจริง Secure Exam (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+          : mode === 'daily_pretest'
+            ? `Daily Pretest ประจำวัน (${effectiveCount} ข้อ · ครบ 6 วิชา)`
+            : mode === 'learning'
+              ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+              : mode === 'practice'
+                ? `ฝึกทำพร้อมเฉลย (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+                : `ฝึกความเร็ว ${speedSec} วิ/ข้อ (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`;
+
+    onStartConfiguredExam({
+      mode,
+      subject: mode === 'full_mock' || mode === 'daily_pretest' ? 'all' : subject,
+      difficulty: mode === 'full_mock' ? 'all' : difficulty,
+      count: effectiveCount,
+      timeLimitSec:
+        mode === 'full_mock'
+          ? 120 * 60
+          : mode === 'exam'
+            ? examMinutes * 60
+            : mode === 'speed'
+              ? effectiveCount * speedSec
+              : mode === 'daily_pretest'
+                ? effectiveCount * 75
+                : null,
+      perQuestionTargetSec: mode === 'speed' ? speedSec : null,
+      title: modeTitle,
+    });
+  };
+
+  const modeCards: Array<{
+    key: PrimaryCenterMode;
+    title: string;
+    desc: string;
+    badge: string;
+    secure: boolean;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    {
+      key: 'practice',
+      title: '1. Practice Mode (ฝึกทำพร้อมเฉลย)',
+      desc: 'ตรวจคำตอบทันทีทีละข้อหลังส่งคำตอบ ไม่จำกัดเวลารวม เหมาะสำหรับฝึกฝนรายบท',
+      badge: 'เฉลยหลังตอบ',
+      secure: false,
+      icon: BookOpen,
+    },
+    {
+      key: 'learning',
+      title: '2. Learning Mode (โหมดเรียนรู้)',
+      desc: 'เปิดคำใบ้และเฉลยละเอียดพร้อมแผนภาพประกอบทีละขั้นหลังเลือกคำตอบ',
+      badge: 'มีคำใบ้+เฉลย',
+      secure: false,
+      icon: GraduationCap,
+    },
+    {
+      key: 'speed',
+      title: '3. Speed Test (ฝึกความเร็ว)',
+      desc: 'ตั้งเป้าเวลาต่อข้อ (20–60 วิ) เลื่อนข้ออัตโนมัติ ซ่อนเฉลยจนกว่าจะส่งข้อสอบ',
+      badge: 'โหมดสอบปลอดภัย',
+      secure: true,
+      icon: Zap,
+    },
+    {
+      key: 'daily_pretest',
+      title: '4. Daily Pretest (สอบประจำวัน)',
+      desc: 'สุ่มครบ 6 วิชา (ค่าเริ่มต้น 6 ข้อ ปรับได้ถึง 100 ข้อ) สะสมสถิติต่อเนื่อง',
+      badge: 'โหมดสอบปลอดภัย',
+      secure: true,
+      icon: Flame,
+    },
+    {
+      key: 'exam',
+      title: '5. Secure Exam Mode (สอบจำลอง)',
+      desc: 'จับเวลาถอยหลัง ซ่อนคำใบ้และเฉลย 100% ตรวจคะแนนฝั่งเซิร์ฟเวอร์เมื่อส่งข้อสอบ',
+      badge: 'โหมดสอบปลอดภัย',
+      secure: true,
+      icon: CheckSquare,
+    },
+    {
+      key: 'full_mock',
+      title: '6. Full Mock Exam (สอบใหญ่ 100 ข้อ)',
+      desc: 'จำลองสนามสอบแข่งขันเข้า ม.1 เต็มรูปแบบ 100 ข้อ 120 นาที ครบ 6 วิชา',
+      badge: 'โหมดสอบปลอดภัย',
+      secure: true,
+      icon: Award,
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            ศูนย์สอบมาตรฐาน 6 โหมด (Secure Exam Center V3.0.5)
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            ข้อสอบและเฉลยทั้งหมดจัดเก็บบนเซิร์ฟเวอร์เท่านั้น · โหมดสอบปลอดภัยจะไม่เปิดเผยเฉลยก่อนส่งข้อสอบเด็ดขาด
+          </p>
+        </div>
+
+        {onStartOfflinePractice && (
+          <button
+            type="button"
+            onClick={onStartOfflinePractice}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <WifiOff className="h-4 w-4 text-slate-500" />
+            ชุดฝึกออฟไลน์แยกคลัง ({OFFLINE_PRACTICE_POOL.length} ข้อ)
+          </button>
+        )}
+      </div>
+
+      {/* 6 Examination Modes Selector */}
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+        {modeCards.map((card) => {
+          const Icon = card.icon;
+          const active = mode === card.key;
+          return (
+            <button
+              key={card.key}
+              type="button"
+              onClick={() => {
+                setMode(card.key);
+                if (card.key === 'full_mock') {
+                  setSubject('all');
+                  setDifficulty('all');
+                  setCount(100);
+                  setExamMinutes(120);
+                } else if (card.key === 'daily_pretest') {
+                  setSubject('all');
+                  setCount(db.dailyPretest.defaultCount || 6);
+                } else if (card.key === 'exam') {
+                  setCount(25);
+                  setExamMinutes(30);
+                } else if (card.key === 'speed') {
+                  setCount(15);
+                } else {
+                  setCount(10);
+                }
+              }}
+              className={`rounded-xl border p-4 text-left transition-colors ${
+                active
+                  ? 'border-[#0F4C81] bg-sky-50/50'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0F4C81]' : 'text-slate-500'}`} />
+                  <span className="text-sm font-semibold text-slate-900">{card.title}</span>
+                </div>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    card.secure
+                      ? 'bg-sky-100 text-[#0F4C81]'
+                      : 'bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {card.badge}
+                </span>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-slate-600">{card.desc}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Configuration Panel */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900">ตั้งค่าชุดข้อสอบ</h2>
+          {isSecureExamMode(mode) && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F4C81]">
+              <ShieldCheck className="h-4 w-4" />
+              โหมดสอบปลอดภัย: ซ่อนเฉลยจนกว่าจะส่งและตรวจคะแนนฝั่งเซิร์ฟเวอร์
+            </span>
+          )}
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">เลือกวิชา</label>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSubject('all')}
+                className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  subject === 'all' || mode === 'full_mock' || mode === 'daily_pretest'
+                    ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                รวม 6 วิชา ({db.questions.filter((q) => q.active).length} ข้อ)
+              </button>
+              {mode !== 'full_mock' &&
+                mode !== 'daily_pretest' &&
+                SUBJECTS.map((s) => {
+                  const subjCount = db.questions.filter((q) => q.active && q.subject === s.key).length;
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setSubject(s.key)}
+                      className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        subject === s.key
+                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {s.nameTh} ({subjCount})
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            {mode !== 'full_mock' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  จำนวนข้อสอบ (พร้อมใช้งานสูงสุด {availableQuestions.length} ข้อ)
+                </label>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(mode === 'daily_pretest' ? [6, 12, 18, 24, 30, 60] : [10, 20, 25, 30, 50, 100]).map((n) => {
+                    const disabled = n > availableQuestions.length;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          setCount(n);
+                          setExamMinutes(Math.max(10, Math.round(n * 1.2)));
+                        }}
+                        className={`min-h-[40px] min-w-[56px] rounded-lg border px-3 py-1.5 font-mono text-xs font-medium tabular-nums transition-colors ${
+                          effectiveCount === n
+                            ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35'
+                        }`}
+                      >
+                        {n} ข้อ
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {mode !== 'full_mock' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  ระดับความยาก (5 ระดับมาตรฐานสอบเข้า ม.1)
+                </label>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDifficulty('all')}
+                    className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      difficulty === 'all'
+                        ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    ทุกระดับ
+                  </button>
+                  {DIFFICULTY_ORDER.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDifficulty(d)}
+                      className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        difficulty === d
+                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {DIFFICULTY_LABELS[d]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mode === 'exam' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  เวลาทำข้อสอบรวม (นาที)
+                </label>
+                <div className="mt-2 flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={5}
+                    max={120}
+                    step={5}
+                    value={examMinutes}
+                    onChange={(e) => setExamMinutes(Number(e.target.value))}
+                    className="w-full accent-[#0F4C81]"
+                  />
+                  <span className="w-20 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                    {examMinutes} นาที
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {mode === 'speed' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  เป้าหมายความเร็วต่อข้อ
+                </label>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {[20, 30, 45, 60].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setSpeedSec(sec)}
+                      className={`min-h-[40px] rounded-lg border px-3 py-1.5 font-mono text-xs font-medium tabular-nums ${
+                        speedSec === sec
+                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {sec} วินาที/ข้อ
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Action Row */}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
+          <div className="text-xs text-slate-600">
+            ชุดที่จะเริ่ม:{' '}
+            <span className="font-semibold text-slate-900">
+              {effectiveCount} ข้อ ·{' '}
+              {mode === 'full_mock'
+                ? 'จับเวลา 120 นาที (สอบใหญ่ครบ 6 วิชา)'
+                : mode === 'exam'
+                  ? `จับเวลา ${examMinutes} นาที`
+                  : mode === 'daily_pretest'
+                    ? `จับเวลา ${formatSeconds(effectiveCount * 75)}`
+                    : mode === 'speed'
+                      ? `เป้า ${speedSec} วินาที/ข้อ (รวม ${formatSeconds(effectiveCount * speedSec)})`
+                      : 'ไม่จำกัดเวลารวม (จับเวลารายข้อ)'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onStartRemedialExam && (
+              <button
+                type="button"
+                onClick={() =>
+                  onStartRemedialExam(
+                    `ชุดสอบซ่อมจุดอ่อนอัตโนมัติ (${remedialIds.length} ข้อ)`,
+                    remedialIds
+                  )
+                }
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50/70 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100/70 whitespace-nowrap"
+              >
+                <Target className="h-4 w-4 text-amber-700" />
+                สอบซ่อมจุดอ่อน ({remedialIds.length} ข้อ)
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                onStartConfiguredExam({
+                  mode: 'full_mock',
+                  subject: 'all',
+                  difficulty: 'all',
+                  count: Math.min(100, db.questions.filter((q) => q.active).length),
+                  timeLimitSec: 120 * 60,
+                  perQuestionTargetSec: null,
+                  title: 'จำลองสอบใหญ่เข้า ม.1 ครบชุด (100 ข้อ / 120 นาที)',
+                })
+              }
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Clock className="h-4 w-4 text-slate-500" />
+              สอบเต็มรูปแบบ 100 ข้อ
+            </button>
+
+            <button
+              type="button"
+              disabled={effectiveCount <= 0}
+              onClick={handleLaunch}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-40 whitespace-nowrap"
+            >
+              <Play className="h-4 w-4" />
+              เริ่มทำข้อสอบทันที
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Saved / Paused Sessions List (Server-Persisted Resume) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              ชุดข้อสอบที่บันทึกอัตโนมัติ (กลับมาทำต่อได้)
+            </h2>
+            <p className="text-xs text-slate-500">
+              ระบบบันทึกความคืบหน้าและเวลารายข้อไว้บนเซิร์ฟเวอร์อัตโนมัติ สามารถกลับมาทำต่อได้ทุกเมื่อ
+            </p>
+          </div>
+          <span className="font-mono text-xs text-slate-500 tabular-nums">
+            {db.activeSessions.length} รายการ
+          </span>
+        </div>
+
+        {db.activeSessions.length === 0 ? (
+          <div className="mt-4 rounded-lg border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
+            ยังไม่มีชุดข้อสอบที่พักค้างไว้
+          </div>
+        ) : (
+          <div className="mt-4 divide-y divide-slate-100">
+            {db.activeSessions.map((ses) => {
+              const answered = ses.questionIds.filter(
+                (id) =>
+                  ses.attempts[id]?.selectedIndex !== null ||
+                  Boolean(ses.attempts[id]?.textAnswer)
+              ).length;
+              return (
+                <div
+                  key={ses.id}
+                  className="flex flex-wrap items-center justify-between gap-4 py-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">{ses.title}</div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono tabular-nums">
+                        ตอบแล้ว {answered}/{ses.totalQuestions} ข้อ
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        เวลาที่ใช้ {formatSeconds(ses.elapsedSec)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>บันทึกล่าสุด {formatDateTimeTh(ses.updatedAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResumeSession(ses)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      ทำต่อ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteActiveSession(ses.id)}
+                      className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                      aria-label="ลบชุดข้อสอบค้างไว้"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

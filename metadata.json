@@ -1,0 +1,8 @@
+{
+  "name": "SMART M.1 EXAM MASTER V2.0",
+  "description": "ระบบเตรียมสอบเข้า ม.1 อัจฉริยะ ครบวงจร 12 โมดูล พร้อมคลังข้อสอบ 100 ข้อ จับเวลารายข้อ ระบบวิเคราะห์จุดอ่อน แดชบอร์ดผู้ปกครอง ระบบติดตั้งและสำรองข้อมูลบน Google Drive & Google Sheets และชุดทดสอบ QA อัตโนมัติ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

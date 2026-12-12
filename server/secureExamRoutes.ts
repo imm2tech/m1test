@@ -1,0 +1,1497 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import { DatabaseSync } from 'node:sqlite';
+import { isSecureExamMode } from '../src/types/exam.ts';
+import type {
+  AcademicQcStatus,
+  Difficulty,
+  ExamModeType,
+  ExamSession,
+  ProtectedQuestion,
+  QuestionAttempt,
+  RevealedAnswerDetail,
+  SubjectKey,
+} from '../src/types/exam.ts';
+import type { DbUserRow, UserRole } from './db.ts';
+import { sanitizeText, sha256Hex } from './authCrypto.ts';
+import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import {
+  ensureProtectedQuestionBankSeeded,
+  getOrComputeAcademicQcReport,
+  getProtectedQuestionById,
+  getProtectedQuestionsByIds,
+  getQuestionBankAggregateStats,
+  listQuestionMetadataIndex,
+  queryProtectedQuestionsPaginated,
+  revalidateProtectedQuestionsAdmin,
+  selectQuestionsForExam,
+  toSanitizedPublicQuestion,
+  updateQuestionQcStatusAdmin,
+  upsertProtectedQuestionAdmin,
+} from './secureQuestionStore.ts';
+import { runAcademicQualityControlAudit } from './academicQcValidator.ts';
+
+interface SecureExamRequest extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
+}
+
+interface SecureExamSessionRow {
+  id: string;
+  owner_user_id: string;
+  mode: ExamModeType;
+  is_secure_mode: number;
+  title: string;
+  subject_filter: SubjectKey | 'all';
+  question_ids_json: string;
+  attempts_json: string;
+  current_index: number;
+  elapsed_sec: number;
+  time_limit_sec: number | null;
+  per_question_target_sec: number | null;
+  is_paused: number;
+  status: 'in_progress' | 'completed';
+  score: number;
+  total_questions: number;
+  accuracy: number;
+  avg_time_per_question_sec: number;
+  started_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+const VALID_MODES = new Set<ExamModeType>([
+  'practice',
+  'learning',
+  'speed',
+  'daily_pretest',
+  'exam',
+  'full_mock',
+  'weak_point',
+  'wrong_book',
+  'adaptive',
+]);
+
+const VALID_QC_STATUSES = new Set<AcademicQcStatus>([
+  'DRAFT',
+  'AUTO_VALIDATED',
+  'REVIEW_REQUIRED',
+  'APPROVED',
+  'REJECTED',
+  'PUBLISHED',
+]);
+
+const FORBIDDEN_TAMPER_FIELDS = [
+  'score',
+  'accuracy',
+  'isCorrect',
+  'correctIndex',
+  'correctAnswers',
+  'status',
+  'role',
+  'ownerUserId',
+];
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function detectClientTamperFields(body: unknown): string[] {
+  if (!body || typeof body !== 'object') return [];
+  const obj = body as Record<string, unknown>;
+  return FORBIDDEN_TAMPER_FIELDS.filter((field) => field in obj && obj[field] !== undefined);
+}
+
+function normalizeTextAnswer(val: string): string {
+  return val.trim().toLowerCase().replace(/,/g, '').replace(/\s+/g, ' ');
+}
+
+function evaluateSingleAttempt(
+  question: ProtectedQuestion,
+  attempt: QuestionAttempt
+): boolean {
+  if (attempt.isUnknown || attempt.skipped) return false;
+  if (question.questionType === 'numeric' || question.questionType === 'short_answer') {
+    const raw = typeof attempt.textAnswer === 'string' ? normalizeTextAnswer(attempt.textAnswer) : '';
+    if (!raw) return false;
+    const accepted =
+      question.acceptedAnswers && question.acceptedAnswers.length > 0
+        ? question.acceptedAnswers
+        : [question.choices[question.correctIndex]];
+    return accepted.some((acc) => {
+      const normAcc = normalizeTextAnswer(acc);
+      if (raw === normAcc) return true;
+      if (question.questionType === 'numeric') {
+        const nA = Number(raw);
+        const nB = Number(normAcc);
+        if (Number.isFinite(nA) && Number.isFinite(nB) && Math.abs(nA - nB) < 1e-6) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+  return attempt.selectedIndex !== null && attempt.selectedIndex === question.correctIndex;
+}
+
+function sanitizeAttemptsForInProgress(
+  attempts: Record<string, QuestionAttempt>,
+  isSecureMode: boolean
+): Record<string, QuestionAttempt> {
+  const out: Record<string, QuestionAttempt> = {};
+  for (const [qId, att] of Object.entries(attempts)) {
+    out[qId] = {
+      ...att,
+      // In secure modes, NEVER include isCorrect while in progress
+      isCorrect: isSecureMode ? null : att.isCorrect,
+    };
+  }
+  return out;
+}
+
+/**
+ * PHASE 6 SERVER-AUTHORITATIVE TIMING:
+ * Computes authoritative elapsed seconds for a session.
+ * - While paused (`row.is_paused === 1`), server wall-clock delta is strictly frozen (0).
+ * - In secure exam mode (`row.is_secure_mode === 1`), adds real server wall-clock delta since
+ *   `row.updated_at` so client clock freezing, throttling, or background-tab sleep cannot cheat or lose time.
+ */
+function computeAuthoritativeElapsedSec(
+  row: SecureExamSessionRow,
+  clientElapsedRaw: unknown,
+  nowMs = Date.now()
+): number {
+  const clientElapsed =
+    typeof clientElapsedRaw === 'number' && Number.isFinite(clientElapsedRaw)
+      ? Math.max(row.elapsed_sec, Math.min(28800, Math.floor(clientElapsedRaw)))
+      : row.elapsed_sec;
+
+  let derived = clientElapsed;
+  if (row.status === 'in_progress' && row.is_secure_mode === 1 && row.is_paused === 0) {
+    const lastMs = Date.parse(row.updated_at);
+    if (Number.isFinite(lastMs) && nowMs > lastMs) {
+      const wallDeltaSec = Math.min(14400, Math.floor((nowMs - lastMs) / 1000));
+      const serverDerived = row.elapsed_sec + wallDeltaSec;
+      derived = Math.max(clientElapsed, serverDerived);
+    }
+  }
+  if (row.time_limit_sec !== null && row.time_limit_sec > 0) {
+    return Math.min(row.time_limit_sec, derived);
+  }
+  return Math.min(28800, derived);
+}
+
+function rowToExamSession(
+  row: SecureExamSessionRow,
+  revealedAnswers?: Record<string, RevealedAnswerDetail>
+): ExamSession {
+  const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+  const isCompleted = row.status === 'completed';
+  return {
+    id: row.id,
+    mode: row.mode,
+    title: row.title,
+    subjectFilter: row.subject_filter,
+    questionIds: JSON.parse(row.question_ids_json) as string[],
+    attempts: isCompleted
+      ? attempts
+      : sanitizeAttemptsForInProgress(attempts, Boolean(row.is_secure_mode)),
+    currentIndex: row.current_index,
+    elapsedSec: row.elapsed_sec,
+    timeLimitSec: row.time_limit_sec,
+    perQuestionTargetSec: row.per_question_target_sec,
+    isPaused: Boolean(row.is_paused),
+    status: row.status,
+    startedAt: row.started_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at,
+    score: isCompleted ? row.score : 0,
+    totalQuestions: row.total_questions,
+    accuracy: isCompleted ? row.accuracy : 0,
+    avgTimePerQuestionSec: isCompleted ? row.avg_time_per_question_sec : 0,
+    serverManaged: true,
+    ...(isCompleted && revealedAnswers ? { revealedAnswers } : {}),
+  };
+}
+
+export interface SecureExamRouterOptions {
+  sessionCookieName: string;
+  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  /** Optional override in automated tests to resolve a Firebase principal without live Firestore HTTP */
+  firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+export function createSecureExamRouter(
+  db: DatabaseSync,
+  options: SecureExamRouterOptions
+): Router {
+  const router = express.Router();
+  ensureProtectedQuestionBankSeeded(db);
+
+  const resolveFirebasePrincipal =
+    options.firebasePrincipalResolver ??
+    ((token: string, opts?: { bypassCache?: boolean }) =>
+      resolveFirebaseBearerPrincipal(token, {
+        ...opts,
+        tokenVerifier: options.googleTokenVerifier,
+      }));
+
+  const logAudit = (params: {
+    actorUserId?: string | null;
+    actorRole?: string | null;
+    eventType: string;
+    targetId?: string | null;
+    status: 'SUCCESS' | 'FAILURE' | 'BLOCKED';
+    ipAddress?: string;
+    detail: string;
+  }) => {
+    try {
+      db.prepare(`
+        INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, status, ip_address, detail)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        `aud_${crypto.randomUUID()}`,
+        new Date().toISOString(),
+        params.actorUserId ?? null,
+        params.actorRole ?? null,
+        params.eventType,
+        params.targetId ?? null,
+        params.status,
+        params.ipAddress ?? 'unknown',
+        params.detail.slice(0, 400)
+      );
+    } catch {
+      // ignore audit write errors in read-only edge cases
+    }
+  };
+
+  /**
+   * Unified server-side authentication middleware supporting:
+   *  1. Firebase Auth ID Token (Authorization: Bearer <jwt>) -> verified cryptographically + Firestore status/role check
+   *  2. SQLite Session Token (Authorization: Bearer <opaque> or HttpOnly cookie) -> verified against hashed sessions + users
+   * Rejects unauthenticated (401) and SUSPENDED / non-ACTIVE accounts (403).
+   */
+  const requireVerifiedUser = (opts: { bypassCache?: boolean } = {}) => {
+    return async (req: SecureExamRequest, res: Response, next: NextFunction) => {
+      const authHeader = req.headers.authorization;
+      let rawToken = '';
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        rawToken = authHeader.slice(7).trim();
+      } else {
+        const cookies = parseCookies(req.headers.cookie);
+        rawToken = cookies[options.sessionCookieName] || '';
+      }
+
+      if (!rawToken) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      // Case 1: 3-part JWT => Firebase Auth ID token
+      if (rawToken.split('.').length === 3) {
+        try {
+          const principal = await resolveFirebasePrincipal(rawToken, {
+            bypassCache: opts.bypassCache,
+          });
+          if (principal.status === 'SUSPENDED') {
+            logAudit({
+              actorUserId: principal.id,
+              actorRole: principal.role,
+              eventType: 'EXAM_SUSPENDED_BLOCKED',
+              status: 'BLOCKED',
+              ipAddress: getClientIp(req),
+              detail: `Suspended Firebase user blocked on ${req.method} ${req.path}`,
+            });
+            return res.status(403).json({ error: 'Account has been suspended by an administrator' });
+          }
+          if (principal.status !== 'ACTIVE') {
+            return res.status(403).json({ error: 'Account is not active' });
+          }
+          req.verifiedPrincipal = principal;
+          return next();
+        } catch (err) {
+          const code = err instanceof Error ? err.message : 'INVALID_TOKEN';
+          if (code === 'EMAIL_NOT_VERIFIED') {
+            return res.status(403).json({ error: 'Email verification is required' });
+          }
+          if (code === 'ACCOUNT_NOT_PROVISIONED') {
+            return res.status(403).json({ error: 'User profile is not provisioned' });
+          }
+          return res.status(401).json({ error: 'Invalid or expired authentication token' });
+        }
+      }
+
+      // Case 2: Opaque session token => SQLite sessions table
+      const tokenHash = sha256Hex(rawToken);
+      const sessionRow = db
+        .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+        .get(tokenHash) as
+        | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+        | undefined;
+
+      if (!sessionRow || sessionRow.revoked_at || new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+        return res.status(401).json({ error: 'Invalid or expired session' });
+      }
+
+      const userRow = db
+        .prepare('SELECT * FROM users WHERE id = ?')
+        .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
+
+      if (!userRow) {
+        return res.status(401).json({ error: 'Account not found' });
+      }
+      if (userRow.status === 'SUSPENDED') {
+        logAudit({
+          actorUserId: userRow.id,
+          actorRole: userRow.role,
+          eventType: 'EXAM_SUSPENDED_BLOCKED',
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: `Suspended user blocked on ${req.method} ${req.path}`,
+        });
+        return res.status(403).json({ error: 'Account has been suspended by an administrator' });
+      }
+      if (userRow.status !== 'ACTIVE') {
+        return res.status(403).json({ error: 'Account is pending administrator approval' });
+      }
+
+      req.verifiedPrincipal = {
+        id: userRow.id,
+        email: userRow.email,
+        displayName: userRow.display_name,
+        role: userRow.role,
+        status: userRow.status,
+        authSource: 'sqlite_session',
+      };
+      return next();
+    };
+  };
+
+  const requireAdminPrincipal = (req: SecureExamRequest, res: Response, next: NextFunction) => {
+    const p = req.verifiedPrincipal;
+    if (!p) return res.status(401).json({ error: 'Authentication required' });
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      logAudit({
+        actorUserId: p.id,
+        actorRole: p.role,
+        eventType: 'ADMIN_QUESTION_API_DENIED',
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Non-admin role ${p.role} attempted ${req.method} ${req.path}`,
+      });
+      return res.status(403).json({ error: 'Administrator privileges required' });
+    }
+    return next();
+  };
+
+  /* ==================== PHASE 1 & 6: SERVER-ONLY QUESTION BANK ENDPOINTS ==================== */
+
+  // Lightweight metadata index (NO question text bulk dump, NO choices, NO answers, NO explanations)
+  router.get('/questions/metadata', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const limit = Number(req.query.limit ?? 1000);
+    const offset = Number(req.query.offset ?? 0);
+    const stats = getQuestionBankAggregateStats(db);
+    const items = listQuestionMetadataIndex(db, { limit, offset });
+    res.json({
+      stats,
+      items,
+      serverProtected: true,
+    });
+  });
+
+  // Paginated Question Bank catalog (max 100/page to prevent unauthorized bulk downloads; zero answer keys for non-admins)
+  router.get('/questions/catalog', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    const page = Number(req.query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25)));
+    const subject = (typeof req.query.subject === 'string' ? req.query.subject : 'all') as
+      | SubjectKey
+      | 'all';
+    const difficulty = (typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all') as
+      | Difficulty
+      | 'all';
+    const qcStatus = (typeof req.query.qcStatus === 'string' ? req.query.qcStatus : 'all') as
+      | AcademicQcStatus
+      | 'all';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+    const result = queryProtectedQuestionsPaginated(db, {
+      page,
+      limit,
+      subject,
+      difficulty,
+      qcStatus: isAdmin ? qcStatus : 'all',
+      search,
+      includeAnswerKeys: isAdmin,
+    });
+    const stats = getQuestionBankAggregateStats(db);
+
+    res.json({
+      ...result,
+      stats,
+      includesAnswerKeys: isAdmin,
+    });
+  });
+
+  // Single-question authorized review (reveals answer ONLY if admin OR student already completed this question & not in an active exam)
+  router.get('/questions/:id/review', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const questionId = sanitizeText(req.params.id, 128);
+    const question = getProtectedQuestionById(db, questionId);
+    if (!question) {
+      return res.status(404).json({ error: 'Question not found' });
+    }
+
+    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    if (!isAdmin) {
+      // Check user's sessions: must NOT be in an active in_progress secure session, AND must have appeared in a completed session
+      const userSessions = db
+        .prepare('SELECT status, is_secure_mode, question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ?')
+        .all(principal.id) as Array<{
+        status: 'in_progress' | 'completed';
+        is_secure_mode: number;
+        question_ids_json: string;
+      }>;
+
+      let inActiveExam = false;
+      let hasCompleted = false;
+      for (const s of userSessions) {
+        const ids = JSON.parse(s.question_ids_json) as string[];
+        if (!ids.includes(questionId)) continue;
+        if (s.status === 'in_progress' && s.is_secure_mode) {
+          inActiveExam = true;
+        }
+        if (s.status === 'completed') {
+          hasCompleted = true;
+        }
+      }
+
+      if (inActiveExam || !hasCompleted) {
+        return res.status(403).json({
+          error: inActiveExam
+            ? 'Answer key is locked while this question is in an active unsubmitted exam'
+            : 'Answer key is only available after completing an exam containing this question',
+        });
+      }
+    }
+
+    return res.json({
+      questionId: question.id,
+      code: question.code,
+      question: question.question,
+      choices: question.choices,
+      correctIndex: question.correctIndex,
+      acceptedAnswers: question.acceptedAnswers,
+      explanation: question.explanation,
+      illustration_type: question.illustration_type,
+      illustration_data: question.illustration_data,
+      explanation_illustration_data: question.explanation_illustration_data,
+    });
+  });
+
+  /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
+
+  router.get(
+    '/questions/admin/list',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const page = Number(req.query.page ?? 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 50)));
+      const subject = (typeof req.query.subject === 'string' ? req.query.subject : 'all') as
+        | SubjectKey
+        | 'all';
+      const difficulty = (typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all') as
+        | Difficulty
+        | 'all';
+      const qcStatus = (typeof req.query.qcStatus === 'string' ? req.query.qcStatus : 'all') as
+        | AcademicQcStatus
+        | 'all';
+      const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+      const result = queryProtectedQuestionsPaginated(db, {
+        page,
+        limit,
+        subject,
+        difficulty,
+        qcStatus,
+        search,
+        includeAnswerKeys: true,
+      });
+      res.json({
+        ...result,
+        stats: getQuestionBankAggregateStats(db),
+      });
+    }
+  );
+
+  router.get(
+    '/questions/admin/qc-report',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const force = req.query.refresh === 'true';
+      const report = getOrComputeAcademicQcReport(db, force);
+      res.json({ report });
+    }
+  );
+
+  router.post(
+    '/questions/admin/revalidate',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const questionId =
+        typeof req.body?.questionId === 'string' && req.body.questionId.trim()
+          ? sanitizeText(req.body.questionId, 128)
+          : undefined;
+      const result = revalidateProtectedQuestionsAdmin(db, questionId);
+      logAudit({
+        actorUserId: req.verifiedPrincipal!.id,
+        actorRole: req.verifiedPrincipal!.role,
+        eventType: 'QUESTION_QC_REVALIDATED',
+        targetId: questionId ?? 'ALL_QUESTIONS',
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: questionId
+          ? `Revalidated question ${questionId} (status=${result.updatedQuestion?.qcStatus ?? 'unknown'})`
+          : `Revalidated all ${result.report.totalQuestions} questions (blocked=${result.report.blockedFromExamCount})`,
+      });
+      return res.json({
+        ok: true,
+        report: result.report,
+        ...(result.updatedQuestion ? { question: result.updatedQuestion } : {}),
+      });
+    }
+  );
+
+  router.get(
+    '/questions/admin/:id',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const id = sanitizeText(req.params.id, 128);
+      const question = getProtectedQuestionById(db, id);
+      if (!question) return res.status(404).json({ error: 'Question not found' });
+      const qcResult = runAcademicQualityControlAudit([question]).results[0];
+      return res.json({ question, qcResult });
+    }
+  );
+
+  router.patch(
+    '/questions/admin/:id/qc-status',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const id = sanitizeText(req.params.id, 128);
+      const qcStatus = String(req.body?.qcStatus || '').toUpperCase() as AcademicQcStatus;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      if (!VALID_QC_STATUSES.has(qcStatus)) {
+        return res.status(400).json({ error: 'Invalid QC status' });
+      }
+      const updated = updateQuestionQcStatusAdmin(db, id, qcStatus, note);
+      if (!updated) return res.status(404).json({ error: 'Question not found' });
+      logAudit({
+        actorUserId: req.verifiedPrincipal!.id,
+        actorRole: req.verifiedPrincipal!.role,
+        eventType: 'QUESTION_QC_STATUS_UPDATED',
+        targetId: id,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Updated QC status of ${updated.code} to ${qcStatus}`,
+      });
+      return res.json({ ok: true, question: updated });
+    }
+  );
+
+  router.post(
+    '/questions/admin',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const q = req.body?.question as Partial<ProtectedQuestion> | undefined;
+      if (
+        !q ||
+        !q.code ||
+        !q.subject ||
+        !q.question ||
+        !Array.isArray(q.choices) ||
+        q.choices.length !== 4 ||
+        typeof q.correctIndex !== 'number' ||
+        q.correctIndex < 0 ||
+        q.correctIndex > 3 ||
+        !q.explanation
+      ) {
+        return res.status(400).json({ error: 'Invalid question payload' });
+      }
+      try {
+        const saved = upsertProtectedQuestionAdmin(db, {
+          ...(q as ProtectedQuestion),
+          id: q.id || `q-custom-${Date.now()}`,
+          subtopic: q.subtopic || q.topic || '',
+          difficulty: q.difficulty || 'NORMAL',
+          hint: q.hint || '',
+          recommendedSeconds: Number(q.recommendedSeconds) || 60,
+          active: q.active !== false,
+          illustration_type: q.illustration_type || 'none',
+          qcStatus: q.qcStatus && VALID_QC_STATUSES.has(q.qcStatus) ? q.qcStatus : 'DRAFT',
+        });
+        return res.status(201).json({ ok: true, question: saved });
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save question' });
+      }
+    }
+  );
+
+  router.patch(
+    '/questions/admin/:id/toggle',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const id = sanitizeText(req.params.id, 128);
+      const existing = getProtectedQuestionById(db, id);
+      if (!existing) return res.status(404).json({ error: 'Question not found' });
+      const nextActive = existing.active ? 0 : 1;
+      db.prepare('UPDATE protected_questions SET active = ?, updated_at = ? WHERE id = ?').run(
+        nextActive,
+        new Date().toISOString(),
+        id
+      );
+      return res.json({ ok: true, id, active: Boolean(nextActive) });
+    }
+  );
+
+  /* ==================== PHASE 2 & 3: SECURE EXAM SESSION ENDPOINTS ==================== */
+
+  // 1. Create exam session
+  router.post(
+    '/exam/sessions',
+    requireVerifiedUser({ bypassCache: true }),
+    (req: SecureExamRequest, res) => {
+      const principal = req.verifiedPrincipal!;
+      const tampered = detectClientTamperFields(req.body);
+      if (tampered.length > 0) {
+        logAudit({
+          actorUserId: principal.id,
+          actorRole: principal.role,
+          eventType: 'EXAM_CREATE_TAMPER_REJECTED',
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: `Rejected forbidden client fields on session create: ${tampered.join(', ')}`,
+        });
+        return res.status(400).json({
+          error: `Forbidden client-supplied fields rejected: ${tampered.join(', ')}`,
+        });
+      }
+
+      const mode = String(req.body?.mode || 'exam') as ExamModeType;
+      if (!VALID_MODES.has(mode)) {
+        return res.status(400).json({ error: 'Invalid examination mode' });
+      }
+
+      const subject = (typeof req.body?.subject === 'string' ? req.body.subject : 'all') as
+        | SubjectKey
+        | 'all';
+      const difficulty = (typeof req.body?.difficulty === 'string' ? req.body.difficulty : 'all') as
+        | Difficulty
+        | 'all';
+      const requestedCount = Number(req.body?.count ?? (mode === 'full_mock' ? 100 : 10));
+      const count = Math.max(1, Math.min(120, Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 10));
+      const requestedQuestionIds = Array.isArray(req.body?.questionIds)
+        ? (req.body.questionIds.filter((x: unknown): x is string => typeof x === 'string'))
+        : undefined;
+
+      const selected = selectQuestionsForExam(db, {
+        subject,
+        difficulty,
+        count,
+        requestedQuestionIds,
+      });
+
+      if (selected.length === 0) {
+        return res.status(400).json({ error: 'No active questions matched the requested criteria' });
+      }
+
+      const secureMode = isSecureExamMode(mode);
+      const nowIso = new Date().toISOString();
+      const sessionId = `SES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const title = sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
+      const timeLimitSec =
+        typeof req.body?.timeLimitSec === 'number' && req.body.timeLimitSec > 0
+          ? Math.min(14400, Math.floor(req.body.timeLimitSec))
+          : mode === 'full_mock'
+            ? 120 * 60
+            : null;
+      const perQuestionTargetSec =
+        typeof req.body?.perQuestionTargetSec === 'number' && req.body.perQuestionTargetSec > 0
+          ? Math.min(600, Math.floor(req.body.perQuestionTargetSec))
+          : null;
+
+      const attempts: Record<string, QuestionAttempt> = {};
+      for (const q of selected) {
+        attempts[q.id] = {
+          questionId: q.id,
+          selectedIndex: null,
+          textAnswer: null,
+          isUnknown: false,
+          skipped: false,
+          isCorrect: null,
+          timeSpentSec: 0,
+          flagged: false,
+          answeredAt: null,
+        };
+      }
+
+      const questionIds = selected.map((q) => q.id);
+
+      db.prepare(`
+        INSERT INTO secure_exam_sessions (
+          id, owner_user_id, mode, is_secure_mode, title, subject_filter,
+          question_ids_json, attempts_json, current_index, elapsed_sec,
+          time_limit_sec, per_question_target_sec, is_paused, status,
+          score, total_questions, accuracy, avg_time_per_question_sec,
+          started_at, updated_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL)
+      `).run(
+        sessionId,
+        principal.id,
+        mode,
+        secureMode ? 1 : 0,
+        title,
+        subject,
+        JSON.stringify(questionIds),
+        JSON.stringify(attempts),
+        timeLimitSec,
+        perQuestionTargetSec,
+        selected.length,
+        nowIso,
+        nowIso
+      );
+
+      const row = db
+        .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+        .get(sessionId) as unknown as SecureExamSessionRow;
+
+      // STRICT SANITIZATION: Never include correctIndex, explanation, acceptedAnswers, or explanation diagrams!
+      const sanitizedQuestions = selected.map((q) =>
+        toSanitizedPublicQuestion(q, { includeHint: !secureMode })
+      );
+
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'SECURE_EXAM_CREATED',
+        targetId: sessionId,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Started ${mode} session (${selected.length} questions, secure=${secureMode})`,
+      });
+
+      return res.status(201).json({
+        session: rowToExamSession(row),
+        questions: sanitizedQuestions,
+      });
+    }
+  );
+
+  // 2. List caller's own exam sessions (resumable + completed)
+  router.get('/exam/sessions', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const rows = db
+      .prepare(
+        'SELECT * FROM secure_exam_sessions WHERE owner_user_id = ? ORDER BY updated_at DESC LIMIT 100'
+      )
+      .all(principal.id) as unknown as SecureExamSessionRow[];
+
+    const activeSessions: ExamSession[] = [];
+    const completedSessions: ExamSession[] = [];
+    for (const row of rows) {
+      const s = rowToExamSession(row);
+      if (row.status === 'in_progress') activeSessions.push(s);
+      else completedSessions.push(s);
+    }
+    res.json({ activeSessions, completedSessions });
+  });
+
+  // 3. Retrieve authorized exam session & questions (for Resume or Review)
+  router.get('/exam/sessions/:id', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) {
+      return res.status(404).json({ error: 'Exam session not found' });
+    }
+    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    if (row.owner_user_id !== principal.id && !isAdmin) {
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_CROSS_USER_BLOCKED',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Cross-user read attempt on session ${sessionId}`,
+      });
+      return res.status(403).json({ error: 'Cross-user exam session access is strictly forbidden' });
+    }
+
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const qMap = getProtectedQuestionsByIds(db, questionIds);
+    const isSecure = Boolean(row.is_secure_mode);
+    const isCompleted = row.status === 'completed';
+
+    const questions = questionIds
+      .map((id) => qMap.get(id))
+      .filter((q): q is ProtectedQuestion => Boolean(q))
+      .map((q) => toSanitizedPublicQuestion(q, { includeHint: !isSecure || isCompleted }));
+
+    let revealedAnswers: Record<string, RevealedAnswerDetail> | undefined;
+    if (isCompleted) {
+      const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+      revealedAnswers = {};
+      for (const qId of questionIds) {
+        const q = qMap.get(qId);
+        const att = attempts[qId];
+        if (!q || !att) continue;
+        revealedAnswers[qId] = {
+          questionId: q.id,
+          isCorrect: Boolean(att.isCorrect),
+          correctIndex: q.correctIndex,
+          acceptedAnswers: q.acceptedAnswers,
+          explanation: q.explanation,
+          explanation_illustration_data: q.explanation_illustration_data,
+        };
+      }
+    }
+
+    // Phase 6: Synchronize authoritative server wall-clock elapsed time on resume in secure exam mode
+    let effectiveRow = row;
+    if (!isCompleted && isSecure && row.is_paused === 0) {
+      const authElapsed = computeAuthoritativeElapsedSec(row, row.elapsed_sec);
+      if (authElapsed > row.elapsed_sec) {
+        const nowIso = new Date().toISOString();
+        db.prepare('UPDATE secure_exam_sessions SET elapsed_sec = ?, updated_at = ? WHERE id = ?').run(
+          authElapsed,
+          nowIso,
+          sessionId
+        );
+        effectiveRow = { ...row, elapsed_sec: authElapsed, updated_at: nowIso };
+      }
+    }
+
+    return res.json({
+      session: rowToExamSession(effectiveRow, revealedAnswers),
+      questions,
+    });
+  });
+
+  // 4. Save answer (supports MCQ + Numeric/Short-Answer; rejects client score tampering; reveals ONLY in Practice/Learning after answering)
+  router.post('/exam/sessions/:id/answer', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const tampered = detectClientTamperFields(req.body);
+    if (tampered.length > 0) {
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_ANSWER_TAMPER_REJECTED',
+        targetId: req.params.id,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Rejected forbidden fields on answer save: ${tampered.join(', ')}`,
+      });
+      return res.status(400).json({
+        error: `Client-submitted scoring/status fields are forbidden: ${tampered.join(', ')}`,
+      });
+    }
+
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Exam session has already been submitted and locked' });
+    }
+
+    const questionId = sanitizeText(req.body?.questionId, 128);
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    if (!questionIds.includes(questionId)) {
+      return res.status(400).json({ error: 'Question does not belong to this exam session' });
+    }
+
+    const question = getProtectedQuestionById(db, questionId);
+    if (!question) return res.status(404).json({ error: 'Question not found' });
+
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+    const prevAttempt = attempts[questionId] ?? {
+      questionId,
+      selectedIndex: null,
+      textAnswer: null,
+      isUnknown: false,
+      skipped: false,
+      isCorrect: null,
+      timeSpentSec: 0,
+      flagged: false,
+      answeredAt: null,
+    };
+
+    const rawSel = req.body?.selectedIndex;
+    const selectedIndex =
+      rawSel === null || rawSel === undefined
+        ? null
+        : Number.isInteger(rawSel) && rawSel >= 0 && rawSel <= 3
+          ? (rawSel as number)
+          : null;
+    const textAnswer =
+      typeof req.body?.textAnswer === 'string' ? req.body.textAnswer.trim().slice(0, 160) : null;
+    const timeSpentSec =
+      typeof req.body?.timeSpentSec === 'number' && Number.isFinite(req.body.timeSpentSec)
+        ? Math.max(prevAttempt.timeSpentSec, Math.min(7200, Math.floor(req.body.timeSpentSec)))
+        : prevAttempt.timeSpentSec;
+    const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+    const currentIndex =
+      typeof req.body?.currentIndex === 'number' && Number.isInteger(req.body.currentIndex)
+        ? Math.max(0, Math.min(questionIds.length - 1, req.body.currentIndex))
+        : row.current_index;
+
+    const nowIso = new Date().toISOString();
+    const hasAnswer = selectedIndex !== null || (textAnswer !== null && textAnswer.length > 0);
+    const nextAttempt: QuestionAttempt = {
+      ...prevAttempt,
+      selectedIndex,
+      textAnswer,
+      isUnknown: false,
+      skipped: false,
+      isCorrect: null,
+      timeSpentSec,
+      answeredAt: hasAnswer ? nowIso : null,
+    };
+
+    const isSecure = Boolean(row.is_secure_mode);
+    let revealed: RevealedAnswerDetail | null = null;
+
+    // Practice / Learning / Weak / Wrong / Adaptive may reveal answer ONLY AFTER submitting an answer
+    if (!isSecure && hasAnswer && req.body?.reveal !== false) {
+      const isCorrect = evaluateSingleAttempt(question, nextAttempt);
+      nextAttempt.isCorrect = isCorrect;
+      revealed = {
+        questionId: question.id,
+        isCorrect,
+        correctIndex: question.correctIndex,
+        acceptedAnswers: question.acceptedAnswers,
+        explanation: question.explanation,
+        explanation_illustration_data: question.explanation_illustration_data,
+      };
+    }
+
+    attempts[questionId] = nextAttempt;
+    db.prepare(`
+      UPDATE secure_exam_sessions
+      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(attempts), currentIndex, elapsedSec, nowIso, sessionId);
+
+    return res.json({
+      ok: true,
+      attempt: nextAttempt,
+      ...(revealed ? { revealed } : {}),
+    });
+  });
+
+  // 5. Skip question
+  router.post('/exam/sessions/:id/skip', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Exam session has already been submitted' });
+    }
+
+    const questionId = sanitizeText(req.body?.questionId, 128);
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    if (!questionIds.includes(questionId)) {
+      return res.status(400).json({ error: 'Question does not belong to this exam session' });
+    }
+
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+    const prev = attempts[questionId];
+    const timeSpentSec =
+      typeof req.body?.timeSpentSec === 'number' && Number.isFinite(req.body.timeSpentSec)
+        ? Math.max(prev?.timeSpentSec ?? 0, Math.min(7200, Math.floor(req.body.timeSpentSec)))
+        : prev?.timeSpentSec ?? 0;
+    const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+
+    const nextIndex = Math.min(questionIds.length - 1, (row.current_index ?? 0) + 1);
+    attempts[questionId] = {
+      ...(prev ?? {
+        questionId,
+        selectedIndex: null,
+        textAnswer: null,
+        isUnknown: false,
+        skipped: true,
+        isCorrect: null,
+        timeSpentSec,
+        flagged: false,
+        answeredAt: null,
+      }),
+      selectedIndex: null,
+      textAnswer: null,
+      isUnknown: false,
+      skipped: true,
+      isCorrect: null,
+      timeSpentSec,
+      answeredAt: null,
+    };
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE secure_exam_sessions
+      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(attempts), nextIndex, elapsedSec, nowIso, sessionId);
+
+    return res.json({ ok: true, attempt: attempts[questionId], currentIndex: nextIndex });
+  });
+
+  // 6. Mark Unknown Answer ("ไม่ทราบคำตอบ")
+  router.post('/exam/sessions/:id/unknown', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Exam session has already been submitted' });
+    }
+
+    const questionId = sanitizeText(req.body?.questionId, 128);
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    if (!questionIds.includes(questionId)) {
+      return res.status(400).json({ error: 'Question does not belong to this exam session' });
+    }
+
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+    const prev = attempts[questionId];
+    const timeSpentSec =
+      typeof req.body?.timeSpentSec === 'number' && Number.isFinite(req.body.timeSpentSec)
+        ? Math.max(prev?.timeSpentSec ?? 0, Math.min(7200, Math.floor(req.body.timeSpentSec)))
+        : prev?.timeSpentSec ?? 0;
+    const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+
+    const nowIso = new Date().toISOString();
+    attempts[questionId] = {
+      ...(prev ?? {
+        questionId,
+        selectedIndex: null,
+        textAnswer: null,
+        isUnknown: true,
+        skipped: false,
+        isCorrect: null,
+        timeSpentSec,
+        flagged: false,
+        answeredAt: null,
+      }),
+      selectedIndex: null,
+      textAnswer: null,
+      isUnknown: true,
+      skipped: false,
+      isCorrect: null,
+      timeSpentSec,
+      answeredAt: nowIso,
+    };
+
+    db.prepare(`
+      UPDATE secure_exam_sessions
+      SET attempts_json = ?, elapsed_sec = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(attempts), elapsedSec, nowIso, sessionId);
+
+    return res.json({ ok: true, attempt: attempts[questionId] });
+  });
+
+  // 7. Save elapsed time, current index, pause state, and question flag (Resume support)
+  router.patch('/exam/sessions/:id/progress', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const tampered = detectClientTamperFields(req.body);
+    if (tampered.length > 0) {
+      return res.status(400).json({
+        error: `Forbidden client fields on progress update: ${tampered.join(', ')}`,
+      });
+    }
+
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Exam session has already been submitted' });
+    }
+
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+
+    if (req.body?.questionTimes && typeof req.body.questionTimes === 'object') {
+      for (const [qId, sec] of Object.entries(req.body.questionTimes as Record<string, unknown>)) {
+        if (attempts[qId] && typeof sec === 'number' && Number.isFinite(sec)) {
+          attempts[qId].timeSpentSec = Math.max(
+            attempts[qId].timeSpentSec,
+            Math.min(7200, Math.floor(sec))
+          );
+        }
+      }
+    }
+    if (typeof req.body?.flagQuestionId === 'string' && attempts[req.body.flagQuestionId]) {
+      attempts[req.body.flagQuestionId].flagged = Boolean(req.body.flagged);
+    }
+
+    const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+    const currentIndex =
+      typeof req.body?.currentIndex === 'number' && Number.isInteger(req.body.currentIndex)
+        ? Math.max(0, Math.min(questionIds.length - 1, req.body.currentIndex))
+        : row.current_index;
+    const isPaused =
+      typeof req.body?.isPaused === 'boolean' ? (req.body.isPaused ? 1 : 0) : row.is_paused;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE secure_exam_sessions
+      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, is_paused = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(attempts), currentIndex, elapsedSec, isPaused, nowIso, sessionId);
+
+    return res.json({ ok: true, elapsedSec, currentIndex, isPaused: Boolean(isPaused), updatedAt: nowIso });
+  });
+
+  // 8. Authoritative Submit & Server-Side Grading (rejects duplicate submissions & client score tampering!)
+  router.post(
+    '/exam/sessions/:id/submit',
+    requireVerifiedUser({ bypassCache: true }),
+    (req: SecureExamRequest, res) => {
+      const principal = req.verifiedPrincipal!;
+      const sessionId = sanitizeText(req.params.id, 128);
+
+      // T05: Explicitly reject client score/correctness/status tampering attempts
+      const tampered = detectClientTamperFields(req.body);
+      if (tampered.length > 0) {
+        logAudit({
+          actorUserId: principal.id,
+          actorRole: principal.role,
+          eventType: 'EXAM_SCORE_TAMPER_REJECTED',
+          targetId: sessionId,
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: `Blocked client score tampering on submit: ${tampered.join(', ')}`,
+        });
+        return res.status(400).json({
+          error: `Client-submitted score/correctness tampering rejected (${tampered.join(', ')})`,
+        });
+      }
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = db
+          .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+          .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+        if (!row) {
+          db.exec('ROLLBACK');
+          return res.status(404).json({ error: 'Exam session not found' });
+        }
+        if (row.owner_user_id !== principal.id) {
+          db.exec('ROLLBACK');
+          logAudit({
+            actorUserId: principal.id,
+            actorRole: principal.role,
+            eventType: 'EXAM_SUBMIT_CROSS_USER_BLOCKED',
+            targetId: sessionId,
+            status: 'BLOCKED',
+            ipAddress: getClientIp(req),
+            detail: `Cross-user submit attempt on session ${sessionId}`,
+          });
+          return res.status(403).json({ error: 'Cross-user exam submission is strictly forbidden' });
+        }
+        if (row.status === 'completed') {
+          db.exec('ROLLBACK');
+          logAudit({
+            actorUserId: principal.id,
+            actorRole: principal.role,
+            eventType: 'EXAM_DUPLICATE_SUBMIT_REJECTED',
+            targetId: sessionId,
+            status: 'BLOCKED',
+            ipAddress: getClientIp(req),
+            detail: `Rejected duplicate submission for completed session ${sessionId}`,
+          });
+          return res.status(409).json({ error: 'Duplicate submission rejected: exam already submitted' });
+        }
+
+        const questionIds = JSON.parse(row.question_ids_json) as string[];
+        const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+
+        // Optional final sync of elapsed timing & unsent local selections (strictly ignoring any score/isCorrect!)
+        if (req.body?.finalAnswers && typeof req.body.finalAnswers === 'object') {
+          for (const [qId, raw] of Object.entries(
+            req.body.finalAnswers as Record<string, Record<string, unknown>>
+          )) {
+            if (!questionIds.includes(qId) || !raw || typeof raw !== 'object') continue;
+            if ('isCorrect' in raw || 'score' in raw || 'correctIndex' in raw) {
+              db.exec('ROLLBACK');
+              return res.status(400).json({
+                error: 'Client-submitted per-question score/correctness fields are forbidden',
+              });
+            }
+            const cur = attempts[qId] ?? {
+              questionId: qId,
+              selectedIndex: null,
+              textAnswer: null,
+              isUnknown: false,
+              skipped: false,
+              isCorrect: null,
+              timeSpentSec: 0,
+              flagged: false,
+              answeredAt: null,
+            };
+            const sel =
+              typeof raw.selectedIndex === 'number' &&
+              Number.isInteger(raw.selectedIndex) &&
+              raw.selectedIndex >= 0 &&
+              raw.selectedIndex <= 3
+                ? raw.selectedIndex
+                : null;
+            const txt =
+              typeof raw.textAnswer === 'string' ? raw.textAnswer.trim().slice(0, 160) : cur.textAnswer ?? null;
+            const timeSec =
+              typeof raw.timeSpentSec === 'number' && Number.isFinite(raw.timeSpentSec)
+                ? Math.max(cur.timeSpentSec, Math.min(7200, Math.floor(raw.timeSpentSec)))
+                : cur.timeSpentSec;
+            attempts[qId] = {
+              ...cur,
+              selectedIndex: sel,
+              textAnswer: txt,
+              isUnknown: Boolean(raw.isUnknown),
+              skipped: Boolean(raw.skipped),
+              flagged: Boolean(raw.flagged),
+              timeSpentSec: timeSec,
+              answeredAt: sel !== null || (txt && txt.length > 0) ? cur.answeredAt || new Date().toISOString() : null,
+            };
+          }
+        }
+
+        const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+
+        // AUTHORITATIVE SERVER-SIDE GRADING against server-only protected_questions
+        const qMap = getProtectedQuestionsByIds(db, questionIds);
+        let score = 0;
+        let totalTime = 0;
+        const gradedAttempts: Record<string, QuestionAttempt> = {};
+        const revealedAnswers: Record<string, RevealedAnswerDetail> = {};
+
+        for (const qId of questionIds) {
+          const q = qMap.get(qId);
+          const att = attempts[qId] ?? {
+            questionId: qId,
+            selectedIndex: null,
+            textAnswer: null,
+            isUnknown: false,
+            skipped: false,
+            isCorrect: false,
+            timeSpentSec: 0,
+            flagged: false,
+            answeredAt: null,
+          };
+          const isCorrect = q ? evaluateSingleAttempt(q, att) : false;
+          if (isCorrect) score += 1;
+          totalTime += att.timeSpentSec;
+          gradedAttempts[qId] = { ...att, isCorrect };
+
+          if (q) {
+            revealedAnswers[qId] = {
+              questionId: q.id,
+              isCorrect,
+              correctIndex: q.correctIndex,
+              acceptedAnswers: q.acceptedAnswers,
+              explanation: q.explanation,
+              explanation_illustration_data: q.explanation_illustration_data,
+            };
+          }
+        }
+
+        const totalQuestions = questionIds.length;
+        const accuracy =
+          totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 0;
+        const avgTimePerQuestionSec =
+          totalQuestions > 0
+            ? Math.round((Math.max(totalTime, elapsedSec) / totalQuestions) * 10) / 10
+            : 0;
+        const nowIso = new Date().toISOString();
+
+        db.prepare(`
+          UPDATE secure_exam_sessions
+          SET attempts_json = ?, elapsed_sec = ?, is_paused = 0, status = 'completed',
+              score = ?, accuracy = ?, avg_time_per_question_sec = ?,
+              updated_at = ?, completed_at = ?
+          WHERE id = ?
+        `).run(
+          JSON.stringify(gradedAttempts),
+          elapsedSec,
+          score,
+          accuracy,
+          avgTimePerQuestionSec,
+          nowIso,
+          nowIso,
+          sessionId
+        );
+
+        const updatedRow = db
+          .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+          .get(sessionId) as unknown as SecureExamSessionRow;
+
+        db.exec('COMMIT');
+
+        logAudit({
+          actorUserId: principal.id,
+          actorRole: principal.role,
+          eventType: 'SECURE_EXAM_SUBMITTED',
+          targetId: sessionId,
+          status: 'SUCCESS',
+          ipAddress: getClientIp(req),
+          detail: `Authoritatively graded ${sessionId}: ${score}/${totalQuestions} (${accuracy}%)`,
+        });
+
+        const questions = questionIds
+          .map((id) => qMap.get(id))
+          .filter((q): q is ProtectedQuestion => Boolean(q))
+          .map((q) => toSanitizedPublicQuestion(q, { includeHint: true }));
+
+        return res.json({
+          session: rowToExamSession(updatedRow, revealedAnswers),
+          questions,
+          revealedAnswers,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({ error: 'Failed to submit and grade exam session' });
+      }
+    }
+  );
+
+  // 9. Retrieve authorized post-submission results (403 if still in_progress or cross-user!)
+  router.get('/exam/sessions/:id/result', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    if (row.owner_user_id !== principal.id && !isAdmin) {
+      return res.status(403).json({ error: 'Cross-user exam result access is strictly forbidden' });
+    }
+    if (row.status !== 'completed') {
+      return res.status(403).json({
+        error: 'Exam results and answer keys are not available before final submission',
+      });
+    }
+
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+    const qMap = getProtectedQuestionsByIds(db, questionIds);
+    const revealedAnswers: Record<string, RevealedAnswerDetail> = {};
+    const questions = [];
+
+    for (const qId of questionIds) {
+      const q = qMap.get(qId);
+      const att = attempts[qId];
+      if (!q || !att) continue;
+      questions.push(toSanitizedPublicQuestion(q, { includeHint: true }));
+      revealedAnswers[qId] = {
+        questionId: q.id,
+        isCorrect: Boolean(att.isCorrect),
+        correctIndex: q.correctIndex,
+        acceptedAnswers: q.acceptedAnswers,
+        explanation: q.explanation,
+        explanation_illustration_data: q.explanation_illustration_data,
+      };
+    }
+
+    return res.json({
+      session: rowToExamSession(row, revealedAnswers),
+      questions,
+      revealedAnswers,
+    });
+  });
+
+  // 10. Delete an in_progress session owned by caller
+  router.delete('/exam/sessions/:id', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT owner_user_id, status FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as { owner_user_id: string; status: string } | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cannot delete another user’s exam session' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Completed exam history records cannot be deleted here' });
+    }
+    db.prepare('DELETE FROM secure_exam_sessions WHERE id = ?').run(sessionId);
+    return res.json({ ok: true, id: sessionId });
+  });
+
+  return router;
+}

@@ -1,0 +1,409 @@
+import {
+  AcademicQcStatus,
+  Difficulty,
+  ExamModeType,
+  ExamSession,
+  Question,
+  QuestionAttempt,
+  RevealedAnswerDetail,
+  SubjectKey,
+} from '../types/exam';
+import { firebaseAuth } from './firebaseClient';
+
+export interface QuestionMetadataIndexItem {
+  id: string;
+  code: string;
+  subject: SubjectKey;
+  topic: string;
+  subtopic: string;
+  difficulty: Difficulty;
+  recommendedSeconds: number;
+  active: boolean;
+  illustration_type: Question['illustration_type'];
+  questionType?: Question['questionType'];
+  qcStatus?: AcademicQcStatus;
+  pool?: Question['pool'];
+}
+
+export interface QuestionBankAggregateStats {
+  total: number;
+  activeCount: number;
+  illustratedCount: number;
+  bySubject: Record<SubjectKey, number>;
+  byDifficulty: Record<Difficulty, number>;
+  byQcStatus: Record<AcademicQcStatus, number>;
+}
+
+export interface PaginatedQuestionsResponse {
+  items: Question[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  stats: QuestionBankAggregateStats;
+  includesAnswerKeys?: boolean;
+}
+
+export interface AcademicQcFlaggedItem {
+  questionId: string;
+  code: string;
+  subject: SubjectKey;
+  topic: string;
+  subtopic: string;
+  difficulty: Difficulty;
+  illustrationType: Question['illustration_type'];
+  templateId: string;
+  status: AcademicQcStatus;
+  deterministicVerified: boolean;
+  structuralPassed: boolean;
+  diagramConsistent: boolean;
+  topicConsistent: boolean;
+  subtopicConsistent: boolean;
+  answerVerified: boolean | null;
+  nearDuplicateOf: string | null;
+  exactDuplicateOf: string | null;
+  issueCategories: string[];
+  flags: string[];
+  validatorEvidence: string;
+}
+
+export interface AcademicQcSummaryReport {
+  generatedAt: string;
+  totalQuestions: number;
+  validatedQuestions: number;
+  reviewRequiredQuestions: number;
+  incorrectAnswers: number;
+  incorrectExplanations: number;
+  incorrectTopics: number;
+  incorrectSubtopics: number;
+  illustrationMismatches: number;
+  duplicateQuestions: number;
+  nearDuplicateQuestions: number;
+  invalidDifficulties: number;
+  approvedForExamCount: number;
+  blockedFromExamCount: number;
+  byStatus: Record<AcademicQcStatus, number>;
+  bySubject: Record<
+    SubjectKey,
+    {
+      total: number;
+      autoValidated: number;
+      reviewRequired: number;
+      approved: number;
+      rejected: number;
+      flaggedWarnings: number;
+    }
+  >;
+  structuralErrors: number;
+  deterministicMathVerified: number;
+  deterministicSequenceVerified: number;
+  deterministicScienceVerified: number;
+  deterministicSpatialVerified: number;
+  diagramMismatchFlags: number;
+  multipleEquivalentChoiceFlags: number;
+  nearDuplicatePairs: Array<{ idA: string; idB: string; similarity: number; exact?: boolean }>;
+  flaggedItems: AcademicQcFlaggedItem[];
+  allItems: AcademicQcFlaggedItem[];
+  honestDisclosure: string;
+}
+
+async function buildAuthHeaders(isMutation: boolean): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (isMutation) {
+    headers['Content-Type'] = 'application/json';
+    headers['X-Requested-With'] = 'SmartM1Client';
+  }
+  const fbUser = firebaseAuth.currentUser;
+  if (fbUser) {
+    try {
+      const idToken = await fbUser.getIdToken();
+      if (idToken) {
+        headers['Authorization'] = `Bearer ${idToken}`;
+      }
+    } catch {
+      // Fall back to HttpOnly session cookie if present
+    }
+  }
+  return headers;
+}
+
+async function apiJson<T>(
+  path: string,
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown } = {}
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  const isMutation = method !== 'GET';
+  const headers = await buildAuthHeaders(isMutation);
+  const res = await fetch(path, {
+    method,
+    headers,
+    credentials: 'include',
+    body: isMutation && options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg =
+      typeof data?.error === 'string' ? data.error : `Server request failed (${res.status})`;
+    const err = new Error(errMsg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+/* ==================== PROTECTED QUESTION BANK APIs ==================== */
+
+export async function fetchQuestionMetadata(
+  limit = 1000,
+  offset = 0
+): Promise<{
+  stats: QuestionBankAggregateStats;
+  items: QuestionMetadataIndexItem[];
+  serverProtected: boolean;
+}> {
+  return apiJson(`/api/questions/metadata?limit=${limit}&offset=${offset}`);
+}
+
+export async function fetchQuestionCatalog(params: {
+  page?: number;
+  limit?: number;
+  subject?: SubjectKey | 'all';
+  difficulty?: Difficulty | 'all';
+  qcStatus?: AcademicQcStatus | 'all';
+  search?: string;
+}): Promise<PaginatedQuestionsResponse> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  if (params.subject && params.subject !== 'all') qs.set('subject', params.subject);
+  if (params.difficulty && params.difficulty !== 'all') qs.set('difficulty', params.difficulty);
+  if (params.qcStatus && params.qcStatus !== 'all') qs.set('qcStatus', params.qcStatus);
+  if (params.search && params.search.trim()) qs.set('search', params.search.trim());
+  return apiJson(`/api/questions/catalog?${qs.toString()}`);
+}
+
+export async function fetchAuthorizedQuestionReview(questionId: string): Promise<{
+  questionId: string;
+  code: string;
+  question: string;
+  choices: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  acceptedAnswers?: string[];
+  explanation: string;
+  illustration_type?: Question['illustration_type'];
+  illustration_data?: Record<string, unknown>;
+  explanation_illustration_data?: Record<string, unknown>;
+}> {
+  return apiJson(`/api/questions/${encodeURIComponent(questionId)}/review`);
+}
+
+export async function fetchAdminQuestionList(params: {
+  page?: number;
+  limit?: number;
+  subject?: SubjectKey | 'all';
+  difficulty?: Difficulty | 'all';
+  qcStatus?: AcademicQcStatus | 'all';
+  search?: string;
+}): Promise<PaginatedQuestionsResponse> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  if (params.subject && params.subject !== 'all') qs.set('subject', params.subject);
+  if (params.difficulty && params.difficulty !== 'all') qs.set('difficulty', params.difficulty);
+  if (params.qcStatus && params.qcStatus !== 'all') qs.set('qcStatus', params.qcStatus);
+  if (params.search && params.search.trim()) qs.set('search', params.search.trim());
+  return apiJson(`/api/questions/admin/list?${qs.toString()}`);
+}
+
+export async function fetchAdminQcReport(
+  refresh = false
+): Promise<{ report: AcademicQcSummaryReport }> {
+  return apiJson(`/api/questions/admin/qc-report${refresh ? '?refresh=true' : ''}`);
+}
+
+export async function fetchAdminQuestionById(
+  id: string
+): Promise<{ question: Question; qcResult: AcademicQcFlaggedItem }> {
+  return apiJson(`/api/questions/admin/${encodeURIComponent(id)}`);
+}
+
+export async function revalidateAdminQuestions(
+  questionId?: string
+): Promise<{ ok: boolean; report: AcademicQcSummaryReport; question?: Question }> {
+  return apiJson('/api/questions/admin/revalidate', {
+    method: 'POST',
+    body: questionId ? { questionId } : {},
+  });
+}
+
+export async function updateAdminQuestionQcStatus(
+  id: string,
+  qcStatus: AcademicQcStatus,
+  note?: string
+): Promise<{ ok: boolean; question: Question }> {
+  return apiJson(`/api/questions/admin/${encodeURIComponent(id)}/qc-status`, {
+    method: 'PATCH',
+    body: { qcStatus, note },
+  });
+}
+
+export async function saveAdminQuestion(
+  question: Question
+): Promise<{ ok: boolean; question: Question }> {
+  return apiJson('/api/questions/admin', {
+    method: 'POST',
+    body: { question },
+  });
+}
+
+export async function toggleAdminQuestionActive(
+  id: string
+): Promise<{ ok: boolean; id: string; active: boolean }> {
+  return apiJson(`/api/questions/admin/${encodeURIComponent(id)}/toggle`, {
+    method: 'PATCH',
+    body: {},
+  });
+}
+
+/* ==================== SECURE EXAM SESSION APIs ==================== */
+
+export async function createSecureExamSession(payload: {
+  mode: ExamModeType;
+  title: string;
+  subject?: SubjectKey | 'all';
+  difficulty?: Difficulty | 'all';
+  count?: number;
+  questionIds?: string[];
+  timeLimitSec?: number | null;
+  perQuestionTargetSec?: number | null;
+}): Promise<{ session: ExamSession; questions: Question[] }> {
+  return apiJson('/api/exam/sessions', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function listSecureExamSessions(): Promise<{
+  activeSessions: ExamSession[];
+  completedSessions: ExamSession[];
+}> {
+  return apiJson('/api/exam/sessions');
+}
+
+export async function getSecureExamSession(
+  sessionId: string
+): Promise<{ session: ExamSession; questions: Question[] }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export async function saveSecureExamAnswer(
+  sessionId: string,
+  payload: {
+    questionId: string;
+    selectedIndex?: number | null;
+    textAnswer?: string | null;
+    timeSpentSec?: number;
+    elapsedSec?: number;
+    currentIndex?: number;
+    reveal?: boolean;
+  }
+): Promise<{ ok: boolean; attempt: QuestionAttempt; revealed?: RevealedAnswerDetail }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/answer`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function skipSecureExamQuestion(
+  sessionId: string,
+  payload: {
+    questionId: string;
+    timeSpentSec?: number;
+    elapsedSec?: number;
+  }
+): Promise<{ ok: boolean; attempt: QuestionAttempt; currentIndex: number }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/skip`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function markSecureExamUnknown(
+  sessionId: string,
+  payload: {
+    questionId: string;
+    timeSpentSec?: number;
+    elapsedSec?: number;
+  }
+): Promise<{ ok: boolean; attempt: QuestionAttempt }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/unknown`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function syncSecureExamProgress(
+  sessionId: string,
+  payload: {
+    elapsedSec?: number;
+    currentIndex?: number;
+    isPaused?: boolean;
+    questionTimes?: Record<string, number>;
+    flagQuestionId?: string;
+    flagged?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  elapsedSec: number;
+  currentIndex: number;
+  isPaused: boolean;
+  updatedAt: string;
+}> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/progress`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function submitSecureExamSession(
+  sessionId: string,
+  payload: {
+    elapsedSec?: number;
+    finalAnswers?: Record<
+      string,
+      {
+        selectedIndex?: number | null;
+        textAnswer?: string | null;
+        isUnknown?: boolean;
+        skipped?: boolean;
+        flagged?: boolean;
+        timeSpentSec?: number;
+      }
+    >;
+  }
+): Promise<{
+  session: ExamSession;
+  questions: Question[];
+  revealedAnswers: Record<string, RevealedAnswerDetail>;
+}> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/submit`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function getSecureExamResult(sessionId: string): Promise<{
+  session: ExamSession;
+  questions: Question[];
+  revealedAnswers: Record<string, RevealedAnswerDetail>;
+}> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/result`);
+}
+
+export async function deleteSecureExamSession(
+  sessionId: string
+): Promise<{ ok: boolean; id: string }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+}
