@@ -209,6 +209,7 @@ export interface ExamIntegritySummary {
   rapidGuessCount: number;
   sameChoiceStreakMax: number;
   guessingFlag: boolean;
+  idleLocked?: boolean;
   integrityLevel: 'CLEAN' | 'NOTICE' | 'WARNING';
   notes?: string[];
 }

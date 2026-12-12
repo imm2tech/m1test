@@ -202,6 +202,7 @@ function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary 
     rapidGuessCount: 0,
     sameChoiceStreakMax: 0,
     guessingFlag: false,
+    idleLocked: false,
     integrityLevel: 'CLEAN',
     notes: [],
   };
@@ -223,6 +224,7 @@ function parseIntegrityState(
         rapidGuessCount: Math.max(0, Number(parsed.rapidGuessCount) || 0),
         sameChoiceStreakMax: Math.max(0, Number(parsed.sameChoiceStreakMax) || 0),
         guessingFlag: Boolean(parsed.guessingFlag),
+        idleLocked: Boolean(parsed.idleLocked),
         integrityLevel:
           parsed.integrityLevel === 'WARNING' || parsed.integrityLevel === 'NOTICE'
             ? parsed.integrityLevel
@@ -301,8 +303,12 @@ function computeFinalIntegritySummary(
     notes.push(`เลือกตัวเลือกตำแหน่งเดิมซ้ำติดกันสูงสุด ${sameChoiceStreakMax} ข้อ`);
   }
 
+  if (base.idleLocked) {
+    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที');
+  }
+
   const integrityLevel: ExamIntegritySummary['integrityLevel'] =
-    base.tabSwitchCount >= 2 || base.copyAttemptCount >= 2 || guessingFlag
+    base.idleLocked || base.tabSwitchCount >= 2 || base.copyAttemptCount >= 2 || guessingFlag
       ? 'WARNING'
       : base.tabSwitchCount >= 1 || base.copyAttemptCount >= 1 || rapidGuessCount >= 2
         ? 'NOTICE'
@@ -1647,6 +1653,17 @@ export function createSecureExamRouter(
       });
     } else if (evtType === 'fullscreen_exit') {
       integrity.fullscreenExitCount += 1;
+    } else if (evtType === 'idle_lock') {
+      integrity.idleLocked = true;
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_IDLE_LOCKED',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Exam ${sessionId} automatically locked after 5 minutes of inactivity`,
+      });
     }
 
     if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
@@ -1668,6 +1685,9 @@ export function createSecureExamRouter(
           integrity.fullscreenExitCount,
           Math.min(500, Math.floor(c.fullscreenExitCount))
         );
+      }
+      if (c.idleLocked === true) {
+        integrity.idleLocked = true;
       }
     }
 
@@ -1866,6 +1886,9 @@ export function createSecureExamRouter(
               baseIntegrity.fullscreenExitCount,
               Math.min(500, Math.floor(c.fullscreenExitCount))
             );
+          }
+          if (c.idleLocked === true) {
+            baseIntegrity.idleLocked = true;
           }
         }
         const finalIntegrity = computeFinalIntegritySummary(

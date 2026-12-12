@@ -853,6 +853,9 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                         (acc, h) => acc + (h.integrity?.rapidGuessCount ?? 0),
                         0
                       );
+                      const totalIdleLocks = recentWithIntegrity.filter(
+                        (h) => h.integrity?.idleLocked
+                      ).length;
                       const hasWarning = recentWithIntegrity.some(
                         (h) => h.integrity?.integrityLevel === 'WARNING'
                       );
@@ -873,6 +876,11 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                             <span>สลับหน้าจอ: {totalTabSwitches} ครั้ง</span>
                             <span>คัดลอกโจทย์: {totalCopyAttempts} ครั้ง</span>
                             <span>ตอบเร็วผิดปกติ (≤4 วิ): {totalRapidGuesses} ข้อ</span>
+                            {totalIdleLocks > 0 && (
+                              <span className="font-bold text-red-700">
+                                ล็อกอัตโนมัติ (นิ่งเกิน 5 นาที): {totalIdleLocks} ครั้ง
+                              </span>
+                            )}
                           </div>
                         </div>
                       );

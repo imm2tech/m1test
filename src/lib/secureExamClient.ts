@@ -417,11 +417,12 @@ export async function syncSecureExamProgress(
     questionTimes?: Record<string, number>;
     flagQuestionId?: string;
     flagged?: boolean;
-    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' };
+    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' };
     integrityCounts?: {
       tabSwitchCount?: number;
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
+      idleLocked?: boolean;
     };
   }
 ): Promise<{
@@ -445,6 +446,7 @@ export async function submitSecureExamSession(
       tabSwitchCount?: number;
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
+      idleLocked?: boolean;
     };
     finalAnswers?: Record<
       string,

@@ -855,7 +855,7 @@ export default function App() {
     (
       session: ExamSession,
       flagUpdate?: { questionId: string; flagged: boolean },
-      integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' }
+      integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' }
     ) => {
       if (!session.serverManaged || session.status !== 'in_progress') return;
       const questionTimes: Record<string, number> = {};
@@ -867,6 +867,7 @@ export default function App() {
             tabSwitchCount: session.integrity.tabSwitchCount,
             copyAttemptCount: session.integrity.copyAttemptCount,
             fullscreenExitCount: session.integrity.fullscreenExitCount,
+            idleLocked: Boolean(session.integrity.idleLocked),
           }
         : undefined;
       void syncSecureExamProgress(session.id, {
@@ -924,6 +925,7 @@ export default function App() {
                 tabSwitchCount: finalRaw.integrity.tabSwitchCount,
                 copyAttemptCount: finalRaw.integrity.copyAttemptCount,
                 fullscreenExitCount: finalRaw.integrity.fullscreenExitCount,
+                idleLocked: Boolean(finalRaw.integrity.idleLocked),
               }
             : undefined;
           const res = await submitSecureExamSession(finalRaw.id, {

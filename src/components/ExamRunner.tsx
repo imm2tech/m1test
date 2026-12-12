@@ -21,6 +21,7 @@ import {
   Maximize2,
   Minimize2,
   AlertTriangle,
+  Lock,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -65,11 +66,13 @@ interface ExamRunnerProps {
   onSyncProgress?: (
     session: ExamSession,
     flagUpdate?: { questionId: string; flagged: boolean },
-    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' }
+    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' }
   ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
   onExitToHub: () => void;
 }
+
+const IDLE_LOCK_SECONDS = 5 * 60; // 5 minutes (300 seconds) inactivity auto-lock
 
 export const ExamRunner: React.FC<ExamRunnerProps> = ({
   session,
@@ -90,10 +93,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [idleRemainingSec, setIdleRemainingSec] = useState<number>(IDLE_LOCK_SECONDS);
+  const [isIdleLocked, setIsIdleLocked] = useState<boolean>(false);
   const lastTabSwitchMsRef = useRef<number>(0);
   const enteredFullscreenRef = useRef<boolean>(false);
+  const lastActivityMsRef = useRef<number>(Date.now());
+  const idleLockedTriggeredRef = useRef<boolean>(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
+
+  const resetIdleTimer = useCallback(() => {
+    if (idleLockedTriggeredRef.current) return;
+    lastActivityMsRef.current = Date.now();
+    setIdleRemainingSec(IDLE_LOCK_SECONDS);
+  }, []);
 
   const currentQId = session.questionIds[session.currentIndex];
   const currentQuestion = questionMap.get(currentQId);
@@ -104,7 +117,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const isSpeedMode = session.mode === 'speed';
 
   const recordIntegrityEvent = useCallback(
-    (type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit', alertText: string) => {
+    (
+      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock',
+      alertText: string
+    ) => {
       const latest = sessionRef.current;
       if (latest.status !== 'in_progress' || latest.isPaused) return;
       const prev: ExamIntegritySummary = latest.integrity ?? {
@@ -115,6 +131,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         rapidGuessCount: 0,
         sameChoiceStreakMax: 0,
         guessingFlag: false,
+        idleLocked: false,
         integrityLevel: 'CLEAN',
         notes: [],
       };
@@ -123,6 +140,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         tabSwitchCount: prev.tabSwitchCount + (type === 'tab_switch' ? 1 : 0),
         copyAttemptCount: prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0),
         fullscreenExitCount: prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0),
+        idleLocked: prev.idleLocked || type === 'idle_lock',
       };
       const updated: ExamSession = {
         ...latest,
@@ -198,6 +216,89 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       // Fullscreen may be restricted in embedded iframe
     }
   };
+
+  // Reset idle lock state whenever a different session is opened
+  useEffect(() => {
+    idleLockedTriggeredRef.current = false;
+    setIsIdleLocked(false);
+    lastActivityMsRef.current = Date.now();
+    setIdleRemainingSec(IDLE_LOCK_SECONDS);
+  }, [session.id]);
+
+  // 5-minute inactivity countdown & immediate auto-lock (wall-clock accurate even across background tabs)
+  useEffect(() => {
+    if (session.status !== 'in_progress' || session.isPaused || isSubmitting || isIdleLocked) {
+      return;
+    }
+
+    lastActivityMsRef.current = Date.now();
+    setIdleRemainingSec(IDLE_LOCK_SECONDS);
+
+    const checkIdleLock = () => {
+      if (idleLockedTriggeredRef.current) return;
+      const latest = sessionRef.current;
+      if (latest.status !== 'in_progress' || latest.isPaused) return;
+
+      const idleElapsed = Math.floor((Date.now() - lastActivityMsRef.current) / 1000);
+      const remaining = Math.max(0, IDLE_LOCK_SECONDS - idleElapsed);
+      setIdleRemainingSec(remaining);
+
+      if (remaining <= 0) {
+        idleLockedTriggeredRef.current = true;
+        setIsIdleLocked(true);
+
+        const prevIntegrity: ExamIntegritySummary = latest.integrity ?? {
+          choicesShuffled: isSecureExamMode(latest.mode),
+          tabSwitchCount: 0,
+          copyAttemptCount: 0,
+          fullscreenExitCount: 0,
+          rapidGuessCount: 0,
+          sameChoiceStreakMax: 0,
+          guessingFlag: false,
+          idleLocked: true,
+          integrityLevel: 'WARNING',
+          notes: [],
+        };
+        const lockedSession: ExamSession = {
+          ...latest,
+          updatedAt: new Date().toISOString(),
+          integrity: {
+            ...prevIntegrity,
+            idleLocked: true,
+            integrityLevel: 'WARNING',
+          },
+        };
+        setIntegrityAlert(
+          'ข้อสอบถูกล็อกทันทีเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ'
+        );
+        onUpdateSession(lockedSession);
+        if (lockedSession.serverManaged && onSyncProgress) {
+          onSyncProgress(lockedSession, undefined, { type: 'idle_lock' });
+        }
+        void onCompleteSession(lockedSession);
+      }
+    };
+
+    const timer = window.setInterval(checkIdleLock, 1000);
+    const onVisReturn = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisReturn);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisReturn);
+    };
+  }, [
+    session.status,
+    session.isPaused,
+    isSubmitting,
+    isIdleLocked,
+    onUpdateSession,
+    onSyncProgress,
+    onCompleteSession,
+  ]);
 
   // Sync numeric/short-answer input draft when navigating between questions
   useEffect(() => {
@@ -305,8 +406,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const handleGoTo = useCallback(
     (idx: number) => {
+      if (idleLockedTriggeredRef.current) return;
       const latest = sessionRef.current;
       if (idx < 0 || idx >= latest.questionIds.length) return;
+      resetIdleTimer();
       const nextSession: ExamSession = {
         ...latest,
         currentIndex: idx,
@@ -317,15 +420,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         onSyncProgress(nextSession);
       }
     },
-    [onUpdateSession, onSyncProgress]
+    [onUpdateSession, onSyncProgress, resetIdleTimer]
   );
 
   const handleSelectChoice = useCallback(
     (choiceIdx: number) => {
+      if (idleLockedTriggeredRef.current) return;
       const latest = sessionRef.current;
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
       if (!curAtt) return;
+      resetIdleTimer();
 
       // Offline practice pool evaluates locally; protected server questions NEVER trust client correctness
       const isOfflinePractice =
@@ -392,16 +497,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }, 280);
       }
     },
-    [currentQId, currentQuestion, isSpeedMode, onSaveAnswer, triggerAutoSave, handleGoTo]
+    [currentQId, currentQuestion, isSpeedMode, secureMode, onSaveAnswer, triggerAutoSave, handleGoTo, resetIdleTimer]
   );
 
   const handleSubmitTextAnswer = useCallback(() => {
+    if (idleLockedTriggeredRef.current) return;
     const latest = sessionRef.current;
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     const cleaned = textDraft.trim();
     if (!cleaned) return;
+    resetIdleTimer();
 
     const updated: ExamSession = {
       ...latest,
@@ -430,13 +537,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         currentIndex: updated.currentIndex,
       });
     }
-  }, [currentQId, textDraft, onSaveAnswer, triggerAutoSave]);
+  }, [currentQId, textDraft, onSaveAnswer, triggerAutoSave, resetIdleTimer]);
 
   const handleMarkUnknownAction = useCallback(() => {
+    if (idleLockedTriggeredRef.current) return;
     const latest = sessionRef.current;
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
+    resetIdleTimer();
 
     const updated: ExamSession = {
       ...latest,
@@ -462,13 +571,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         elapsedSec: updated.elapsedSec,
       });
     }
-  }, [currentQId, onMarkUnknown, triggerAutoSave]);
+  }, [currentQId, onMarkUnknown, triggerAutoSave, resetIdleTimer]);
 
   const handleSkipAction = useCallback(() => {
+    if (idleLockedTriggeredRef.current) return;
     const latest = sessionRef.current;
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
+    resetIdleTimer();
 
     const nextIdx = Math.min(latest.questionIds.length - 1, latest.currentIndex + 1);
     const updated: ExamSession = {
@@ -496,7 +607,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         elapsedSec: updated.elapsedSec,
       });
     }
-  }, [currentQId, onSkipQuestion, triggerAutoSave]);
+  }, [currentQId, onSkipQuestion, triggerAutoSave, resetIdleTimer]);
 
   // Phase 4: Keyboard shortcuts (A/B/C/D or 1/2/3/4, U=unknown, S=skip, ArrowLeft/ArrowRight)
   useEffect(() => {
@@ -704,6 +815,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   ตอบเร็วผิดปกติ (≤4 วิ):{' '}
                   <strong className="font-mono">{session.integrity.rapidGuessCount} ข้อ</strong>
                 </span>
+                {session.integrity.idleLocked && (
+                  <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 font-semibold text-red-700">
+                    <Lock className="h-3 w-3" />
+                    ล็อกอัตโนมัติ (ไม่ทำข้อสอบภายใน 5 นาที)
+                  </span>
+                )}
               </div>
               {session.integrity.notes && session.integrity.notes.length > 0 && (
                 <ul className="mt-2 list-disc pl-5 text-xs text-slate-700 space-y-0.5">
@@ -754,6 +871,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   );
 
   const handleToggleFlag = () => {
+    if (idleLockedTriggeredRef.current) return;
+    resetIdleTimer();
     const nextFlagged = !currentAttempt.flagged;
     const updated: ExamSession = {
       ...session,
@@ -873,6 +992,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </span>
             </div>
 
+            {/* 5-Minute Inactivity Countdown Badge */}
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                isIdleLocked || idleRemainingSec <= 60
+                  ? 'border-red-300 bg-red-50 text-red-700 animate-pulse'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+              title="หากไม่มีการทำข้อสอบครบ 5 นาที ระบบจะล็อกและส่งข้อสอบอัตโนมัติทันที"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>
+                {isIdleLocked
+                  ? 'ล็อกข้อสอบแล้ว'
+                  : idleRemainingSec <= 60
+                    ? `จะล็อกใน ${formatSeconds(idleRemainingSec)}`
+                    : `ล็อกหากนิ่ง ${formatSeconds(idleRemainingSec)}`}
+              </span>
+            </div>
+
             {secureMode && (
               <button
                 type="button"
@@ -891,8 +1029,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             <button
               type="button"
+              disabled={isIdleLocked}
               onClick={handleTogglePause}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               {session.isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
               {session.isPaused ? 'ทำต่อ' : 'หยุดเวลา'}
@@ -900,8 +1039,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             <button
               type="button"
+              disabled={isIdleLocked}
               onClick={handleSaveAndExit}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Save className="h-3.5 w-3.5" />
               พักไว้ก่อน
@@ -909,12 +1049,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             <button
               type="button"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isIdleLocked}
               onClick={() => setConfirmSubmit(true)}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
             >
               <Send className="h-3.5 w-3.5" />
-              {isSubmitting ? 'กำลังตรวจ...' : 'ส่งข้อสอบ'}
+              {isSubmitting || isIdleLocked ? 'กำลังตรวจ...' : 'ส่งข้อสอบ'}
             </button>
           </div>
         </div>
@@ -978,10 +1118,63 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
       )}
 
+      {/* 5-Minute Inactivity Auto-Lock Warning / Lock Banner */}
+      {isIdleLocked && (
+        <div className="flex items-start gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3.5 text-xs text-red-900">
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+          <div>
+            <div className="text-sm font-bold text-red-800">
+              ข้อสอบถูกล็อกทันทีเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที
+            </div>
+            <div className="mt-0.5">
+              ระบบปิดการแก้ไขคำตอบและกำลังส่งคำตอบที่ทำไว้ทั้งหมดเข้าตรวจคะแนนอัตโนมัติ
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!isIdleLocked && idleRemainingSec <= 60 && !session.isPaused && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
+          <div className="flex items-start gap-2">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div>
+              <span className="font-bold">
+                ใกล้ครบกำหนดไม่เคลื่อนไหว 5 นาที — ระบบจะล็อกข้อสอบอัตโนมัติใน{' '}
+                <span className="font-mono text-sm text-red-700">
+                  {formatSeconds(idleRemainingSec)}
+                </span>
+              </span>
+              <div className="mt-0.5 text-[11px] text-red-800">
+                เลือกคำตอบ เปลี่ยนข้อ หรือกดปุ่มด้านขวาเพื่อยืนยันว่ากำลังทำข้อสอบอยู่
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={resetIdleTimer}
+            className="min-h-[36px] shrink-0 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+          >
+            ยังทำข้อสอบอยู่ (รีเซ็ต 5:00)
+          </button>
+        </div>
+      )}
+
       {/* Main Split Stage: Question Card + Navigator */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          {session.isPaused ? (
+          {isIdleLocked ? (
+            <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-red-200 bg-white p-8 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-100 text-red-700">
+                <Lock className="h-7 w-7" />
+              </div>
+              <h3 className="mt-4 text-lg font-bold text-red-800">
+                ล็อกข้อสอบอัตโนมัติแล้ว (ไม่มีการทำข้อสอบเกิน 5 นาที)
+              </h3>
+              <p className="mt-1 max-w-md text-sm text-slate-600">
+                ระบบไม่สามารถให้แก้ไขคำตอบต่อได้ และกำลังส่งคำตอบที่ทำไว้ทั้งหมดเพื่อสรุปผลสอบ...
+              </p>
+            </div>
+          ) : session.isPaused ? (
             <div className="flex min-h-[380px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-700">
                 <Pause className="h-6 w-6" />
@@ -1125,7 +1318,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       type={currentQuestion.questionType === 'numeric' ? 'text' : 'text'}
                       inputMode={currentQuestion.questionType === 'numeric' ? 'decimal' : 'text'}
                       value={textDraft}
-                      onChange={(e) => setTextDraft(e.target.value)}
+                      onChange={(e) => {
+                        resetIdleTimer();
+                        setTextDraft(e.target.value);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
