@@ -17,10 +17,15 @@ import {
   HelpCircle,
   SkipForward,
   ShieldCheck,
+  ShieldAlert,
+  Maximize2,
+  Minimize2,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
   DIFFICULTY_LABELS,
+  ExamIntegritySummary,
   ExamSession,
   Question,
   SUBJECT_MAP,
@@ -57,7 +62,11 @@ interface ExamRunnerProps {
     timeSpentSec: number;
     elapsedSec: number;
   }) => Promise<void> | void;
-  onSyncProgress?: (session: ExamSession, flagUpdate?: { questionId: string; flagged: boolean }) => void;
+  onSyncProgress?: (
+    session: ExamSession,
+    flagUpdate?: { questionId: string; flagged: boolean },
+    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' }
+  ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
   onExitToHub: () => void;
 }
@@ -78,6 +87,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [lastSavedFlash, setLastSavedFlash] = useState<string>('');
   const [textDraft, setTextDraft] = useState<string>('');
+  const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
+  const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const lastTabSwitchMsRef = useRef<number>(0);
+  const enteredFullscreenRef = useRef<boolean>(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
@@ -88,6 +102,102 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const secureMode = isSecureExamMode(session.mode);
   const isPracticeInstant = !secureMode;
   const isSpeedMode = session.mode === 'speed';
+
+  const recordIntegrityEvent = useCallback(
+    (type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit', alertText: string) => {
+      const latest = sessionRef.current;
+      if (latest.status !== 'in_progress' || latest.isPaused) return;
+      const prev: ExamIntegritySummary = latest.integrity ?? {
+        choicesShuffled: isSecureExamMode(latest.mode),
+        tabSwitchCount: 0,
+        copyAttemptCount: 0,
+        fullscreenExitCount: 0,
+        rapidGuessCount: 0,
+        sameChoiceStreakMax: 0,
+        guessingFlag: false,
+        integrityLevel: 'CLEAN',
+        notes: [],
+      };
+      const nextIntegrity: ExamIntegritySummary = {
+        ...prev,
+        tabSwitchCount: prev.tabSwitchCount + (type === 'tab_switch' ? 1 : 0),
+        copyAttemptCount: prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0),
+        fullscreenExitCount: prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0),
+      };
+      const updated: ExamSession = {
+        ...latest,
+        integrity: nextIntegrity,
+      };
+      onUpdateSession(updated);
+      setIntegrityAlert(alertText);
+      if (updated.serverManaged && onSyncProgress) {
+        onSyncProgress(updated, undefined, { type });
+      }
+    },
+    [onUpdateSession, onSyncProgress]
+  );
+
+  // Anti-cheat listener: detect tab switch / window blur & fullscreen exit in secure exam modes
+  useEffect(() => {
+    if (!secureMode || session.status !== 'in_progress' || session.isPaused) return;
+
+    const triggerTabSwitch = () => {
+      const now = Date.now();
+      if (now - lastTabSwitchMsRef.current < 2500) return;
+      lastTabSwitchMsRef.current = now;
+      const nextCount = (sessionRef.current.integrity?.tabSwitchCount ?? 0) + 1;
+      recordIntegrityEvent(
+        'tab_switch',
+        `ตรวจพบการสลับหน้าจอหรือออกจากหน้าสอบ (ครั้งที่ ${nextCount}) — ระบบบันทึกไว้ในรายงานผลสอบแล้ว`
+      );
+    };
+
+    const onVisChange = () => {
+      if (document.hidden) {
+        triggerTabSwitch();
+      }
+    };
+    const onWindowBlur = () => {
+      triggerTabSwitch();
+    };
+    const onFullscreenChange = () => {
+      const activeFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(activeFs);
+      if (activeFs) {
+        enteredFullscreenRef.current = true;
+      } else if (enteredFullscreenRef.current) {
+        recordIntegrityEvent(
+          'fullscreen_exit',
+          'ออกจากโหมดเต็มจอระหว่างทำข้อสอบ — ระบบบันทึกเหตุการณ์ไว้ในรายงานผลสอบแล้ว'
+        );
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, [secureMode, session.status, session.isPaused, recordIntegrityEvent]);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        enteredFullscreenRef.current = true;
+        setIsFullscreen(true);
+      } else {
+        enteredFullscreenRef.current = false;
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Fullscreen may be restricted in embedded iframe
+    }
+  };
 
   // Sync numeric/short-answer input draft when navigating between questions
   useEffect(() => {
@@ -256,6 +366,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       };
       triggerAutoSave(updated, 'บันทึกคำตอบอัตโนมัติแล้ว');
 
+      // Gentle real-time anti-guessing check in secure exam modes
+      if (secureMode && !isSpeedMode) {
+        if (curAtt.timeSpentSec <= 3) {
+          setRapidGuessStreak((prev) => prev + 1);
+        } else {
+          setRapidGuessStreak(0);
+        }
+      }
+
       if (latest.serverManaged && onSaveAnswer) {
         void onSaveAnswer({
           session: updated,
@@ -390,6 +509,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       ) {
         return;
       }
+      if (secureMode && (e.ctrlKey || e.metaKey)) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'c' || lower === 'x' || lower === 'u' || lower === 'p') {
+          e.preventDefault();
+          const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
+          recordIntegrityEvent(
+            'copy_attempt',
+            `ไม่อนุญาตให้คัดลอกหรือพิมพ์โจทย์ในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
+          );
+          return;
+        }
+      }
+
       const key = e.key.toLowerCase();
       if (key === 'a' || key === '1') {
         e.preventDefault();
@@ -423,6 +555,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     session.status,
     session.isPaused,
     confirmSubmit,
+    secureMode,
+    recordIntegrityEvent,
     handleSelectChoice,
     handleMarkUnknownAction,
     handleSkipAction,
@@ -509,6 +643,77 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
           </div>
+
+          {session.integrity && (
+            <div
+              className={`mt-5 rounded-xl border p-4 ${
+                session.integrity.integrityLevel === 'WARNING'
+                  ? 'border-red-200 bg-red-50/70'
+                  : session.integrity.integrityLevel === 'NOTICE'
+                    ? 'border-amber-200 bg-amber-50/70'
+                    : 'border-emerald-200 bg-emerald-50/60'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                  {session.integrity.integrityLevel === 'CLEAN' ? (
+                    <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                  ) : (
+                    <ShieldAlert
+                      className={`h-4 w-4 ${
+                        session.integrity.integrityLevel === 'WARNING'
+                          ? 'text-red-600'
+                          : 'text-amber-700'
+                      }`}
+                    />
+                  )}
+                  รายงานความโปร่งใสในการสอบ (Exam Integrity)
+                </div>
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    session.integrity.integrityLevel === 'WARNING'
+                      ? 'bg-red-100 text-red-700'
+                      : session.integrity.integrityLevel === 'NOTICE'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  {session.integrity.integrityLevel === 'CLEAN'
+                    ? 'ปกติ (CLEAN)'
+                    : session.integrity.integrityLevel === 'NOTICE'
+                      ? 'ควรตรวจสอบ (NOTICE)'
+                      : 'พบความเสี่ยง (WARNING)'}
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-700">
+                <span>
+                  สลับตัวเลือก ก–ง:{' '}
+                  <strong className="font-mono">
+                    {session.integrity.choicesShuffled ? 'เปิดใช้งาน' : 'ปกติ'}
+                  </strong>
+                </span>
+                <span>
+                  สลับหน้าจอ:{' '}
+                  <strong className="font-mono">{session.integrity.tabSwitchCount} ครั้ง</strong>
+                </span>
+                <span>
+                  คัดลอกโจทย์:{' '}
+                  <strong className="font-mono">{session.integrity.copyAttemptCount} ครั้ง</strong>
+                </span>
+                <span>
+                  ตอบเร็วผิดปกติ (≤4 วิ):{' '}
+                  <strong className="font-mono">{session.integrity.rapidGuessCount} ข้อ</strong>
+                </span>
+              </div>
+              {session.integrity.notes && session.integrity.notes.length > 0 && (
+                <ul className="mt-2 list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+                  {session.integrity.notes.map((note, idx) => (
+                    <li key={idx}>{note}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
 
         <FiveColumnResultTable session={session} questionMap={questionMap} />
@@ -668,6 +873,22 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </span>
             </div>
 
+            {secureMode && (
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                title="เข้าสู่หรือออกจากโหมดเต็มจอระหว่างทำข้อสอบ"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                {isFullscreen ? 'ออกเต็มจอ' : 'เต็มจอ'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleTogglePause}
@@ -718,6 +939,45 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
       </div>
 
+      {/* Anti-Cheat & Anti-Guessing Banners in Secure Exam Mode */}
+      {secureMode && integrityAlert && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+          <div className="flex items-start gap-2">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div>
+              <div className="font-bold">แจ้งเตือนความโปร่งใสในการสอบ</div>
+              <div className="mt-0.5">{integrityAlert}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIntegrityAlert(null)}
+            className="shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+          >
+            รับทราบ
+          </button>
+        </div>
+      )}
+
+      {secureMode && rapidGuessStreak >= 3 && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <span className="font-bold">ตรวจพบการตอบเร็วผิดปกติติดกัน {rapidGuessStreak} ข้อ: </span>
+              กรุณาอ่านโจทย์และตรวจสอบคำตอบให้รอบคอบก่อนเลือก (หากไม่แน่ใจสามารถกดปุ่ม "ไม่ทราบคำตอบ" หรือ "ข้ามไปก่อน" แทนการเดาสุ่ม)
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRapidGuessStreak(0)}
+            className="shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            ปิด
+          </button>
+        </div>
+      )}
+
       {/* Main Split Stage: Question Card + Navigator */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="lg:col-span-8">
@@ -751,7 +1011,33 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+            <div
+              onCopy={(e) => {
+                if (!secureMode) return;
+                e.preventDefault();
+                const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
+                recordIntegrityEvent(
+                  'copy_attempt',
+                  `ระบบป้องกันการคัดลอกโจทย์ในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
+                );
+              }}
+              onCut={(e) => {
+                if (!secureMode) return;
+                e.preventDefault();
+              }}
+              onContextMenu={(e) => {
+                if (!secureMode) return;
+                e.preventDefault();
+                const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
+                recordIntegrityEvent(
+                  'copy_attempt',
+                  `ปิดเมนูคลิกขวาขณะทำข้อสอบในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
+                );
+              }}
+              className={`rounded-xl border border-slate-200 bg-white p-5 sm:p-6 ${
+                secureMode ? 'select-none' : ''
+              }`}
+            >
               {/* Metadata Header */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">

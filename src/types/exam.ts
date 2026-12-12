@@ -201,6 +201,18 @@ export interface QuestionAttempt {
   answeredAt: string | null;
 }
 
+export interface ExamIntegritySummary {
+  choicesShuffled: boolean;
+  tabSwitchCount: number;
+  copyAttemptCount: number;
+  fullscreenExitCount: number;
+  rapidGuessCount: number;
+  sameChoiceStreakMax: number;
+  guessingFlag: boolean;
+  integrityLevel: 'CLEAN' | 'NOTICE' | 'WARNING';
+  notes?: string[];
+}
+
 export interface ExamSession {
   id: string;
   mode: ExamModeType;
@@ -225,6 +237,8 @@ export interface ExamSession {
   serverManaged?: boolean;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
+  /** Server-authoritative anti-cheat & anti-guessing summary */
+  integrity?: ExamIntegritySummary;
 }
 
 export interface WrongAnswerEntry {

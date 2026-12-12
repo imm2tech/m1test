@@ -6,9 +6,11 @@ import { isSecureExamMode } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
   Difficulty,
+  ExamIntegritySummary,
   ExamModeType,
   ExamSession,
   ProtectedQuestion,
+  Question,
   QuestionAttempt,
   RevealedAnswerDetail,
   SubjectKey,
@@ -61,6 +63,8 @@ interface SecureExamSessionRow {
   started_at: string;
   updated_at: string;
   completed_at: string | null;
+  choice_orders_json?: string | null;
+  integrity_json?: string | null;
 }
 
 const VALID_MODES = new Set<ExamModeType>([
@@ -132,9 +136,192 @@ function normalizeTextAnswer(val: string): string {
   return val.trim().toLowerCase().replace(/,/g, '').replace(/\s+/g, ' ');
 }
 
+type ChoicePermutation = [number, number, number, number];
+type ChoiceOrdersMap = Record<string, ChoicePermutation>;
+
+const POSITIONAL_CHOICE_PATTERN =
+  /ถูกทุกข้อ|ผิดทุกข้อ|ถูกทั้ง|ข้อ\s*[กขคง]|ทั้ง\s*[กขคง]|all of the above|none of the above|both\s+[ab]/i;
+
+function isSafeToShuffleChoices(q: ProtectedQuestion): boolean {
+  if (q.questionType === 'numeric' || q.questionType === 'short_answer') return false;
+  if (!Array.isArray(q.choices) || q.choices.length !== 4) return false;
+  return !q.choices.some((c) => POSITIONAL_CHOICE_PATTERN.test(c));
+}
+
+function generateChoicePermutation(q: ProtectedQuestion, shouldShuffle: boolean): ChoicePermutation {
+  const perm: ChoicePermutation = [0, 1, 2, 3];
+  if (!shouldShuffle || !isSafeToShuffleChoices(q)) return perm;
+  for (let i = perm.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = perm[i];
+    perm[i] = perm[j];
+    perm[j] = tmp;
+  }
+  return perm;
+}
+
+function parseChoiceOrders(raw: string | null | undefined): ChoiceOrdersMap {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') return parsed as ChoiceOrdersMap;
+  } catch {
+    // ignore malformed legacy JSON
+  }
+  return {};
+}
+
+function applyChoicePermutation(q: Question, perm?: ChoicePermutation): Question {
+  if (!perm || perm.length !== 4 || q.choices.length !== 4) return q;
+  return {
+    ...q,
+    choices: [
+      q.choices[perm[0]],
+      q.choices[perm[1]],
+      q.choices[perm[2]],
+      q.choices[perm[3]],
+    ],
+  };
+}
+
+function getDisplayedCorrectIndex(
+  origCorrectIndex: 0 | 1 | 2 | 3,
+  perm?: ChoicePermutation
+): 0 | 1 | 2 | 3 {
+  if (!perm || perm.length !== 4) return origCorrectIndex;
+  const idx = perm.indexOf(origCorrectIndex);
+  return idx >= 0 && idx <= 3 ? (idx as 0 | 1 | 2 | 3) : origCorrectIndex;
+}
+
+function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary {
+  return {
+    choicesShuffled,
+    tabSwitchCount: 0,
+    copyAttemptCount: 0,
+    fullscreenExitCount: 0,
+    rapidGuessCount: 0,
+    sameChoiceStreakMax: 0,
+    guessingFlag: false,
+    integrityLevel: 'CLEAN',
+    notes: [],
+  };
+}
+
+function parseIntegrityState(
+  raw: string | null | undefined,
+  choicesShuffledFallback: boolean
+): ExamIntegritySummary {
+  if (!raw) return createInitialIntegrity(choicesShuffledFallback);
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExamIntegritySummary>;
+    if (parsed && typeof parsed === 'object') {
+      return {
+        choicesShuffled: Boolean(parsed.choicesShuffled ?? choicesShuffledFallback),
+        tabSwitchCount: Math.max(0, Number(parsed.tabSwitchCount) || 0),
+        copyAttemptCount: Math.max(0, Number(parsed.copyAttemptCount) || 0),
+        fullscreenExitCount: Math.max(0, Number(parsed.fullscreenExitCount) || 0),
+        rapidGuessCount: Math.max(0, Number(parsed.rapidGuessCount) || 0),
+        sameChoiceStreakMax: Math.max(0, Number(parsed.sameChoiceStreakMax) || 0),
+        guessingFlag: Boolean(parsed.guessingFlag),
+        integrityLevel:
+          parsed.integrityLevel === 'WARNING' || parsed.integrityLevel === 'NOTICE'
+            ? parsed.integrityLevel
+            : 'CLEAN',
+        notes: Array.isArray(parsed.notes) ? parsed.notes.map(String) : [],
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return createInitialIntegrity(choicesShuffledFallback);
+}
+
+function computeFinalIntegritySummary(
+  base: ExamIntegritySummary,
+  questionIds: string[],
+  attempts: Record<string, QuestionAttempt>
+): ExamIntegritySummary {
+  let rapidGuessCount = 0;
+  let sameChoiceStreakMax = 0;
+  let currentStreak = 0;
+  let prevChoice: number | null = null;
+
+  for (const qId of questionIds) {
+    const att = attempts[qId];
+    if (!att || att.isUnknown || att.skipped) {
+      currentStreak = 0;
+      prevChoice = null;
+      continue;
+    }
+    const answered =
+      att.selectedIndex !== null || Boolean(att.textAnswer && att.textAnswer.trim());
+    if (!answered) {
+      currentStreak = 0;
+      prevChoice = null;
+      continue;
+    }
+    if (att.timeSpentSec <= 4) {
+      rapidGuessCount += 1;
+    }
+    if (att.selectedIndex !== null) {
+      if (att.selectedIndex === prevChoice) {
+        currentStreak += 1;
+      } else {
+        currentStreak = 1;
+        prevChoice = att.selectedIndex;
+      }
+      if (currentStreak > sameChoiceStreakMax) {
+        sameChoiceStreakMax = currentStreak;
+      }
+    } else {
+      currentStreak = 0;
+      prevChoice = null;
+    }
+  }
+
+  const totalQuestions = questionIds.length;
+  const rapidThreshold = Math.max(3, Math.ceil(totalQuestions * 0.3));
+  const guessingFlag =
+    rapidGuessCount >= rapidThreshold || (totalQuestions >= 8 && sameChoiceStreakMax >= 6);
+
+  const notes: string[] = [];
+  if (base.tabSwitchCount > 0) {
+    notes.push(`ตรวจพบการสลับหน้าจอ/ออกจากหน้าสอบ ${base.tabSwitchCount} ครั้ง`);
+  }
+  if (base.copyAttemptCount > 0) {
+    notes.push(`ตรวจพบความพยายามคัดลอกโจทย์/คลิกขวา ${base.copyAttemptCount} ครั้ง`);
+  }
+  if (base.fullscreenExitCount > 0) {
+    notes.push(`ออกจากโหมดเต็มจอระหว่างสอบ ${base.fullscreenExitCount} ครั้ง`);
+  }
+  if (rapidGuessCount > 0) {
+    notes.push(`ตอบเร็วผิดปกติ (ไม่เกิน 4 วินาที/ข้อ) จำนวน ${rapidGuessCount} ข้อ`);
+  }
+  if (totalQuestions >= 8 && sameChoiceStreakMax >= 6) {
+    notes.push(`เลือกตัวเลือกตำแหน่งเดิมซ้ำติดกันสูงสุด ${sameChoiceStreakMax} ข้อ`);
+  }
+
+  const integrityLevel: ExamIntegritySummary['integrityLevel'] =
+    base.tabSwitchCount >= 2 || base.copyAttemptCount >= 2 || guessingFlag
+      ? 'WARNING'
+      : base.tabSwitchCount >= 1 || base.copyAttemptCount >= 1 || rapidGuessCount >= 2
+        ? 'NOTICE'
+        : 'CLEAN';
+
+  return {
+    ...base,
+    rapidGuessCount,
+    sameChoiceStreakMax,
+    guessingFlag,
+    integrityLevel,
+    notes,
+  };
+}
+
 function evaluateSingleAttempt(
   question: ProtectedQuestion,
-  attempt: QuestionAttempt
+  attempt: QuestionAttempt,
+  perm?: ChoicePermutation
 ): boolean {
   if (attempt.isUnknown || attempt.skipped) return false;
   if (question.questionType === 'numeric' || question.questionType === 'short_answer') {
@@ -157,7 +344,8 @@ function evaluateSingleAttempt(
       return false;
     });
   }
-  return attempt.selectedIndex !== null && attempt.selectedIndex === question.correctIndex;
+  const displayedCorrect = getDisplayedCorrectIndex(question.correctIndex, perm);
+  return attempt.selectedIndex !== null && attempt.selectedIndex === displayedCorrect;
 }
 
 function sanitizeAttemptsForInProgress(
@@ -213,6 +401,9 @@ function rowToExamSession(
 ): ExamSession {
   const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
   const isCompleted = row.status === 'completed';
+  const integrity = row.integrity_json
+    ? parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode))
+    : undefined;
   return {
     id: row.id,
     mode: row.mode,
@@ -237,6 +428,7 @@ function rowToExamSession(
     avgTimePerQuestionSec: isCompleted ? row.avg_time_per_question_sec : 0,
     serverManaged: true,
     ...(isCompleted && revealedAnswers ? { revealedAnswers } : {}),
+    ...(integrity ? { integrity } : {}),
   };
 }
 
@@ -977,6 +1169,11 @@ export function createSecureExamRouter(
       }
 
       const questionIds = selected.map((q) => q.id);
+      const choiceOrders: ChoiceOrdersMap = {};
+      for (const q of selected) {
+        choiceOrders[q.id] = generateChoicePermutation(q, secureMode);
+      }
+      const initialIntegrity = createInitialIntegrity(secureMode);
 
       db.prepare(`
         INSERT INTO secure_exam_sessions (
@@ -984,8 +1181,8 @@ export function createSecureExamRouter(
           question_ids_json, attempts_json, current_index, elapsed_sec,
           time_limit_sec, per_question_target_sec, is_paused, status,
           score, total_questions, accuracy, avg_time_per_question_sec,
-          started_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL)
+          started_at, updated_at, completed_at, choice_orders_json, integrity_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?)
       `).run(
         sessionId,
         principal.id,
@@ -999,7 +1196,9 @@ export function createSecureExamRouter(
         perQuestionTargetSec,
         selected.length,
         nowIso,
-        nowIso
+        nowIso,
+        JSON.stringify(choiceOrders),
+        JSON.stringify(initialIntegrity)
       );
 
       const row = db
@@ -1008,7 +1207,10 @@ export function createSecureExamRouter(
 
       // STRICT SANITIZATION: Never include correctIndex, explanation, acceptedAnswers, or explanation diagrams!
       const sanitizedQuestions = selected.map((q) =>
-        toSanitizedPublicQuestion(q, { includeHint: !secureMode })
+        applyChoicePermutation(
+          toSanitizedPublicQuestion(q, { includeHint: !secureMode }),
+          choiceOrders[q.id]
+        )
       );
 
       logAudit({
@@ -1073,6 +1275,7 @@ export function createSecureExamRouter(
     }
 
     const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     const qMap = getProtectedQuestionsByIds(db, questionIds);
     const isSecure = Boolean(row.is_secure_mode);
     const isCompleted = row.status === 'completed';
@@ -1080,7 +1283,12 @@ export function createSecureExamRouter(
     const questions = questionIds
       .map((id) => qMap.get(id))
       .filter((q): q is ProtectedQuestion => Boolean(q))
-      .map((q) => toSanitizedPublicQuestion(q, { includeHint: !isSecure || isCompleted }));
+      .map((q) =>
+        applyChoicePermutation(
+          toSanitizedPublicQuestion(q, { includeHint: !isSecure || isCompleted }),
+          choiceOrders[q.id]
+        )
+      );
 
     let revealedAnswers: Record<string, RevealedAnswerDetail> | undefined;
     if (isCompleted) {
@@ -1093,7 +1301,7 @@ export function createSecureExamRouter(
         revealedAnswers[qId] = {
           questionId: q.id,
           isCorrect: Boolean(att.isCorrect),
-          correctIndex: q.correctIndex,
+          correctIndex: getDisplayedCorrectIndex(q.correctIndex, choiceOrders[qId]),
           acceptedAnswers: q.acceptedAnswers,
           explanation: q.explanation,
           explanation_illustration_data: q.explanation_illustration_data,
@@ -1209,16 +1417,18 @@ export function createSecureExamRouter(
     };
 
     const isSecure = Boolean(row.is_secure_mode);
+    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     let revealed: RevealedAnswerDetail | null = null;
 
     // Practice / Learning / Weak / Wrong / Adaptive may reveal answer ONLY AFTER submitting an answer
     if (!isSecure && hasAnswer && req.body?.reveal !== false) {
-      const isCorrect = evaluateSingleAttempt(question, nextAttempt);
+      const perm = choiceOrders[questionId];
+      const isCorrect = evaluateSingleAttempt(question, nextAttempt, perm);
       nextAttempt.isCorrect = isCorrect;
       revealed = {
         questionId: question.id,
         isCorrect,
-        correctIndex: question.correctIndex,
+        correctIndex: getDisplayedCorrectIndex(question.correctIndex, perm),
         acceptedAnswers: question.acceptedAnswers,
         explanation: question.explanation,
         explanation_illustration_data: question.explanation_illustration_data,
@@ -1409,13 +1619,73 @@ export function createSecureExamRouter(
         : row.current_index;
     const isPaused =
       typeof req.body?.isPaused === 'boolean' ? (req.body.isPaused ? 1 : 0) : row.is_paused;
+
+    // Anti-cheat integrity telemetry (strictly monotonic increments on server)
+    const integrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
+    const evtType = req.body?.integrityEvent?.type;
+    if (evtType === 'tab_switch') {
+      integrity.tabSwitchCount += 1;
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_INTEGRITY_TAB_SWITCH',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Detected tab/window switch #${integrity.tabSwitchCount} during exam ${sessionId}`,
+      });
+    } else if (evtType === 'copy_attempt') {
+      integrity.copyAttemptCount += 1;
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_INTEGRITY_COPY_BLOCKED',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Blocked copy/contextmenu attempt #${integrity.copyAttemptCount} during exam ${sessionId}`,
+      });
+    } else if (evtType === 'fullscreen_exit') {
+      integrity.fullscreenExitCount += 1;
+    }
+
+    if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
+      const c = req.body.integrityCounts as Record<string, unknown>;
+      if (typeof c.tabSwitchCount === 'number' && Number.isFinite(c.tabSwitchCount)) {
+        integrity.tabSwitchCount = Math.max(
+          integrity.tabSwitchCount,
+          Math.min(500, Math.floor(c.tabSwitchCount))
+        );
+      }
+      if (typeof c.copyAttemptCount === 'number' && Number.isFinite(c.copyAttemptCount)) {
+        integrity.copyAttemptCount = Math.max(
+          integrity.copyAttemptCount,
+          Math.min(500, Math.floor(c.copyAttemptCount))
+        );
+      }
+      if (typeof c.fullscreenExitCount === 'number' && Number.isFinite(c.fullscreenExitCount)) {
+        integrity.fullscreenExitCount = Math.max(
+          integrity.fullscreenExitCount,
+          Math.min(500, Math.floor(c.fullscreenExitCount))
+        );
+      }
+    }
+
     const nowIso = new Date().toISOString();
 
     db.prepare(`
       UPDATE secure_exam_sessions
-      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, is_paused = ?, updated_at = ?
+      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, is_paused = ?, integrity_json = ?, updated_at = ?
       WHERE id = ?
-    `).run(JSON.stringify(attempts), currentIndex, elapsedSec, isPaused, nowIso, sessionId);
+    `).run(
+      JSON.stringify(attempts),
+      currentIndex,
+      elapsedSec,
+      isPaused,
+      JSON.stringify(integrity),
+      nowIso,
+      sessionId
+    );
 
     return res.json({ ok: true, elapsedSec, currentIndex, isPaused: Boolean(isPaused), updatedAt: nowIso });
   });
@@ -1535,8 +1805,9 @@ export function createSecureExamRouter(
         }
 
         const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+        const choiceOrders = parseChoiceOrders(row.choice_orders_json);
 
-        // AUTHORITATIVE SERVER-SIDE GRADING against server-only protected_questions
+        // AUTHORITATIVE SERVER-SIDE GRADING against server-only protected_questions (with saved choice permutations)
         const qMap = getProtectedQuestionsByIds(db, questionIds);
         let score = 0;
         let totalTime = 0;
@@ -1545,6 +1816,7 @@ export function createSecureExamRouter(
 
         for (const qId of questionIds) {
           const q = qMap.get(qId);
+          const perm = choiceOrders[qId];
           const att = attempts[qId] ?? {
             questionId: qId,
             selectedIndex: null,
@@ -1556,7 +1828,7 @@ export function createSecureExamRouter(
             flagged: false,
             answeredAt: null,
           };
-          const isCorrect = q ? evaluateSingleAttempt(q, att) : false;
+          const isCorrect = q ? evaluateSingleAttempt(q, att, perm) : false;
           if (isCorrect) score += 1;
           totalTime += att.timeSpentSec;
           gradedAttempts[qId] = { ...att, isCorrect };
@@ -1565,13 +1837,42 @@ export function createSecureExamRouter(
             revealedAnswers[qId] = {
               questionId: q.id,
               isCorrect,
-              correctIndex: q.correctIndex,
+              correctIndex: getDisplayedCorrectIndex(q.correctIndex, perm),
               acceptedAnswers: q.acceptedAnswers,
               explanation: q.explanation,
               explanation_illustration_data: q.explanation_illustration_data,
             };
           }
         }
+
+        // Merge any final monotonic integrity counters and compute authoritative anti-guessing summary
+        const baseIntegrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
+        if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
+          const c = req.body.integrityCounts as Record<string, unknown>;
+          if (typeof c.tabSwitchCount === 'number' && Number.isFinite(c.tabSwitchCount)) {
+            baseIntegrity.tabSwitchCount = Math.max(
+              baseIntegrity.tabSwitchCount,
+              Math.min(500, Math.floor(c.tabSwitchCount))
+            );
+          }
+          if (typeof c.copyAttemptCount === 'number' && Number.isFinite(c.copyAttemptCount)) {
+            baseIntegrity.copyAttemptCount = Math.max(
+              baseIntegrity.copyAttemptCount,
+              Math.min(500, Math.floor(c.copyAttemptCount))
+            );
+          }
+          if (typeof c.fullscreenExitCount === 'number' && Number.isFinite(c.fullscreenExitCount)) {
+            baseIntegrity.fullscreenExitCount = Math.max(
+              baseIntegrity.fullscreenExitCount,
+              Math.min(500, Math.floor(c.fullscreenExitCount))
+            );
+          }
+        }
+        const finalIntegrity = computeFinalIntegritySummary(
+          baseIntegrity,
+          questionIds,
+          gradedAttempts
+        );
 
         const totalQuestions = questionIds.length;
         const accuracy =
@@ -1586,7 +1887,7 @@ export function createSecureExamRouter(
           UPDATE secure_exam_sessions
           SET attempts_json = ?, elapsed_sec = ?, is_paused = 0, status = 'completed',
               score = ?, accuracy = ?, avg_time_per_question_sec = ?,
-              updated_at = ?, completed_at = ?
+              integrity_json = ?, updated_at = ?, completed_at = ?
           WHERE id = ?
         `).run(
           JSON.stringify(gradedAttempts),
@@ -1594,6 +1895,7 @@ export function createSecureExamRouter(
           score,
           accuracy,
           avgTimePerQuestionSec,
+          JSON.stringify(finalIntegrity),
           nowIso,
           nowIso,
           sessionId
@@ -1612,13 +1914,18 @@ export function createSecureExamRouter(
           targetId: sessionId,
           status: 'SUCCESS',
           ipAddress: getClientIp(req),
-          detail: `Authoritatively graded ${sessionId}: ${score}/${totalQuestions} (${accuracy}%)`,
+          detail: `Authoritatively graded ${sessionId}: ${score}/${totalQuestions} (${accuracy}%) | integrity=${finalIntegrity.integrityLevel} tabSwitch=${finalIntegrity.tabSwitchCount} rapidGuess=${finalIntegrity.rapidGuessCount}`,
         });
 
         const questions = questionIds
           .map((id) => qMap.get(id))
           .filter((q): q is ProtectedQuestion => Boolean(q))
-          .map((q) => toSanitizedPublicQuestion(q, { includeHint: true }));
+          .map((q) =>
+            applyChoicePermutation(
+              toSanitizedPublicQuestion(q, { includeHint: true }),
+              choiceOrders[q.id]
+            )
+          );
 
         return res.json({
           session: rowToExamSession(updatedRow, revealedAnswers),
@@ -1656,6 +1963,7 @@ export function createSecureExamRouter(
     }
 
     const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
     const qMap = getProtectedQuestionsByIds(db, questionIds);
     const revealedAnswers: Record<string, RevealedAnswerDetail> = {};
@@ -1665,11 +1973,16 @@ export function createSecureExamRouter(
       const q = qMap.get(qId);
       const att = attempts[qId];
       if (!q || !att) continue;
-      questions.push(toSanitizedPublicQuestion(q, { includeHint: true }));
+      questions.push(
+        applyChoicePermutation(
+          toSanitizedPublicQuestion(q, { includeHint: true }),
+          choiceOrders[qId]
+        )
+      );
       revealedAnswers[qId] = {
         questionId: q.id,
         isCorrect: Boolean(att.isCorrect),
-        correctIndex: q.correctIndex,
+        correctIndex: getDisplayedCorrectIndex(q.correctIndex, choiceOrders[qId]),
         acceptedAnswers: q.acceptedAnswers,
         explanation: q.explanation,
         explanation_illustration_data: q.explanation_illustration_data,

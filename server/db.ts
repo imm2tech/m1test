@@ -290,7 +290,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       avg_time_per_question_sec REAL NOT NULL DEFAULT 0,
       started_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      completed_at TEXT
+      completed_at TEXT,
+      choice_orders_json TEXT,
+      integrity_json TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -304,6 +306,18 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_pq_code ON protected_questions(code);
     CREATE INDEX IF NOT EXISTS idx_secure_sessions_owner ON secure_exam_sessions(owner_user_id, status, updated_at DESC);
   `);
+
+  // Idempotent non-destructive migration for existing secure_exam_sessions tables
+  const sessionCols = db
+    .prepare('PRAGMA table_info(secure_exam_sessions)')
+    .all() as Array<{ name: string }>;
+  const colNames = new Set(sessionCols.map((c) => c.name));
+  if (!colNames.has('choice_orders_json')) {
+    db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN choice_orders_json TEXT;');
+  }
+  if (!colNames.has('integrity_json')) {
+    db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN integrity_json TEXT;');
+  }
 
   if (!customPath) {
     singletonDb = db;

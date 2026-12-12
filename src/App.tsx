@@ -852,12 +852,23 @@ export default function App() {
   );
 
   const handleSyncServerProgress = useCallback(
-    (session: ExamSession, flagUpdate?: { questionId: string; flagged: boolean }) => {
+    (
+      session: ExamSession,
+      flagUpdate?: { questionId: string; flagged: boolean },
+      integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' }
+    ) => {
       if (!session.serverManaged || session.status !== 'in_progress') return;
       const questionTimes: Record<string, number> = {};
       for (const [qId, att] of Object.entries(session.attempts)) {
         if (att.timeSpentSec > 0) questionTimes[qId] = att.timeSpentSec;
       }
+      const integrityCounts = session.integrity
+        ? {
+            tabSwitchCount: session.integrity.tabSwitchCount,
+            copyAttemptCount: session.integrity.copyAttemptCount,
+            fullscreenExitCount: session.integrity.fullscreenExitCount,
+          }
+        : undefined;
       void syncSecureExamProgress(session.id, {
         elapsedSec: session.elapsedSec,
         currentIndex: session.currentIndex,
@@ -866,6 +877,8 @@ export default function App() {
         ...(flagUpdate
           ? { flagQuestionId: flagUpdate.questionId, flagged: flagUpdate.flagged }
           : {}),
+        ...(integrityEvent ? { integrityEvent } : {}),
+        ...(integrityCounts ? { integrityCounts } : {}),
       }).catch(() => {
         // silent retry on next tick
       });
@@ -906,8 +919,16 @@ export default function App() {
               timeSpentSec: att.timeSpentSec,
             };
           }
+          const integrityCounts = finalRaw.integrity
+            ? {
+                tabSwitchCount: finalRaw.integrity.tabSwitchCount,
+                copyAttemptCount: finalRaw.integrity.copyAttemptCount,
+                fullscreenExitCount: finalRaw.integrity.fullscreenExitCount,
+              }
+            : undefined;
           const res = await submitSecureExamSession(finalRaw.id, {
             elapsedSec: finalRaw.elapsedSec,
+            ...(integrityCounts ? { integrityCounts } : {}),
             finalAnswers,
           });
           mergeSessionQuestionsIntoMemory(res.questions);

@@ -417,6 +417,12 @@ export async function syncSecureExamProgress(
     questionTimes?: Record<string, number>;
     flagQuestionId?: string;
     flagged?: boolean;
+    integrityEvent?: { type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' };
+    integrityCounts?: {
+      tabSwitchCount?: number;
+      copyAttemptCount?: number;
+      fullscreenExitCount?: number;
+    };
   }
 ): Promise<{
   ok: boolean;
@@ -435,6 +441,11 @@ export async function submitSecureExamSession(
   sessionId: string,
   payload: {
     elapsedSec?: number;
+    integrityCounts?: {
+      tabSwitchCount?: number;
+      copyAttemptCount?: number;
+      fullscreenExitCount?: number;
+    };
     finalAnswers?: Record<
       string,
       {

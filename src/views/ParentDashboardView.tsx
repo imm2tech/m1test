@@ -831,9 +831,52 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                 )}
 
                 {viewDb.history.length > 0 && (
-                  <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-                    <Clock className="h-3.5 w-3.5" />
-                    <span>สอบครั้งล่าสุดเมื่อ {formatDateTimeTh(viewDb.history[0].completedAt)}</span>
+                  <div className="mt-4 space-y-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
+                    <div className="flex items-center gap-2">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>สอบครั้งล่าสุดเมื่อ {formatDateTimeTh(viewDb.history[0].completedAt)}</span>
+                    </div>
+                    {(() => {
+                      const recentWithIntegrity = viewDb.history
+                        .slice(0, 10)
+                        .filter((h) => Boolean(h.integrity));
+                      if (recentWithIntegrity.length === 0) return null;
+                      const totalTabSwitches = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.tabSwitchCount ?? 0),
+                        0
+                      );
+                      const totalCopyAttempts = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.copyAttemptCount ?? 0),
+                        0
+                      );
+                      const totalRapidGuesses = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.rapidGuessCount ?? 0),
+                        0
+                      );
+                      const hasWarning = recentWithIntegrity.some(
+                        (h) => h.integrity?.integrityLevel === 'WARNING'
+                      );
+                      return (
+                        <div
+                          className={`rounded-lg border p-3 text-xs ${
+                            hasWarning
+                              ? 'border-red-200 bg-red-50/70 text-red-900'
+                              : totalTabSwitches > 0 || totalRapidGuesses >= 3
+                                ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                                : 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                          }`}
+                        >
+                          <div className="font-semibold">
+                            ความโปร่งใสในการสอบ ({recentWithIntegrity.length} ชุดล่าสุด)
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
+                            <span>สลับหน้าจอ: {totalTabSwitches} ครั้ง</span>
+                            <span>คัดลอกโจทย์: {totalCopyAttempts} ครั้ง</span>
+                            <span>ตอบเร็วผิดปกติ (≤4 วิ): {totalRapidGuesses} ข้อ</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

@@ -2359,25 +2359,49 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                         <th className="px-3 py-2">โหมด</th>
                         <th className="px-3 py-2">คะแนน</th>
                         <th className="px-3 py-2">แม่นยำ</th>
+                        <th className="px-3 py-2">ความโปร่งใส</th>
                         <th className="px-3 py-2">วันที่ส่ง</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {studentInsight.history.slice(0, 20).map((h) => (
-                        <tr key={h.id}>
-                          <td className="px-3 py-2 font-medium text-slate-800">{h.title}</td>
-                          <td className="px-3 py-2 font-mono text-slate-600">{h.mode}</td>
-                          <td className="px-3 py-2 font-mono font-semibold text-slate-900">
-                            {h.score}/{h.totalQuestions}
-                          </td>
-                          <td className="px-3 py-2 font-mono font-semibold text-[#0F4C81]">
-                            {h.accuracy}%
-                          </td>
-                          <td className="px-3 py-2 font-mono text-slate-500 whitespace-nowrap">
-                            {h.completedAt ? formatDateTimeTh(h.completedAt) : '-'}
-                          </td>
-                        </tr>
-                      ))}
+                      {studentInsight.history.slice(0, 20).map((h) => {
+                        const ig = h.integrity;
+                        return (
+                          <tr key={h.id}>
+                            <td className="px-3 py-2 font-medium text-slate-800">{h.title}</td>
+                            <td className="px-3 py-2 font-mono text-slate-600">{h.mode}</td>
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                              {h.score}/{h.totalQuestions}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold text-[#0F4C81]">
+                              {h.accuracy}%
+                            </td>
+                            <td className="px-3 py-2 text-[11px] whitespace-nowrap">
+                              {!ig ? (
+                                <span className="text-slate-400">-</span>
+                              ) : ig.integrityLevel === 'CLEAN' ? (
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
+                                  ปกติ
+                                </span>
+                              ) : (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-semibold ${
+                                    ig.integrityLevel === 'WARNING'
+                                      ? 'bg-red-50 text-red-700'
+                                      : 'bg-amber-50 text-amber-800'
+                                  }`}
+                                  title={(ig.notes ?? []).join(' · ')}
+                                >
+                                  สลับจอ {ig.tabSwitchCount} · เร็วผิดปกติ {ig.rapidGuessCount}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-500 whitespace-nowrap">
+                              {h.completedAt ? formatDateTimeTh(h.completedAt) : '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
