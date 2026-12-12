@@ -15,6 +15,7 @@ import type {
   SubjectKey,
 } from '../src/types/exam.ts';
 import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
+import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -23,6 +24,8 @@ import type {
   AcademicQcSummaryReport,
   QuestionQcResult,
 } from './academicQcValidator.ts';
+
+export type ExamTrackCategory = 'all' | 'pretest' | 'general' | 'gifted';
 
 interface ProtectedQuestionRow {
   id: string;
@@ -288,6 +291,69 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent V3.0.6 seeding of 36 original track questions (Pre-Test, General, Gifted)
+  const v306TrackApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_0_6_ORIGINAL_TRACK_SET_36') as { key: string } | undefined;
+
+  if (!v306TrackApplied) {
+    const nowIso = new Date().toISOString();
+    const insertTrackStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of ORIGINAL_TRACK_QUESTIONS_36) {
+        insertTrackStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 60,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored M.1 track item (verified answer key)']),
+          q.sourceTag ?? 'TRACK_GENERAL',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_0_6_ORIGINAL_TRACK_SET_36',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -528,6 +594,7 @@ export function selectQuestionsForExam(
   params: {
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    examTrack?: ExamTrackCategory;
     count: number;
     requestedQuestionIds?: string[];
   }
@@ -548,6 +615,77 @@ export function selectQuestionsForExam(
 
   const safeCount = Math.max(1, Math.min(120, Math.floor(params.count)));
   const diffFilter = params.difficulty && params.difficulty !== 'all' ? params.difficulty : null;
+  const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
+
+  // Dedicated Exam Track mode (Pre-Test / รอบทั่วไป / ห้องเรียนพิเศษ Gifted):
+  // Prioritize original authored track items first, then backfill from matching difficulty tiers.
+  if (track) {
+    const trackSourceTag =
+      track === 'pretest'
+        ? 'TRACK_PRETEST'
+        : track === 'general'
+          ? 'TRACK_GENERAL'
+          : 'TRACK_GIFTED';
+    const trackDiffs: [Difficulty, Difficulty] =
+      track === 'pretest'
+        ? ['BASIC', 'NORMAL']
+        : track === 'general'
+          ? ['NORMAL', 'ADVANCED']
+          : ['HARD', 'EXPERT'];
+
+    const picked: ProtectedQuestion[] = [];
+    const pickedIds = new Set<string>();
+
+    const primaryRows =
+      params.subject !== 'all'
+        ? (db
+            .prepare(
+              "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND source_tag = ? AND subject = ? ORDER BY RANDOM() LIMIT ?"
+            )
+            .all(trackSourceTag, params.subject, safeCount) as unknown as ProtectedQuestionRow[])
+        : (db
+            .prepare(
+              "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND source_tag = ? ORDER BY RANDOM() LIMIT ?"
+            )
+            .all(trackSourceTag, safeCount) as unknown as ProtectedQuestionRow[]);
+
+    for (const r of primaryRows) {
+      if (picked.length < safeCount && !pickedIds.has(r.id)) {
+        picked.push(rowToProtectedQuestion(r));
+        pickedIds.add(r.id);
+      }
+    }
+
+    if (picked.length < safeCount) {
+      const remaining = safeCount - picked.length;
+      const backfillRows =
+        params.subject !== 'all'
+          ? (db
+              .prepare(
+                "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? AND difficulty IN (?, ?) ORDER BY RANDOM() LIMIT ?"
+              )
+              .all(params.subject, trackDiffs[0], trackDiffs[1], remaining + 24) as unknown as ProtectedQuestionRow[])
+          : (db
+              .prepare(
+                "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND difficulty IN (?, ?) ORDER BY RANDOM() LIMIT ?"
+              )
+              .all(trackDiffs[0], trackDiffs[1], remaining + 36) as unknown as ProtectedQuestionRow[]);
+
+      for (const r of backfillRows) {
+        if (picked.length >= safeCount) break;
+        if (!pickedIds.has(r.id)) {
+          picked.push(rowToProtectedQuestion(r));
+          pickedIds.add(r.id);
+        }
+      }
+    }
+
+    for (let i = picked.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [picked[i], picked[j]] = [picked[j], picked[i]];
+    }
+    return picked.slice(0, safeCount);
+  }
 
   if (params.subject !== 'all') {
     const rows = diffFilter

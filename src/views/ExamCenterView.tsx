@@ -38,6 +38,7 @@ interface ExamCenterViewProps {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
     count: number;
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
@@ -238,6 +239,193 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             ชุดฝึกออฟไลน์แยกคลัง ({OFFLINE_PRACTICE_POOL.length} ข้อ)
           </button>
         )}
+      </div>
+
+      {/* Categorized Mock Exam Tracks (Pre-Test / General / Gifted — Original Questions) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              ชุดข้อสอบจำลองแยกสนามสอบ (Pre-Test · รอบทั่วไป · ห้องเรียนพิเศษ Gifted)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              คลังโจทย์แต่งใหม่ 100% ครบทั้ง 6 วิชา เทียบเท่าระดับสนามสอบเข้า ม.1 จริง (ไม่คัดลอกข้อสอบลิขสิทธิ์และป้องกันการค้นเฉลยจากอินเทอร์เน็ต)
+            </p>
+          </div>
+          <span className="rounded-md bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#0F4C81]">
+            โหมดสอบปลอดภัย · ตรวจคะแนนฝั่งเซิร์ฟเวอร์
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Track 1: Pre-Test */}
+          <div className="flex flex-col justify-between rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-emerald-950">
+                  1. แนว Pre-Test ประเมินพื้นฐาน
+                </span>
+                <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                  BASIC – NORMAL
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                วัดพื้นฐานครบทั้ง 6 วิชา (คณิต วิทย์ อังกฤษ ไทย สังคม ความถนัด) เหมาะสำหรับทดสอบความพร้อมก่อนลงสนามจริง
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'pretest',
+                    count: 12,
+                    timeLimitSec: 18 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลอง Pre-Test ม.1 (โจทย์แต่งใหม่ 12 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                ชุดแต่งใหม่ 12 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'pretest',
+                    count: 24,
+                    timeLimitSec: 35 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลอง Pre-Test ม.1 ฉบับขยาย (24 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 whitespace-nowrap"
+              >
+                24 ข้อ
+              </button>
+            </div>
+          </div>
+
+          {/* Track 2: General Admission */}
+          <div className="flex flex-col justify-between rounded-xl border border-sky-200 bg-sky-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-slate-900">
+                  2. แนวข้อสอบรอบทั่วไป ม.1
+                </span>
+                <span className="rounded bg-sky-100 px-2 py-0.5 font-mono text-[10px] font-bold text-[#0F4C81]">
+                  NORMAL – ADVANCED
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                เทียบมาตรฐานสนามสอบรอบทั่วไปโรงเรียนแข่งขันสูง เน้นโจทย์วิเคราะห์ประยุกต์และการบริหารเวลา
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'general',
+                    count: 12,
+                    timeLimitSec: 20 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลองสอบรอบทั่วไป ม.1 (โจทย์แต่งใหม่ 12 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                ชุดแต่งใหม่ 12 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'general',
+                    count: 30,
+                    timeLimitSec: 45 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลองสอบรอบทั่วไป ม.1 ฉบับเข้มข้น (30 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50 whitespace-nowrap"
+              >
+                30 ข้อ
+              </button>
+            </div>
+          </div>
+
+          {/* Track 3: Gifted / Special Program */}
+          <div className="flex flex-col justify-between rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-indigo-950">
+                  3. แนวห้องเรียนพิเศษ Gifted
+                </span>
+                <span className="rounded bg-indigo-100 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                  HARD – EXPERT
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                โจทย์วิเคราะห์หลายขั้นตอน ตรรกะเชิงลึก การทดลองวิทยาศาสตร์ และโจทย์แข่งขันระดับห้องเรียนพิเศษ Gifted / EP
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    count: 12,
+                    timeLimitSec: 25 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลองห้องเรียนพิเศษ Gifted (โจทย์แต่งใหม่ 12 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                ชุดแต่งใหม่ 12 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    count: 25,
+                    timeLimitSec: 50 * 60,
+                    perQuestionTargetSec: null,
+                    title: 'ชุดจำลองห้องเรียนพิเศษ Gifted ฉบับเต็ม (25 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-50 whitespace-nowrap"
+              >
+                25 ข้อ
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 6 Examination Modes Selector */}

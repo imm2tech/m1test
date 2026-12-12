@@ -338,6 +338,7 @@ export async function createSecureExamSession(payload: {
   title: string;
   subject?: SubjectKey | 'all';
   difficulty?: Difficulty | 'all';
+  examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
   count?: number;
   questionIds?: string[];
   timeLimitSec?: number | null;

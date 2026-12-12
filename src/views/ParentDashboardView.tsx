@@ -15,6 +15,7 @@ import {
   Unlink,
   RefreshCw,
   Calendar,
+  FileDown,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -45,6 +46,7 @@ import {
   revokeParentStudentLink,
   updateParentChildGoals,
 } from '../lib/authClient';
+import { downloadParentProgressPdf } from '../lib/parentReportPdf';
 
 interface ParentDashboardViewProps {
   db: AppDatabase;
@@ -72,6 +74,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [profileForm, setProfileForm] = useState<StudentProfile>(db.profile);
   const [examDateInput, setExamDateInput] = useState<string>(db.studyPlan.examDate);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   const refreshChildren = useCallback(async () => {
     if (!isParentRole) return;
@@ -329,6 +332,36 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadPdfReport = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const timeframeLabel =
+        timeframe === 'daily'
+          ? 'รายวัน (วันนี้)'
+          : timeframe === 'weekly'
+            ? 'รายสัปดาห์ (7 วันล่าสุด)'
+            : 'รายเดือน (30 วันล่าสุด)';
+      await downloadParentProgressPdf({
+        viewDb,
+        authUser,
+        timeframeLabel,
+        timeframeSummary: {
+          attempts: timeframeMetrics.attempts,
+          sessionCount: timeframeMetrics.sessionCount,
+          accuracy: timeframeMetrics.accuracy,
+          avgTimeSec: timeframeMetrics.avgTimeSec,
+          totalSec: timeframeMetrics.totalSec,
+          activeDays: timeframeMetrics.activeDays,
+          windowDays: timeframeMetrics.windowDays,
+          consistencyPct: timeframeMetrics.consistencyPct,
+        },
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -342,14 +375,25 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         </div>
 
         {(!isParentRole || selectedChild) && (
-          <button
-            type="button"
-            onClick={handleDownloadParentReport}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
-          >
-            <Download className="h-4 w-4" />
-            ดาวน์โหลดรายงานผู้ปกครอง
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={() => void handleDownloadPdfReport()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileDown className="h-4 w-4" />
+              {exportingPdf ? 'กำลังสร้างไฟล์ PDF...' : 'ส่งออกรายงาน PDF'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadParentReport}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="h-4 w-4" />
+              รายงาน (.txt)
+            </button>
+          </div>
         )}
       </div>
 

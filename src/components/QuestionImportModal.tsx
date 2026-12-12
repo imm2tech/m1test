@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -33,6 +33,7 @@ import {
 
 interface QuestionImportModalProps {
   open: boolean;
+  initialMode?: 'spreadsheet' | 'media';
   onClose: () => void;
   onImported: (importedCount: number) => void;
 }
@@ -55,12 +56,19 @@ function readFileAsBase64(file: File): Promise<string> {
 
 export const QuestionImportModal: React.FC<QuestionImportModalProps> = ({
   open,
+  initialMode = 'spreadsheet',
   onClose,
   onImported,
 }) => {
-  const [mode, setMode] = useState<'spreadsheet' | 'media'>('spreadsheet');
+  const [mode, setMode] = useState<'spreadsheet' | 'media'>(initialMode);
   const [defaultSubject, setDefaultSubject] = useState<SubjectKey | 'auto'>('auto');
   const [defaultDifficulty, setDefaultDifficulty] = useState<Difficulty | 'auto'>('auto');
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+    }
+  }, [open, initialMode]);
   const [sourceTag, setSourceTag] = useState('ONET-P6-IMPORT');
   const [defaultQcStatus, setDefaultQcStatus] = useState<'REVIEW_REQUIRED' | 'APPROVED'>(
     'REVIEW_REQUIRED'
@@ -386,14 +394,36 @@ export const QuestionImportModal: React.FC<QuestionImportModalProps> = ({
             </label>
 
             <label className="block text-xs">
-              <span className="font-medium text-slate-700">ป้ายแหล่งที่มา (Source Tag)</span>
+              <span className="font-medium text-slate-700">ป้ายแหล่งที่มา / หมวดสนามสอบ</span>
               <input
                 type="text"
                 value={sourceTag}
                 onChange={(e) => setSourceTag(e.target.value)}
-                placeholder="เช่น ONET-P6-2566"
+                placeholder="เช่น TRACK_PRETEST, TRACK_GIFTED"
                 className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
               />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {(
+                  [
+                    { tag: 'TRACK_PRETEST', label: 'Pre-Test' },
+                    { tag: 'TRACK_GENERAL', label: 'รอบทั่วไป' },
+                    { tag: 'TRACK_GIFTED', label: 'Gifted' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.tag}
+                    type="button"
+                    onClick={() => setSourceTag(preset.tag)}
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      sourceTag === preset.tag
+                        ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </label>
 
             <label className="block text-xs">

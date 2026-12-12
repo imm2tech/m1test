@@ -39,6 +39,12 @@ import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { parseAndValidateImportedQuestions } from '../lib/expansionEngine';
 import { isSafeHttpsUrl } from '../data/schoolTargets';
 import { QuestionIllustration } from '../components/QuestionIllustration';
+import {
+  BrowserNotificationPermissionState,
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from '../lib/reminderEngine';
 
 /* ==================== 1. DAILY PRETEST VIEW ==================== */
 interface DailyPretestViewProps {
@@ -55,6 +61,10 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   const today = getLocalDateKey();
   const dp = db.dailyPretest;
   const [selectedCount, setSelectedCount] = useState<number>(dp.defaultCount || 6);
+  const [notifPerm, setNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
+    getBrowserNotificationPermission()
+  );
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const completedToday = dp.lastCompletedDate === today;
 
   const previewQuestions = useMemo(
@@ -233,6 +243,75 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                   className="min-h-[38px] rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
                 />
               </div>
+
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700">
+                    การแจ้งเตือนผ่านเบราว์เซอร์ (Push Notification)
+                  </span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-semibold ${
+                      notifPerm === 'granted'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : notifPerm === 'denied'
+                          ? 'bg-red-50 text-red-700'
+                          : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {notifPerm === 'granted'
+                      ? 'เปิดใช้งานแล้ว'
+                      : notifPerm === 'denied'
+                        ? 'ถูกบล็อกในเบราว์เซอร์'
+                        : notifPerm === 'unsupported'
+                          ? 'ไม่รองรับบนอุปกรณ์นี้'
+                          : 'ยังไม่เปิดใช้งาน'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await requestBrowserNotificationPermission();
+                        setNotifPerm(res);
+                        setNotifFeedback(
+                          res === 'granted'
+                            ? 'เปิดรับการแจ้งเตือนสำเร็จ! ระบบจะแจ้งเตือนตามเวลา Daily Pretest และนับถอยหลังวันสอบ'
+                            : 'ไม่สามารถเปิดสิทธิ์แจ้งเตือนได้ (หากเคยกดปฏิเสธ กรุณาเปิดสิทธิ์ที่ไอคอนกุญแจบนแถบ URL)'
+                        );
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      เปิดรับแจ้งเตือนบนอุปกรณ์นี้
+                    </button>
+                  )}
+                  {notifPerm === 'granted' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = sendBrowserNotification(
+                          'SMART M.1 EXAM MASTER — ทดสอบการแจ้งเตือน',
+                          `ตั้งเตือน Daily Pretest เวลา ${dp.reminderTime} น. (${selectedCount} ข้อ ครบ 6 วิชา) เรียบร้อยแล้ว`,
+                          'smart-m1-test-notif'
+                        );
+                        setNotifFeedback(
+                          ok
+                            ? 'ส่งการแจ้งเตือนทดสอบไปยังเบราว์เซอร์เรียบร้อยแล้ว'
+                            : 'ระบบปฏิบัติการอาจปิดการแจ้งเตือนของเบราว์เซอร์อยู่'
+                        );
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-[#0F4C81]" />
+                      ทดสอบส่งแจ้งเตือน
+                    </button>
+                  )}
+                </div>
+                {notifFeedback && (
+                  <p className="text-[11px] text-slate-600">{notifFeedback}</p>
+                )}
+              </div>
             </div>
           </div>
 
@@ -276,6 +355,9 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
   onStartTargetedIds,
 }) => {
   const overview = useMemo(() => buildStudyPlanOverview(db), [db]);
+  const [plannerNotifPerm, setPlannerNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
+    getBrowserNotificationPermission()
+  );
   const primarySchool = db.targetSchools.find((s) => s.selected) ?? null;
   const readiness = useMemo(
     () => computeReadinessAssessment(db, primarySchool),
@@ -313,6 +395,34 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
           <p className="mt-1 text-sm text-slate-600">
             แบ่งแผนเตรียมสอบเป็น 6 ระยะตามวันสอบจริง พร้อมปรับภาระงานรายวันอัตโนมัติตามความก้าวหน้าและข้อที่รอทบทวน
           </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {plannerNotifPerm === 'granted' ? (
+            <span className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+              <Bell className="h-3.5 w-3.5" />
+              เปิดแจ้งเตือนวันสอบจริงแล้ว (90/60/30/14/7..0 วัน)
+            </span>
+          ) : plannerNotifPerm !== 'unsupported' ? (
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await requestBrowserNotificationPermission();
+                setPlannerNotifPerm(res);
+                if (res === 'granted') {
+                  sendBrowserNotification(
+                    'SMART M.1 EXAM MASTER — เปิดแจ้งเตือนปฏิทิน 90 วันแล้ว',
+                    `เหลืออีก ${overview.daysRemaining} วันถึงวันสอบจริง (${db.studyPlan.examDate})`,
+                    'smart-m1-planner-enabled'
+                  );
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              เปิดแจ้งเตือนนับถอยหลังวันสอบจริง
+            </button>
+          ) : null}
         </div>
       </div>
 

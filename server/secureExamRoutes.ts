@@ -1136,6 +1136,11 @@ export function createSecureExamRouter(
       const difficulty = (typeof req.body?.difficulty === 'string' ? req.body.difficulty : 'all') as
         | Difficulty
         | 'all';
+      const rawTrack = typeof req.body?.examTrack === 'string' ? req.body.examTrack : 'all';
+      const examTrack: 'all' | 'pretest' | 'general' | 'gifted' =
+        rawTrack === 'pretest' || rawTrack === 'general' || rawTrack === 'gifted'
+          ? rawTrack
+          : 'all';
       const requestedCount = Number(req.body?.count ?? (mode === 'full_mock' ? 100 : 10));
       const count = Math.max(1, Math.min(120, Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 10));
       const requestedQuestionIds = Array.isArray(req.body?.questionIds)
@@ -1145,6 +1150,7 @@ export function createSecureExamRouter(
       const selected = selectQuestionsForExam(db, {
         subject,
         difficulty,
+        examTrack,
         count,
         requestedQuestionIds,
       });

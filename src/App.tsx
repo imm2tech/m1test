@@ -21,6 +21,7 @@ import {
   Library,
   ShieldCheck,
   LogOut,
+  Bell,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -97,6 +98,15 @@ import {
 } from './lib/secureExamClient';
 import { OFFLINE_PRACTICE_POOL } from './data/offlinePracticePool';
 import { testFirestoreConnection } from './lib/firebaseClient';
+import {
+  BrowserNotificationPermissionState,
+  dismissReminderToday,
+  dispatchScheduledBrowserNotifications,
+  evaluateExamReminders,
+  getBrowserNotificationPermission,
+  isReminderDismissedToday,
+  requestBrowserNotificationPermission,
+} from './lib/reminderEngine';
 import { ExamRunner } from './components/ExamRunner';
 import { DashboardView } from './views/DashboardView';
 import { ExamCenterView } from './views/ExamCenterView';
@@ -253,6 +263,14 @@ export default function App() {
   );
   const [apiVerification, setApiVerification] = useState<ApiVerificationResult | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+
+  // Push & In-App Reminder state (Daily Pretest + 90-Day Planner Exam Countdown)
+  const [reminderTick, setReminderTick] = useState(0);
+  const [reminderMenuOpen, setReminderMenuOpen] = useState(false);
+  const [dismissedRemindersVersion, setDismissedRemindersVersion] = useState(0);
+  const [browserNotifPerm, setBrowserNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
+    getBrowserNotificationPermission()
+  );
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
   const saveTimerRef = useRef<number | null>(null);
@@ -524,6 +542,70 @@ export default function App() {
     }
   }, [isAdminRole, db.cloud]);
 
+  // Evaluate Daily Pretest & 90-Day Planner exam countdown reminders every 30s
+  useEffect(() => {
+    if (!authUser || authUser.role === 'PARENT') return;
+    const timer = window.setInterval(() => {
+      setReminderTick((t) => t + 1);
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [authUser]);
+
+  const reminderEvaluation = useMemo(() => {
+    void reminderTick;
+    return evaluateExamReminders(db, new Date());
+  }, [db, reminderTick]);
+
+  // Dispatch real Browser Push Notifications once per day/milestone when granted
+  useEffect(() => {
+    if (!authUser || authUser.role === 'PARENT') return;
+    if (reminderEvaluation.reminders.length === 0) return;
+    dispatchScheduledBrowserNotifications(reminderEvaluation.reminders, new Date());
+  }, [authUser, reminderEvaluation.reminders]);
+
+  const visibleInAppReminders = useMemo(() => {
+    void dismissedRemindersVersion;
+    return reminderEvaluation.reminders.filter((r) => !isReminderDismissedToday(r.id));
+  }, [reminderEvaluation.reminders, dismissedRemindersVersion]);
+
+  const handleRequestPushNotifications = useCallback(async () => {
+    const nextPerm = await requestBrowserNotificationPermission();
+    setBrowserNotifPerm(nextPerm);
+    if (nextPerm === 'granted') {
+      dispatchScheduledBrowserNotifications(reminderEvaluation.reminders, new Date());
+    }
+  }, [reminderEvaluation.reminders]);
+
+  const handleRefreshQuestionMetadata = useCallback(async () => {
+    try {
+      const metaRes = await fetchQuestionMetadata(2000, 0);
+      if (metaRes && Array.isArray(metaRes.items)) {
+        setDb((prev) => ({
+          ...prev,
+          questions: metaRes.items.map((m) => ({
+            id: m.id,
+            code: m.code,
+            subject: m.subject,
+            topic: m.topic,
+            subtopic: m.subtopic,
+            difficulty: m.difficulty,
+            question: '',
+            choices: ['', '', '', ''] as [string, string, string, string],
+            hint: '',
+            recommendedSeconds: m.recommendedSeconds,
+            active: m.active,
+            illustration_type: m.illustration_type ?? 'none',
+            questionType: m.questionType ?? 'mcq',
+            qcStatus: m.qcStatus,
+            pool: m.pool ?? 'SECURE_EXAM',
+          })),
+        }));
+      }
+    } catch {
+      // non-blocking metadata refresh
+    }
+  }, []);
+
   const handleAuthenticated = useCallback(
     (user: AuthUser) => {
       setAuthUser(user);
@@ -709,6 +791,7 @@ export default function App() {
       title: string;
       subject?: SubjectKey | 'all';
       difficulty?: Difficulty | 'all';
+      examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
       count?: number;
       questionIds?: string[];
       timeLimitSec?: number | null;
@@ -767,6 +850,7 @@ export default function App() {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
     count: number;
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
@@ -777,6 +861,7 @@ export default function App() {
       title: config.title,
       subject: config.subject,
       difficulty: config.difficulty ?? 'all',
+      examTrack: config.examTrack ?? 'all',
       count: config.count,
       timeLimitSec: config.timeLimitSec,
       perQuestionTargetSec: config.perQuestionTargetSec,
@@ -1686,6 +1771,108 @@ export default function App() {
 
           <div className="flex shrink-0 items-center gap-2">
             {!runningSession && authUser.role !== 'PARENT' && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setReminderMenuOpen((v) => !v)}
+                  aria-label="การแจ้งเตือนกำหนดการสอบ"
+                  className="relative inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  <Bell className="h-4 w-4" />
+                  {reminderEvaluation.reminders.length > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white">
+                      {reminderEvaluation.reminders.length}
+                    </span>
+                  )}
+                </button>
+
+                {reminderMenuOpen && (
+                  <div className="absolute right-0 top-12 z-40 w-[330px] max-w-[90vw] rounded-xl border border-slate-200 bg-white p-4 shadow-xl space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <div className="text-xs font-bold text-slate-900">
+                        การแจ้งเตือนตารางสอบ (Reminders)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReminderMenuOpen(false)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        aria-label="ปิดหน้าต่างแจ้งเตือน"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-2 text-xs">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                        <div className="font-semibold text-slate-900">
+                          Daily Pretest ({db.dailyPretest.reminderTime} น.)
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-600">
+                          {reminderEvaluation.dailyCompletedToday
+                            ? `ทำครบแล้ววันนี้ · Streak ${db.dailyPretest.currentStreak} วัน`
+                            : `ยังไม่ได้ทำวันนี้ · ชุดอุ่นเครื่อง ${db.dailyPretest.defaultCount || 6} ข้อ`}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReminderMenuOpen(false);
+                            handleNavigate('daily_pretest');
+                          }}
+                          className="mt-1.5 text-[11px] font-semibold text-[#0F4C81] hover:underline"
+                        >
+                          ไปหน้า Daily Pretest →
+                        </button>
+                      </div>
+
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                        <div className="font-semibold text-slate-900">
+                          นับถอยหลังวันสอบจริง (90-Day Planner)
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-600">
+                          เหลืออีก{' '}
+                          <span className="font-mono font-bold text-[#0F4C81]">
+                            {reminderEvaluation.daysRemaining} วัน
+                          </span>{' '}
+                          (กำหนดสอบ {db.studyPlan.examDate})
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReminderMenuOpen(false);
+                            handleNavigate('study_planner');
+                          }}
+                          className="mt-1.5 text-[11px] font-semibold text-[#0F4C81] hover:underline"
+                        >
+                          เปิดปฏิทิน 90-Day Planner →
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-2.5">
+                      {browserNotifPerm === 'granted' ? (
+                        <div className="text-[11px] font-medium text-emerald-700">
+                          เปิด Push Notification บนอุปกรณ์นี้แล้ว
+                        </div>
+                      ) : browserNotifPerm === 'unsupported' ? (
+                        <div className="text-[11px] text-slate-500">
+                          เบราว์เซอร์นี้รองรับเฉพาะการแจ้งเตือนภายในแอป
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleRequestPushNotifications()}
+                          className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                        >
+                          <Bell className="h-3.5 w-3.5" />
+                          เปิดรับ Push Notification บนอุปกรณ์นี้
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {!runningSession && authUser.role !== 'PARENT' && (
               <button
                 type="button"
                 onClick={() => handleStartQuickExam('exam', 'all', 25)}
@@ -1708,6 +1895,62 @@ export default function App() {
 
         {/* Active Viewport */}
         <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {!runningSession &&
+            authUser.role !== 'PARENT' &&
+            visibleInAppReminders.length > 0 && (
+              <div className="mb-4 space-y-2">
+                {visibleInAppReminders.map((rem) => (
+                  <div
+                    key={rem.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                      rem.severity === 'urgent'
+                        ? 'border-amber-300 bg-amber-50 text-amber-950'
+                        : 'border-sky-200 bg-sky-50/80 text-sky-950'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Bell
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${
+                          rem.severity === 'urgent' ? 'text-amber-600' : 'text-[#0F4C81]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-bold">{rem.title}</div>
+                        <div className="mt-0.5 opacity-90">{rem.body}</div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (rem.kind === 'daily_pretest') {
+                            handleStartDailyPretest(db.dailyPretest.defaultCount || 6);
+                          } else {
+                            handleNavigate(rem.targetModule);
+                          }
+                        }}
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        {rem.ctaLabel}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dismissReminderToday(rem.id);
+                          setDismissedRemindersVersion((v) => v + 1);
+                        }}
+                        className="rounded-lg p-1.5 opacity-70 hover:bg-black/5 hover:opacity-100"
+                        aria-label="ซ่อนแจ้งเตือนนี้วันนี้"
+                        title="ซ่อนสำหรับวันนี้"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
           {examErrorBanner && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
               <span>{examErrorBanner}</span>
@@ -1904,6 +2147,7 @@ export default function App() {
                   onRestoreBackup={handleRestoreBackup}
                   onRunWatchdog={handleRunWatchdog}
                   onUpdateAdminSecurity={handleUpdateAdminSecurity}
+                  onQuestionsImported={() => void handleRefreshQuestionMetadata()}
                   onAddLog={appendLog}
                 />
               )}

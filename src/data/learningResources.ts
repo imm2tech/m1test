@@ -117,4 +117,15 @@ export const DEFAULT_LEARNING_RESOURCES: LearningResourceItem[] = [
     sourceLabel: 'หน่วยงานทางการ (สพฐ.)',
     createdAt: CREATED_ISO,
   },
+  {
+    id: 'res-roonpii-m1-papers',
+    title: 'คลังข้อสอบเก่าและแนวข้อสอบเข้า ม.1 — Roonpii Tutor',
+    subject: 'all',
+    category: 'verified_link',
+    summary:
+      'รวบรวมแนวข้อสอบเข้า ม.1 แยกตามรายวิชา รอบทั่วไป และห้องเรียนพิเศษ Gifted/EP พร้อมชุด Simulation Test และชีทสรุปสำหรับดาวน์โหลดฝึกเพิ่มเติม',
+    externalUrl: 'https://www.roonpii.com/papers?cat=%E0%B8%AA%E0%B8%AD%E0%B8%9A%E0%B9%80%E0%B8%82%E0%B9%89%E0%B8%B2%20%E0%B8%A1.1',
+    sourceLabel: 'แหล่งเรียนรู้ภายนอกแนะนำ (Roonpii Tutor)',
+    createdAt: CREATED_ISO,
+  },
 ];

@@ -29,6 +29,8 @@ import {
   Link2,
   Unlink,
   X,
+  FileUp,
+  Sparkles,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -85,6 +87,7 @@ import {
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
+import { QuestionImportModal } from '../components/QuestionImportModal';
 
 interface AuthActionResult {
   authorized: boolean;
@@ -110,6 +113,7 @@ interface AdminCenterViewProps {
   onRestoreBackup: (snapshotId: string) => Promise<void>;
   onRunWatchdog: () => void;
   onUpdateAdminSecurity?: (next: AdminSecurityState) => void;
+  onQuestionsImported?: (importedCount: number) => void;
   onAddLog: (level: 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR', module: string, action: string, message: string) => void;
 }
 
@@ -133,6 +137,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   onRestoreBackup,
   onRunWatchdog,
   onUpdateAdminSecurity,
+  onQuestionsImported,
   onAddLog,
 }) => {
   const isPrivilegedRole = authUser.role === 'ADMIN' || authUser.role === 'SUPER_ADMIN';
@@ -173,6 +178,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     getFirestoreUsageStats()
   );
   const [migrationResult, setMigrationResult] = useState<MigrationRunResult | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importModalMode, setImportModalMode] = useState<'spreadsheet' | 'media'>('media');
+  const [qcRefreshKey, setQcRefreshKey] = useState(0);
 
   React.useEffect(() => {
     const unsub = subscribeFirestoreUsage(() => {
@@ -761,6 +769,17 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setImportModalMode('media');
+              setImportModalOpen(true);
+            }}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
+          >
+            <FileUp className="h-4 w-4" />
+            นำเข้าข้อสอบ PDF / รูปภาพ
+          </button>
           {db.adminSecurity?.pinRequired && (
             <button
               type="button"
@@ -836,7 +855,50 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
-      {tab === 'academic_qc' && <AcademicQualityControlPanel />}
+      {tab === 'academic_qc' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50/60 p-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  ตัวช่วยนำเข้าข้อสอบจากไฟล์ PDF / รูปภาพ และ Excel/CSV เข้าคลังสอบ
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  อัปโหลดชีทข้อสอบที่ผู้ปกครองหรือแอดมินดาวน์โหลดมาเอง (PDF, PNG, JPG, WebP) เพื่อให้ระบบถอดโจทย์ ตัวเลือก ก–ง และเฉลยอัตโนมัติ พร้อมกำหนดหมวด Pre-Test / รอบทั่วไป / Gifted แล้วตรวจอนุมัติก่อนปล่อยสอบจริง
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setImportModalMode('media');
+                  setImportModalOpen(true);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
+              >
+                <FileUp className="h-4 w-4" />
+                อัปโหลด PDF / รูปภาพข้อสอบ
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportModalMode('spreadsheet');
+                  setImportModalOpen(true);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-900 hover:bg-indigo-50 whitespace-nowrap"
+              >
+                นำเข้า CSV / Excel
+              </button>
+            </div>
+          </div>
+
+          <AcademicQualityControlPanel key={qcRefreshKey} />
+        </div>
+      )}
 
       {/* ==================== TAB 0A: USER & ROLE MANAGEMENT ==================== */}
       {tab === 'users' && (
@@ -2471,6 +2533,25 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           </div>
         </div>
       )}
+
+      <QuestionImportModal
+        open={importModalOpen}
+        initialMode={importModalMode}
+        onClose={() => setImportModalOpen(false)}
+        onImported={(importedCount) => {
+          setQcRefreshKey((k) => k + 1);
+          setAdminMsg(
+            `นำเข้าข้อสอบใหม่เข้าคลังระบบสำเร็จ ${importedCount} ข้อ สามารถตรวจสอบและอนุมัติได้ที่แท็บ Academic Quality Control`
+          );
+          onAddLog(
+            'SUCCESS',
+            'QuestionImport',
+            'PDF_IMAGE_IMPORT',
+            `นำเข้าข้อสอบจากไฟล์เข้าคลังระบบ ${importedCount} ข้อ`
+          );
+          onQuestionsImported?.(importedCount);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmAction)}
