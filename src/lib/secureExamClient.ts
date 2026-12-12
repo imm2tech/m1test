@@ -362,6 +362,58 @@ export async function getSecureExamSession(
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}`);
 }
 
+export async function restoreSecureExamSession(
+  session: ExamSession
+): Promise<{ session: ExamSession; questions: Question[] }> {
+  const attemptsPayload: Record<
+    string,
+    {
+      selectedIndex?: number | null;
+      textAnswer?: string | null;
+      isUnknown?: boolean;
+      skipped?: boolean;
+      flagged?: boolean;
+      timeSpentSec?: number;
+      answeredAt?: string | null;
+    }
+  > = {};
+  for (const [qId, att] of Object.entries(session.attempts ?? {})) {
+    attemptsPayload[qId] = {
+      selectedIndex: att.selectedIndex,
+      textAnswer: att.textAnswer ?? null,
+      isUnknown: Boolean(att.isUnknown),
+      skipped: Boolean(att.skipped),
+      flagged: Boolean(att.flagged),
+      timeSpentSec: att.timeSpentSec,
+      answeredAt: att.answeredAt,
+    };
+  }
+  return apiJson('/api/exam/sessions/restore', {
+    method: 'POST',
+    body: {
+      id: session.id,
+      mode: session.mode,
+      title: session.title,
+      subjectFilter: session.subjectFilter,
+      questionIds: session.questionIds,
+      attempts: attemptsPayload,
+      currentIndex: session.currentIndex,
+      elapsedSec: session.elapsedSec,
+      timeLimitSec: session.timeLimitSec,
+      perQuestionTargetSec: session.perQuestionTargetSec,
+      startedAt: session.startedAt,
+      integrity: session.integrity
+        ? {
+            tabSwitchCount: session.integrity.tabSwitchCount,
+            copyAttemptCount: session.integrity.copyAttemptCount,
+            fullscreenExitCount: session.integrity.fullscreenExitCount,
+            idleLocked: Boolean(session.integrity.idleLocked),
+          }
+        : undefined,
+    },
+  });
+}
+
 export async function saveSecureExamAnswer(
   sessionId: string,
   payload: {

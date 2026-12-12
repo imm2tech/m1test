@@ -9,6 +9,9 @@ import {
   Sparkles,
   ChevronRight,
   Eye,
+  Clock,
+  Send,
+  Trash2,
 } from 'lucide-react';
 import {
   LineChart,
@@ -446,9 +449,18 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
 interface ExamHistoryViewProps {
   db: AppDatabase;
   questionMap: Map<string, Question>;
+  onResumeSession?: (session: ExamSession) => void;
+  onSubmitInterruptedSession?: (session: ExamSession) => void;
+  onDeleteActiveSession?: (sessionId: string) => void;
 }
 
-export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({ db, questionMap }) => {
+export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
+  db,
+  questionMap,
+  onResumeSession,
+  onSubmitInterruptedSession,
+  onDeleteActiveSession,
+}) => {
   const [selectedId, setSelectedId] = useState<string | null>(db.history[0]?.id ?? null);
   const [modeFilter, setModeFilter] = useState<string>('all');
   const [loadedResult, setLoadedResult] = useState<{
@@ -549,6 +561,95 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({ db, questionMa
           ส่งออก CSV
         </button>
       </div>
+
+      {/* Interrupted / In-Progress Exams saved on Cloud so students never lose partial work */}
+      {db.activeSessions.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-amber-950">
+                ข้อสอบที่ทำค้างไว้ / หลุดกลางคัน ({db.activeSessions.length} ชุด)
+              </h2>
+              <p className="mt-0.5 text-xs text-amber-900/80">
+                ระบบบันทึกคำตอบทุกข้อลงคลาวด์อัตโนมัติ คุณสามารถกดทำต่อจากข้อเดิมหรือส่งตรวจเท่าที่ทำไปแล้วได้ทันที
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 divide-y divide-amber-200/70 rounded-lg border border-amber-200/80 bg-white">
+            {db.activeSessions.map((sess) => {
+              const answeredCount = Object.values(sess.attempts ?? {}).filter(
+                (a) => a.selectedIndex !== null || Boolean(a.textAnswer) || a.isUnknown
+              ).length;
+              const pct =
+                sess.totalQuestions > 0
+                  ? Math.round((answeredCount / sess.totalQuestions) * 100)
+                  : 0;
+              return (
+                <div
+                  key={sess.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold text-slate-900">
+                      {sess.title}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-600">
+                      <span className="font-mono font-semibold text-[#0F4C81] tabular-nums">
+                        ตอบแล้ว {answeredCount}/{sess.totalQuestions} ข้อ ({pct}%)
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        ถึงข้อ {Math.min(sess.currentIndex + 1, Math.max(1, sess.totalQuestions))}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                        <Clock className="h-3 w-3 text-slate-400" />
+                        {formatSeconds(sess.elapsedSec)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>อัปเดตล่าสุด {formatDateTimeTh(sess.updatedAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onResumeSession && (
+                      <button
+                        type="button"
+                        onClick={() => onResumeSession(sess)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        ทำต่อจากเดิม
+                      </button>
+                    )}
+                    {onSubmitInterruptedSession && (
+                      <button
+                        type="button"
+                        onClick={() => onSubmitInterruptedSession(sess)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        ส่งตรวจเท่าที่ทำ
+                      </button>
+                    )}
+                    {onDeleteActiveSession && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteActiveSession(sess.id)}
+                        title="ลบชุดที่ทำค้างไว้"
+                        className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {trendData.length >= 2 && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">

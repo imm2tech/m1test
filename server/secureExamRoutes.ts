@@ -1236,6 +1236,223 @@ export function createSecureExamRouter(
     }
   );
 
+  // 1b. Restore an interrupted in-progress session (e.g. after ephemeral server restart) from verified question bank
+  router.post(
+    '/exam/sessions/restore',
+    requireVerifiedUser(),
+    (req: SecureExamRequest, res) => {
+      const principal = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        id?: string;
+        mode?: ExamModeType;
+        title?: string;
+        subjectFilter?: SubjectKey | 'all';
+        questionIds?: string[];
+        attempts?: Record<
+          string,
+          {
+            selectedIndex?: number | null;
+            textAnswer?: string | null;
+            isUnknown?: boolean;
+            skipped?: boolean;
+            flagged?: boolean;
+            timeSpentSec?: number;
+            answeredAt?: string | null;
+          }
+        >;
+        currentIndex?: number;
+        elapsedSec?: number;
+        timeLimitSec?: number | null;
+        perQuestionTargetSec?: number | null;
+        startedAt?: string;
+        integrity?: {
+          tabSwitchCount?: number;
+          copyAttemptCount?: number;
+          fullscreenExitCount?: number;
+          idleLocked?: boolean;
+        };
+      };
+
+      const requestedId = sanitizeText(body.id, 128);
+      if (requestedId) {
+        const existingRow = db
+          .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+          .get(requestedId) as unknown as SecureExamSessionRow | undefined;
+        if (existingRow) {
+          if (existingRow.owner_user_id !== principal.id) {
+            return res.status(403).json({ error: 'Cannot restore another user’s exam session' });
+          }
+          if (existingRow.status === 'completed') {
+            return res.status(409).json({ error: 'ชุดข้อสอบนี้ถูกส่งตรวจเรียบร้อยแล้ว' });
+          }
+          const qIds = JSON.parse(existingRow.question_ids_json) as string[];
+          const choiceOrders = parseChoiceOrders(existingRow.choice_orders_json);
+          const secureExisting = existingRow.is_secure_mode === 1;
+          const sanitizedQuestions = qIds
+            .map((id) => getProtectedQuestionById(db, id))
+            .filter((q): q is ProtectedQuestion => Boolean(q))
+            .map((q) =>
+              applyChoicePermutation(
+                toSanitizedPublicQuestion(q, { includeHint: !secureExisting }),
+                choiceOrders[q.id]
+              )
+            );
+          return res.json({
+            session: rowToExamSession(existingRow),
+            questions: sanitizedQuestions,
+          });
+        }
+      }
+
+      const rawIds = Array.isArray(body.questionIds)
+        ? body.questionIds.map((id) => sanitizeText(id, 64)).filter(Boolean)
+        : [];
+      const selected = rawIds
+        .map((id) => getProtectedQuestionById(db, id))
+        .filter((q): q is ProtectedQuestion => Boolean(q));
+
+      if (selected.length === 0) {
+        return res.status(400).json({ error: 'ไม่พบข้อสอบที่ตรงกับชุดค้างไว้ในคลังเซิร์ฟเวอร์' });
+      }
+
+      const mode = VALID_MODES.has(body.mode as ExamModeType)
+        ? (body.mode as ExamModeType)
+        : 'practice';
+      const secureMode = isSecureExamMode(mode);
+      const validSubjects = new Set<SubjectKey | 'all'>([
+        'all',
+        'math',
+        'science',
+        'english',
+        'thai',
+        'social',
+        'aptitude',
+      ]);
+      const subject = validSubjects.has(body.subjectFilter as SubjectKey | 'all')
+        ? (body.subjectFilter as SubjectKey | 'all')
+        : 'all';
+      const title = sanitizeText(body.title, 180) || `ชุดข้อสอบกู้คืน (${selected.length} ข้อ)`;
+      const timeLimitSec =
+        typeof body.timeLimitSec === 'number' && body.timeLimitSec > 0
+          ? Math.min(18000, Math.round(body.timeLimitSec))
+          : null;
+      const perQuestionTargetSec =
+        typeof body.perQuestionTargetSec === 'number' && body.perQuestionTargetSec > 0
+          ? Math.min(600, Math.round(body.perQuestionTargetSec))
+          : null;
+      const elapsedSec = Math.max(0, Math.min(86400, Math.round(Number(body.elapsedSec ?? 0))));
+      const currentIndex = Math.max(
+        0,
+        Math.min(selected.length - 1, Math.round(Number(body.currentIndex ?? 0)))
+      );
+
+      const sessionId =
+        requestedId && /^[a-zA-Z0-9_-]{4,128}$/.test(requestedId)
+          ? requestedId
+          : `ses-${crypto.randomUUID().slice(0, 12)}`;
+      const nowIso = new Date().toISOString();
+      const startedAt = sanitizeText(body.startedAt, 64) || nowIso;
+
+      const incomingAttempts = body.attempts ?? {};
+      const attempts: Record<string, QuestionAttempt> = {};
+      const choiceOrders: ChoiceOrdersMap = {};
+      for (const q of selected) {
+        const rawAtt = incomingAttempts[q.id];
+        const selIdx =
+          typeof rawAtt?.selectedIndex === 'number' &&
+          rawAtt.selectedIndex >= 0 &&
+          rawAtt.selectedIndex <= 3
+            ? Math.round(rawAtt.selectedIndex)
+            : null;
+        const txtAns =
+          typeof rawAtt?.textAnswer === 'string' && rawAtt.textAnswer.trim()
+            ? rawAtt.textAnswer.trim().slice(0, 120)
+            : null;
+        attempts[q.id] = {
+          questionId: q.id,
+          selectedIndex: selIdx,
+          textAnswer: txtAns,
+          isUnknown: Boolean(rawAtt?.isUnknown) && selIdx === null && !txtAns,
+          skipped: Boolean(rawAtt?.skipped) && selIdx === null && !txtAns,
+          isCorrect: null, // Server NEVER trusts client correctness
+          timeSpentSec: Math.max(0, Math.min(7200, Math.round(Number(rawAtt?.timeSpentSec ?? 0)))),
+          flagged: Boolean(rawAtt?.flagged),
+          answeredAt:
+            selIdx !== null || txtAns || rawAtt?.isUnknown
+              ? sanitizeText(rawAtt?.answeredAt, 64) || nowIso
+              : null,
+        };
+        choiceOrders[q.id] = [0, 1, 2, 3];
+      }
+
+      const integrity = createInitialIntegrity(false);
+      integrity.tabSwitchCount = Math.max(0, Math.round(Number(body.integrity?.tabSwitchCount ?? 0)));
+      integrity.copyAttemptCount = Math.max(
+        0,
+        Math.round(Number(body.integrity?.copyAttemptCount ?? 0))
+      );
+      integrity.fullscreenExitCount = Math.max(
+        0,
+        Math.round(Number(body.integrity?.fullscreenExitCount ?? 0))
+      );
+      integrity.idleLocked = Boolean(body.integrity?.idleLocked);
+
+      db.prepare(`
+        INSERT OR REPLACE INTO secure_exam_sessions (
+          id, owner_user_id, mode, is_secure_mode, title, subject_filter,
+          question_ids_json, attempts_json, current_index, elapsed_sec,
+          time_limit_sec, per_question_target_sec, is_paused, status,
+          score, total_questions, accuracy, avg_time_per_question_sec,
+          started_at, updated_at, completed_at, choice_orders_json, integrity_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?)
+      `).run(
+        sessionId,
+        principal.id,
+        mode,
+        secureMode ? 1 : 0,
+        title,
+        subject,
+        JSON.stringify(selected.map((q) => q.id)),
+        JSON.stringify(attempts),
+        currentIndex,
+        elapsedSec,
+        timeLimitSec,
+        perQuestionTargetSec,
+        selected.length,
+        startedAt,
+        nowIso,
+        JSON.stringify(choiceOrders),
+        JSON.stringify(integrity)
+      );
+
+      const row = db
+        .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+        .get(sessionId) as unknown as SecureExamSessionRow;
+
+      const sanitizedQuestions = selected.map((q) =>
+        applyChoicePermutation(
+          toSanitizedPublicQuestion(q, { includeHint: !secureMode }),
+          choiceOrders[q.id]
+        )
+      );
+
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'SECURE_EXAM_RESTORED',
+        targetId: sessionId,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Restored interrupted ${mode} session (${selected.length} questions)`,
+      });
+
+      return res.status(200).json({
+        session: rowToExamSession(row),
+        questions: sanitizedQuestions,
+      });
+    }
+  );
+
   // 2. List caller's own exam sessions (resumable + completed)
   router.get('/exam/sessions', requireVerifiedUser(), (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;

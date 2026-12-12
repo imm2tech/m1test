@@ -89,6 +89,7 @@ import {
   getSecureExamSession,
   listSecureExamSessions,
   markSecureExamUnknown,
+  restoreSecureExamSession,
   saveSecureExamAnswer,
   skipSecureExamQuestion,
   submitSecureExamSession,
@@ -151,8 +152,21 @@ function isModuleAllowedForRole(mod: ModuleKey, role: UserRole): boolean {
   if (role === 'PARENT') {
     return mod === 'parent' || mod === 'school_targets' || mod === 'resources' || mod === 'account';
   }
-  // STUDENT role: strictly isolated from Admin Center and Parent Dashboard
-  return mod !== 'admin' && mod !== 'parent';
+  // STUDENT role: isolated from Admin Center, Parent Dashboard, Question Bank, and redundant mode links
+  return (
+    mod !== 'admin' &&
+    mod !== 'parent' &&
+    mod !== 'question_bank' &&
+    mod !== 'practice' &&
+    mod !== 'exam' &&
+    mod !== 'speed_training'
+  );
+}
+
+function countAnsweredQuestions(session: ExamSession): number {
+  return Object.values(session.attempts ?? {}).filter(
+    (a) => a.selectedIndex !== null || Boolean(a.textAnswer) || a.isUnknown
+  ).length;
 }
 
 function getDefaultModuleForRole(role: UserRole): ModuleKey {
@@ -242,6 +256,8 @@ export default function App() {
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
   const saveTimerRef = useRef<number | null>(null);
+  const dbRef = useRef<AppDatabase>(db);
+  dbRef.current = db;
 
   // Hydrate strictly isolated per-user state from the authenticated backend
   const hydrateUserWorkspace = useCallback(async (user: AuthUser) => {
@@ -297,19 +313,8 @@ export default function App() {
           ...(studentRes.profile ?? {}),
           name: studentRes.profile?.name || user.displayName,
         };
-        const localOfflineActive = Array.isArray(studentRes.activeSessions)
-          ? studentRes.activeSessions.filter((s) => s.serverManaged === false)
-          : [];
-        const serverActiveMap = new Map<string, ExamSession>();
-        for (const s of serverSessionsRes.activeSessions) {
-          serverActiveMap.set(s.id, s);
-        }
-        for (const s of localOfflineActive) {
-          if (!serverActiveMap.has(s.id)) serverActiveMap.set(s.id, s);
-        }
-        freshBase.activeSessions = Array.from(serverActiveMap.values());
 
-        // Merge completed history (preserving all pre-V3.0.4 history alongside V3.0.4 server sessions)
+        // 1) Merge completed history FIRST (preserving Firestore + SQLite server sessions)
         const historyMap = new Map<string, ExamSession>();
         for (const s of serverSessionsRes.completedSessions) {
           historyMap.set(s.id, s);
@@ -325,6 +330,35 @@ export default function App() {
           (a, b) =>
             new Date(b.completedAt ?? b.updatedAt).getTime() -
             new Date(a.completedAt ?? a.updatedAt).getTime()
+        );
+
+        // 2) Merge ALL in-progress/interrupted sessions from both SQLite and Firestore
+        //    so Render restarts or network drops never erase in-progress work
+        const activeMap = new Map<string, ExamSession>();
+        for (const s of serverSessionsRes.activeSessions) {
+          if (!historyMap.has(s.id)) activeMap.set(s.id, s);
+        }
+        if (Array.isArray(studentRes.activeSessions)) {
+          for (const fsSession of studentRes.activeSessions) {
+            if (!fsSession || !fsSession.id || fsSession.status === 'completed' || historyMap.has(fsSession.id)) {
+              continue;
+            }
+            const existing = activeMap.get(fsSession.id);
+            if (!existing) {
+              activeMap.set(fsSession.id, fsSession);
+            } else {
+              const fsAnswered = countAnsweredQuestions(fsSession);
+              const srvAnswered = countAnsweredQuestions(existing);
+              const fsUpdated = new Date(fsSession.updatedAt || 0).getTime();
+              const srvUpdated = new Date(existing.updatedAt || 0).getTime();
+              if (fsAnswered > srvAnswered || (fsAnswered === srvAnswered && fsUpdated > srvUpdated)) {
+                activeMap.set(fsSession.id, fsSession);
+              }
+            }
+          }
+        }
+        freshBase.activeSessions = Array.from(activeMap.values()).sort(
+          (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
         );
         freshBase.wrongBook = studentRes.wrongBook ?? {};
         freshBase.dailyPretest = {
@@ -414,7 +448,27 @@ export default function App() {
     return () => unsub();
   }, [isAdminRole]);
 
-  // Persist isolated student state strictly to authenticated backend (NEVER to shared localStorage!)
+  const flushStudentStateToCloud = useCallback(
+    (snapshot?: AppDatabase) => {
+      if (!authUser || hydratedUserId !== authUser.id) return;
+      if (authUser.role === 'PARENT') return;
+      const target = snapshot ?? dbRef.current;
+      void saveStudentState({
+        profile: target.profile,
+        activeSessions: target.activeSessions,
+        history: target.history,
+        wrongBook: target.wrongBook,
+        dailyPretest: target.dailyPretest,
+        studyPlan: target.studyPlan,
+        targetSchools: target.targetSchools,
+      }).catch(() => {
+        // Silent retry on next mutation
+      });
+    },
+    [authUser, hydratedUserId]
+  );
+
+  // Persist isolated student state strictly to authenticated Firestore backend
   useEffect(() => {
     if (!authUser || hydratedUserId !== authUser.id) return;
     if (authUser.role === 'PARENT') return; // Parents edit linked child goals via /api/parent/children/:id/goals
@@ -423,18 +477,8 @@ export default function App() {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      void saveStudentState({
-        profile: db.profile,
-        activeSessions: db.activeSessions,
-        history: db.history,
-        wrongBook: db.wrongBook,
-        dailyPretest: db.dailyPretest,
-        studyPlan: db.studyPlan,
-        targetSchools: db.targetSchools,
-      }).catch(() => {
-        // Silent retry on next mutation
-      });
-    }, 1500);
+      flushStudentStateToCloud();
+    }, 1200);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -444,6 +488,7 @@ export default function App() {
   }, [
     authUser,
     hydratedUserId,
+    flushStudentStateToCloud,
     db.profile,
     db.activeSessions,
     db.history,
@@ -452,6 +497,22 @@ export default function App() {
     db.studyPlan,
     db.targetSchools,
   ]);
+
+  // Flush pending Firestore writes immediately when the tab hides (prevents losing answers on abrupt close/disconnect)
+  useEffect(() => {
+    if (!authUser || hydratedUserId !== authUser.id || authUser.role === 'PARENT') return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        flushStudentStateToCloud();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [authUser, hydratedUserId, flushStudentStateToCloud]);
 
   // Persist Admin cloud IDs separately (zero student data, zero tokens)
   useEffect(() => {
@@ -967,7 +1028,7 @@ export default function App() {
               ? recordDailyPretestCompletion(prev.dailyPretest, evaluated)
               : prev.dailyPretest;
 
-          return {
+          const nextDb: AppDatabase = {
             ...prev,
             activeSessions: prev.activeSessions.filter((s) => s.id !== evaluated.id),
             history: [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)],
@@ -983,6 +1044,9 @@ export default function App() {
               ...prev.logs,
             ].slice(0, 300),
           };
+          // Immediately flush completed result to Firestore without waiting for debounce
+          flushStudentStateToCloud(nextDb);
+          return nextDb;
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'ไม่สามารถส่งข้อสอบเพื่อตรวจคะแนนได้';
@@ -992,7 +1056,13 @@ export default function App() {
         setIsSubmittingExam(false);
       }
     },
-    [isSubmittingExam, mergeSessionQuestionsIntoMemory, questionMap, appendLog]
+    [
+      isSubmittingExam,
+      mergeSessionQuestionsIntoMemory,
+      questionMap,
+      appendLog,
+      flushStudentStateToCloud,
+    ]
   );
 
   const handleStartDailyPretest = (count: number) => {
@@ -1181,20 +1251,29 @@ export default function App() {
   const handleResumeSession = (session: ExamSession) => {
     setExamErrorBanner(null);
     if (session.serverManaged) {
+      const openRestored = (res: { session: ExamSession; questions: Question[] }) => {
+        mergeSessionQuestionsIntoMemory(res.questions);
+        const resumed = { ...res.session, isPaused: false, updatedAt: new Date().toISOString() };
+        handleUpdateSession(resumed);
+        handleSyncServerProgress(resumed);
+        setCompletedPreviewSession(null);
+        setRunningSessionId(resumed.id);
+      };
+
       void getSecureExamSession(session.id)
-        .then((res) => {
-          mergeSessionQuestionsIntoMemory(res.questions);
-          const resumed = { ...res.session, isPaused: false, updatedAt: new Date().toISOString() };
-          handleUpdateSession(resumed);
-          handleSyncServerProgress(resumed);
-          setCompletedPreviewSession(null);
-          setRunningSessionId(resumed.id);
-        })
-        .catch((err) => {
-          setExamErrorBanner(
-            err instanceof Error ? err.message : 'ไม่สามารถโหลดชุดข้อสอบค้างไว้จากเซิร์ฟเวอร์ได้'
-          );
-        });
+        .then(openRestored)
+        .catch(() =>
+          // Fallback: if ephemeral SQLite restarted on Render, reconstruct from Firestore-saved session
+          restoreSecureExamSession(session)
+            .then(openRestored)
+            .catch((err) => {
+              setExamErrorBanner(
+                err instanceof Error
+                  ? err.message
+                  : 'ไม่สามารถโหลดชุดข้อสอบค้างไว้จากเซิร์ฟเวอร์ได้'
+              );
+            })
+        );
       return;
     }
     const resumed = { ...session, isPaused: false, updatedAt: new Date().toISOString() };
@@ -1202,6 +1281,33 @@ export default function App() {
     setCompletedPreviewSession(null);
     setRunningSessionId(resumed.id);
   };
+
+  const handleSubmitInterruptedSession = useCallback(
+    async (session: ExamSession) => {
+      if (isSubmittingExam) return;
+      setExamErrorBanner(null);
+      if (session.serverManaged) {
+        try {
+          await getSecureExamSession(session.id);
+        } catch {
+          // Reconstruct on server first if SQLite restarted
+          try {
+            const restored = await restoreSecureExamSession(session);
+            mergeSessionQuestionsIntoMemory(restored.questions);
+          } catch (err) {
+            setExamErrorBanner(
+              err instanceof Error
+                ? err.message
+                : 'ไม่สามารถกู้คืนชุดข้อสอบค้างไว้เพื่อส่งตรวจได้'
+            );
+            return;
+          }
+        }
+      }
+      await handleCompleteSession(session);
+    },
+    [isSubmittingExam, mergeSessionQuestionsIntoMemory, handleCompleteSession]
+  );
 
   const handleDeleteActiveSession = (sessionId: string) => {
     const target = db.activeSessions.find((s) => s.id === sessionId);
@@ -1630,9 +1736,12 @@ export default function App() {
               {activeModule === 'dashboard' && isModuleAllowedForRole('dashboard', authUser.role) && (
                 <DashboardView
                   db={db}
+                  isAdminRole={isAdminRole}
                   onNavigate={handleNavigate}
                   onStartQuickExam={handleStartQuickExam}
+                  onStartFilteredExam={(config) => handleStartConfiguredExam(config)}
                   onResumeSession={handleResumeSession}
+                  onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
                 />
               )}
 
@@ -1719,7 +1828,13 @@ export default function App() {
               )}
 
               {activeModule === 'history' && isModuleAllowedForRole('history', authUser.role) && (
-                <ExamHistoryView db={db} questionMap={questionMap} />
+                <ExamHistoryView
+                  db={db}
+                  questionMap={questionMap}
+                  onResumeSession={handleResumeSession}
+                  onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
+                  onDeleteActiveSession={handleDeleteActiveSession}
+                />
               )}
 
               {activeModule === 'smart_learning' && isModuleAllowedForRole('smart_learning', authUser.role) && (

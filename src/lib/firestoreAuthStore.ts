@@ -1066,12 +1066,17 @@ export async function saveStudentStateFirestore(payload: {
   targetSchools: unknown[];
 }): Promise<{ ok: boolean; ownerUserId: string; updatedAt: string }> {
   const fbUser = firebaseAuth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) {
+  if (!fbUser) {
     throw new Error('Authentication required');
+  }
+  const currentRole = cachedCurrentUser?.role;
+  const isPrivilegedRole = currentRole === 'ADMIN' || currentRole === 'SUPER_ADMIN';
+  if (isPrivilegedRole && !fbUser.emailVerified) {
+    throw new Error('Admin email verification required');
   }
   const uid = fbUser.uid;
   const trimmedActive = Array.isArray(payload.activeSessions)
-    ? payload.activeSessions.slice(0, 20)
+    ? payload.activeSessions.slice(0, 15)
     : [];
   const trimmedSchools = Array.isArray(payload.targetSchools)
     ? payload.targetSchools.slice(0, 30)
