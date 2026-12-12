@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   RefreshCw,
+  Upload,
 } from 'lucide-react';
 import {
   AcademicQcStatus,
@@ -29,6 +30,7 @@ import {
 } from '../types/exam';
 import { QuestionIllustration } from '../components/QuestionIllustration';
 import { QuestionExpansionPanel } from '../components/QuestionExpansionPanel';
+import { QuestionImportModal } from '../components/QuestionImportModal';
 import {
   AcademicQcSummaryReport,
   QuestionBankAggregateStats,
@@ -133,6 +135,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [editing, setEditing] = useState<{ isNew: boolean; data: Question } | null>(null);
   const [qcReport, setQcReport] = useState<AcademicQcSummaryReport | null>(null);
   const [qcLoading, setQcLoading] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const pendingCount = db.expansion?.pendingQuestions.length ?? 0;
 
@@ -337,6 +340,16 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canManageQuestions && (
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <Upload className="h-4 w-4" />
+              นำเข้า CSV / PDF / รูปภาพ
+            </button>
+          )}
           {canManageQuestions && (
             <button
               type="button"
@@ -1032,6 +1045,18 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {canManageQuestions && (
+        <QuestionImportModal
+          open={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          onImported={() => {
+            setQcReport(null);
+            setPage(1);
+            void loadCatalogPage();
+          }}
+        />
       )}
     </div>
   );

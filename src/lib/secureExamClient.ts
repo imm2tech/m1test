@@ -265,6 +265,72 @@ export async function toggleAdminQuestionActive(
   });
 }
 
+export interface BulkImportQuestionPayload {
+  code?: string;
+  subject: SubjectKey;
+  topic: string;
+  subtopic?: string;
+  difficulty: Difficulty;
+  question: string;
+  choices: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation?: string;
+  hint?: string;
+  sourceTag?: string;
+  qcStatus?: AcademicQcStatus;
+}
+
+export async function bulkImportAdminQuestions(payload: {
+  questions: BulkImportQuestionPayload[];
+  sourceTag?: string;
+  defaultQcStatus?: 'REVIEW_REQUIRED' | 'APPROVED' | 'DRAFT';
+}): Promise<{
+  ok: boolean;
+  importedCount: number;
+  skippedCount: number;
+  errors: Array<{ index: number; message: string }>;
+  imported: Question[];
+}> {
+  return apiJson('/api/questions/admin/bulk-import', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export interface ExtractedMediaDraft {
+  subject: SubjectKey;
+  topic: string;
+  subtopic: string;
+  difficulty: Difficulty;
+  question: string;
+  choices: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  hint: string;
+  sourceTag: string;
+  confidenceNote?: string;
+}
+
+export async function extractAdminQuestionsFromMedia(payload: {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  defaultSubject?: SubjectKey | 'auto';
+  defaultDifficulty?: Difficulty | 'auto';
+  sourceTag?: string;
+}): Promise<{
+  ok: boolean;
+  fileName: string;
+  model: string;
+  count: number;
+  drafts: ExtractedMediaDraft[];
+}> {
+  return apiJson('/api/questions/admin/extract-media', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
 /* ==================== SECURE EXAM SESSION APIs ==================== */
 
 export async function createSecureExamSession(payload: {

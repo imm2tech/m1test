@@ -12,7 +12,7 @@ import { createApiRouter } from './server/routes.ts';
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   const db = getAuthDatabase();
   app.use('/api', createApiRouter(db));

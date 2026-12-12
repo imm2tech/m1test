@@ -33,6 +33,7 @@ import {
   upsertProtectedQuestionAdmin,
 } from './secureQuestionStore.ts';
 import { runAcademicQualityControlAudit } from './academicQcValidator.ts';
+import { extractQuestionsFromExamMedia } from './questionImportExtractor.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -664,6 +665,214 @@ export function createSecureExamRouter(
         return res.status(201).json({ ok: true, question: saved });
       } catch (err) {
         return res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save question' });
+      }
+    }
+  );
+
+  // Admin Bulk Import (CSV / Excel / Google Sheets / JSON / Extracted PDF/Image drafts)
+  router.post(
+    '/questions/admin/bulk-import',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const rawList = req.body?.questions;
+      if (!Array.isArray(rawList) || rawList.length === 0) {
+        return res.status(400).json({ error: 'กรุณาส่งรายการข้อสอบอย่างน้อย 1 ข้อ' });
+      }
+      if (rawList.length > 300) {
+        return res.status(400).json({ error: 'นำเข้าได้สูงสุดครั้งละ 300 ข้อ เพื่อป้องกันโหลดเกินกำหนด' });
+      }
+
+      const VALID_SUBJECT_SET = new Set<SubjectKey>([
+        'math',
+        'science',
+        'english',
+        'thai',
+        'social',
+        'aptitude',
+      ]);
+      const VALID_DIFF_SET = new Set<Difficulty>(['BASIC', 'NORMAL', 'HARD', 'EXPERT']);
+      const SUBJECT_PREFIX: Record<SubjectKey, string> = {
+        math: 'MAT',
+        science: 'SCI',
+        english: 'ENG',
+        thai: 'THA',
+        social: 'SOC',
+        aptitude: 'APT',
+      };
+
+      const rawDefaultQc = String(req.body?.defaultQcStatus || 'REVIEW_REQUIRED').toUpperCase() as AcademicQcStatus;
+      const defaultQcStatus: AcademicQcStatus =
+        rawDefaultQc === 'APPROVED' || rawDefaultQc === 'DRAFT' || rawDefaultQc === 'REVIEW_REQUIRED'
+          ? rawDefaultQc
+          : 'REVIEW_REQUIRED';
+      const batchSourceTag = sanitizeText(req.body?.sourceTag || 'BULK_IMPORT', 80);
+
+      const imported: ProtectedQuestion[] = [];
+      const errors: Array<{ index: number; message: string }> = [];
+      const batchStamp = Date.now().toString(36).toUpperCase().slice(-5);
+
+      for (let i = 0; i < rawList.length; i += 1) {
+        const item = rawList[i] as Partial<ProtectedQuestion> | null;
+        if (!item || typeof item !== 'object') {
+          errors.push({ index: i + 1, message: 'รูปแบบรายการไม่ถูกต้อง' });
+          continue;
+        }
+        const subject = String(item.subject || '').trim().toLowerCase() as SubjectKey;
+        if (!VALID_SUBJECT_SET.has(subject)) {
+          errors.push({ index: i + 1, message: `ไม่รู้จักวิชา "${String(item.subject || '')}"` });
+          continue;
+        }
+        const questionText = String(item.question || '').trim();
+        if (questionText.length < 4) {
+          errors.push({ index: i + 1, message: 'ข้อความโจทย์สั้นเกินไปหรือว่างเปล่า' });
+          continue;
+        }
+        const rawChoices = Array.isArray(item.choices)
+          ? item.choices.map((c) => String(c ?? '').trim())
+          : [];
+        if (rawChoices.length !== 4 || rawChoices.some((c) => !c)) {
+          errors.push({ index: i + 1, message: 'ต้องมีตัวเลือกครบทั้ง 4 ข้อ (ก–ง) และห้ามว่าง' });
+          continue;
+        }
+        const correctIdx = Number(item.correctIndex);
+        if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx > 3) {
+          errors.push({ index: i + 1, message: 'ตำแหน่งเฉลย (correctIndex) ต้องเป็น 0–3' });
+          continue;
+        }
+
+        const difficultyRaw = String(item.difficulty || 'NORMAL').trim().toUpperCase() as Difficulty;
+        const difficulty: Difficulty = VALID_DIFF_SET.has(difficultyRaw) ? difficultyRaw : 'NORMAL';
+        const topic = sanitizeText(item.topic || 'แนวข้อสอบนำเข้า', 120) || 'แนวข้อสอบนำเข้า';
+        const subtopic = sanitizeText(item.subtopic || topic, 120) || topic;
+        const explanation =
+          String(item.explanation || '').trim() ||
+          `คำตอบที่ถูกต้องคือตัวเลือกที่ ${correctIdx + 1}: ${rawChoices[correctIdx]}`;
+        const hint = sanitizeText(item.hint || '', 240);
+        const sourceTag = sanitizeText(item.sourceTag || batchSourceTag, 80);
+
+        const uniqueSuffix = `${batchStamp}-${String(i + 1).padStart(3, '0')}`;
+        const code =
+          sanitizeText(item.code || `IMP-${SUBJECT_PREFIX[subject]}-${uniqueSuffix}`, 48) ||
+          `IMP-${SUBJECT_PREFIX[subject]}-${uniqueSuffix}`;
+        const id =
+          sanitizeText(item.id || `q-imp-${subject}-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`, 96);
+
+        try {
+          const saved = upsertProtectedQuestionAdmin(db, {
+            id,
+            code,
+            subject,
+            topic,
+            subtopic,
+            difficulty,
+            pool: 'SECURE_EXAM',
+            questionType: 'mcq',
+            question: questionText.slice(0, 2000),
+            choices: [rawChoices[0], rawChoices[1], rawChoices[2], rawChoices[3]],
+            correctIndex: correctIdx as 0 | 1 | 2 | 3,
+            explanation: explanation.slice(0, 2500),
+            hint,
+            recommendedSeconds: Math.max(15, Math.min(300, Number(item.recommendedSeconds) || 60)),
+            active: item.active !== false,
+            illustration_type: 'none',
+            qcStatus:
+              item.qcStatus && VALID_QC_STATUSES.has(item.qcStatus) ? item.qcStatus : defaultQcStatus,
+            sourceTag,
+          });
+          imported.push(saved);
+        } catch (err) {
+          errors.push({
+            index: i + 1,
+            message: err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อสอบนี้ได้',
+          });
+        }
+      }
+
+      logAudit({
+        actorUserId: req.verifiedPrincipal!.id,
+        actorRole: req.verifiedPrincipal!.role,
+        eventType: 'QUESTIONS_BULK_IMPORTED',
+        targetId: batchSourceTag,
+        status: imported.length > 0 ? 'SUCCESS' : 'FAILURE',
+        ipAddress: getClientIp(req),
+        detail: `Bulk imported ${imported.length}/${rawList.length} questions (qcStatus=${defaultQcStatus}, source=${batchSourceTag})`,
+      });
+
+      return res.status(imported.length > 0 ? 201 : 400).json({
+        ok: imported.length > 0,
+        importedCount: imported.length,
+        skippedCount: errors.length,
+        errors,
+        imported,
+      });
+    }
+  );
+
+  // Admin PDF / Image Exam Sheet Multimodal Extraction (Server-side Gemini API)
+  router.post(
+    '/questions/admin/extract-media',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    async (req: SecureExamRequest, res) => {
+      try {
+        const fileName = sanitizeText(req.body?.fileName || 'exam-sheet', 140);
+        const mimeType = sanitizeText(req.body?.mimeType || '', 64);
+        const base64Data = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
+        const defaultSubject = (typeof req.body?.defaultSubject === 'string'
+          ? req.body.defaultSubject
+          : 'auto') as SubjectKey | 'auto';
+        const defaultDifficulty = (typeof req.body?.defaultDifficulty === 'string'
+          ? req.body.defaultDifficulty
+          : 'auto') as Difficulty | 'auto';
+        const sourceTag = sanitizeText(req.body?.sourceTag || fileName, 80);
+
+        const drafts = await extractQuestionsFromExamMedia({
+          fileName,
+          mimeType,
+          base64Data,
+          defaultSubject,
+          defaultDifficulty,
+          sourceTag,
+        });
+
+        logAudit({
+          actorUserId: req.verifiedPrincipal!.id,
+          actorRole: req.verifiedPrincipal!.role,
+          eventType: 'QUESTIONS_MEDIA_EXTRACTED',
+          targetId: fileName,
+          status: 'SUCCESS',
+          ipAddress: getClientIp(req),
+          detail: `Extracted ${drafts.length} draft questions from ${fileName} (${mimeType})`,
+        });
+
+        return res.json({
+          ok: true,
+          fileName,
+          model: 'gemini-4-hydrogen',
+          count: drafts.length,
+          drafts,
+        });
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number; status?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : typeof (err as { status?: number })?.status === 'number'
+              ? (err as { status: number }).status
+              : 500;
+        const message = err instanceof Error ? err.message : 'ไม่สามารถถอดข้อสอบจากไฟล์ได้';
+        logAudit({
+          actorUserId: req.verifiedPrincipal!.id,
+          actorRole: req.verifiedPrincipal!.role,
+          eventType: 'QUESTIONS_MEDIA_EXTRACTED',
+          targetId: sanitizeText(req.body?.fileName || 'exam-sheet', 140),
+          status: 'FAILURE',
+          ipAddress: getClientIp(req),
+          detail: message.slice(0, 220),
+        });
+        return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+          error: message,
+        });
       }
     }
   );

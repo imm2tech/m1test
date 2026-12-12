@@ -1071,17 +1071,19 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                 </button>
                               )}
 
-                              {u.role === 'STUDENT' && (
-                                <button
-                                  type="button"
-                                  disabled={adminBusy || loadingInsightUid === u.id}
-                                  onClick={() => void handleOpenStudentInsight(u)}
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1 font-medium text-[#0F4C81] hover:bg-sky-100"
-                                >
-                                  <BarChart3 className="h-3.5 w-3.5" />
-                                  {loadingInsightUid === u.id ? 'กำลังโหลด...' : 'ดูผลสอบ'}
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                disabled={adminBusy || loadingInsightUid === u.id}
+                                onClick={() => void handleOpenStudentInsight(u)}
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1 font-medium text-[#0F4C81] hover:bg-sky-100"
+                              >
+                                <BarChart3 className="h-3.5 w-3.5" />
+                                {loadingInsightUid === u.id
+                                  ? 'กำลังโหลด...'
+                                  : u.role === 'STUDENT'
+                                    ? 'ดูกิจกรรม/ผลสอบ'
+                                    : 'ดูกิจกรรม'}
+                              </button>
 
                               {canManageProfile && (
                                 <button
@@ -2244,10 +2246,11 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
-                  รายงานผลการเรียน: {studentInsight.user.displayName}
+                  กิจกรรมและผลการเรียน: {studentInsight.user.displayName}
                 </h3>
                 <p className="mt-0.5 font-mono text-xs text-slate-500">
-                  @{studentInsight.user.username} · {studentInsight.user.email} · ระดับชั้น {studentInsight.profile.grade || 'ป.6'} · เป้าหมาย {studentInsight.profile.targetSchool || 'โรงเรียนเป้าหมาย ม.1'}
+                  @{studentInsight.user.username} · {studentInsight.user.email} · {studentInsight.user.role} · เข้าใช้งานล่าสุด{' '}
+                  {studentInsight.user.lastLoginAt ? formatDateTimeTh(studentInsight.user.lastLoginAt) : 'ยังไม่เคยเข้าสู่ระบบ'}
                 </p>
               </div>
               <button
@@ -2380,6 +2383,65 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                 </div>
               )}
             </div>
+
+            {(() => {
+              const userLogs = auditLogs.filter(
+                (log) =>
+                  log.actor_user_id === studentInsight.user.id ||
+                  log.target_id === studentInsight.user.id
+              );
+              return (
+                <div>
+                  <h4 className="text-xs font-semibold text-slate-800">
+                    ประวัติกิจกรรมของบัญชีนี้ในระบบ ({userLogs.length} รายการล่าสุด)
+                  </h4>
+                  {userLogs.length === 0 ? (
+                    <p className="mt-2 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+                      ยังไม่มีบันทึกกิจกรรมล่าสุดของบัญชีนี้ใน Audit Log
+                    </p>
+                  ) : (
+                    <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-slate-200">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2">เวลา</th>
+                            <th className="px-3 py-2">กิจกรรม</th>
+                            <th className="px-3 py-2">สถานะ</th>
+                            <th className="px-3 py-2">รายละเอียด</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {userLogs.slice(0, 30).map((log) => (
+                            <tr key={log.id}>
+                              <td className="px-3 py-2 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                {formatDateTimeTh(log.timestamp)}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-800">
+                                {log.event_type}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px]">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-semibold ${
+                                    log.status === 'SUCCESS'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : log.status === 'BLOCKED'
+                                        ? 'bg-red-50 text-red-700'
+                                        : 'bg-amber-50 text-amber-800'
+                                  }`}
+                                >
+                                  {log.status}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-slate-600">{log.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
