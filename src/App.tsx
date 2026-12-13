@@ -30,6 +30,7 @@ import {
   CloudProvisionState,
   DailyPretestState,
   Difficulty,
+  ErrorCauseKey,
   ExamModeType,
   ExamSession,
   LearningResourceItem,
@@ -72,6 +73,7 @@ import {
   buildDailyPretestQuestions,
   recordDailyPretestCompletion,
 } from './lib/adaptiveEngine';
+import { inferSystemErrorCause } from './lib/masteryEngine';
 import {
   PersistentAuthResult,
   approveAdminQuestion,
@@ -87,6 +89,7 @@ import {
   createSecureExamSession,
   deleteSecureExamSession,
   fetchQuestionMetadata,
+  getSecureExamResult,
   getSecureExamSession,
   listSecureExamSessions,
   markSecureExamUnknown,
@@ -96,6 +99,8 @@ import {
   submitSecureExamSession,
   syncSecureExamProgress,
 } from './lib/secureExamClient';
+import { normalizeCalendarDateYmd } from './lib/dateUtils';
+import { isAttemptCounted } from './lib/reportMetrics';
 import { OFFLINE_PRACTICE_POOL } from './data/offlinePracticePool';
 import { testFirestoreConnection } from './lib/firebaseClient';
 import {
@@ -253,6 +258,8 @@ export default function App() {
   const [completedPreviewSession, setCompletedPreviewSession] = useState<ExamSession | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [retryingCloudSync, setRetryingCloudSync] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Admin-only Google Workspace Auth state (access token stored strictly in memory)
@@ -287,9 +294,16 @@ export default function App() {
       freshBase.cloud = { ...freshBase.cloud, ...savedCloud };
     }
 
+    let firestoreLoadError: string | null = null;
+    let needsHistoryBackfill = false;
+
     try {
       const [studentRes, metaRes, serverSessionsRes, sharedQ] = await Promise.all([
-        loadStudentState().catch(() => null),
+        loadStudentState().catch((err) => {
+          firestoreLoadError =
+            err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลนักเรียนจากคลาวด์ได้';
+          return null;
+        }),
         fetchQuestionMetadata(2000, 0).catch(() => null),
         listSecureExamSessions().catch(() => ({
           activeSessions: [] as ExamSession[],
@@ -333,9 +347,15 @@ export default function App() {
         };
 
         // 1) Merge completed history FIRST (preserving Firestore + SQLite server sessions)
+        const firestoreHistoryIds = new Set<string>(
+          Array.isArray(studentRes.history) ? studentRes.history.map((h) => h.id) : []
+        );
         const historyMap = new Map<string, ExamSession>();
         for (const s of serverSessionsRes.completedSessions) {
           historyMap.set(s.id, s);
+          if (!firestoreHistoryIds.has(s.id)) {
+            needsHistoryBackfill = true;
+          }
         }
         if (Array.isArray(studentRes.history)) {
           for (const h of studentRes.history) {
@@ -349,6 +369,12 @@ export default function App() {
             new Date(b.completedAt ?? b.updatedAt).getTime() -
             new Date(a.completedAt ?? a.updatedAt).getTime()
         );
+        if (studentRes.historyScope) {
+          freshBase.historyScope = {
+            ...studentRes.historyScope,
+            loadedCount: freshBase.history.length,
+          };
+        }
 
         // 2) Merge ALL in-progress/interrupted sessions from both SQLite and Firestore
         //    so Render restarts or network drops never erase in-progress work
@@ -379,16 +405,32 @@ export default function App() {
           (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
         );
         freshBase.wrongBook = studentRes.wrongBook ?? {};
+        const rawDp = (studentRes.dailyPretest ?? {}) as Record<string, unknown>;
         freshBase.dailyPretest = {
           ...freshBase.dailyPretest,
           ...(studentRes.dailyPretest ?? {}),
+          defaultCount:
+            typeof rawDp.defaultCount === 'number'
+              ? rawDp.defaultCount
+              : typeof rawDp.configuredCount === 'number'
+                ? rawDp.configuredCount
+                : freshBase.dailyPretest.defaultCount,
           records: Array.isArray(studentRes.dailyPretest?.records)
             ? studentRes.dailyPretest.records
             : [],
         };
+        const rawPlan = (studentRes.studyPlan ?? {}) as Record<string, unknown>;
         freshBase.studyPlan = {
           ...freshBase.studyPlan,
           ...(studentRes.studyPlan ?? {}),
+          startDate: normalizeCalendarDateYmd(
+            (rawPlan.startDate as string | undefined) ?? (rawPlan.startedAt as string | undefined),
+            freshBase.studyPlan.startDate
+          ),
+          examDate: normalizeCalendarDateYmd(
+            rawPlan.examDate as string | undefined,
+            freshBase.studyPlan.examDate
+          ),
         };
         if (Array.isArray(studentRes.targetSchools) && studentRes.targetSchools.length > 0) {
           freshBase.targetSchools = studentRes.targetSchools;
@@ -405,15 +447,41 @@ export default function App() {
         freshBase.history = serverSessionsRes.completedSessions;
         setLegacyData(null);
       }
-    } catch {
+    } catch (err) {
       freshBase.profile.name = user.displayName;
+      firestoreLoadError =
+        err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลบัญชีจากคลาวด์ได้';
     }
 
+    setCloudSyncError(
+      firestoreLoadError
+        ? `โหลดข้อมูลจากคลาวด์ไม่สำเร็จ: ${firestoreLoadError}`
+        : null
+    );
     setDb(freshBase);
     setHydratedUserId(user.id);
     setActiveModule((prev) =>
       isModuleAllowedForRole(prev, user.role) ? prev : getDefaultModuleForRole(user.role)
     );
+
+    // If SQLite holds completed exams not yet synced to Firestore, backfill them immediately so Parent Dashboard matches
+    if (needsHistoryBackfill && user.role !== 'PARENT') {
+      void saveStudentState({
+        profile: freshBase.profile,
+        activeSessions: freshBase.activeSessions,
+        history: freshBase.history,
+        wrongBook: freshBase.wrongBook,
+        dailyPretest: freshBase.dailyPretest,
+        studyPlan: freshBase.studyPlan,
+        targetSchools: freshBase.targetSchools,
+      }).catch((err) => {
+        setCloudSyncError(
+          err instanceof Error
+            ? `ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ: ${err.message}`
+            : 'ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ'
+        );
+      });
+    }
   }, []);
 
   // Persistent Firebase Auth Readiness Gate + Startup Cloud Firestore Connectivity Check
@@ -467,24 +535,30 @@ export default function App() {
   }, [isAdminRole]);
 
   const flushStudentStateToCloud = useCallback(
-    (snapshot?: AppDatabase) => {
-      if (!authUser || hydratedUserId !== authUser.id) return;
-      if (authUser.role === 'PARENT') return;
+    async (snapshot?: AppDatabase): Promise<boolean> => {
+      if (!authUser || hydratedUserId !== authUser.id) return false;
+      if (authUser.role === 'PARENT') return true;
       const target = snapshot ?? dbRef.current;
-      void saveStudentState({
-        profile: target.profile,
-        activeSessions: target.activeSessions,
-        history: target.history,
-        wrongBook: target.wrongBook,
-        dailyPretest: target.dailyPretest,
-        studyPlan: target.studyPlan,
-        targetSchools: target.targetSchools,
-      }).catch((err) => {
+      try {
+        await saveStudentState({
+          profile: target.profile,
+          activeSessions: target.activeSessions,
+          history: target.history,
+          wrongBook: target.wrongBook,
+          dailyPretest: target.dailyPretest,
+          studyPlan: target.studyPlan,
+          targetSchools: target.targetSchools,
+        });
+        setCloudSyncError(null);
+        return true;
+      } catch (err) {
         console.error('[Firestore Sync] Failed to save student state/history:', err);
-        setExamErrorBanner(
-          'ไม่สามารถบันทึกประวัติการสอบขึ้นระบบคลาวด์ได้ชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+        const detail = err instanceof Error ? err.message : '';
+        setCloudSyncError(
+          `ไม่สามารถบันทึกข้อมูลและประวัติการสอบขึ้นระบบคลาวด์ได้ชั่วคราว${detail ? ` (${detail})` : ''} กรุณากดปุ่มซิงก์อีกครั้ง`
         );
-      });
+        return false;
+      }
     },
     [authUser, hydratedUserId]
   );
@@ -920,16 +994,24 @@ export default function App() {
       questionId: string;
       selectedIndex?: number | null;
       textAnswer?: string | null;
+      structuredAnswer?: Record<string, unknown> | null;
+      confidence?: 'confident' | 'unsure' | 'guess' | null;
+      hintsUsedCount?: 0 | 1 | 2 | 3;
+      hintEvents?: Array<{ step: 1 | 2 | 3; at: string }>;
       timeSpentSec: number;
       elapsedSec: number;
       currentIndex: number;
-    }) => {
-      if (!params.session.serverManaged) return;
+    }): Promise<boolean> => {
+      if (!params.session.serverManaged) return true;
       try {
         const res = await saveSecureExamAnswer(params.session.id, {
           questionId: params.questionId,
           selectedIndex: params.selectedIndex,
           textAnswer: params.textAnswer,
+          structuredAnswer: params.structuredAnswer,
+          confidence: params.confidence,
+          hintsUsedCount: params.hintsUsedCount,
+          hintEvents: params.hintEvents,
           timeSpentSec: params.timeSpentSec,
           elapsedSec: params.elapsedSec,
           currentIndex: params.currentIndex,
@@ -940,6 +1022,7 @@ export default function App() {
             if (s.id !== params.session.id) return s;
             return {
               ...s,
+              updatedAt: res.updatedAt ?? s.updatedAt,
               attempts: {
                 ...s.attempts,
                 [params.questionId]: res.attempt,
@@ -950,9 +1033,19 @@ export default function App() {
             };
           }),
         }));
+        return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'ไม่สามารถบันทึกคำตอบบนเซิร์ฟเวอร์ได้';
+        const typedErr = err as Error & { status?: number; code?: string };
+        const msg =
+          typedErr?.code === 'EXAM_DEADLINE_EXCEEDED'
+            ? 'หมดเวลาการทำข้อสอบตามเวลาเซิร์ฟเวอร์แล้ว กรุณากดส่งตรวจคำตอบ'
+            : typedErr?.status === 409 || typedErr?.code === 'SESSION_ALREADY_COMPLETED'
+              ? 'ชุดข้อสอบนี้ถูกส่งตรวจจากแท็บหรืออุปกรณ์อื่นเรียบร้อยแล้ว ระบบจะล็อกการแก้ไขคำตอบ'
+              : typedErr instanceof Error
+                ? typedErr.message
+                : 'ไม่สามารถบันทึกคำตอบบนเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
+        return false;
       }
     },
     []
@@ -964,16 +1057,19 @@ export default function App() {
       questionId: string;
       timeSpentSec: number;
       elapsedSec: number;
-    }) => {
-      if (!params.session.serverManaged) return;
+    }): Promise<boolean> => {
+      if (!params.session.serverManaged) return true;
       try {
         await skipSecureExamQuestion(params.session.id, {
           questionId: params.questionId,
           timeSpentSec: params.timeSpentSec,
           elapsedSec: params.elapsedSec,
         });
-      } catch {
-        // non-blocking
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถบันทึกการข้ามข้อบนเซิร์ฟเวอร์ได้';
+        setExamErrorBanner(msg);
+        return false;
       }
     },
     []
@@ -985,16 +1081,20 @@ export default function App() {
       questionId: string;
       timeSpentSec: number;
       elapsedSec: number;
-    }) => {
-      if (!params.session.serverManaged) return;
+    }): Promise<boolean> => {
+      if (!params.session.serverManaged) return true;
       try {
         await markSecureExamUnknown(params.session.id, {
           questionId: params.questionId,
           timeSpentSec: params.timeSpentSec,
           elapsedSec: params.elapsedSec,
         });
-      } catch {
-        // non-blocking
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะ "ไม่ทราบคำตอบ" บนเซิร์ฟเวอร์ได้';
+        setExamErrorBanner(msg);
+        return false;
       }
     },
     []
@@ -1054,6 +1154,9 @@ export default function App() {
             {
               selectedIndex?: number | null;
               textAnswer?: string | null;
+              structuredAnswer?: Record<string, unknown> | null;
+              confidence?: 'confident' | 'unsure' | 'guess' | null;
+              hintsUsedCount?: 0 | 1 | 2 | 3;
               isUnknown?: boolean;
               skipped?: boolean;
               flagged?: boolean;
@@ -1066,6 +1169,9 @@ export default function App() {
             finalAnswers[qId] = {
               selectedIndex: att.selectedIndex,
               textAnswer: att.textAnswer ?? null,
+              structuredAnswer: att.structuredAnswer ?? null,
+              confidence: att.confidence ?? null,
+              hintsUsedCount: att.hintsUsedCount ?? 0,
               isUnknown: Boolean(att.isUnknown),
               skipped: Boolean(att.skipped),
               flagged: Boolean(att.flagged),
@@ -1081,65 +1187,94 @@ export default function App() {
                 violationLocked: Boolean(finalRaw.integrity.violationLocked),
               }
             : undefined;
-          const res = await submitSecureExamSession(finalRaw.id, {
-            elapsedSec: finalRaw.elapsedSec,
-            ...(integrityCounts ? { integrityCounts } : {}),
-            finalAnswers,
-          });
-          mergeSessionQuestionsIntoMemory(res.questions);
-          evaluated = res.session;
+          try {
+            const res = await submitSecureExamSession(finalRaw.id, {
+              elapsedSec: finalRaw.elapsedSec,
+              ...(integrityCounts ? { integrityCounts } : {}),
+              finalAnswers,
+            });
+            mergeSessionQuestionsIntoMemory(res.questions);
+            evaluated = res.session;
+          } catch (submitErr) {
+            const typedErr = submitErr as Error & { status?: number; code?: string };
+            // Idempotent recovery: if already submitted (retry after dropped response or other tab),
+            // fetch the authoritative server-graded result instead of leaving the session stuck.
+            if (typedErr?.status === 409 || typedErr?.code === 'ALREADY_SUBMITTED') {
+              const recovered = await getSecureExamResult(finalRaw.id);
+              mergeSessionQuestionsIntoMemory(recovered.questions);
+              evaluated = recovered.session;
+            } else {
+              throw submitErr;
+            }
+          }
         } else {
           // Isolated offline practice pool only
           evaluated = finalizeExamSession(finalRaw, questionMap);
         }
 
+        // Compute next database state deterministically outside setDb updater so we can
+        // reliably await Firestore persistence after state update.
+        const prev = dbRef.current;
+        const nextWrongBook = { ...prev.wrongBook };
+        const completedIso = evaluated.completedAt ?? new Date().toISOString();
+        for (const qId of evaluated.questionIds) {
+          const att = evaluated.attempts[qId];
+          if (!isAttemptCounted(att)) continue;
+          const qObj = questionMap.get(qId);
+          const wasIndependent =
+            att.isCorrect === true &&
+            (att.hintsUsedCount ?? 0) === 0 &&
+            !att.isRetryAfterReveal;
+          const updatedEntry = applySpacedRepetitionResult(
+            nextWrongBook[qId],
+            qId,
+            att.selectedIndex ?? 0,
+            Boolean(att.isCorrect),
+            completedIso,
+            {
+              isUnknown: Boolean(att.isUnknown),
+              inferredErrorCause: !att.isCorrect ? inferSystemErrorCause(att, qObj) : null,
+              wasIndependentCorrect: wasIndependent,
+            }
+          );
+          if (updatedEntry) {
+            nextWrongBook[qId] = updatedEntry;
+          }
+        }
+
+        const nextDailyPretest =
+          evaluated.mode === 'daily_pretest'
+            ? recordDailyPretestCompletion(prev.dailyPretest, evaluated)
+            : prev.dailyPretest;
+
+        const nextHistory = [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)];
+        const nextDb: AppDatabase = {
+          ...prev,
+          activeSessions: prev.activeSessions.filter((s) => s.id !== evaluated.id),
+          history: nextHistory,
+          historyScope: prev.historyScope
+            ? { ...prev.historyScope, loadedCount: nextHistory.length }
+            : undefined,
+          wrongBook: nextWrongBook,
+          dailyPretest: nextDailyPretest,
+          logs: [
+            createLogEntry(
+              'SUCCESS',
+              'SecureExamEngine',
+              'COMPLETE_SESSION',
+              `ส่งข้อสอบ ${evaluated.title}: ได้ ${evaluated.score}/${evaluated.totalQuestions} (${evaluated.accuracy}%)`
+            ),
+            ...prev.logs,
+          ].slice(0, 300),
+        };
+
+        dbRef.current = nextDb;
+        setDb(nextDb);
         setCompletedPreviewSession(evaluated);
         setRunningSessionId(null);
 
-        setDb((prev) => {
-          const nextWrongBook = { ...prev.wrongBook };
-          const completedIso = evaluated.completedAt ?? new Date().toISOString();
-          for (const qId of evaluated.questionIds) {
-            const att = evaluated.attempts[qId];
-            if (!att) continue;
-            if (att.selectedIndex === null && !att.isUnknown) continue;
-            const updatedEntry = applySpacedRepetitionResult(
-              nextWrongBook[qId],
-              qId,
-              att.selectedIndex ?? 0,
-              Boolean(att.isCorrect),
-              completedIso
-            );
-            if (updatedEntry) {
-              nextWrongBook[qId] = updatedEntry;
-            }
-          }
-
-          const nextDailyPretest =
-            evaluated.mode === 'daily_pretest'
-              ? recordDailyPretestCompletion(prev.dailyPretest, evaluated)
-              : prev.dailyPretest;
-
-          const nextDb: AppDatabase = {
-            ...prev,
-            activeSessions: prev.activeSessions.filter((s) => s.id !== evaluated.id),
-            history: [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)],
-            wrongBook: nextWrongBook,
-            dailyPretest: nextDailyPretest,
-            logs: [
-              createLogEntry(
-                'SUCCESS',
-                'SecureExamEngine',
-                'COMPLETE_SESSION',
-                `ส่งข้อสอบ ${evaluated.title}: ได้ ${evaluated.score}/${evaluated.totalQuestions} (${evaluated.accuracy}%)`
-              ),
-              ...prev.logs,
-            ].slice(0, 300),
-          };
-          // Immediately flush completed result to Firestore without waiting for debounce
-          flushStudentStateToCloud(nextDb);
-          return nextDb;
-        });
+        // Await authoritative cloud persistence so Parent Dashboard & Exam History stay strictly in sync
+        await flushStudentStateToCloud(nextDb);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'ไม่สามารถส่งข้อสอบเพื่อตรวจคะแนนได้';
         setExamErrorBanner(msg);
@@ -1476,6 +1611,38 @@ export default function App() {
         wrongBook: {
           ...prev.wrongBook,
           [questionId]: { ...entry, note },
+        },
+      };
+    });
+  };
+
+  const handleSetWrongErrorCause = (questionId: string, cause: ErrorCauseKey | null) => {
+    setDb((prev) => {
+      const entry = prev.wrongBook[questionId];
+      if (!entry) return prev;
+      return {
+        ...prev,
+        wrongBook: {
+          ...prev.wrongBook,
+          [questionId]: { ...entry, studentErrorCause: cause },
+        },
+      };
+    });
+  };
+
+  const handleMarkSelfUnderstood = (questionId: string) => {
+    setDb((prev) => {
+      const entry = prev.wrongBook[questionId];
+      if (!entry) return prev;
+      const toggledAt = entry.selfUnderstoodAt ? null : new Date().toISOString();
+      return {
+        ...prev,
+        wrongBook: {
+          ...prev.wrongBook,
+          [questionId]: {
+            ...entry,
+            selfUnderstoodAt: toggledAt,
+          },
         },
       };
     });
@@ -1951,6 +2118,32 @@ export default function App() {
               </div>
             )}
 
+          {cloudSyncError && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              <span>{cloudSyncError}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={retryingCloudSync}
+                  onClick={() => {
+                    setRetryingCloudSync(true);
+                    void flushStudentStateToCloud().finally(() => setRetryingCloudSync(false));
+                  }}
+                  className="rounded-md bg-amber-700 px-2.5 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                >
+                  {retryingCloudSync ? 'กำลังซิงก์...' : 'ซิงก์ขึ้นคลาวด์อีกครั้ง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  className="font-semibold underline"
+                >
+                  ปิด
+                </button>
+              </div>
+            </div>
+          )}
+
           {examErrorBanner && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
               <span>{examErrorBanner}</span>
@@ -1990,6 +2183,9 @@ export default function App() {
                   onNavigate={handleNavigate}
                   onStartQuickExam={handleStartQuickExam}
                   onStartFilteredExam={(config) => handleStartConfiguredExam(config)}
+                  onStartTargetedDrill={(title, ids) =>
+                    handleStartTargetedByIds('weak_point', title, ids)
+                  }
                   onResumeSession={handleResumeSession}
                   onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
                   onUpdateProfile={handleUpdateProfile}
@@ -2071,6 +2267,8 @@ export default function App() {
                   db={db}
                   questionMap={questionMap}
                   onToggleMastered={handleToggleMastered}
+                  onMarkSelfUnderstood={handleMarkSelfUnderstood}
+                  onSetErrorCause={handleSetWrongErrorCause}
                   onUpdateNote={handleUpdateWrongNote}
                   onStartWrongRetest={(ids) =>
                     handleStartTargetedByIds('wrong_book', `สอบซ่อมสมุดข้อที่ผิด (${ids.length} ข้อ)`, ids)

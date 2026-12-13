@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isSecureExamMode } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
+  AttemptConfidence,
   Difficulty,
   ExamIntegritySummary,
   ExamModeType,
@@ -15,6 +16,12 @@ import type {
   RevealedAnswerDetail,
   SubjectKey,
 } from '../src/types/exam.ts';
+import {
+  classifyAttemptEvidence,
+  gradeRuleBasedAnswer,
+  normalizeAllowlistText,
+  parseStrictRational,
+} from '../src/lib/ruleAnswerGrader.ts';
 import type { DbUserRow, UserRole } from './db.ts';
 import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
@@ -160,6 +167,16 @@ function generateChoicePermutation(q: ProtectedQuestion, shouldShuffle: boolean)
   return perm;
 }
 
+function isValidChoicePermutation(val: unknown): val is ChoicePermutation {
+  if (!Array.isArray(val) || val.length !== 4) return false;
+  const seen = new Set<number>();
+  for (const item of val) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item > 3) return false;
+    seen.add(item);
+  }
+  return seen.size === 4;
+}
+
 function parseChoiceOrders(raw: string | null | undefined): ChoiceOrdersMap {
   if (!raw) return {};
   try {
@@ -299,17 +316,17 @@ function computeFinalIntegritySummary(
     notes.push(`ออกจากโหมดเต็มจอระหว่างสอบ ${base.fullscreenExitCount} ครั้ง`);
   }
   if (rapidGuessCount > 0) {
-    notes.push(`ตอบเร็วผิดปกติ (ไม่เกิน 4 วินาที/ข้อ) จำนวน ${rapidGuessCount} ข้อ`);
+    notes.push(`ตอบเร็ว (ไม่เกิน 4 วินาที/ข้อ) จำนวน ${rapidGuessCount} ข้อ — ต้องยืนยันความเข้าใจเพิ่มเติม`);
   }
   if (totalQuestions >= 8 && sameChoiceStreakMax >= 6) {
-    notes.push(`เลือกตัวเลือกตำแหน่งเดิมซ้ำติดกันสูงสุด ${sameChoiceStreakMax} ข้อ`);
+    notes.push(`เลือกตัวเลือกตำแหน่งเดิมซ้ำติดกันสูงสุด ${sameChoiceStreakMax} ข้อ — แนะนำทบทวนเพื่อยืนยันความเข้าใจ`);
   }
 
   if (base.idleLocked) {
     notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที');
   }
   if (base.violationLocked) {
-    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากสลับหน้าจอหรือออกจากโหมดเต็มจอครบ 3 ครั้ง');
+    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากสลับหน้าจอหรือออกจากโหมดเต็มจอครบ 3 ครั้ง (บันทึกเหตุการณ์ ไม่ถือเป็นหลักฐานโกง)');
   }
 
   const integrityLevel: ExamIntegritySummary['integrityLevel'] =
@@ -339,20 +356,41 @@ function evaluateSingleAttempt(
   perm?: ChoicePermutation
 ): boolean {
   if (attempt.isUnknown || attempt.skipped) return false;
-  if (question.questionType === 'numeric' || question.questionType === 'short_answer') {
-    const raw = typeof attempt.textAnswer === 'string' ? normalizeTextAnswer(attempt.textAnswer) : '';
+
+  // P2-ANSWER: Explicit deterministic zero-eval rule takes highest priority
+  if (question.answerCheckRule) {
+    const res = gradeRuleBasedAnswer(question.answerCheckRule, {
+      selectedIndex: attempt.selectedIndex,
+      textAnswer: attempt.textAnswer,
+      structuredAnswer: attempt.structuredAnswer,
+    });
+    return res.isCorrect;
+  }
+
+  const qType = question.questionType ?? 'mcq';
+  if (qType !== 'mcq') {
+    const raw = typeof attempt.textAnswer === 'string' ? attempt.textAnswer.trim() : '';
     if (!raw) return false;
     const accepted =
       question.acceptedAnswers && question.acceptedAnswers.length > 0
         ? question.acceptedAnswers
         : [question.choices[question.correctIndex]];
+
+    if (qType === 'fraction') {
+      return gradeRuleBasedAnswer(
+        { kind: 'fraction', expected: accepted, allowEquivalent: true, allowDecimal: true },
+        { textAnswer: raw }
+      ).isCorrect;
+    }
+
+    const normRaw = normalizeAllowlistText(raw);
     return accepted.some((acc) => {
-      const normAcc = normalizeTextAnswer(acc);
-      if (raw === normAcc) return true;
-      if (question.questionType === 'numeric') {
-        const nA = Number(raw);
-        const nB = Number(normAcc);
-        if (Number.isFinite(nA) && Number.isFinite(nB) && Math.abs(nA - nB) < 1e-6) {
+      const normAcc = normalizeAllowlistText(acc);
+      if (normRaw === normAcc) return true;
+      if (qType === 'numeric') {
+        const pA = parseStrictRational(raw);
+        const pB = parseStrictRational(acc);
+        if (pA && pB && Math.abs(pA.value - pB.value) < 1e-6) {
           return true;
         }
       }
@@ -410,15 +448,36 @@ function computeAuthoritativeElapsedSec(
   return Math.min(28800, derived);
 }
 
+function computeServerDeadlineIso(row: SecureExamSessionRow): string | null {
+  if (row.is_secure_mode !== 1 || row.time_limit_sec === null || row.time_limit_sec <= 0) {
+    return null;
+  }
+  const startMs = Date.parse(row.started_at);
+  if (!Number.isFinite(startMs)) return null;
+  return new Date(startMs + row.time_limit_sec * 1000).toISOString();
+}
+
+function sanitizeConfidence(raw: unknown): AttemptConfidence | null {
+  return raw === 'confident' || raw === 'unsure' || raw === 'guess' ? raw : null;
+}
+
+function sanitizeHintsUsedCount(raw: unknown, prev = 0): 0 | 1 | 2 | 3 {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : prev;
+  const clamped = Math.max(prev, Math.max(0, Math.min(3, n)));
+  return clamped as 0 | 1 | 2 | 3;
+}
+
 function rowToExamSession(
   row: SecureExamSessionRow,
   revealedAnswers?: Record<string, RevealedAnswerDetail>
 ): ExamSession {
   const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
   const isCompleted = row.status === 'completed';
+  const choiceOrders = parseChoiceOrders(row.choice_orders_json);
   const integrity = row.integrity_json
     ? parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode))
     : undefined;
+  const deadlineAt = computeServerDeadlineIso(row);
   return {
     id: row.id,
     mode: row.mode,
@@ -431,6 +490,7 @@ function rowToExamSession(
     currentIndex: row.current_index,
     elapsedSec: row.elapsed_sec,
     timeLimitSec: row.time_limit_sec,
+    deadlineAt,
     perQuestionTargetSec: row.per_question_target_sec,
     isPaused: Boolean(row.is_paused),
     status: row.status,
@@ -442,6 +502,7 @@ function rowToExamSession(
     accuracy: isCompleted ? row.accuracy : 0,
     avgTimePerQuestionSec: isCompleted ? row.avg_time_per_question_sec : 0,
     serverManaged: true,
+    ...(Object.keys(choiceOrders).length > 0 ? { choiceOrders } : {}),
     ...(isCompleted && revealedAnswers ? { revealedAnswers } : {}),
     ...(integrity ? { integrity } : {}),
   };
@@ -1285,7 +1346,9 @@ export function createSecureExamRouter(
           copyAttemptCount?: number;
           fullscreenExitCount?: number;
           idleLocked?: boolean;
+          violationLocked?: boolean;
         };
+        choiceOrders?: Record<string, unknown>;
       };
 
       const requestedId = sanitizeText(body.id, 128);
@@ -1298,7 +1361,10 @@ export function createSecureExamRouter(
             return res.status(403).json({ error: 'Cannot restore another user’s exam session' });
           }
           if (existingRow.status === 'completed') {
-            return res.status(409).json({ error: 'ชุดข้อสอบนี้ถูกส่งตรวจเรียบร้อยแล้ว' });
+            return res.status(409).json({
+              error: 'ชุดข้อสอบนี้ถูกส่งตรวจเรียบร้อยแล้ว',
+              code: 'ALREADY_SUBMITTED',
+            });
           }
           const qIds = JSON.parse(existingRow.question_ids_json) as string[];
           const choiceOrders = parseChoiceOrders(existingRow.choice_orders_json);
@@ -1397,10 +1463,18 @@ export function createSecureExamRouter(
               ? sanitizeText(rawAtt?.answeredAt, 64) || nowIso
               : null,
         };
-        choiceOrders[q.id] = [0, 1, 2, 3];
+        const incomingPerm =
+          body.choiceOrders && typeof body.choiceOrders === 'object'
+            ? body.choiceOrders[q.id]
+            : undefined;
+        choiceOrders[q.id] = isValidChoicePermutation(incomingPerm)
+          ? ([incomingPerm[0], incomingPerm[1], incomingPerm[2], incomingPerm[3]] as ChoicePermutation)
+          : [0, 1, 2, 3];
       }
 
-      const integrity = createInitialIntegrity(false);
+      const integrity = createInitialIntegrity(
+        Object.values(choiceOrders).some((p) => p[0] !== 0 || p[1] !== 1 || p[2] !== 2 || p[3] !== 3)
+      );
       integrity.tabSwitchCount = Math.max(0, Math.round(Number(body.integrity?.tabSwitchCount ?? 0)));
       integrity.copyAttemptCount = Math.max(
         0,
@@ -1411,6 +1485,7 @@ export function createSecureExamRouter(
         Math.round(Number(body.integrity?.fullscreenExitCount ?? 0))
       );
       integrity.idleLocked = Boolean(body.integrity?.idleLocked);
+      integrity.violationLocked = Boolean(body.integrity?.violationLocked);
 
       db.prepare(`
         INSERT OR REPLACE INTO secure_exam_sessions (
@@ -1597,7 +1672,20 @@ export function createSecureExamRouter(
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
     if (row.status === 'completed') {
-      return res.status(409).json({ error: 'Exam session has already been submitted and locked' });
+      return res.status(409).json({
+        error: 'Exam session has already been submitted and locked',
+        code: 'SESSION_ALREADY_COMPLETED',
+      });
+    }
+
+    // P2-TIME: Server-authoritative deadline enforcement for timed secure exams (refresh/clock edits cannot extend)
+    const serverDeadlineIso = computeServerDeadlineIso(row);
+    if (serverDeadlineIso && Date.now() > Date.parse(serverDeadlineIso) + 2000) {
+      return res.status(409).json({
+        error: 'หมดเวลาการทำข้อสอบตามเวลาเซิร์ฟเวอร์แล้ว กรุณากดส่งตรวจคำตอบ',
+        code: 'EXAM_DEADLINE_EXCEEDED',
+        deadlineAt: serverDeadlineIso,
+      });
     }
 
     const questionId = sanitizeText(req.body?.questionId, 128);
@@ -1614,12 +1702,17 @@ export function createSecureExamRouter(
       questionId,
       selectedIndex: null,
       textAnswer: null,
+      structuredAnswer: null,
       isUnknown: false,
       skipped: false,
       isCorrect: null,
       timeSpentSec: 0,
       flagged: false,
       answeredAt: null,
+      assistanceTracked: true,
+      hintsUsedCount: 0,
+      hintEvents: [],
+      revealEvents: [],
     };
 
     const rawSel = req.body?.selectedIndex;
@@ -1631,6 +1724,28 @@ export function createSecureExamRouter(
           : null;
     const textAnswer =
       typeof req.body?.textAnswer === 'string' ? req.body.textAnswer.trim().slice(0, 160) : null;
+    const structuredAnswer =
+      req.body?.structuredAnswer && typeof req.body.structuredAnswer === 'object' && !Array.isArray(req.body.structuredAnswer)
+        ? (req.body.structuredAnswer as Record<string, unknown>)
+        : prevAttempt.structuredAnswer ?? null;
+    const confidence =
+      req.body?.confidence !== undefined
+        ? sanitizeConfidence(req.body.confidence)
+        : (prevAttempt.confidence ?? null);
+    const isSecure = Boolean(row.is_secure_mode);
+    const hintsUsedCount = isSecure
+      ? 0
+      : sanitizeHintsUsedCount(req.body?.hintsUsedCount, prevAttempt.hintsUsedCount ?? 0);
+    const incomingHintEvents = Array.isArray(req.body?.hintEvents)
+      ? (req.body.hintEvents as Array<{ step?: unknown; at?: unknown }>)
+          .filter(
+            (ev) =>
+              (ev.step === 1 || ev.step === 2 || ev.step === 3) &&
+              typeof ev.at === 'string'
+          )
+          .slice(0, 6)
+          .map((ev) => ({ step: ev.step as 1 | 2 | 3, at: String(ev.at) }))
+      : prevAttempt.hintEvents ?? [];
     const timeSpentSec =
       typeof req.body?.timeSpentSec === 'number' && Number.isFinite(req.body.timeSpentSec)
         ? Math.max(prevAttempt.timeSpentSec, Math.min(7200, Math.floor(req.body.timeSpentSec)))
@@ -1642,19 +1757,35 @@ export function createSecureExamRouter(
         : row.current_index;
 
     const nowIso = new Date().toISOString();
-    const hasAnswer = selectedIndex !== null || (textAnswer !== null && textAnswer.length > 0);
+    const hasAnswer =
+      selectedIndex !== null ||
+      (textAnswer !== null && textAnswer.length > 0) ||
+      Boolean(structuredAnswer && Object.keys(structuredAnswer).length > 0);
+    const prevHadReveal =
+      Boolean(prevAttempt.firstAttempt) || (prevAttempt.revealEvents?.length ?? 0) > 0;
+
     const nextAttempt: QuestionAttempt = {
       ...prevAttempt,
       selectedIndex,
       textAnswer,
+      structuredAnswer,
+      confidence,
+      assistanceTracked: true,
+      hintsUsedCount,
+      hintEvents: incomingHintEvents,
       isUnknown: false,
       skipped: false,
       isCorrect: null,
       timeSpentSec,
       answeredAt: hasAnswer ? nowIso : null,
+      ...(prevHadReveal && !isSecure
+        ? {
+            isRetryAfterReveal: true,
+            retryCount: (prevAttempt.retryCount ?? 0) + 1,
+          }
+        : {}),
     };
 
-    const isSecure = Boolean(row.is_secure_mode);
     const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     let revealed: RevealedAnswerDetail | null = null;
 
@@ -1663,6 +1794,32 @@ export function createSecureExamRouter(
       const perm = choiceOrders[questionId];
       const isCorrect = evaluateSingleAttempt(question, nextAttempt, perm);
       nextAttempt.isCorrect = isCorrect;
+
+      // P2-ATTEMPT: Preserve immutable firstAttempt snapshot on first Practice reveal
+      if (!prevAttempt.firstAttempt) {
+        nextAttempt.firstAttempt = {
+          selectedIndex,
+          textAnswer,
+          structuredAnswer,
+          isCorrect,
+          confidence,
+          hintsUsedCount,
+          recordedAt: nowIso,
+        };
+      }
+      const evClass = classifyAttemptEvidence(nextAttempt, {
+        isCorrectOverride: isCorrect,
+        isTextInput: (question.questionType ?? 'mcq') !== 'mcq',
+      });
+      nextAttempt.evidenceStatus = evClass.evidenceStatus;
+      nextAttempt.needsVerification = evClass.needsVerification;
+
+      const prevReveals = Array.isArray(prevAttempt.revealEvents) ? prevAttempt.revealEvents : [];
+      nextAttempt.revealEvents = [
+        ...prevReveals.slice(-9),
+        { kind: prevHadReveal ? 'retry_check' : 'explanation', at: nowIso },
+      ];
+
       revealed = {
         questionId: question.id,
         isCorrect,
@@ -1683,6 +1840,7 @@ export function createSecureExamRouter(
     return res.json({
       ok: true,
       attempt: nextAttempt,
+      updatedAt: nowIso,
       ...(revealed ? { revealed } : {}),
     });
   });
@@ -1700,7 +1858,10 @@ export function createSecureExamRouter(
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
     if (row.status === 'completed') {
-      return res.status(409).json({ error: 'Exam session has already been submitted' });
+      return res.status(409).json({
+        error: 'Exam session has already been submitted',
+        code: 'SESSION_ALREADY_COMPLETED',
+      });
     }
 
     const questionId = sanitizeText(req.body?.questionId, 128);
@@ -1762,7 +1923,10 @@ export function createSecureExamRouter(
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
     if (row.status === 'completed') {
-      return res.status(409).json({ error: 'Exam session has already been submitted' });
+      return res.status(409).json({
+        error: 'Exam session has already been submitted',
+        code: 'SESSION_ALREADY_COMPLETED',
+      });
     }
 
     const questionId = sanitizeText(req.body?.questionId, 128);
@@ -1830,7 +1994,10 @@ export function createSecureExamRouter(
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
     if (row.status === 'completed') {
-      return res.status(409).json({ error: 'Exam session has already been submitted' });
+      return res.status(409).json({
+        error: 'Exam session has already been submitted',
+        code: 'SESSION_ALREADY_COMPLETED',
+      });
     }
 
     const questionIds = JSON.parse(row.question_ids_json) as string[];
@@ -2022,7 +2189,10 @@ export function createSecureExamRouter(
             ipAddress: getClientIp(req),
             detail: `Rejected duplicate submission for completed session ${sessionId}`,
           });
-          return res.status(409).json({ error: 'Duplicate submission rejected: exam already submitted' });
+          return res.status(409).json({
+            error: 'Duplicate submission rejected: exam already submitted',
+            code: 'ALREADY_SUBMITTED',
+          });
         }
 
         const questionIds = JSON.parse(row.question_ids_json) as string[];
@@ -2059,21 +2229,59 @@ export function createSecureExamRouter(
                 ? raw.selectedIndex
                 : null;
             const txt =
-              typeof raw.textAnswer === 'string' ? raw.textAnswer.trim().slice(0, 160) : cur.textAnswer ?? null;
+              typeof raw.textAnswer === 'string' && raw.textAnswer.trim().length > 0
+                ? raw.textAnswer.trim().slice(0, 160)
+                : null;
+            const rawIsUnknown = Boolean(raw.isUnknown);
+            const rawSkipped = Boolean(raw.skipped);
             const timeSec =
               typeof raw.timeSpentSec === 'number' && Number.isFinite(raw.timeSpentSec)
                 ? Math.max(cur.timeSpentSec, Math.min(7200, Math.floor(raw.timeSpentSec)))
                 : cur.timeSpentSec;
-            attempts[qId] = {
-              ...cur,
-              selectedIndex: sel,
-              textAnswer: txt,
-              isUnknown: Boolean(raw.isUnknown),
-              skipped: Boolean(raw.skipped),
-              flagged: Boolean(raw.flagged),
-              timeSpentSec: timeSec,
-              answeredAt: sel !== null || (txt && txt.length > 0) ? cur.answeredAt || new Date().toISOString() : null,
-            };
+
+            // Multi-tab safety: if a stale tab sends a completely blank attempt while the server
+            // already holds a persisted answer for this question, preserve the server's saved answer.
+            const incomingBlank = sel === null && !txt && !rawIsUnknown && !rawSkipped;
+            const serverHasAnswer =
+              cur.selectedIndex !== null ||
+              (typeof cur.textAnswer === 'string' && cur.textAnswer.trim().length > 0) ||
+              Boolean(cur.isUnknown);
+
+            if (incomingBlank && serverHasAnswer) {
+              attempts[qId] = {
+                ...cur,
+                flagged: Boolean(raw.flagged) || cur.flagged,
+                timeSpentSec: timeSec,
+                confidence: raw.confidence !== undefined ? sanitizeConfidence(raw.confidence) : (cur.confidence ?? null),
+                assistanceTracked: true,
+                hintsUsedCount: Boolean(row.is_secure_mode)
+                  ? 0
+                  : sanitizeHintsUsedCount(raw.hintsUsedCount, cur.hintsUsedCount ?? 0),
+              };
+            } else {
+              attempts[qId] = {
+                ...cur,
+                selectedIndex: sel,
+                textAnswer: txt,
+                structuredAnswer:
+                  raw.structuredAnswer && typeof raw.structuredAnswer === 'object' && !Array.isArray(raw.structuredAnswer)
+                    ? (raw.structuredAnswer as Record<string, unknown>)
+                    : cur.structuredAnswer ?? null,
+                confidence: raw.confidence !== undefined ? sanitizeConfidence(raw.confidence) : (cur.confidence ?? null),
+                assistanceTracked: true,
+                hintsUsedCount: Boolean(row.is_secure_mode)
+                  ? 0
+                  : sanitizeHintsUsedCount(raw.hintsUsedCount, cur.hintsUsedCount ?? 0),
+                isUnknown: rawIsUnknown && sel === null && !txt,
+                skipped: rawSkipped && sel === null && !txt && !rawIsUnknown,
+                flagged: Boolean(raw.flagged),
+                timeSpentSec: timeSec,
+                answeredAt:
+                  sel !== null || (txt && txt.length > 0) || rawIsUnknown
+                    ? cur.answeredAt || new Date().toISOString()
+                    : null,
+              };
+            }
           }
         }
 
@@ -2100,11 +2308,23 @@ export function createSecureExamRouter(
             timeSpentSec: 0,
             flagged: false,
             answeredAt: null,
+            assistanceTracked: true,
+            hintsUsedCount: 0,
           };
           const isCorrect = q ? evaluateSingleAttempt(q, att, perm) : false;
           if (isCorrect) score += 1;
           totalTime += att.timeSpentSec;
-          gradedAttempts[qId] = { ...att, isCorrect };
+          const evClass = classifyAttemptEvidence(
+            { ...att, assistanceTracked: att.assistanceTracked ?? true },
+            { isCorrectOverride: isCorrect, isTextInput: q ? (q.questionType ?? 'mcq') !== 'mcq' : false }
+          );
+          gradedAttempts[qId] = {
+            ...att,
+            assistanceTracked: att.assistanceTracked ?? true,
+            isCorrect,
+            evidenceStatus: evClass.evidenceStatus,
+            needsVerification: evClass.needsVerification,
+          };
 
           if (q) {
             revealedAnswers[qId] = {

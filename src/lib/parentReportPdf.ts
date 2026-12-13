@@ -6,6 +6,8 @@ import {
   formatSeconds,
 } from './storageEngine';
 import { computeReadinessAssessment, getDueReviewEntries } from './adaptiveEngine';
+import { computeP3MasteryReport } from './masteryEngine';
+import { BANGKOK_TIMEZONE, getBangkokDateKey } from './dateUtils';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
@@ -144,8 +146,8 @@ export async function downloadParentProgressPdf(params: {
   timeframeSummary: {
     attempts: number;
     sessionCount: number;
-    accuracy: number;
-    avgTimeSec: number;
+    accuracy: number | null;
+    avgTimeSec: number | null;
     totalSec: number;
     activeDays: number;
     windowDays: number;
@@ -163,6 +165,7 @@ export async function downloadParentProgressPdf(params: {
   const { viewDb, authUser, timeframeLabel, timeframeSummary } = params;
   const analytics = computePerformanceAnalytics(viewDb);
   const readiness = computeReadinessAssessment(viewDb);
+  const p3Report = computeP3MasteryReport(viewDb);
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
   const totalStudySec = viewDb.history.reduce((acc, h) => acc + h.elapsedSec, 0);
   const unmasteredWrong = Object.values(viewDb.wrongBook).filter((w) => !w.mastered).length;
@@ -209,7 +212,11 @@ export async function downloadParentProgressPdf(params: {
   ctx.textAlign = 'right';
   ctx.fillStyle = '#E0F2FE';
   ctx.font = `500 18px ${fontStack}`;
-  ctx.fillText(`วันที่ออกรายงาน: ${new Date().toLocaleDateString('th-TH', { dateStyle: 'long' })}`, CANVAS_W - 60, 52);
+  ctx.fillText(
+    `วันที่ออกรายงาน: ${new Date().toLocaleDateString('th-TH', { timeZone: BANGKOK_TIMEZONE, dateStyle: 'long' })}`,
+    CANVAS_W - 60,
+    52
+  );
   ctx.fillText(`ผู้ปกครอง: ${authUser.displayName}`, CANVAS_W - 60, 84);
   ctx.fillText(`ช่วงเวลาวิเคราะห์: ${timeframeLabel}`, CANVAS_W - 60, 116);
   ctx.fillText(`วันสอบเป้าหมาย: ${viewDb.studyPlan.examDate || '-'}`, CANVAS_W - 60, 148);
@@ -242,11 +249,26 @@ export async function downloadParentProgressPdf(params: {
     },
     {
       label: 'ความแม่นยำเฉลี่ยรวม',
-      value: `${analytics.overallAccuracy}%`,
-      sub: `ช่วงนี้ ${timeframeSummary.attempts > 0 ? `${timeframeSummary.accuracy}%` : '-'} · เวลาสะสม ${formatSeconds(totalStudySec)}`,
-      color: analytics.overallAccuracy >= 75 ? '#047857' : '#B45309',
-      bg: analytics.overallAccuracy >= 75 ? '#ECFDF5' : '#FFFBEB',
-      border: analytics.overallAccuracy >= 75 ? '#A7F3D0' : '#FDE68A',
+      value: analytics.totalAttempts > 0 ? `${analytics.overallAccuracy}%` : 'ไม่มีข้อมูล',
+      sub: `ช่วงนี้ ${timeframeSummary.accuracy !== null ? `${timeframeSummary.accuracy}%` : '-'} · เวลาสะสม ${formatSeconds(totalStudySec)}`,
+      color:
+        analytics.totalAttempts === 0
+          ? '#475569'
+          : analytics.overallAccuracy >= 75
+            ? '#047857'
+            : '#B45309',
+      bg:
+        analytics.totalAttempts === 0
+          ? '#F8FAFC'
+          : analytics.overallAccuracy >= 75
+            ? '#ECFDF5'
+            : '#FFFBEB',
+      border:
+        analytics.totalAttempts === 0
+          ? '#E2E8F0'
+          : analytics.overallAccuracy >= 75
+            ? '#A7F3D0'
+            : '#FDE68A',
     },
     {
       label: 'วินัย & สมุดข้อผิด SR',
@@ -415,11 +437,11 @@ export async function downloadParentProgressPdf(params: {
     });
   }
 
-  // Right: Integrity & Discipline Summary
+  // Right: P3 Real Understanding Evidence & Exam Transparency Summary
   const rightX = 60 + colW + 24;
   ctx.fillStyle = '#0F172A';
   ctx.font = `700 22px ${fontStack}`;
-  ctx.fillText('3. สรุปความโปร่งใสในการสอบ (Anti-Cheat)', rightX, y);
+  ctx.fillText('3. หลักฐานความเข้าใจจริง & ความโปร่งใส', rightX, y);
 
   drawRoundedRect(ctx, rightX, y + 18, colW, 290, 14);
   ctx.fillStyle = '#FFFFFF';
@@ -430,40 +452,70 @@ export async function downloadParentProgressPdf(params: {
 
   const recentIntegrity = viewDb.history.slice(0, 10).filter((h) => Boolean(h.integrity));
   const totalTabSwitches = recentIntegrity.reduce((a, h) => a + (h.integrity?.tabSwitchCount ?? 0), 0);
-  const totalCopies = recentIntegrity.reduce((a, h) => a + (h.integrity?.copyAttemptCount ?? 0), 0);
   const totalRapid = recentIntegrity.reduce((a, h) => a + (h.integrity?.rapidGuessCount ?? 0), 0);
-  const totalIdleLocks = recentIntegrity.filter((h) => h.integrity?.idleLocked).length;
-  const totalViolLocks = recentIntegrity.filter((h) => h.integrity?.violationLocked).length;
 
   const integrityLines: Array<{ label: string; value: string; warn: boolean }> = [
-    { label: 'ชุดสอบที่บันทึกข้อมูลความโปร่งใส', value: `${recentIntegrity.length} ชุดล่าสุด`, warn: false },
-    { label: 'การสลับหน้าจอ / ออกจากเต็มจอ', value: `${totalTabSwitches} ครั้ง`, warn: totalTabSwitches > 0 },
-    { label: 'ความพยายามคัดลอกโจทย์', value: `${totalCopies} ครั้ง`, warn: totalCopies > 0 },
-    { label: 'การเดาสุ่ม/ตอบเร็วผิดปกติ (≤4 วิ)', value: `${totalRapid} ข้อ`, warn: totalRapid >= 3 },
     {
-      label: 'ล็อกอัตโนมัติ (นิ่ง 5 น. / สลับจอ 3x)',
-      value: `${totalIdleLocks} / ${totalViolLocks} ครั้ง`,
-      warn: totalIdleLocks > 0 || totalViolLocks > 0,
+      label: 'ทำเองถูก / ถูกหลังคำใบ้ / กดไม่รู้',
+      value: `${p3Report.evidence.independentCorrect} / ${p3Report.evidence.assistedCorrect} / ${p3Report.evidence.unknownSelfReported} ข้อ`,
+      warn: false,
+    },
+    {
+      label: 'คะแนนทั้งชุด vs เฉพาะข้อที่ตอบ (ข้าม)',
+      value: `${p3Report.evidence.setScorePct !== null ? `${p3Report.evidence.setScorePct}%` : '-'} / ${p3Report.evidence.answeredAccuracyPct !== null ? `${p3Report.evidence.answeredAccuracyPct}%` : '-'} (${p3Report.evidence.skippedCount})`,
+      warn: false,
+    },
+    {
+      label: 'บทเรียนเข้าใจยืนยันแล้ว / ยังไม่ทดสอบ',
+      value: `${p3Report.masteredTopicCount} / ${readiness.missingTopics.length} บท`,
+      warn: false,
+    },
+    {
+      label: 'ตอบเร็ว ≤4 วิ (ควรยืนยันความเข้าใจ)',
+      value: `${totalRapid} ข้อ`,
+      warn: totalRapid >= 3,
+    },
+    {
+      label: 'เหตุการณ์สลับหน้าจอ (10 ชุดล่าสุด)',
+      value: `${totalTabSwitches} ครั้ง`,
+      warn: totalTabSwitches > 0,
     },
   ];
 
   integrityLines.forEach((line, idx) => {
-    const ly = y + 60 + idx * 46;
+    const ly = y + 58 + idx * 42;
     ctx.fillStyle = '#334155';
-    ctx.font = `500 17px ${fontStack}`;
-    ctx.fillText(line.label, rightX + 22, ly);
+    ctx.font = `500 16px ${fontStack}`;
+    ctx.fillText(truncateText(ctx, line.label, colW - 210), rightX + 20, ly);
     ctx.textAlign = 'right';
-    ctx.fillStyle = line.warn ? '#DC2626' : '#047857';
-    ctx.font = `700 18px ${monoStack}`;
-    ctx.fillText(line.value, rightX + colW - 22, ly);
+    ctx.fillStyle = line.warn ? '#B45309' : '#047857';
+    ctx.font = `700 16px ${monoStack}`;
+    ctx.fillText(line.value, rightX + colW - 20, ly);
     ctx.textAlign = 'left';
   });
+
+  // Top supportive home guidance line inside Section 3 card footer
+  const topGuidance = p3Report.parentGuidance[0];
+  if (topGuidance) {
+    ctx.fillStyle = '#0F4C81';
+    ctx.font = `600 15px ${fontStack}`;
+    ctx.fillText(
+      truncateText(ctx, `คำแนะนำช่วยน้อง: ${topGuidance.titleTh}`, colW - 40),
+      rightX + 20,
+      y + 286
+    );
+  }
 
   // Section 4: Recent Completed Exams Table
   y += 348;
   ctx.fillStyle = '#0F172A';
   ctx.font = `700 22px ${fontStack}`;
-  ctx.fillText(`4. ประวัติการสอบล่าสุด (${viewDb.history.length} ชุดสะสม)`, 60, y);
+  const historyHeading = viewDb.historyScope?.hasMore
+    ? `4. ประวัติการสอบล่าสุด (แสดง ${Math.min(8, viewDb.history.length)} ชุด จากที่โหลด ${viewDb.history.length} ชุด · มีประวัติเก่าเพิ่ม)`
+    : viewDb.history.length > 8
+      ? `4. ประวัติการสอบล่าสุด (แสดง 8 ชุดล่าสุด จากทั้งหมด ${viewDb.history.length} ชุด)`
+      : `4. ประวัติการสอบล่าสุด (${viewDb.history.length} ชุดสะสม)`;
+  ctx.fillText(truncateText(ctx, historyHeading, CANVAS_W - 120), 60, y);
 
   drawRoundedRect(ctx, 60, y + 18, CANVAS_W - 120, 440, 14);
   ctx.fillStyle = '#FFFFFF';
@@ -533,8 +585,15 @@ export async function downloadParentProgressPdf(params: {
   // Footer Disclaimer
   ctx.fillStyle = '#64748B';
   ctx.font = `400 15px ${fontStack}`;
+  const scopeFooter = viewDb.historyScope?.hasMore
+    ? ` (ขอบเขตข้อมูลที่โหลด: ${viewDb.history.length} ชุดจากสูงสุด ${viewDb.historyScope.maxLoadedCap} ชุด)`
+    : '';
   ctx.fillText(
-    'หมายเหตุ: รายงานนี้สร้างจากผลการสอบจริงในระบบ SMART M.1 EXAM MASTER V3.0.5 เท่านั้น เพื่อช่วยวางแผนการอ่านหนังสือร่วมกันระหว่างผู้ปกครองและนักเรียน',
+    truncateText(
+      ctx,
+      `หมายเหตุ: รายงานนี้สร้างจากผลการสอบจริงในระบบ SMART M.1 EXAM MASTER V3.0.5 เท่านั้น${scopeFooter}`,
+      CANVAS_W - 120
+    ),
     60,
     CANVAS_H - 42
   );
@@ -547,7 +606,7 @@ export async function downloadParentProgressPdf(params: {
   const url = URL.createObjectURL(pdfBlob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `Parent_Report_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`;
+  a.download = `Parent_Report_${safeName}_${getBangkokDateKey()}.pdf`;
   document.body.appendChild(a);
   a.click();
   a.remove();

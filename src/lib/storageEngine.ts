@@ -3,6 +3,8 @@ import { DEFAULT_TARGET_SCHOOLS } from '../data/schoolTargets';
 import { DEFAULT_LEARNING_RESOURCES } from '../data/learningResources';
 import { createDefaultStudyPlan } from './studyPlanner';
 import { getLocalDateKey, normalizeWrongEntry } from './adaptiveEngine';
+import { BANGKOK_TIMEZONE } from './dateUtils';
+import { inferSubjectFromQuestionId, isAttemptCounted } from './reportMetrics';
 import {
   AppDatabase,
   BackupSnapshot,
@@ -66,6 +68,7 @@ export function formatDateTimeTh(iso: string | null): string {
   if (!iso) return '-';
   try {
     return new Intl.DateTimeFormat('th-TH', {
+      timeZone: BANGKOK_TIMEZONE,
       day: '2-digit',
       month: 'short',
       year: '2-digit',
@@ -708,24 +711,33 @@ export function computePerformanceAnalytics(db: AppDatabase): {
   let totalSecAll = 0;
 
   for (const session of db.history) {
+    if (session.status !== 'completed') continue;
     for (const qId of session.questionIds) {
       const q = qMap.get(qId);
       const att = session.attempts[qId];
-      if (!q || !att) continue;
-      if (att.selectedIndex === null && !att.textAnswer && !att.isUnknown) continue;
+      if (!isAttemptCounted(att)) continue;
       totalAttempts += 1;
       if (att.isCorrect) totalCorrect += 1;
       totalSecAll += att.timeSpentSec;
 
-      subjAccum[q.subject].attempted += 1;
-      if (att.isCorrect) subjAccum[q.subject].correct += 1;
-      subjAccum[q.subject].totalSec += att.timeSpentSec;
+      const resolvedSubject: SubjectKey | null =
+        q?.subject ??
+        inferSubjectFromQuestionId(qId) ??
+        (session.subjectFilter !== 'all' ? session.subjectFilter : null);
 
-      const tEntry = topicMap.get(`${q.subject}::${q.topic}`);
-      if (tEntry) {
-        tEntry.attempted += 1;
-        if (att.isCorrect) tEntry.correct += 1;
-        tEntry.totalSec += att.timeSpentSec;
+      if (resolvedSubject && subjAccum[resolvedSubject]) {
+        subjAccum[resolvedSubject].attempted += 1;
+        if (att.isCorrect) subjAccum[resolvedSubject].correct += 1;
+        subjAccum[resolvedSubject].totalSec += att.timeSpentSec;
+      }
+
+      if (q) {
+        const tEntry = topicMap.get(`${q.subject}::${q.topic}`);
+        if (tEntry) {
+          tEntry.attempted += 1;
+          if (att.isCorrect) tEntry.correct += 1;
+          tEntry.totalSec += att.timeSpentSec;
+        }
       }
     }
   }

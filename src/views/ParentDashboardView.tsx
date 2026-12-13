@@ -28,7 +28,7 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts';
-import { AppDatabase, SUBJECT_MAP, StudentProfile } from '../types/exam';
+import { AppDatabase, SUBJECT_MAP, StudentProfile, TOPIC_MASTERY_LABELS } from '../types/exam';
 import { AuthUser, LinkedChildSummary } from '../types/auth';
 import {
   computePerformanceAnalytics,
@@ -38,8 +38,10 @@ import {
 import {
   computeReadinessAssessment,
   getDueReviewEntries,
-  getLocalDateKey,
 } from '../lib/adaptiveEngine';
+import { computeP3MasteryReport } from '../lib/masteryEngine';
+import { BANGKOK_TIMEZONE, getBangkokDateKey } from '../lib/dateUtils';
+import { computeTimeframeReport, summarizeSessionAttempts } from '../lib/reportMetrics';
 import {
   getParentChildren,
   linkParentWithCode,
@@ -123,6 +125,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         name: selectedChild.profile?.name || selectedChild.displayName,
       },
       history: Array.isArray(selectedChild.history) ? selectedChild.history : [],
+      historyScope: selectedChild.historyScope,
       activeSessions: Array.isArray(selectedChild.activeSessions)
         ? selectedChild.activeSessions.filter((s) => s && s.status !== 'completed')
         : [],
@@ -148,6 +151,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
   const analytics = useMemo(() => computePerformanceAnalytics(viewDb), [viewDb]);
   const readiness = useMemo(() => computeReadinessAssessment(viewDb), [viewDb]);
+  const p3Report = useMemo(() => computeP3MasteryReport(viewDb), [viewDb]);
 
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
   const strongSubjects = analytics.subjectStats.filter(
@@ -160,70 +164,10 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     [viewDb.wrongBook]
   );
 
-  const timeframeMetrics = useMemo(() => {
-    const now = new Date();
-    const todayKey = getLocalDateKey(now);
-    const windowDays = timeframe === 'daily' ? 1 : timeframe === 'weekly' ? 7 : 30;
-    const cutoffMs = now.getTime() - windowDays * 86400000;
-
-    const sessions = viewDb.history.filter((h) => {
-      const ts = h.completedAt ?? h.updatedAt;
-      if (!ts) return false;
-      if (timeframe === 'daily') {
-        return getLocalDateKey(new Date(ts)) === todayKey;
-      }
-      return new Date(ts).getTime() >= cutoffMs;
-    });
-
-    let attempts = 0;
-    let correct = 0;
-    let totalSec = 0;
-    const activeDaySet = new Set<string>();
-
-    for (const s of sessions) {
-      totalSec += s.elapsedSec;
-      const ts = s.completedAt ?? s.updatedAt;
-      if (ts) activeDaySet.add(getLocalDateKey(new Date(ts)));
-      for (const qId of s.questionIds) {
-        const att = s.attempts[qId];
-        if (!att || att.selectedIndex === null) continue;
-        attempts += 1;
-        if (att.isCorrect) correct += 1;
-      }
-    }
-
-    const trendSource = [...(sessions.length >= 2 ? sessions : viewDb.history)].reverse();
-    let improvementDelta: number | null = null;
-    if (trendSource.length >= 2) {
-      const mid = Math.floor(trendSource.length / 2);
-      const earlyAvg =
-        trendSource.slice(0, mid).reduce((acc, s) => acc + s.accuracy, 0) / Math.max(1, mid);
-      const recentAvg =
-        trendSource.slice(mid).reduce((acc, s) => acc + s.accuracy, 0) /
-        Math.max(1, trendSource.length - mid);
-      improvementDelta = Math.round((recentAvg - earlyAvg) * 10) / 10;
-    }
-
-    const trendPoints = trendSource.slice(-14).map((s, idx) => ({
-      label: s.completedAt ? s.completedAt.slice(5, 10) : `#${idx + 1}`,
-      ความแม่นยำ: s.accuracy,
-      เวลาเฉลี่ย:
-        s.totalQuestions > 0 ? Math.round(s.elapsedSec / s.totalQuestions) : 0,
-    }));
-
-    return {
-      sessionCount: sessions.length,
-      attempts,
-      accuracy: attempts > 0 ? Math.round((correct / attempts) * 100) : 0,
-      avgTimeSec: attempts > 0 ? Math.round(totalSec / attempts) : 0,
-      totalSec,
-      activeDays: activeDaySet.size,
-      windowDays,
-      consistencyPct: Math.min(100, Math.round((activeDaySet.size / windowDays) * 100)),
-      improvementDelta,
-      trendPoints,
-    };
-  }, [viewDb.history, timeframe]);
+  const timeframeMetrics = useMemo(
+    () => computeTimeframeReport(viewDb.history, timeframe),
+    [viewDb.history, timeframe]
+  );
 
   const subjectChartData = analytics.subjectStats.map((s) => ({
     วิชา: s.nameTh,
@@ -314,29 +258,67 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       return;
     }
 
-    onUpdateProfile(profileForm);
+    const effectiveFrom = getBangkokDateKey();
+    const prevHistory = Array.isArray(viewDb.profile.goalHistory) ? viewDb.profile.goalHistory : [];
+    const nextProfile: StudentProfile = {
+      ...profileForm,
+      dailyGoalQuestions: Math.max(6, Math.min(100, Math.round(profileForm.dailyGoalQuestions) || 20)),
+      ...(profileForm.dailyGoalQuestions !== viewDb.profile.dailyGoalQuestions
+        ? {
+            dailyGoalEffectiveFrom: effectiveFrom,
+            goalHistory: [
+              ...prevHistory.slice(-19),
+              {
+                type: 'daily',
+                previousTarget: viewDb.profile.dailyGoalQuestions,
+                nextTarget: Math.max(
+                  6,
+                  Math.min(100, Math.round(profileForm.dailyGoalQuestions) || 20)
+                ),
+                effectiveFrom,
+                updatedAt: new Date().toISOString(),
+                updatedBy: 'parent',
+              },
+            ],
+          }
+        : {}),
+    };
+    onUpdateProfile(nextProfile);
     setSavedNotice('บันทึกข้อมูลเรียบร้อยแล้ว');
     window.setTimeout(() => setSavedNotice(null), 2000);
   };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    const oldSchool = viewDb.profile.targetSchool || '-';
+    const newSchool = profileForm.targetSchool || '-';
     const oldDaily = viewDb.profile.dailyGoalQuestions;
-    const newDaily = profileForm.dailyGoalQuestions;
+    const newDaily = Math.max(6, Math.min(100, Math.round(profileForm.dailyGoalQuestions) || 20));
+    const oldExamDate = viewDb.studyPlan.examDate || '-';
+    const newExamDate = examDateInput || viewDb.studyPlan.examDate || '-';
+    const effectiveFrom = getBangkokDateKey();
+
+    const schoolSummary =
+      oldSchool !== newSchool ? `${oldSchool} → ${newSchool}` : `${newSchool} (ไม่เปลี่ยนแปลง)`;
     const goalDirection =
       newDaily > oldDaily
         ? `เพิ่มขึ้น (${oldDaily} → ${newDaily} ข้อ/วัน)`
         : newDaily < oldDaily
           ? `ลดลง (${oldDaily} → ${newDaily} ข้อ/วัน)`
           : `${newDaily} ข้อ/วัน (เท่าเดิม)`;
+    const examDateSummary =
+      oldExamDate !== newExamDate
+        ? `${oldExamDate} → ${newExamDate}`
+        : `${newExamDate} (ไม่เปลี่ยนแปลง)`;
 
     setPendingConfirm({
       title: 'ยืนยันการบันทึก/ปรับเป้าหมายการเรียน',
-      description: `ตรวจสอบรายละเอียดที่เปลี่ยนแปลงของ ${viewDb.profile.name} ก่อนยืนยันบันทึก`,
+      description: `ตรวจสอบรายละเอียดก่อน–หลังของ ${viewDb.profile.name} ก่อนยืนยันบันทึก`,
       details: [
-        `โรงเรียนเป้าหมาย: ${profileForm.targetSchool || '-'}`,
-        `เป้าหมายการฝึกต่อวัน: ${goalDirection}`,
-        `กำหนดวันสอบเข้า ม.1: ${examDateInput || viewDb.studyPlan.examDate}`,
+        `โรงเรียนเป้าหมาย: ${schoolSummary}`,
+        `เป้าหมายรายวัน: ${goalDirection}`,
+        `กำหนดวันสอบเข้า ม.1: ${examDateSummary}`,
+        `เริ่มมีผลตั้งแต่: ${effectiveFrom} (ไม่เขียนทับสถิติช่วงที่จบแล้ว)`,
       ],
       confirmLabel: 'ยืนยันบันทึกเป้าหมาย',
       action: () => executeSaveProfile(),
@@ -346,7 +328,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const handleDownloadParentReport = () => {
     const lines = [
       `รายงานความก้าวหน้าการเตรียมสอบเข้า ม.1 — SMART M.1 EXAM MASTER V3.0.5 (6 วิชา)`,
-      `วันที่ออกรายงาน: ${new Date().toLocaleString('th-TH')}`,
+      `วันที่ออกรายงาน: ${new Date().toLocaleString('th-TH', { timeZone: BANGKOK_TIMEZONE })}`,
       `ผู้ปกครอง: ${authUser.displayName} (${authUser.email})`,
       `นักเรียน: ${viewDb.profile.name} (${viewDb.profile.grade})`,
       `โรงเรียนเป้าหมาย: ${viewDb.profile.targetSchool}`,
@@ -359,16 +341,16 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       }`,
       `หมายเหตุความโปร่งใส: ${readiness.disclaimer}`,
       `Daily Pretest Streak: ${viewDb.dailyPretest.currentStreak} วัน (สูงสุด ${viewDb.dailyPretest.longestStreak} วัน)`,
-      `จำนวนครั้งที่สอบทั้งหมด: ${viewDb.history.length} ครั้ง`,
+      `จำนวนครั้งที่สอบ${viewDb.historyScope?.hasMore ? ` (ขอบเขต ${viewDb.history.length} ชุดที่โหลด มีประวัติเก่าเพิ่มเติม)` : 'ทั้งหมด'}: ${viewDb.history.length} ครั้ง`,
       `จำนวนข้อที่ฝึกทำรวม: ${analytics.totalAttempts} ข้อ`,
-      `ความแม่นยำเฉลี่ยรวม: ${analytics.overallAccuracy}%`,
+      `ความแม่นยำเฉลี่ยรวม: ${analytics.totalAttempts > 0 ? `${analytics.overallAccuracy}%` : 'ไม่มีข้อมูล'}`,
       `เวลาฝึกสะสมรวม: ${formatSeconds(totalStudySec)}`,
       `ข้อที่ผิดรอทบทวน: ${unmasteredWrong} ข้อ (ครบกำหนดทบทวนวันนี้ ${dueReviewCount} ข้อ)`,
       ``,
       `คะแนนแยกรายวิชา (ครบ 6 วิชา):`,
       ...analytics.subjectStats.map(
         (s) =>
-          `- ${s.nameTh}: ความแม่นยำ ${s.accuracy}% (ทำแล้ว ${s.attempted} ข้อ, เฉลี่ย ${s.avgTimeSec} วินาที/ข้อ)`
+          `- ${s.nameTh}: ความแม่นยำ ${s.attempted > 0 ? `${s.accuracy}%` : '-'} (ทำแล้ว ${s.attempted} ข้อ, เฉลี่ย ${s.attempted > 0 ? `${s.avgTimeSec} วินาที/ข้อ` : '-'})`
       ),
       ``,
       `บทเรียนจุดอ่อนที่ควรเร่งทบทวน:`,
@@ -384,7 +366,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Parent_Report_${viewDb.profile.name.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.txt`;
+    a.download = `Parent_Report_${viewDb.profile.name.replace(/\s+/g, '_')}_${getBangkokDateKey()}.txt`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -642,18 +624,22 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
             <div>
               <div className="text-xs text-slate-500">ความแม่นยำช่วงนี้</div>
               <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
-                {timeframeMetrics.attempts > 0 ? `${timeframeMetrics.accuracy}%` : '-'}
+                {timeframeMetrics.accuracy !== null ? `${timeframeMetrics.accuracy}%` : '-'}
               </div>
               <div className="mt-0.5 text-xs text-slate-500">
-                สะสมรวม {analytics.overallAccuracy}%
+                {viewDb.historyScope?.hasMore
+                  ? `จาก ${viewDb.history.length} ชุดที่โหลด ${analytics.totalAttempts > 0 ? `${analytics.overallAccuracy}%` : '-'}`
+                  : `สะสมรวม ${analytics.totalAttempts > 0 ? `${analytics.overallAccuracy}%` : '-'}`}
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-500">เวลาเฉลี่ย / ความสม่ำเสมอ</div>
               <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
-                {timeframeMetrics.avgTimeSec > 0
+                {timeframeMetrics.avgTimeSec !== null
                   ? `${timeframeMetrics.avgTimeSec}s`
-                  : `${analytics.avgTimeSec}s`}
+                  : analytics.totalAttempts > 0
+                    ? `${analytics.avgTimeSec}s`
+                    : '-'}
               </div>
               <div className="mt-0.5 text-xs text-slate-500">
                 ฝึก {timeframeMetrics.activeDays}/{timeframeMetrics.windowDays} วัน (
@@ -687,9 +673,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
               </div>
               <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {viewDb.activeSessions.slice(0, 4).map((sess) => {
-                  const answeredCount = Object.values(sess.attempts || {}).filter(
-                    (a) => a && (a.selectedIndex !== null || a.textAnswer || a.isUnknown)
-                  ).length;
+                  const answeredCount = summarizeSessionAttempts(sess).attemptedCount;
                   return (
                     <div
                       key={sess.id}
@@ -826,7 +810,117 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
             <div className="mt-3 flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
-              <span>{readiness.disclaimer}</span>
+              <div className="space-y-1">
+                <div>{readiness.disclaimer}</div>
+                <div className="text-[11px] text-slate-500">
+                  สูตรประเมิน {readiness.formulaVersion} · ยังไม่ทดสอบ {readiness.missingTopics.length} บทเรียน
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* P3-METRICS & P3-LEARNING: Evidence Breakdown + Topic Mastery + Home Guidance */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  หลักฐานความเข้าใจจริง (ทำเอง / คำใบ้ / ไม่รู้)
+                </h2>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  ยืนยันแล้ว {p3Report.masteredTopicCount} บท · กำลังปูพื้นฐาน {p3Report.developingTopicCount} บท
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-xs text-slate-500">ทำเองถูก (ไม่ใช้คำใบ้)</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums">
+                    {p3Report.evidence.independentCorrect} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-xs text-slate-500">ถูกหลังคำใบ้/เฉลย</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-amber-700 tabular-nums">
+                    {p3Report.evidence.assistedCorrect} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-xs text-slate-500">กด “ไม่รู้”</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-sky-700 tabular-nums">
+                    {p3Report.evidence.unknownSelfReported} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-xs text-slate-500">ข้าม/ยังไม่ตอบ</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-slate-700 tabular-nums">
+                    {p3Report.evidence.skippedCount} ข้อ
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 text-xs text-slate-600 font-mono tabular-nums">
+                คะแนนทั้งชุด {p3Report.evidence.setScorePct !== null ? `${p3Report.evidence.setScorePct}%` : '-'}
+                {' · '}แม่นยำเฉพาะข้อที่ตอบ{' '}
+                {p3Report.evidence.answeredAccuracyPct !== null
+                  ? `${p3Report.evidence.answeredAccuracyPct}%`
+                  : '-'}
+                {p3Report.evidence.legacyUntrackedCorrect > 0
+                  ? ` · ข้อมูลเก่าก่อน P2 (ไม่ระบุตัวช่วย) ${p3Report.evidence.legacyUntrackedCorrect} ข้อ`
+                  : ''}
+              </div>
+
+              {p3Report.topicMasteries.filter((t) => t.totalAttempts > 0).length > 0 && (
+                <div className="mt-4 border-t border-slate-100 pt-3">
+                  <div className="text-xs font-semibold text-slate-700">
+                    ระดับความเข้าใจรายบทเรียนล่าสุด
+                  </div>
+                  <div className="mt-2 divide-y divide-slate-100">
+                    {p3Report.topicMasteries
+                      .filter((t) => t.totalAttempts > 0)
+                      .slice(0, 5)
+                      .map((tm) => (
+                        <div
+                          key={`${tm.subject}-${tm.topic}`}
+                          className="flex items-center justify-between gap-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-slate-900">{tm.topic}</span>
+                            <span className="mx-1.5 text-slate-300">·</span>
+                            <span className="text-slate-500">{tm.subjectNameTh}</span>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <span className="font-semibold text-[#0F4C81]">
+                              {TOPIC_MASTERY_LABELS[tm.tier]}
+                            </span>
+                            <span className="ml-2 font-mono text-slate-500 tabular-nums">
+                              (ทำเอง {tm.independentCorrect}/{tm.trackedAttempts || tm.totalAttempts})
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5">
+              <h2 className="text-base font-semibold text-slate-900">
+                คำแนะนำสำหรับผู้ปกครองช่วยเสริมที่บ้าน
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                สรุปจากหลักฐานการฝึกจริง (แยกทำเอง การใช้คำใบ้ และบทที่ยังไม่ครอบคลุม)
+              </p>
+              <div className="mt-3 space-y-3">
+                {p3Report.parentGuidance.map((g, idx) => (
+                  <div
+                    key={`${g.titleTh}-${idx}`}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs"
+                  >
+                    <div className="font-semibold text-slate-900">{g.titleTh}</div>
+                    <p className="mt-1 leading-relaxed text-slate-600">{g.detailTh}</p>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -935,10 +1029,22 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
               {/* Recent Completed Exam History Table */}
               <div className="rounded-xl border border-slate-200 bg-white p-6">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold text-slate-900">
-                    ประวัติการสอบล่าสุดของบุตรหลาน ({viewDb.history.length} ชุด)
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      ประวัติการสอบล่าสุดของบุตรหลาน ({viewDb.history.length} ชุด
+                      {viewDb.historyScope?.hasMore ? '+' : ''})
+                    </h2>
+                    {(viewDb.history.length > 12 || viewDb.historyScope?.hasMore) && (
+                      <p className="text-[11px] text-slate-500">
+                        แสดง {Math.min(12, viewDb.history.length)} ชุดล่าสุด จากที่โหลด{' '}
+                        {viewDb.history.length} ชุด
+                        {viewDb.historyScope?.hasMore
+                          ? ` (มีประวัติเก่าเพิ่มเติมเกิน ${viewDb.historyScope.maxLoadedCap} ชุด)`
+                          : ''}
+                      </p>
+                    )}
+                  </div>
                   <span className="text-xs text-slate-500">อัปเดตจากผลสอบจริงบนคลาวด์</span>
                 </div>
                 {viewDb.history.length === 0 ? (
@@ -1099,7 +1205,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
                             <span>สลับหน้าจอ: {totalTabSwitches} ครั้ง</span>
                             <span>คัดลอกโจทย์: {totalCopyAttempts} ครั้ง</span>
-                            <span>ตอบเร็วผิดปกติ (≤4 วิ): {totalRapidGuesses} ข้อ</span>
+                            <span>ตอบเร็ว ≤4 วิ (ต้องยืนยันความเข้าใจ): {totalRapidGuesses} ข้อ</span>
                             {totalIdleLocks > 0 && (
                               <span className="font-bold text-red-700">
                                 ล็อกอัตโนมัติ (นิ่งเกิน 5 นาที): {totalIdleLocks} ครั้ง
@@ -1156,7 +1262,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={5}
+                      min={6}
                       max={100}
                       value={profileForm.dailyGoalQuestions}
                       onChange={(e) =>
@@ -1167,6 +1273,11 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                       }
                       className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
                     />
+                    {viewDb.profile.dailyGoalEffectiveFrom && (
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        มีผลตั้งแต่ {viewDb.profile.dailyGoalEffectiveFrom} (แยกจากเป้าหมายรายสัปดาห์และไม่ทับสถิติย้อนหลัง)
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">

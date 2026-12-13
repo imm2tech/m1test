@@ -17,7 +17,9 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  DocumentData,
   FieldValue,
+  QueryDocumentSnapshot,
   Timestamp,
   collection,
   deleteDoc,
@@ -29,10 +31,23 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  addDaysToYmd,
+  getBangkokDateKey,
+  normalizeCalendarDateYmd,
+} from './dateUtils';
+import {
+  HistoryScopeMetadata,
+  clearExamHistorySyncQueues,
+  fetchPaginatedExamHistory,
+  runSerializedForUser,
+  syncExamHistoryItemsIdempotent,
+} from './examHistorySync';
 import {
   AccountStatus,
   AdminParentLinkRecord,
@@ -289,6 +304,7 @@ function mapDocToAuthUser(id: string, data: Record<string, unknown>): AuthUser {
 }
 
 function buildDefaultStudentStateDoc(uid: string, displayName: string) {
+  const todayBkk = getBangkokDateKey();
   return {
     ownerUid: uid,
     profile: {
@@ -300,7 +316,7 @@ function buildDefaultStudentStateDoc(uid: string, displayName: string) {
     activeSessions: [],
     wrongBook: {},
     dailyPretest: {
-      configuredCount: 6,
+      defaultCount: 6,
       reminderEnabled: true,
       reminderTime: '18:00',
       currentStreak: 0,
@@ -309,11 +325,11 @@ function buildDefaultStudentStateDoc(uid: string, displayName: string) {
       records: [],
     },
     studyPlan: {
-      examDate: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-      totalDays: 90,
-      dailyTargetMinutes: 45,
-      completedDayNumbers: [],
-      startedAt: new Date().toISOString().slice(0, 10),
+      startDate: todayBkk,
+      examDate: addDaysToYmd(todayBkk, 90),
+      baseDailyQuestions: 20,
+      autoAdjustWorkload: true,
+      completedMilestones: [],
     },
     targetSchools: [],
     createdAt: serverTimestamp(),
@@ -394,6 +410,7 @@ export function clearFirestoreClientCaches(): void {
   syncedExamHistoryIdsByUser.clear();
   inFlightExamHistoryIdsByUser.clear();
   lastStudentStateHashByUser.clear();
+  clearExamHistorySyncQueues();
 }
 
 /* ==================== BOOTSTRAP STATUS ==================== */
@@ -1008,26 +1025,55 @@ export async function loadStudentStateFirestore(): Promise<ServerStudentState> {
     data = stateSnap.data() as Record<string, unknown>;
   }
 
-  // Bounded subcollection read (limit 100) with ownerUid filter matching Firestore rules (zero composite index)
+  // Cursor-paginated subcollection read (100/page, up to 10 pages = 1,000 sets; zero composite index)
+  // with exact 1-doc probe when hitting the cap so UI/PDF can disclose scope honestly.
   const historyPath = `student_states/${uid}/exam_history`;
   let history: ExamSession[] = [];
+  let historyScope: HistoryScopeMetadata = { loadedCount: 0, hasMore: false, maxLoadedCap: 1000 };
   try {
-    const hQuery = query(
-      collection(firestoreDb, 'student_states', uid, 'exam_history'),
-      where('ownerUid', '==', uid),
-      limit(100)
-    );
-    const hSnap = await getDocs(hQuery);
-    recordFirestoreRead(Math.max(1, hSnap.size));
-    const syncedSet = new Set<string>();
-    history = hSnap.docs
-      .map((d) => {
-        syncedSet.add(d.id);
-        const raw = d.data() as Record<string, unknown>;
-        return (raw.sessionData || raw) as ExamSession;
-      })
-      .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
-    syncedExamHistoryIdsByUser.set(uid, syncedSet);
+    const paged = await fetchPaginatedExamHistory<QueryDocumentSnapshot<DocumentData>>({
+      pageSize: 100,
+      maxPages: 10,
+      adapter: {
+        fetchPage: async ({ cursor, pageSize }) => {
+          const hQuery = cursor
+            ? query(
+                collection(firestoreDb, 'student_states', uid, 'exam_history'),
+                where('ownerUid', '==', uid),
+                startAfter(cursor),
+                limit(pageSize)
+              )
+            : query(
+                collection(firestoreDb, 'student_states', uid, 'exam_history'),
+                where('ownerUid', '==', uid),
+                limit(pageSize)
+              );
+          const hSnap = await getDocs(hQuery);
+          recordFirestoreRead(Math.max(1, hSnap.size));
+          const items = hSnap.docs.map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            const sess = (raw.sessionData || raw) as ExamSession;
+            return {
+              docId: d.id,
+              session: {
+                ...sess,
+                status: 'completed' as const,
+                completedAt:
+                  sess.completedAt ?? (typeof raw.completedAt === 'string' ? raw.completedAt : null),
+              },
+            };
+          });
+          return {
+            items,
+            lastCursor: hSnap.docs.length > 0 ? hSnap.docs[hSnap.docs.length - 1] : null,
+            rawCount: hSnap.size,
+          };
+        },
+      },
+    });
+    history = paged.history;
+    historyScope = paged.scope;
+    syncedExamHistoryIdsByUser.set(uid, paged.syncedDocIds);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, historyPath);
   }
@@ -1044,6 +1090,7 @@ export async function loadStudentStateFirestore(): Promise<ServerStudentState> {
       ? (data.activeSessions as ExamSession[])
       : [],
     history,
+    historyScope,
     wrongBook: (data.wrongBook as ServerStudentState['wrongBook']) ?? {},
     dailyPretest: (data.dailyPretest as ServerStudentState['dailyPretest']) ?? {},
     studyPlan: (data.studyPlan as ServerStudentState['studyPlan']) ?? {},
@@ -1089,110 +1136,115 @@ export async function saveStudentStateFirestore(payload: {
     throw new Error('Admin email verification required');
   }
   const uid = fbUser.uid;
-  const trimmedActive = Array.isArray(payload.activeSessions)
-    ? payload.activeSessions.slice(0, 15)
-    : [];
-  const trimmedSchools = Array.isArray(payload.targetSchools)
-    ? payload.targetSchools.slice(0, 30)
-    : [];
+  return runSerializedForUser(uid, async () => {
+    const trimmedActive = Array.isArray(payload.activeSessions)
+      ? payload.activeSessions.slice(0, 15)
+      : [];
+    const trimmedSchools = Array.isArray(payload.targetSchools)
+      ? payload.targetSchools.slice(0, 30)
+      : [];
 
-  const coreState = stripUndefined({
-    profile: payload.profile && typeof payload.profile === 'object' ? payload.profile : {},
-    activeSessions: trimmedActive,
-    wrongBook: payload.wrongBook && typeof payload.wrongBook === 'object' ? payload.wrongBook : {},
-    dailyPretest:
-      payload.dailyPretest && typeof payload.dailyPretest === 'object' ? payload.dailyPretest : {},
-    studyPlan: payload.studyPlan && typeof payload.studyPlan === 'object' ? payload.studyPlan : {},
-    targetSchools: trimmedSchools,
-  });
+    const coreState = stripUndefined({
+      profile: payload.profile && typeof payload.profile === 'object' ? payload.profile : {},
+      activeSessions: trimmedActive,
+      wrongBook: payload.wrongBook && typeof payload.wrongBook === 'object' ? payload.wrongBook : {},
+      dailyPretest:
+        payload.dailyPretest && typeof payload.dailyPretest === 'object' ? payload.dailyPretest : {},
+      studyPlan: payload.studyPlan && typeof payload.studyPlan === 'object' ? payload.studyPlan : {},
+      targetSchools: trimmedSchools,
+    });
 
-  const nextHash = JSON.stringify(coreState);
-  const stateChanged = lastStudentStateHashByUser.get(uid) !== nextHash;
+    const nextHash = JSON.stringify(coreState);
+    const stateChanged = lastStudentStateHashByUser.get(uid) !== nextHash;
 
-  const syncedSet = syncedExamHistoryIdsByUser.get(uid) ?? new Set<string>();
-  const inFlightSet = inFlightExamHistoryIdsByUser.get(uid) ?? new Set<string>();
-  const newHistoryItems = (Array.isArray(payload.history) ? (payload.history as ExamSession[]) : [])
-    .filter((s) => {
-      if (!s || typeof s.id !== 'string') return false;
-      const safeId = sanitizeDocId(s.id, 'sess');
-      return !syncedSet.has(safeId) && !inFlightSet.has(safeId);
-    })
-    .slice(0, 25);
+    const syncedSet = syncedExamHistoryIdsByUser.get(uid) ?? new Set<string>();
+    const unsyncedItems = (Array.isArray(payload.history) ? (payload.history as ExamSession[]) : [])
+      .filter((s) => {
+        if (!s || typeof s.id !== 'string') return false;
+        const safeId = sanitizeDocId(s.id, 'sess');
+        return !syncedSet.has(safeId);
+      })
+      .slice(0, 100)
+      .map((sess) => ({
+        docId: sanitizeDocId(sess.id, 'sess'),
+        session: sess,
+      }));
 
-  if (!stateChanged && newHistoryItems.length === 0) {
-    // Zero-cost skip when nothing changed
-    return { ok: true, ownerUserId: uid, updatedAt: new Date().toISOString() };
-  }
-
-  if (stateChanged) {
-    const statePath = `student_states/${uid}`;
-    try {
-      await updateDoc(doc(firestoreDb, 'student_states', uid), {
-        ...coreState,
-        updatedAt: serverTimestamp(),
-      });
-      recordFirestoreWrite(1);
-      lastStudentStateHashByUser.set(uid, nextHash);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, statePath);
+    if (!stateChanged && unsyncedItems.length === 0) {
+      return { ok: true, ownerUserId: uid, updatedAt: new Date().toISOString() };
     }
-  }
 
-  if (newHistoryItems.length > 0) {
-    const batch = writeBatch(firestoreDb);
-    const queuedSafeIds: string[] = [];
-    for (const sess of newHistoryItems) {
-      const safeId = sanitizeDocId(sess.id, 'sess');
-      if (inFlightSet.has(safeId) || syncedSet.has(safeId)) continue;
-      inFlightSet.add(safeId);
-      queuedSafeIds.push(safeId);
-      const ref = doc(firestoreDb, 'student_states', uid, 'exam_history', safeId);
-      const cleanSessionData = stripUndefined(sess);
-      batch.set(ref, {
-        id: safeId,
-        ownerUid: uid,
-        mode: String(sess.mode || 'practice').slice(0, 32),
-        title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
-        subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
-        score: Math.max(0, Number.isFinite(Number(sess.score)) ? Number(sess.score) : 0),
-        totalQuestions: Math.max(
-          0,
-          Number.isFinite(Number(sess.totalQuestions)) ? Number(sess.totalQuestions) : 0
-        ),
-        accuracy: Math.max(
-          0,
-          Math.min(100, Number.isFinite(Number(sess.accuracy)) ? Number(sess.accuracy) : 0)
-        ),
-        elapsedSec: Math.max(
-          0,
-          Number.isFinite(Number(sess.elapsedSec)) ? Number(sess.elapsedSec) : 0
-        ),
-        completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
-        sessionData: cleanSessionData,
-        createdAt: serverTimestamp(),
-      });
-    }
-    inFlightExamHistoryIdsByUser.set(uid, inFlightSet);
-
-    if (queuedSafeIds.length > 0) {
+    if (stateChanged) {
+      const statePath = `student_states/${uid}`;
       try {
-        await batch.commit();
-        recordFirestoreWrite(queuedSafeIds.length, true);
-        for (const safeId of queuedSafeIds) {
-          syncedSet.add(safeId);
-        }
-        syncedExamHistoryIdsByUser.set(uid, syncedSet);
+        await updateDoc(doc(firestoreDb, 'student_states', uid), {
+          ...coreState,
+          updatedAt: serverTimestamp(),
+        });
+        recordFirestoreWrite(1);
+        lastStudentStateHashByUser.set(uid, nextHash);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `student_states/${uid}/exam_history`);
-      } finally {
-        for (const safeId of queuedSafeIds) {
-          inFlightSet.delete(safeId);
-        }
+        handleFirestoreError(err, OperationType.UPDATE, statePath);
       }
     }
-  }
 
-  return { ok: true, ownerUserId: uid, updatedAt: new Date().toISOString() };
+    if (unsyncedItems.length > 0) {
+      // P1-DATA: exam_history enforces `allow update: if false` in firestore.rules.
+      // Sync each unsynced session individually with race-safe recovery: if two tabs/requests
+      // both read `exists === false` concurrently, the second receives permission-denied on setDoc,
+      // re-verifies `getDoc().exists() === true`, marks it synced without failing or duplicating,
+      // and continues syncing any sibling sessions cleanly.
+      try {
+        await syncExamHistoryItemsIdempotent({
+          items: unsyncedItems,
+          syncedSet,
+          adapter: {
+            exists: async (docId) => {
+              const ref = doc(firestoreDb, 'student_states', uid, 'exam_history', docId);
+              const snap = await getDoc(ref);
+              recordFirestoreRead(1);
+              return snap.exists();
+            },
+            create: async (docId, sess) => {
+              const ref = doc(firestoreDb, 'student_states', uid, 'exam_history', docId);
+              const { revealedAnswers: _omitRevealed, ...sessionWithoutAnswers } = sess;
+              const cleanSessionData = stripUndefined(sessionWithoutAnswers);
+              await setDoc(ref, {
+                id: docId,
+                ownerUid: uid,
+                mode: String(sess.mode || 'practice').slice(0, 32),
+                title: String(sess.title || 'ชุดข้อสอบ').slice(0, 200),
+                subjectFilter: String(sess.subjectFilter || 'all').slice(0, 32),
+                score: Math.max(0, Number.isFinite(Number(sess.score)) ? Number(sess.score) : 0),
+                totalQuestions: Math.max(
+                  0,
+                  Number.isFinite(Number(sess.totalQuestions)) ? Number(sess.totalQuestions) : 0
+                ),
+                accuracy: Math.max(
+                  0,
+                  Math.min(100, Number.isFinite(Number(sess.accuracy)) ? Number(sess.accuracy) : 0)
+                ),
+                elapsedSec: Math.max(
+                  0,
+                  Number.isFinite(Number(sess.elapsedSec)) ? Number(sess.elapsedSec) : 0
+                ),
+                completedAt: String(sess.completedAt || new Date().toISOString()).slice(0, 64),
+                sessionData: cleanSessionData,
+                createdAt: serverTimestamp(),
+              });
+              recordFirestoreWrite(1);
+            },
+          },
+        });
+        syncedExamHistoryIdsByUser.set(uid, syncedSet);
+      } catch (err) {
+        syncedExamHistoryIdsByUser.set(uid, syncedSet);
+        handleFirestoreError(err, OperationType.CREATE, `student_states/${uid}/exam_history`);
+      }
+    }
+
+    return { ok: true, ownerUserId: uid, updatedAt: new Date().toISOString() };
+  });
 }
 
 export async function claimLegacyRecordsFirestore(payload: {
@@ -1419,6 +1471,28 @@ export async function linkParentWithCodeFirestore(code: string): Promise<{
     await batch.commit();
     recordFirestoreWrite(2, true);
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (errMsg.includes('permission-denied') || errMsg.includes('Missing or insufficient permissions')) {
+      try {
+        const latestInviteSnap = await getDoc(inviteRef);
+        recordFirestoreRead(1);
+        if (latestInviteSnap.exists()) {
+          const latestData = latestInviteSnap.data() as Record<string, unknown>;
+          if (latestData.status !== 'OPEN') {
+            throw new Error('รหัสเชิญนี้ถูกใช้งานไปแล้ว (ใช้ได้เพียงครั้งเดียว)');
+          }
+          const latestExp =
+            latestData.expiresAt instanceof Timestamp ? latestData.expiresAt.toMillis() : 0;
+          if (latestExp <= Date.now()) {
+            throw new Error('รหัสเชิญนี้หมดอายุแล้ว กรุณาให้นักเรียนสร้างรหัสเชิญใหม่');
+          }
+        }
+      } catch (recheckErr) {
+        if (recheckErr instanceof Error && recheckErr.message.includes('รหัสเชิญ')) {
+          throw recheckErr;
+        }
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, `parent_links/${linkId}`);
   }
 
@@ -1463,24 +1537,70 @@ export async function getParentChildrenFirestore(): Promise<{ children: LinkedCh
   }
 
   const children: LinkedChildSummary[] = [];
+  const loadErrors: string[] = [];
   for (const link of linkDocs) {
     const studentUid = String(link.studentUid);
     try {
-      const [stateSnap, histSnap] = await Promise.all([
+      const [stateSnap, pagedHistory] = await Promise.all([
         getDoc(doc(firestoreDb, 'student_states', studentUid)),
-        getDocs(
-          query(
-            collection(firestoreDb, 'student_states', studentUid, 'exam_history'),
-            where('ownerUid', '==', studentUid),
-            limit(50)
-          )
-        ),
+        fetchPaginatedExamHistory<QueryDocumentSnapshot<DocumentData>>({
+          pageSize: 100,
+          maxPages: 10,
+          adapter: {
+            fetchPage: async ({ cursor, pageSize }) => {
+              const hQuery = cursor
+                ? query(
+                    collection(firestoreDb, 'student_states', studentUid, 'exam_history'),
+                    where('ownerUid', '==', studentUid),
+                    startAfter(cursor),
+                    limit(pageSize)
+                  )
+                : query(
+                    collection(firestoreDb, 'student_states', studentUid, 'exam_history'),
+                    where('ownerUid', '==', studentUid),
+                    limit(pageSize)
+                  );
+              const hSnap = await getDocs(hQuery);
+              recordFirestoreRead(Math.max(1, hSnap.size));
+              const items = hSnap.docs.map((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                const sess = (raw.sessionData || raw) as ExamSession;
+                return {
+                  docId: d.id,
+                  session: {
+                    ...sess,
+                    status: 'completed' as const,
+                    completedAt:
+                      sess.completedAt ??
+                      (typeof raw.completedAt === 'string' ? raw.completedAt : null),
+                  },
+                };
+              });
+              return {
+                items,
+                lastCursor: hSnap.docs.length > 0 ? hSnap.docs[hSnap.docs.length - 1] : null,
+                rawCount: hSnap.size,
+              };
+            },
+          },
+        }),
       ]);
-      recordFirestoreRead(1 + Math.max(1, histSnap.size));
+      recordFirestoreRead(1);
       const stateData = (stateSnap.data() ?? {}) as Record<string, unknown>;
-      const history = histSnap.docs
-        .map((d) => ((d.data() as Record<string, unknown>).sessionData || d.data()) as ExamSession)
-        .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+      const history = pagedHistory.history;
+
+      const rawPlan = (stateData.studyPlan as Record<string, unknown>) ?? {};
+      const normalizedStudyPlan = {
+        ...rawPlan,
+        ...(typeof rawPlan.examDate === 'string'
+          ? { examDate: normalizeCalendarDateYmd(rawPlan.examDate) }
+          : {}),
+        ...(typeof rawPlan.startDate === 'string'
+          ? { startDate: normalizeCalendarDateYmd(rawPlan.startDate) }
+          : typeof rawPlan.startedAt === 'string'
+            ? { startDate: normalizeCalendarDateYmd(rawPlan.startedAt) }
+            : {}),
+      } as LinkedChildSummary['studyPlan'];
 
       children.push({
         linkId: String(link.linkId),
@@ -1496,16 +1616,26 @@ export async function getParentChildrenFirestore(): Promise<{ children: LinkedCh
           dailyGoalQuestions: 15,
         },
         history,
+        historyScope: pagedHistory.scope,
         activeSessions: Array.isArray(stateData.activeSessions)
           ? (stateData.activeSessions as ExamSession[])
           : [],
         dailyPretest: (stateData.dailyPretest as LinkedChildSummary['dailyPretest']) ?? {},
-        studyPlan: (stateData.studyPlan as LinkedChildSummary['studyPlan']) ?? {},
+        studyPlan: normalizedStudyPlan,
         wrongBook: (stateData.wrongBook as LinkedChildSummary['wrongBook']) ?? {},
       });
-    } catch {
-      // Skip child if link was revoked mid-flight
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+        // Link was revoked mid-flight or permission denied -> skip cleanly
+        continue;
+      }
+      loadErrors.push(`${String(link.studentName || studentUid)}: ${msg}`);
     }
+  }
+
+  if (children.length === 0 && loadErrors.length > 0) {
+    throw new Error(`ไม่สามารถโหลดข้อมูลบุตรหลานจากคลาวด์ได้ (${loadErrors[0]})`);
   }
 
   return { children };
@@ -1529,16 +1659,46 @@ export async function updateParentChildGoalsFirestore(
   const currentProfile = (data.profile as Record<string, unknown>) ?? {};
   const currentStudyPlan = (data.studyPlan as Record<string, unknown>) ?? {};
 
+  const effectiveFrom = getBangkokDateKey();
+  const nowIso = new Date().toISOString();
+  let goalUpdates: Record<string, unknown> = {};
+  if (payload.dailyGoalQuestions !== undefined) {
+    const previousDaily = Number(currentProfile.dailyGoalQuestions) || 20;
+    const nextDaily = Math.max(6, Math.min(100, Math.round(Number(payload.dailyGoalQuestions) || 15)));
+    const prevHistory = Array.isArray(currentProfile.goalHistory)
+      ? (currentProfile.goalHistory as Array<Record<string, unknown>>)
+      : [];
+    goalUpdates = {
+      dailyGoalQuestions: nextDaily,
+      ...(nextDaily !== previousDaily || !currentProfile.dailyGoalEffectiveFrom
+        ? {
+            dailyGoalEffectiveFrom: effectiveFrom,
+            goalHistory: [
+              ...prevHistory.slice(-19),
+              {
+                type: 'daily',
+                previousTarget: previousDaily,
+                nextTarget: nextDaily,
+                effectiveFrom,
+                updatedAt: nowIso,
+                updatedBy: 'parent',
+              },
+            ],
+          }
+        : {}),
+    };
+  }
+
   const nextProfile = {
     ...currentProfile,
     ...(payload.targetSchool !== undefined ? { targetSchool: payload.targetSchool } : {}),
-    ...(payload.dailyGoalQuestions !== undefined
-      ? { dailyGoalQuestions: Math.max(5, Math.min(100, Number(payload.dailyGoalQuestions) || 15)) }
-      : {}),
+    ...goalUpdates,
   };
   const nextStudyPlan = {
     ...currentStudyPlan,
-    ...(payload.examDate !== undefined ? { examDate: payload.examDate } : {}),
+    ...(payload.examDate !== undefined
+      ? { examDate: normalizeCalendarDateYmd(payload.examDate) }
+      : {}),
   };
 
   // Enforced by firestore.rules: linked parent may ONLY update ['profile', 'studyPlan', 'updatedAt']

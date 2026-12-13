@@ -27,6 +27,11 @@ import {
 } from '../lib/authClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import {
+  CLIENT_BUILD_INFO,
+  ServerSystemVersionInfo,
+  fetchServerSystemVersion,
+} from '../lib/appVersion';
 
 interface AccountSecurityViewProps {
   user: AuthUser;
@@ -65,10 +70,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     action: () => void | Promise<void>;
   } | null>(null);
 
+  const [serverVersion, setServerVersion] = useState<ServerSystemVersionInfo | null>(null);
+
   const loadAccountData = async () => {
     try {
-      const sesRes = await listMySessions();
+      const [sesRes, sysVer] = await Promise.all([
+        listMySessions(),
+        fetchServerSystemVersion(),
+      ]);
       setSessions(sesRes.sessions);
+      setServerVersion(sysVer);
       if (user.role === 'STUDENT') {
         const linkRes = await getStudentLinks();
         setLinks(linkRes.links);
@@ -82,7 +93,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     void loadAccountData();
   }, [user.id, user.role]);
 
-  const handleGenerateInvite = async () => {
+  const executeGenerateInvite = async () => {
     setError(null);
     setMessage(null);
     setBusy(true);
@@ -95,6 +106,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleGenerateInvite = () => {
+    setPendingConfirm({
+      title: 'ยืนยันการสร้างรหัสเชิญผู้ปกครอง',
+      description:
+        'ระบบจะสร้างรหัสเชิญแบบใช้ได้ครั้งเดียว (หมดอายุใน 15 นาที) และรหัสเชิญเก่าที่ยังไม่ถูกใช้จะถูกยกเลิกทันที',
+      details: [
+        `บัญชีนักเรียน: ${user.displayName} (@${user.username})`,
+        inviteCode
+          ? `รหัสเดิมที่แสดงอยู่ (${inviteCode.code}) จะถูกแทนที่ด้วยรหัสใหม่`
+          : 'ผู้ปกครองจะสามารถดูรายงานและช่วยตั้งเป้าหมายได้หลังยืนยันรหัส',
+      ],
+      confirmLabel: 'ยืนยันสร้างรหัสเชิญ',
+      action: () => executeGenerateInvite(),
+    });
   };
 
   const executeRevokeLink = async (linkId: string) => {
@@ -568,6 +595,68 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             ยืนยันลบบัญชีและข้อมูลทั้งหมด
           </button>
         </form>
+      </div>
+
+      {/* App Build & Question Bank Version Summary (P1-VERSION) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900">
+            ข้อมูลเวอร์ชันระบบและคลังข้อสอบ
+          </h2>
+          <span className="font-mono text-xs text-slate-500">
+            v{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion} ·{' '}
+            {serverVersion?.runtimeEnv ?? CLIENT_BUILD_INFO.deployEnv}
+          </span>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5">
+            <div className="text-[11px] text-slate-500">เวอร์ชันแอป / สภาพแวดล้อม</div>
+            <div className="mt-0.5 font-mono font-semibold text-slate-900">
+              V{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion} (
+              {serverVersion?.runtimeEnv ?? CLIENT_BUILD_INFO.deployEnv})
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              Commit:{' '}
+              {(serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha)
+                ? (serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha).slice(0, 10)
+                : 'ไม่ระบุในสภาพแวดล้อมนี้'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5">
+            <div className="text-[11px] text-slate-500">เวลา Build / เซิร์ฟเวอร์เริ่มทำงาน</div>
+            <div className="mt-0.5 font-mono font-semibold text-slate-900">
+              {CLIENT_BUILD_INFO.buildTime ? formatDateTimeTh(CLIENT_BUILD_INFO.buildTime) : '-'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              Server: {serverVersion?.startedAt ? formatDateTimeTh(serverVersion.startedAt) : '-'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5">
+            <div className="text-[11px] text-slate-500">เวอร์ชันคลังข้อสอบ (Live DB)</div>
+            <div className="mt-0.5 font-mono font-semibold text-slate-900">
+              {serverVersion ? serverVersion.questionBank.bankVersion : 'กำลังตรวจสอบ...'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              ใช้งานจริง {serverVersion?.questionBank.activeCount ?? '-'} / ทั้งหมด{' '}
+              {serverVersion?.questionBank.total ?? '-'} ข้อ
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5">
+            <div className="text-[11px] text-slate-500">สถานะคลัง (Published / Draft / Retired)</div>
+            <div className="mt-0.5 font-mono font-semibold text-slate-900">
+              Published {serverVersion?.questionBank.publishedCount ?? '-'} · Draft{' '}
+              {serverVersion?.questionBank.draftCount ?? '-'} · Retired{' '}
+              {serverVersion?.questionBank.retiredCount ?? '-'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              Approved {serverVersion?.questionBank.approvedCount ?? '-'} · Review{' '}
+              {serverVersion?.questionBank.reviewRequiredCount ?? '-'}
+            </div>
+          </div>
+        </div>
       </div>
 
       <ConfirmDialog

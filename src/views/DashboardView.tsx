@@ -51,9 +51,11 @@ import {
 import {
   computeReadinessAssessment,
   getDueReviewEntries,
-  getLocalDateKey,
 } from '../lib/adaptiveEngine';
+import { computeP3MasteryReport } from '../lib/masteryEngine';
 import { buildStudyPlanOverview } from '../lib/studyPlanner';
+import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
+import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface DashboardViewProps {
@@ -74,6 +76,7 @@ interface DashboardViewProps {
     perQuestionTargetSec: number | null;
     title: string;
   }) => void;
+  onStartTargetedDrill?: (title: string, questionIds: string[]) => void;
   onResumeSession: (session: ExamSession) => void;
   onSubmitInterruptedSession?: (session: ExamSession) => void;
   onUpdateProfile?: (profile: StudentProfile) => void;
@@ -94,33 +97,11 @@ function getDateKeyFromIso(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return getLocalDateKey(d);
-}
-
-function getCurrentWeekBounds(): { startMs: number; endMs: number; daysRemaining: number } {
-  const now = new Date();
-  const dayOfWeek = now.getDay(); // 0=Sun..6=Sat
-  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday, 0, 0, 0, 0);
-  const sundayEnd = new Date(
-    monday.getFullYear(),
-    monday.getMonth(),
-    monday.getDate() + 6,
-    23,
-    59,
-    59,
-    999
-  );
-  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const daysPassed = Math.floor((todayMidnight.getTime() - monday.getTime()) / 86400000);
-  const daysRemaining = Math.max(1, 7 - daysPassed);
-  return { startMs: monday.getTime(), endMs: sundayEnd.getTime(), daysRemaining };
+  return getBangkokDateKey(d);
 }
 
 function countAnsweredInSession(session: ExamSession): number {
-  return Object.values(session.attempts ?? {}).filter(
-    (a) => a.selectedIndex !== null || Boolean(a.textAnswer) || a.isUnknown
-  ).length;
+  return summarizeSessionAttempts(session).attemptedCount;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -129,14 +110,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onStartQuickExam,
   onStartFilteredExam,
+  onStartTargetedDrill,
   onResumeSession,
   onSubmitInterruptedSession,
   onUpdateProfile,
 }) => {
   const analytics = computePerformanceAnalytics(db);
   const readiness = computeReadinessAssessment(db);
+  const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
   const planOverview = buildStudyPlanOverview(db);
-  const today = getLocalDateKey();
+  const today = getBangkokDateKey();
   const dailyDoneToday = db.dailyPretest.lastCompletedDate === today;
   const dueReviewCount = getDueReviewEntries(db.wrongBook).length;
   const unmasteredWrongCount = Object.values(db.wrongBook).filter((w) => !w.mastered).length;
@@ -171,7 +154,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Compute today's & this week's answered questions (completed + active sessions)
   const { todayAnsweredCount, weeklyAnsweredCount, weekDaysRemaining } = useMemo(() => {
-    const { startMs, endMs, daysRemaining } = getCurrentWeekBounds();
+    const { startMs, endMs, daysRemaining } = getBangkokWeekBounds();
     let todayTotal = 0;
     let weekTotal = 0;
 
@@ -284,9 +267,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const commitWeeklyGoal = (clamped: number) => {
     setWeeklyGoalDraft(clamped);
     if (onUpdateProfile) {
+      const effectiveFrom = getBangkokDateKey();
+      const prevHistory = Array.isArray(db.profile.goalHistory) ? db.profile.goalHistory : [];
       onUpdateProfile({
         ...db.profile,
         weeklyGoalQuestions: clamped,
+        weeklyGoalEffectiveFrom: effectiveFrom,
+        goalHistory: [
+          ...prevHistory.slice(-19),
+          {
+            type: 'weekly',
+            previousTarget: weeklyGoalTarget,
+            nextTarget: clamped,
+            effectiveFrom,
+            updatedAt: new Date().toISOString(),
+            updatedBy: 'student',
+          },
+        ],
       });
     }
     setEditingWeeklyGoal(false);
@@ -301,12 +298,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return;
     }
     const direction = clamped > weeklyGoalTarget ? 'เพิ่มเป้าหมาย' : 'ลดเป้าหมาย';
+    const effectiveFrom = getBangkokDateKey();
     setPendingConfirm({
       title: `ยืนยันการ${direction}รายสัปดาห์`,
       description: `คุณต้องการปรับเป้าหมายการทำข้อสอบรายสัปดาห์จาก ${weeklyGoalTarget} ข้อ เป็น ${clamped} ข้อใช่หรือไม่?`,
       details: [
         `เป้าหมายเดิม: ${weeklyGoalTarget} ข้อ/สัปดาห์`,
         `เป้าหมายใหม่: ${clamped} ข้อ/สัปดาห์`,
+        `เริ่มมีผลตั้งแต่: ${effectiveFrom} (ไม่เขียนทับสถิติสัปดาห์ที่จบแล้ว)`,
       ],
       confirmLabel: `ยืนยัน${direction}`,
       action: () => commitWeeklyGoal(clamped),
@@ -646,16 +645,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">ความแม่นยำเฉลี่ย</div>
             <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-              {analytics.overallAccuracy}%
+              {analytics.totalAttempts > 0 ? `${analytics.overallAccuracy}%` : '-'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
-              จากทั้งหมด {db.history.length} ครั้งที่ส่งตรวจ
+              {db.historyScope?.hasMore
+                ? `จาก ${db.history.length} ชุดที่โหลด (มีประวัติเก่าเพิ่มเติม)`
+                : `จากทั้งหมด ${db.history.length} ครั้งที่ส่งตรวจ`}
             </div>
           </div>
           <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
             <div className="text-xs text-slate-500">เวลาเฉลี่ยต่อข้อ</div>
             <div className="mt-1 font-mono text-2xl font-bold text-sky-700 tabular-nums">
-              {analytics.avgTimeSec}s
+              {analytics.totalAttempts > 0 ? `${analytics.avgTimeSec}s` : '-'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">เกณฑ์แนะนำ 50–75 วินาที</div>
           </div>
@@ -667,6 +668,129 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="mt-0.5 text-xs text-slate-500">
               {weakTopics.length > 0 ? `มีบทควรทบทวน ${weakTopics.length} บท` : 'พร้อมเก็บคะแนนเพิ่ม'}
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* P3-METRICS & P3-LEARNING: Separated Evidence Breakdown + Single Recommended Next Action */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-base font-bold text-slate-900">
+              หลักฐานความเข้าใจจริง (แยก 3 มิติ)
+            </h2>
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              เกณฑ์ {p3Report.policyVersion}
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3 border-b border-slate-100 pb-4">
+            <div>
+              <div className="text-xs text-slate-500">1. คะแนนทั้งชุด / เฉพาะข้อที่ตอบ</div>
+              <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {p3Report.evidence.setScorePct !== null ? `${p3Report.evidence.setScorePct}%` : '-'}
+                <span className="mx-1.5 text-slate-300">/</span>
+                <span className="text-emerald-700">
+                  {p3Report.evidence.answeredAccuracyPct !== null
+                    ? `${p3Report.evidence.answeredAccuracyPct}%`
+                    : '-'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                ข้าม/ยังไม่ตอบ {p3Report.evidence.skippedCount} ข้อ
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-500">2. ความเข้าใจยืนยันแล้ว (ทำเอง)</div>
+              <div className="mt-1 font-mono text-lg font-bold text-[#0F4C81] tabular-nums">
+                {p3Report.evidence.verifiedIndependentPct !== null
+                  ? `${p3Report.evidence.verifiedIndependentPct}%`
+                  : 'รอข้อมูล P2'}
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                ทำเอง {p3Report.evidence.independentCorrect} · คำใบ้ {p3Report.evidence.assistedCorrect} · ไม่รู้{' '}
+                {p3Report.evidence.unknownSelfReported}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-500">3. ความคล่องข้อถูกทำเอง</div>
+              <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {p3Report.evidence.independentMcqAvgSec !== null
+                  ? `${p3Report.evidence.independentMcqAvgSec}s/ข้อ`
+                  : '-'}
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                {p3Report.evidence.independentTextAvgSec !== null
+                  ? `เติมคำเฉลี่ย ${p3Report.evidence.independentTextAvgSec}s/ข้อ`
+                  : `ยืนยันแล้ว ${p3Report.masteredTopicCount} บท`}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-1 text-xs leading-relaxed text-slate-600">
+            <div>
+              ครอบคลุม {readiness.coveredSubjectsCount}/6 วิชา
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              ยังไม่ทดสอบ {readiness.missingTopics.length} บท
+              {p3Report.evidence.legacyUntrackedCorrect > 0 && (
+                <>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  ข้อมูลเก่าก่อน P2 (ไม่ระบุตัวช่วย) {p3Report.evidence.legacyUntrackedCorrect} ข้อ
+                </>
+              )}
+              {p3Report.evidence.needsVerificationCount > 0 && (
+                <>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  ตอบเร็ว ≤4 วิ (ต้องยืนยันความเข้าใจ) {p3Report.evidence.needsVerificationCount} ข้อ
+                </>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">{p3Report.policyDisclaimer}</p>
+          </div>
+        </div>
+
+        {/* Single Recommended Next Action */}
+        <div className="flex flex-col justify-between rounded-2xl border border-sky-200/80 bg-sky-50/40 p-6 lg:col-span-5">
+          <div>
+            <div className="text-xs font-semibold text-[#0F4C81]">ก้าวถัดไปที่แนะนำ</div>
+            <h3 className="mt-1 text-base font-bold text-slate-900">
+              {p3Report.nextAction.titleTh}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 sm:text-sm">
+              {p3Report.nextAction.detailTh}
+            </p>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                const act = p3Report.nextAction;
+                if (act.questionIds && act.questionIds.length > 0 && onStartTargetedDrill) {
+                  onStartTargetedDrill(act.titleTh, act.questionIds);
+                } else if (act.kind === 'challenge') {
+                  onStartQuickExam('exam', 'all', 25);
+                } else if (act.kind === 'verify_rapid' || act.kind === 'daily_pretest') {
+                  onStartQuickExam('practice', 'all', 10);
+                } else {
+                  onNavigate(act.targetModule);
+                }
+              }}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#0B3A63] whitespace-nowrap"
+            >
+              <Play className="h-4 w-4" />
+              {p3Report.nextAction.ctaLabelTh}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate(p3Report.nextAction.targetModule)}
+              className="inline-flex min-h-[42px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              ดูรายละเอียดทั้งหมด
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       </div>
@@ -687,6 +811,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </h2>
                   <p className="text-xs text-slate-500">
                     จันทร์–อาทิตย์นี้ · เหลืออีก {weekDaysRemaining} วัน
+                    {db.profile.weeklyGoalEffectiveFrom
+                      ? ` · มีผลตั้งแต่ ${db.profile.weeklyGoalEffectiveFrom}`
+                      : ''}
                     {weeklyGoalSavedMsg ? ' · บันทึกเป้าหมายใหม่แล้ว' : ''}
                   </p>
                 </div>
@@ -1178,7 +1305,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   <div className={`text-xs font-bold ${accent.text}`}>{subj.nameTh}</div>
                   <div className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums">
-                    {st?.attempted ?? 0} ข้อ · {st?.accuracy ?? 0}%
+                    {st?.attempted ?? 0} ข้อ · {st && st.attempted > 0 ? `${st.accuracy}%` : '-'}
                   </div>
                 </button>
               );
@@ -1189,14 +1316,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Right Column: Recent History (& Admin-only Cloud Status) */}
         <div className="space-y-6 lg:col-span-5">
           <div className="rounded-2xl border border-slate-200 bg-white p-6">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">ประวัติการสอบล่าสุด</h2>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">ประวัติการสอบล่าสุด</h2>
+                {db.history.length > 5 && (
+                  <p className="text-[11px] text-slate-500">
+                    แสดง 5 ชุดล่าสุด จากทั้งหมด {db.history.length} ชุด
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate('history')}
                 className="text-xs font-semibold text-[#0F4C81] hover:underline"
               >
-                ดูทั้งหมด
+                ดูทั้งหมด ({db.history.length})
               </button>
             </div>
 

@@ -3,6 +3,7 @@ import {
   DIFFICULTY_ORDER,
   MAX_QUESTION_BANK_CAPACITY,
   SUBJECTS,
+  mapDifficultyToLevel6,
 } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
@@ -118,13 +119,14 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
 }
 
 /**
- * STRICT SANITIZER: Strips all protected answer keys, accepted answers, explanations,
- * and explanation diagrams before sending to non-admin clients.
+ * STRICT SANITIZER: Strips all protected answer keys, accepted answers, answerCheckRule,
+ * explanations, and explanation diagrams before sending to non-admin clients.
  */
 export function toSanitizedPublicQuestion(
   q: ProtectedQuestion,
   options: { includeHint?: boolean } = {}
 ): Question {
+  const { level6 } = mapDifficultyToLevel6(q.difficulty, q.level6);
   return {
     id: q.id,
     code: q.code,
@@ -132,11 +134,13 @@ export function toSanitizedPublicQuestion(
     topic: q.topic,
     subtopic: q.subtopic,
     difficulty: q.difficulty,
+    level6,
     questionType: q.questionType ?? 'mcq',
     pool: q.pool ?? 'SECURE_EXAM',
     question: q.question,
     choices: [...q.choices] as [string, string, string, string],
     hint: options.includeHint ? q.hint : '',
+    hints: options.includeHint && q.hints ? ([...q.hints] as [string, string, string]) : undefined,
     recommendedSeconds: q.recommendedSeconds,
     active: q.active,
     illustration_type: q.illustration_type,
@@ -144,6 +148,9 @@ export function toSanitizedPublicQuestion(
     reviewStatus: q.reviewStatus ?? 'approved',
     qcStatus: q.qcStatus ?? 'REVIEW_REQUIRED',
     sourceTag: q.sourceTag,
+    templateId: q.templateId,
+    templateFamily: q.templateFamily,
+    questionVersion: q.questionVersion ?? 1,
     createdAt: q.createdAt,
   };
 }

@@ -37,7 +37,131 @@ export type AcademicQcStatus =
   | 'REJECTED'
   | 'PUBLISHED';
 
-export type QuestionInputType = 'mcq' | 'numeric' | 'short_answer';
+export type DifficultyLevel6 =
+  | 'VERY_EASY'
+  | 'EASY'
+  | 'MEDIUM'
+  | 'HARD'
+  | 'VERY_HARD'
+  | 'CHALLENGE';
+
+export type QuestionInputType =
+  | 'mcq'
+  | 'numeric'
+  | 'fraction'
+  | 'numeric_unit'
+  | 'short_answer'
+  | 'step_fill'
+  | 'matching'
+  | 'ordering'
+  | 'answer_reason';
+
+export type AttemptConfidence = 'confident' | 'unsure' | 'guess';
+
+export type AttemptEvidenceStatus =
+  | 'independent_correct'
+  | 'assisted_correct'
+  | 'incorrect'
+  | 'unknown_self_reported'
+  | 'unanswered'
+  | 'legacy_untracked_correct';
+
+/** P2-TIME: Explicit exam invigilation policy — defaults to log_only unless supervised_strict is opted in before start. */
+export type ExamStrictPolicy = 'log_only' | 'supervised_strict';
+
+/** P3-LEARNING: Structured error root-cause taxonomy (student-selected strictly separated from system-inferred). */
+export type ErrorCauseKey =
+  | 'concept'
+  | 'calculation'
+  | 'misread'
+  | 'unit'
+  | 'time_pressure'
+  | 'unknown';
+
+export const ERROR_CAUSE_LABELS: Record<ErrorCauseKey, string> = {
+  concept: 'ยังไม่แม่นแนวคิด/หลักการ',
+  calculation: 'คิดเลข/คำนวณพลาด',
+  misread: 'อ่านโจทย์/เงื่อนไขไม่ครบ',
+  unit: 'แปลงหน่วย/ลืมหน่วยผิด',
+  time_pressure: 'รีบทำ/เวลาไม่พอ',
+  unknown: 'ยังไม่ทราบสาเหตุแน่ชัด',
+};
+
+/** P3-METRICS: Versioned topic mastery tiers (product planning guide, not an admission guarantee). */
+export type TopicMasteryTier =
+  | 'insufficient'
+  | 'developing'
+  | 'proficient'
+  | 'mastered';
+
+export const TOPIC_MASTERY_LABELS: Record<TopicMasteryTier, string> = {
+  insufficient: 'ข้อมูลยังไม่พอ',
+  developing: 'กำลังปูพื้นฐาน',
+  proficient: 'เข้าใจดี (รอขยายความแม่นยำ)',
+  mastered: 'เข้าใจยืนยันแล้ว',
+};
+
+export interface MasteryPolicyConfig {
+  version: string;
+  minUniqueQuestions: number;
+  minSessions: number;
+  minIndependentAccuracyPct: number;
+  promoteMasteredAccuracyPct: number;
+  demoteMasteredAccuracyPct: number;
+  minRecentCoverageDays: number;
+}
+
+/**
+ * P2-ANSWER: Server-only deterministic grading rule (NEVER sent to non-admin clients before reveal).
+ * Strictly zero-eval and non-AI authoritative.
+ */
+export type AnswerCheckRule =
+  | {
+      kind: 'numeric';
+      expected: number[];
+      tolerance?: number;
+      decimalPlaces?: number;
+    }
+  | {
+      kind: 'fraction';
+      expected: string[];
+      allowEquivalent?: boolean;
+      allowDecimal?: boolean;
+      requireReduced?: boolean;
+      tolerance?: number;
+    }
+  | {
+      kind: 'numeric_unit';
+      expectedValue: number;
+      canonicalUnit: string;
+      /** Map of normalized unit string -> multiplier into canonicalUnit (e.g., { 'ม.': 100, 'ซม.': 1 }) */
+      allowedUnits: Record<string, number>;
+      tolerance?: number;
+      requireUnit?: boolean;
+    }
+  | {
+      kind: 'short_answer';
+      allowlist: string[];
+      caseSensitive?: boolean;
+    }
+  | {
+      kind: 'step_fill';
+      steps: Array<{ key: string; label?: string; rule: AnswerCheckRule }>;
+    }
+  | {
+      kind: 'matching';
+      expectedPairs: Record<string, string>;
+    }
+  | {
+      kind: 'ordering';
+      expectedOrder: string[];
+    }
+  | {
+      kind: 'answer_reason';
+      answerRule: AnswerCheckRule;
+      expectedReasonIds: string[];
+      requireBoth?: boolean;
+    };
 
 export type QuestionPoolType = 'SECURE_EXAM' | 'PRACTICE' | 'OFFLINE_PRACTICE' | 'MOCK_EXAM';
 
@@ -118,6 +242,49 @@ export const DIFFICULTY_LABELS: Record<Difficulty, string> = {
   EXPERT: 'EXPERT (ห้องเรียนพิเศษ)',
 };
 
+export const DIFFICULTY_6_ORDER: DifficultyLevel6[] = [
+  'VERY_EASY',
+  'EASY',
+  'MEDIUM',
+  'HARD',
+  'VERY_HARD',
+  'CHALLENGE',
+];
+
+export const DIFFICULTY_6_LABELS: Record<DifficultyLevel6, string> = {
+  VERY_EASY: 'ง่ายมาก',
+  EASY: 'ง่าย',
+  MEDIUM: 'ปานกลาง',
+  HARD: 'ยาก',
+  VERY_HARD: 'ยากพิเศษ',
+  CHALLENGE: 'ยากมาก/ท้าทาย',
+};
+
+/**
+ * Non-destructive mapping from legacy 5-tier Difficulty to P2 6-level scale.
+ * Preserves the original legacy difficulty value so historical scores never change meaning.
+ */
+export function mapDifficultyToLevel6(
+  legacyDifficulty: Difficulty,
+  explicitLevel6?: DifficultyLevel6
+): { level6: DifficultyLevel6; legacyDifficulty: Difficulty; mappedByRule: boolean } {
+  if (explicitLevel6) {
+    return { level6: explicitLevel6, legacyDifficulty, mappedByRule: false };
+  }
+  const map: Record<Difficulty, DifficultyLevel6> = {
+    BASIC: 'EASY',
+    NORMAL: 'MEDIUM',
+    ADVANCED: 'HARD',
+    HARD: 'VERY_HARD',
+    EXPERT: 'CHALLENGE',
+  };
+  return {
+    level6: map[legacyDifficulty] ?? 'MEDIUM',
+    legacyDifficulty,
+    mappedByRule: true,
+  };
+}
+
 export const SR_INTERVALS_DAYS = [1, 3, 7, 14, 30] as const;
 
 export const MAX_QUESTION_BANK_CAPACITY = 50000;
@@ -141,6 +308,8 @@ export interface Question {
   topic: string;
   subtopic: string;
   difficulty: Difficulty;
+  /** P2-LEVEL: Optional explicit 6-level difficulty (legacy `difficulty` is preserved intact). */
+  level6?: DifficultyLevel6;
   questionType?: QuestionInputType;
   pool?: QuestionPoolType;
   question: string;
@@ -152,12 +321,16 @@ export interface Question {
   correctIndex?: 0 | 1 | 2 | 3;
   /** Optional accepted text/numeric answers for numeric/short_answer items (server-only). */
   acceptedAnswers?: string[];
+  /** P2-ANSWER: Server-only deterministic grading rule (NEVER sent to non-admin clients before reveal). */
+  answerCheckRule?: AnswerCheckRule;
   /**
    * V3.0.4: Server-only protected explanation.
    * Undefined on client for unsubmitted questions.
    */
   explanation?: string;
   hint: string;
+  /** P2-EVIDENCE: Optional 3-step progressive hints [แนวคิด, วิธีเริ่ม, ขั้นตอนเพิ่มเติม] (Practice only). */
+  hints?: [string, string, string];
   recommendedSeconds: number;
   active: boolean;
   illustration_type: IllustrationType;
@@ -170,6 +343,8 @@ export interface Question {
   qcNotes?: string[];
   sourceTag?: string;
   templateId?: string;
+  templateFamily?: string;
+  questionVersion?: number;
   createdAt?: string;
 }
 
@@ -189,16 +364,41 @@ export interface RevealedAnswerDetail {
   explanation_illustration_data?: Record<string, unknown>;
 }
 
+export interface PracticeFirstAttemptSnapshot {
+  selectedIndex: number | null;
+  textAnswer?: string | null;
+  structuredAnswer?: Record<string, unknown> | null;
+  isCorrect: boolean | null;
+  confidence?: AttemptConfidence | null;
+  hintsUsedCount: number;
+  recordedAt: string;
+}
+
 export interface QuestionAttempt {
   questionId: string;
   selectedIndex: number | null;
   textAnswer?: string | null;
+  structuredAnswer?: Record<string, unknown> | null;
   isUnknown?: boolean;
   skipped?: boolean;
   isCorrect: boolean | null;
   timeSpentSec: number;
   flagged: boolean;
   answeredAt: string | null;
+  /** P2-EVIDENCE: Self-reported confidence (never penalized for honesty). */
+  confidence?: AttemptConfidence | null;
+  /** P2-EVIDENCE: Explicitly true when P2 hint/exposure instrumentation was active; undefined on legacy attempts => 'unknown'. */
+  assistanceTracked?: boolean;
+  hintsUsedCount?: 0 | 1 | 2 | 3;
+  hintEvents?: Array<{ step: 1 | 2 | 3; at: string }>;
+  revealEvents?: Array<{ kind: 'explanation' | 'retry_check'; at: string }>;
+  evidenceStatus?: AttemptEvidenceStatus;
+  /** P2-EVIDENCE: Neutral verification marker for rapid responses (<=4s), never a cheating accusation. */
+  needsVerification?: boolean;
+  /** P2-ATTEMPT: Immutable first-try record in Practice mode; retries after reveal never overwrite it. */
+  firstAttempt?: PracticeFirstAttemptSnapshot | null;
+  retryCount?: number;
+  isRetryAfterReveal?: boolean;
 }
 
 export interface ExamIntegritySummary {
@@ -225,6 +425,10 @@ export interface ExamSession {
   currentIndex: number;
   elapsedSec: number;
   timeLimitSec: number | null;
+  /** P2-TIME: Server-authoritative UTC deadline ISO string for timed secure exams (refresh/clock edits cannot extend). */
+  deadlineAt?: string | null;
+  /** P2-TIME: Total seconds spent paused in Practice mode (separated from active solving time). */
+  pausedDurationSec?: number;
   perQuestionTargetSec: number | null;
   isPaused: boolean;
   status: 'in_progress' | 'completed';
@@ -239,8 +443,18 @@ export interface ExamSession {
   serverManaged?: boolean;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
+  /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart) */
+  choiceOrders?: Record<string, [number, number, number, number]>;
   /** Server-authoritative anti-cheat & anti-guessing summary */
   integrity?: ExamIntegritySummary;
+  /** P2-TIME: Exam invigilation policy ('log_only' default vs opt-in 'supervised_strict' with 3x/5m lock). */
+  strictPolicy?: ExamStrictPolicy;
+  /** P2-ATTEMPT: Discloses if requested unseen count exceeded available unseen bank items. */
+  unseenShortfall?: {
+    requested: number;
+    unseenAvailable: number;
+    repeatedCount: number;
+  };
 }
 
 export interface WrongAnswerEntry {
@@ -257,6 +471,17 @@ export interface WrongAnswerEntry {
   lastReviewedAt?: string | null;
   correctStreak?: number;
   repeatMistakeCount?: number;
+  /** P3-LEARNING: Separates wrong attempt vs explicit "ไม่รู้" self-report */
+  entryReason?: 'wrong' | 'unknown';
+  /** P3-LEARNING: Student self-selected error root cause (strictly separated from system-inferred) */
+  studentErrorCause?: ErrorCauseKey | null;
+  /** P3-LEARNING: System-inferred error cause hint */
+  inferredErrorCause?: ErrorCauseKey | null;
+  /** P3-LEARNING: Self-reported "ฉันเข้าใจแล้ว" timestamp (NOT equal to verified mastery!) */
+  selfUnderstoodAt?: string | null;
+  /** P3-LEARNING: Count of independent post-review passes verifying true understanding */
+  verifiedPassCount?: number;
+  lastVerifiedPassAt?: string | null;
 }
 
 export interface DailyPretestRecord {
@@ -342,12 +567,24 @@ export interface AdminSecurityState {
   updatedAt: string;
 }
 
+export interface GoalChangeRecord {
+  type: 'daily' | 'weekly';
+  previousTarget: number;
+  nextTarget: number;
+  effectiveFrom: string; // YYYY-MM-DD (Asia/Bangkok)
+  updatedAt: string;
+  updatedBy?: 'student' | 'parent';
+}
+
 export interface StudentProfile {
   name: string;
   grade: string;
   targetSchool: string;
   dailyGoalQuestions: number;
+  dailyGoalEffectiveFrom?: string; // YYYY-MM-DD (Asia/Bangkok)
   weeklyGoalQuestions?: number;
+  weeklyGoalEffectiveFrom?: string; // YYYY-MM-DD (Asia/Bangkok)
+  goalHistory?: GoalChangeRecord[];
   parentPin: string;
 }
 
@@ -422,6 +659,12 @@ export interface AppDatabase {
   questions: Question[];
   activeSessions: ExamSession[];
   history: ExamSession[];
+  /** Runtime pagination metadata from Firestore exam_history loader (non-persisted) */
+  historyScope?: {
+    loadedCount: number;
+    hasMore: boolean;
+    maxLoadedCap: number;
+  };
   wrongBook: Record<string, WrongAnswerEntry>;
   backups: BackupSnapshot[];
   cloud: CloudProvisionState;

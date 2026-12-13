@@ -43,11 +43,18 @@ export interface BootstrapStatus {
   totalUsers: number;
 }
 
+export interface HistoryScopeInfo {
+  loadedCount: number;
+  hasMore: boolean;
+  maxLoadedCap: number;
+}
+
 export interface ServerStudentState {
   ownerUserId: string;
   profile: StudentProfile;
   activeSessions: ExamSession[];
   history: ExamSession[];
+  historyScope?: HistoryScopeInfo;
   wrongBook: Record<string, WrongAnswerEntry>;
   dailyPretest: Partial<DailyPretestState>;
   studyPlan: Partial<StudyPlanState>;
@@ -65,6 +72,7 @@ export interface LinkedChildSummary {
   lastLoginAt: string | null;
   profile: StudentProfile;
   history: ExamSession[];
+  historyScope?: HistoryScopeInfo;
   activeSessions?: ExamSession[];
   dailyPretest: Partial<DailyPretestState>;
   studyPlan: Partial<StudyPlanState>;

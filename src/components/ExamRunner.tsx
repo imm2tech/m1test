@@ -24,14 +24,18 @@ import {
   Lock,
 } from 'lucide-react';
 import {
+  AttemptConfidence,
   CHOICE_LABELS,
+  DIFFICULTY_6_LABELS,
   DIFFICULTY_LABELS,
   ExamIntegritySummary,
   ExamSession,
   Question,
   SUBJECT_MAP,
   isSecureExamMode,
+  mapDifficultyToLevel6,
 } from '../types/exam';
+import { deriveThreeStepHints } from '../lib/ruleAnswerGrader';
 import { formatSeconds } from '../lib/storageEngine';
 import { FiveColumnResultTable } from './FiveColumnResultTable';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -47,22 +51,26 @@ interface ExamRunnerProps {
     questionId: string;
     selectedIndex?: number | null;
     textAnswer?: string | null;
+    structuredAnswer?: Record<string, unknown> | null;
+    confidence?: AttemptConfidence | null;
+    hintsUsedCount?: 0 | 1 | 2 | 3;
+    hintEvents?: Array<{ step: 1 | 2 | 3; at: string }>;
     timeSpentSec: number;
     elapsedSec: number;
     currentIndex: number;
-  }) => Promise<void> | void;
+  }) => Promise<boolean> | boolean | void;
   onSkipQuestion?: (params: {
     session: ExamSession;
     questionId: string;
     timeSpentSec: number;
     elapsedSec: number;
-  }) => Promise<void> | void;
+  }) => Promise<boolean> | boolean | void;
   onMarkUnknown?: (params: {
     session: ExamSession;
     questionId: string;
     timeSpentSec: number;
     elapsedSec: number;
-  }) => Promise<void> | void;
+  }) => Promise<boolean> | boolean | void;
   onSyncProgress?: (
     session: ExamSession,
     flagUpdate?: { questionId: string; flagged: boolean },
@@ -90,9 +98,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onExitToHub,
 }) => {
   const secureMode = isSecureExamMode(session.mode);
-  const [showHint, setShowHint] = useState(false);
+  const [revealedHintStep, setRevealedHintStep] = useState<0 | 1 | 2 | 3>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
-  const [lastSavedFlash, setLastSavedFlash] = useState<string>('');
+  const [saveStatus, setSaveStatus] = useState<{
+    tone: 'idle' | 'saving' | 'saved' | 'error';
+    label: string;
+  }>({ tone: 'idle', label: '' });
+  const saveFlashTimerRef = useRef<number | null>(null);
+  const saveSeqRef = useRef<number>(0);
   const [textDraft, setTextDraft] = useState<string>('');
   const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
@@ -123,6 +136,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const isPracticeInstant = !secureMode;
   const isSpeedMode = session.mode === 'speed';
+  const [selectedStrictPolicy, setSelectedStrictPolicy] = useState<'log_only' | 'supervised_strict'>(
+    session.strictPolicy ?? 'log_only'
+  );
+  const effectiveStrictPolicy: 'log_only' | 'supervised_strict' =
+    session.strictPolicy ?? selectedStrictPolicy;
+  const isSupervisedStrict = effectiveStrictPolicy === 'supervised_strict';
   const isLocked = isIdleLocked || isViolationLocked;
   const strictViolationsCount =
     (session.integrity?.tabSwitchCount ?? 0) + (session.integrity?.fullscreenExitCount ?? 0);
@@ -151,7 +170,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       const nextFs = prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0);
       const nextCopy = prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0);
       const combinedViolations = nextTab + nextFs;
+      const latestStrictLockEnabled = (latest.strictPolicy ?? 'log_only') === 'supervised_strict';
       const reachedViolationLimit =
+        latestStrictLockEnabled &&
         isSecureExamMode(latest.mode) &&
         (type === 'tab_switch' || type === 'fullscreen_exit') &&
         combinedViolations >= MAX_STRICT_VIOLATIONS;
@@ -176,7 +197,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         setIsViolationLocked(true);
         onUpdateSession(updated);
         setIntegrityAlert(
-          `ล็อกข้อสอบทันที: ตรวจพบการสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ`
+          `ล็อกข้อสอบทันที (Supervised Strict Mode): พบการสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ`
         );
         if (updated.serverManaged && onSyncProgress) {
           onSyncProgress(updated, undefined, { type: 'violation_lock' });
@@ -206,6 +227,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       return;
     }
 
+    // P2-TIME: Deduplicate visibilitychange + blur + fullscreenchange fired by a single switch/incoming call
     const triggerTabSwitch = () => {
       if (idleLockedTriggeredRef.current) return;
       const now = Date.now();
@@ -215,9 +237,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
         (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
       const nextTotal = prevTotal + 1;
+      const strictLock = (sessionRef.current.strictPolicy ?? 'log_only') === 'supervised_strict';
       recordIntegrityEvent(
         'tab_switch',
-        `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ตรวจพบการสลับหน้าจอหรือออกจากหน้าสอบ — หากครบ ${MAX_STRICT_VIOLATIONS} ครั้งระบบจะล็อกและส่งข้อสอบทันที`
+        strictLock
+          ? `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอหรือออกจากหน้าสอบ (โหมดเข้มงวดจะล็อกและส่งอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+          : `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}: พบการสลับหน้าจอหรือออกจากหน้าสอบ (ระบบบันทึกไว้เพื่อตรวจสอบ ไม่ได้ล็อกหรือหักคะแนนอัตโนมัติ)`
       );
     };
 
@@ -235,13 +260,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (activeFs) {
         enteredFullscreenRef.current = true;
       } else if (enteredFullscreenRef.current && !idleLockedTriggeredRef.current) {
+        const now = Date.now();
+        // Share dedup window with tabSwitch so exiting fullscreen via Alt+Tab never double-counts
+        if (now - lastTabSwitchMsRef.current < 2500) return;
+        lastTabSwitchMsRef.current = now;
         const prevTotal =
           (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
           (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
         const nextTotal = prevTotal + 1;
+        const strictLock = (sessionRef.current.strictPolicy ?? 'log_only') === 'supervised_strict';
         recordIntegrityEvent(
           'fullscreen_exit',
-          `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ — หากครบ ${MAX_STRICT_VIOLATIONS} ครั้งระบบจะล็อกและส่งข้อสอบทันที`
+          strictLock
+            ? `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ (โหมดเข้มงวดจะล็อกและส่งอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+            : `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ (บันทึกไว้เป็นข้อมูลประกอบ ไม่ได้ล็อกข้อสอบ)`
         );
       }
     };
@@ -271,15 +303,24 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  const handleEnterStrictExam = async () => {
-    try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-        enteredFullscreenRef.current = true;
-        setIsFullscreen(true);
+  const handleEnterStrictExam = async (policy: 'log_only' | 'supervised_strict') => {
+    setSelectedStrictPolicy(policy);
+    const updatedPolicySession: ExamSession = {
+      ...sessionRef.current,
+      strictPolicy: policy,
+      updatedAt: new Date().toISOString(),
+    };
+    onUpdateSession(updatedPolicySession);
+    if (policy === 'supervised_strict') {
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+          enteredFullscreenRef.current = true;
+          setIsFullscreen(true);
+        }
+      } catch {
+        setFullscreenUnsupportedNote(true);
       }
-    } catch {
-      setFullscreenUnsupportedNote(true);
     }
     lastActivityMsRef.current = Date.now();
     setIdleRemainingSec(IDLE_LOCK_SECONDS);
@@ -292,14 +333,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     setIsIdleLocked(false);
     setIsViolationLocked(false);
     setFullscreenUnsupportedNote(false);
+    setSelectedStrictPolicy(session.strictPolicy ?? 'log_only');
     setStrictGateCleared(!isSecureExamMode(session.mode) || session.status === 'completed');
     lastActivityMsRef.current = Date.now();
     setIdleRemainingSec(IDLE_LOCK_SECONDS);
-  }, [session.id, session.mode, session.status]);
+  }, [session.id, session.mode, session.status, session.strictPolicy]);
 
-  // 5-minute inactivity countdown & immediate auto-lock (wall-clock accurate even across background tabs)
+  // 5-minute inactivity auto-lock strictly applies ONLY in opted-in supervised_strict mode (P2-TIME)
   useEffect(() => {
     if (
+      !isSupervisedStrict ||
       session.status !== 'in_progress' ||
       session.isPaused ||
       !strictGateCleared ||
@@ -379,9 +422,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     onCompleteSession,
   ]);
 
-  // Sync numeric/short-answer input draft when navigating between questions
+  // Sync numeric/short-answer input draft & progressive hint stage when navigating between questions
   useEffect(() => {
-    setShowHint(false);
+    setRevealedHintStep((currentAttempt?.hintsUsedCount ?? 0) as 0 | 1 | 2 | 3);
     setTextDraft(currentAttempt?.textAnswer ?? '');
   }, [session.currentIndex, currentQId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -492,13 +535,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return session.questionIds.filter((id) => session.attempts[id]?.flagged).length;
   }, [session]);
 
-  const triggerAutoSave = useCallback(
-    (updated: ExamSession, label = 'บันทึกอัตโนมัติแล้ว') => {
-      onUpdateSession({ ...updated, updatedAt: new Date().toISOString() });
-      setLastSavedFlash(label);
-      window.setTimeout(() => setLastSavedFlash(''), 1800);
+  const setSaveIndicator = useCallback(
+    (tone: 'idle' | 'saving' | 'saved' | 'error', label: string, autoClearMs = 0) => {
+      if (saveFlashTimerRef.current !== null) {
+        window.clearTimeout(saveFlashTimerRef.current);
+        saveFlashTimerRef.current = null;
+      }
+      setSaveStatus({ tone, label });
+      if (autoClearMs > 0) {
+        saveFlashTimerRef.current = window.setTimeout(() => {
+          setSaveStatus((prev) => (prev.label === label ? { tone: 'idle', label: '' } : prev));
+        }, autoClearMs);
+      }
     },
-    [onUpdateSession]
+    []
+  );
+
+  const triggerAutoSave = useCallback(
+    (updated: ExamSession, label = 'บันทึกในเครื่องแล้ว') => {
+      onUpdateSession({ ...updated, updatedAt: new Date().toISOString() });
+      if (!updated.serverManaged) {
+        setSaveIndicator('saved', label, 1800);
+      } else if (label) {
+        setSaveIndicator('saving', label);
+      }
+    },
+    [onUpdateSession, setSaveIndicator]
   );
 
   const handleGoTo = useCallback(
@@ -559,6 +621,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             ...curAtt,
             selectedIndex: choiceIdx,
             textAnswer: null,
+            assistanceTracked: true,
+            hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
             isUnknown: false,
             skipped: false,
             isCorrect: localCorrect,
@@ -566,11 +630,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           },
         },
       };
-      triggerAutoSave(updated, 'บันทึกคำตอบอัตโนมัติแล้ว');
+      triggerAutoSave(
+        updated,
+        latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
+      );
 
-      // Gentle real-time anti-guessing check in secure exam modes
+      // Gentle real-time check in secure exam modes (neutral verification notice, never an accusation)
       if (secureMode && !isSpeedMode) {
-        if (curAtt.timeSpentSec <= 3) {
+        if (curAtt.timeSpentSec <= 4) {
           setRapidGuessStreak((prev) => prev + 1);
         } else {
           setRapidGuessStreak(0);
@@ -578,14 +645,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       if (latest.serverManaged && onSaveAnswer) {
-        void onSaveAnswer({
-          session: updated,
-          questionId: currentQId,
-          selectedIndex: choiceIdx,
-          timeSpentSec: curAtt.timeSpentSec,
-          elapsedSec: updated.elapsedSec,
-          currentIndex: updated.currentIndex,
-        });
+        const seq = ++saveSeqRef.current;
+        void Promise.resolve(
+          onSaveAnswer({
+            session: updated,
+            questionId: currentQId,
+            selectedIndex: choiceIdx,
+            confidence: curAtt.confidence ?? null,
+            hintsUsedCount: secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3),
+            hintEvents: secureMode ? undefined : curAtt.hintEvents,
+            timeSpentSec: curAtt.timeSpentSec,
+            elapsedSec: updated.elapsedSec,
+            currentIndex: updated.currentIndex,
+          })
+        )
+          .then((ok) => {
+            if (seq !== saveSeqRef.current) return;
+            if (ok === false) {
+              setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+            } else {
+              setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
+            }
+          })
+          .catch(() => {
+            if (seq !== saveSeqRef.current) return;
+            setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          });
       }
 
       if (isSpeedMode && latest.currentIndex < latest.questionIds.length - 1) {
@@ -594,7 +679,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }, 280);
       }
     },
-    [currentQId, currentQuestion, isSpeedMode, secureMode, onSaveAnswer, triggerAutoSave, handleGoTo, resetIdleTimer]
+    [
+      currentQId,
+      currentQuestion,
+      isSpeedMode,
+      secureMode,
+      revealedHintStep,
+      onSaveAnswer,
+      triggerAutoSave,
+      setSaveIndicator,
+      handleGoTo,
+      resetIdleTimer,
+    ]
   );
 
   const handleSubmitTextAnswer = useCallback(() => {
@@ -615,6 +711,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           ...curAtt,
           selectedIndex: null,
           textAnswer: cleaned,
+          assistanceTracked: true,
+          hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
           isUnknown: false,
           skipped: false,
           isCorrect: null,
@@ -622,19 +720,49 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         },
       },
     };
-    triggerAutoSave(updated, 'บันทึกคำตอบแล้ว');
+    triggerAutoSave(
+      updated,
+      latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
+    );
     if (latest.serverManaged && onSaveAnswer) {
-      void onSaveAnswer({
-        session: updated,
-        questionId: currentQId,
-        selectedIndex: null,
-        textAnswer: cleaned,
-        timeSpentSec: curAtt.timeSpentSec,
-        elapsedSec: updated.elapsedSec,
-        currentIndex: updated.currentIndex,
-      });
+      const seq = ++saveSeqRef.current;
+      void Promise.resolve(
+        onSaveAnswer({
+          session: updated,
+          questionId: currentQId,
+          selectedIndex: null,
+          textAnswer: cleaned,
+          confidence: curAtt.confidence ?? null,
+          hintsUsedCount: secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3),
+          hintEvents: secureMode ? undefined : curAtt.hintEvents,
+          timeSpentSec: curAtt.timeSpentSec,
+          elapsedSec: updated.elapsedSec,
+          currentIndex: updated.currentIndex,
+        })
+      )
+        .then((ok) => {
+          if (seq !== saveSeqRef.current) return;
+          if (ok === false) {
+            setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          } else {
+            setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
+          }
+        })
+        .catch(() => {
+          if (seq !== saveSeqRef.current) return;
+          setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+        });
     }
-  }, [currentQId, textDraft, onSaveAnswer, triggerAutoSave, resetIdleTimer]);
+  }, [
+    currentQId,
+    textDraft,
+    secureMode,
+    revealedHintStep,
+    onSaveAnswer,
+    triggerAutoSave,
+    setSaveIndicator,
+    resetIdleTimer,
+  ]);
 
   const handleMarkUnknownAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -659,16 +787,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         },
       },
     };
-    triggerAutoSave(updated, 'ทำเครื่องหมาย "ไม่ทราบคำตอบ" แล้ว');
+    triggerAutoSave(
+      updated,
+      latest.serverManaged ? 'กำลังบันทึกสถานะ "ไม่ทราบคำตอบ"...' : 'ทำเครื่องหมาย "ไม่ทราบคำตอบ" แล้ว'
+    );
     if (latest.serverManaged && onMarkUnknown) {
-      void onMarkUnknown({
-        session: updated,
-        questionId: currentQId,
-        timeSpentSec: curAtt.timeSpentSec,
-        elapsedSec: updated.elapsedSec,
-      });
+      const seq = ++saveSeqRef.current;
+      void Promise.resolve(
+        onMarkUnknown({
+          session: updated,
+          questionId: currentQId,
+          timeSpentSec: curAtt.timeSpentSec,
+          elapsedSec: updated.elapsedSec,
+        })
+      )
+        .then((ok) => {
+          if (seq !== saveSeqRef.current) return;
+          if (ok === false) {
+            setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          } else {
+            setSaveIndicator('saved', 'บันทึก "ไม่ทราบคำตอบ" บนเซิร์ฟเวอร์แล้ว', 2000);
+          }
+        })
+        .catch(() => {
+          if (seq !== saveSeqRef.current) return;
+          setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+        });
     }
-  }, [currentQId, onMarkUnknown, triggerAutoSave, resetIdleTimer]);
+  }, [currentQId, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleSkipAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -695,16 +841,31 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         },
       },
     };
-    triggerAutoSave(updated, 'ข้ามข้อนี้แล้ว');
+    triggerAutoSave(updated, latest.serverManaged ? 'กำลังบันทึกการข้ามข้อ...' : 'ข้ามข้อนี้แล้ว');
     if (latest.serverManaged && onSkipQuestion) {
-      void onSkipQuestion({
-        session: updated,
-        questionId: currentQId,
-        timeSpentSec: curAtt.timeSpentSec,
-        elapsedSec: updated.elapsedSec,
-      });
+      const seq = ++saveSeqRef.current;
+      void Promise.resolve(
+        onSkipQuestion({
+          session: updated,
+          questionId: currentQId,
+          timeSpentSec: curAtt.timeSpentSec,
+          elapsedSec: updated.elapsedSec,
+        })
+      )
+        .then((ok) => {
+          if (seq !== saveSeqRef.current) return;
+          if (ok === false) {
+            setSaveIndicator('error', 'บันทึกการข้ามข้อไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          } else {
+            setSaveIndicator('saved', 'บันทึกการข้ามข้อแล้ว', 1800);
+          }
+        })
+        .catch(() => {
+          if (seq !== saveSeqRef.current) return;
+          setSaveIndicator('error', 'บันทึกการข้ามข้อไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+        });
     }
-  }, [currentQId, onSkipQuestion, triggerAutoSave, resetIdleTimer]);
+  }, [currentQId, onSkipQuestion, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   // Phase 4: Keyboard shortcuts (A/B/C/D or 1/2/3/4, U=unknown, S=skip, ArrowLeft/ArrowRight)
   useEffect(() => {
@@ -957,13 +1118,85 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   }
 
   const subjectMeta = SUBJECT_MAP[currentQuestion.subject];
-  const remainingSec =
+  const level6Info = mapDifficultyToLevel6(currentQuestion.difficulty, currentQuestion.level6);
+  const threeStepHints = deriveThreeStepHints(currentQuestion);
+  const deadlineRemainingSec =
+    secureMode && session.deadlineAt && Number.isFinite(Date.parse(session.deadlineAt))
+      ? Math.max(0, Math.ceil((Date.parse(session.deadlineAt) - Date.now()) / 1000))
+      : null;
+  const elapsedRemainingSec =
     session.timeLimitSec !== null ? Math.max(0, session.timeLimitSec - session.elapsedSec) : null;
+  const remainingSec =
+    deadlineRemainingSec !== null && elapsedRemainingSec !== null
+      ? Math.min(deadlineRemainingSec, elapsedRemainingSec)
+      : elapsedRemainingSec;
   const targetPerQ = session.perQuestionTargetSec ?? currentQuestion.recommendedSeconds;
   const speedRatio = Math.min(100, Math.round((currentAttempt.timeSpentSec / targetPerQ) * 100));
   const overTargetTime = currentAttempt.timeSpentSec > targetPerQ;
   const isTextInputQuestion =
-    currentQuestion.questionType === 'numeric' || currentQuestion.questionType === 'short_answer';
+    currentQuestion.questionType === 'numeric' ||
+    currentQuestion.questionType === 'fraction' ||
+    currentQuestion.questionType === 'numeric_unit' ||
+    currentQuestion.questionType === 'short_answer';
+
+  const handleRevealNextHint = () => {
+    if (secureMode || isLocked) return;
+    const nextStep = Math.min(3, revealedHintStep + 1) as 1 | 2 | 3;
+    if (nextStep === revealedHintStep) return;
+    resetIdleTimer();
+    setRevealedHintStep(nextStep);
+    const nowIso = new Date().toISOString();
+    const prevEvents = Array.isArray(currentAttempt.hintEvents) ? currentAttempt.hintEvents : [];
+    const nextEvents = [...prevEvents, { step: nextStep, at: nowIso }];
+    const nextHintsCount = Math.max(currentAttempt.hintsUsedCount ?? 0, nextStep) as 0 | 1 | 2 | 3;
+    const updated: ExamSession = {
+      ...session,
+      attempts: {
+        ...session.attempts,
+        [currentQId]: {
+          ...currentAttempt,
+          assistanceTracked: true,
+          hintsUsedCount: nextHintsCount,
+          hintEvents: nextEvents,
+        },
+      },
+    };
+    triggerAutoSave(updated, `เปิดคำใบ้ขั้นที่ ${nextStep}/3 แล้ว`);
+  };
+
+  const handleSelectConfidence = (nextConf: AttemptConfidence) => {
+    if (isLocked) return;
+    resetIdleTimer();
+    const toggled: AttemptConfidence | null = currentAttempt.confidence === nextConf ? null : nextConf;
+    const updated: ExamSession = {
+      ...session,
+      attempts: {
+        ...session.attempts,
+        [currentQId]: {
+          ...currentAttempt,
+          confidence: toggled,
+          assistanceTracked: true,
+        },
+      },
+    };
+    triggerAutoSave(updated);
+    const hasAnswer =
+      currentAttempt.selectedIndex !== null || Boolean(currentAttempt.textAnswer?.trim());
+    if (updated.serverManaged && hasAnswer && onSaveAnswer) {
+      void onSaveAnswer({
+        session: updated,
+        questionId: currentQId,
+        selectedIndex: currentAttempt.selectedIndex,
+        textAnswer: currentAttempt.textAnswer ?? null,
+        confidence: toggled,
+        hintsUsedCount: secureMode ? 0 : ((currentAttempt.hintsUsedCount ?? 0) as 0 | 1 | 2 | 3),
+        hintEvents: secureMode ? undefined : currentAttempt.hintEvents,
+        timeSpentSec: currentAttempt.timeSpentSec,
+        elapsedSec: updated.elapsedSec,
+        currentIndex: updated.currentIndex,
+      });
+    }
+  };
 
   // Server-authorized revealed answer detail (ONLY populated in non-secure modes AFTER answering)
   const revealedForCurrent = !secureMode ? session.revealedAnswers?.[currentQId] : undefined;
@@ -1021,7 +1254,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const unansweredCount = session.totalQuestions - answeredCount;
 
-  // Strict Exam Mode Mandatory Fullscreen Entry Gate
+  // Pre-exam rules & P2-TIME policy gate (standard log_only default vs opt-in supervised_strict)
   if (secureMode && !strictGateCleared && session.status === 'in_progress') {
     return (
       <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
@@ -1031,36 +1264,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </div>
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">
-              โหมดสอบเข้มงวด (Strict Exam Mode)
+              กติกาการทำข้อสอบก่อนเริ่มต้น
             </div>
             <h2 className="mt-0.5 text-xl font-bold text-slate-900">{session.title}</h2>
           </div>
         </div>
 
-        <p className="mt-4 text-sm leading-relaxed text-slate-600">
-          เพื่อความยุติธรรมและฝึกบรรยากาศห้องสอบจริง ระบบได้เปิดใช้งานมาตรการคุมสอบเข้มงวดสำหรับชุดข้อสอบนี้:
-        </p>
+        {/* P3-METRICS scoring disclosure before starting */}
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
+          <div className="font-semibold text-slate-900">กติกาการคิดคะแนนและเวลาสอบ</div>
+          <ul className="mt-2 space-y-1.5">
+            <li>· ตอบถูกได้ 1 คะแนน · ตอบผิด / กด “ไม่ทราบคำตอบ” / ข้าม ไม่หักคะแนนติดลบ</li>
+            <li>· คะแนนทั้งชุดคิดจากทุกข้อในชุด และแสดงแยกกับความแม่นยำเฉพาะข้อที่ตอบ (รวมจำนวนข้อที่ข้าม)</li>
+            <li>· เวลาสอบอ้างอิงตามเซิร์ฟเวอร์ (รีเฟรชหน้าไม่ต่อเวลา) และหลังกดส่งจะไม่สามารถแก้ไขคำตอบได้</li>
+          </ul>
+        </div>
 
-        <ul className="mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
-          <li className="flex items-start gap-2.5">
-            <Maximize2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0F4C81]" />
-            <span>
-              <strong>บังคับเข้าโหมดเต็มจอ:</strong> กรุณาทำข้อสอบแบบเต็มหน้าจอและไม่เปิดแท็บหรือโปรแกรมอื่นระหว่างสอบ
-            </span>
-          </li>
-          <li className="flex items-start gap-2.5">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-            <span>
-              <strong>สลับหน้าจอหรือออกจากเต็มจอครบ 3 ครั้ง = ล็อกทันที:</strong> ระบบจะปิดการทำข้อสอบและส่งคำตอบตรวจอัตโนมัติพร้อมแจ้งผู้ปกครองและแอดมิน
-            </span>
-          </li>
-          <li className="flex items-start gap-2.5">
-            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <span>
-              <strong>ไม่มีปุ่มหยุดเวลา/พักไว้ก่อน + ล็อกหากนิ่ง 5 นาที:</strong> เวลาสอบเดินต่อเนื่องและห้ามคัดลอกหรือคลิกขวาโจทย์
-            </span>
-          </li>
-        </ul>
+        {/* P2-TIME explicit policy selector */}
+        <div className="mt-4 space-y-2.5">
+          <div className="text-xs font-semibold text-slate-700">เลือกรูปแบบการกำกับดูแลระหว่างสอบ</div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setSelectedStrictPolicy('log_only')}
+              className={`rounded-xl border p-3.5 text-left transition-colors ${
+                selectedStrictPolicy === 'log_only'
+                  ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-sm font-semibold text-slate-900">
+                โหมดมาตรฐาน — บันทึกเหตุการณ์ (แนะนำ)
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                บันทึกการสลับหน้าจออย่างโปร่งใสโดยไม่ล็อกข้อสอบอัตโนมัติ เหมาะกับมือถือ/แท็บเล็ตและฝึกสอบด้วยตนเอง
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedStrictPolicy('supervised_strict')}
+              className={`rounded-xl border p-3.5 text-left transition-colors ${
+                selectedStrictPolicy === 'supervised_strict'
+                  ? 'border-amber-600 bg-amber-50/70 ring-1 ring-amber-600'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="text-sm font-semibold text-slate-900">
+                โหมดคุมสอบเข้มงวด (Supervised Strict)
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                เข้าเต็มจอและล็อกส่งอัตโนมัติหากสลับหน้าจอ/ออกเต็มจอครบ 3 ครั้ง หรือไม่มีกิจกรรมเกิน 5 นาที
+              </p>
+            </button>
+          </div>
+        </div>
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <button
@@ -1073,11 +1331,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void handleEnterStrictExam()}
+            onClick={() => void handleEnterStrictExam(selectedStrictPolicy)}
             className="inline-flex min-h-[46px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0B3A63]"
           >
-            <Maximize2 className="h-4 w-4" />
-            เข้าสู่โหมดเต็มจอและเริ่มทำข้อสอบ ({session.totalQuestions} ข้อ)
+            {selectedStrictPolicy === 'supervised_strict' ? (
+              <Maximize2 className="h-4 w-4" />
+            ) : (
+              <ShieldCheck className="h-4 w-4" />
+            )}
+            {selectedStrictPolicy === 'supervised_strict'
+              ? `เริ่มโหมดคุมสอบเข้มงวด (${session.totalQuestions} ข้อ)`
+              : `ยอมรับกติกาและเริ่มทำข้อสอบ (${session.totalQuestions} ข้อ)`}
           </button>
         </div>
       </div>
@@ -1106,10 +1370,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               <span className="font-mono tabular-nums">
                 ตอบแล้ว {answeredCount}/{session.totalQuestions}
               </span>
-              {lastSavedFlash && (
+              {saveStatus.label && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-emerald-700">{lastSavedFlash}</span>
+                  <span
+                    className={
+                      saveStatus.tone === 'error'
+                        ? 'font-semibold text-red-700'
+                        : saveStatus.tone === 'saving'
+                          ? 'text-sky-700'
+                          : 'text-emerald-700'
+                    }
+                  >
+                    {saveStatus.label}
+                  </span>
                 </>
               )}
             </div>
@@ -1294,8 +1568,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <div>
-              <span className="font-bold">ตรวจพบการตอบเร็วผิดปกติติดกัน {rapidGuessStreak} ข้อ: </span>
-              กรุณาอ่านโจทย์และตรวจสอบคำตอบให้รอบคอบก่อนเลือก (หากไม่แน่ใจสามารถกดปุ่ม "ไม่ทราบคำตอบ" หรือ "ข้ามไปก่อน" แทนการเดาสุ่ม)
+              <span className="font-bold">ตอบเร็วติดต่อกัน {rapidGuessStreak} ข้อ (ต้องยืนยันความเข้าใจเพิ่มเติม): </span>
+              แนะนำอ่านโจทย์และตรวจสอบคำตอบให้ครบถ้วนก่อนเลือก หากไม่มั่นใจสามารถกด "ไม่ทราบคำตอบ" หรือเลือกความมั่นใจ "เดา" ได้โดยไม่หักคะแนนเพิ่ม
             </div>
           </div>
           <button
@@ -1442,24 +1716,33 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     </>
                   )}
                   <span aria-hidden="true">·</span>
-                  <span>{DIFFICULTY_LABELS[currentQuestion.difficulty]}</span>
+                  <span>
+                    ระดับ {DIFFICULTY_6_LABELS[level6Info.level6]} ({DIFFICULTY_LABELS[currentQuestion.difficulty]})
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {isPracticeInstant && currentQuestion.hint && (
+                  {isPracticeInstant && (
                     <button
                       type="button"
-                      onClick={() => setShowHint((h) => !h)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      disabled={revealedHintStep >= 3}
+                      onClick={handleRevealNextHint}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-55 whitespace-nowrap"
                     >
                       <Lightbulb className="h-3.5 w-3.5 text-amber-600" />
-                      {showHint ? 'ซ่อนคำใบ้' : 'ดูคำใบ้'}
+                      {revealedHintStep === 0
+                        ? 'คำใบ้ขั้นที่ 1 (แนวคิด)'
+                        : revealedHintStep === 1
+                          ? 'คำใบ้ขั้นที่ 2 (วิธีเริ่ม)'
+                          : revealedHintStep === 2
+                            ? 'คำใบ้ขั้นที่ 3 (ขั้นตอนเพิ่ม)'
+                            : 'เปิดคำใบ้ครบ 3 ขั้นแล้ว'}
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={handleToggleFlag}
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       currentAttempt.flagged
                         ? 'border-amber-300 bg-amber-50 text-amber-800'
                         : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1491,21 +1774,35 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     </div>
                   )}
 
-                {showHint && currentQuestion.hint && (
-                  <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-900">
-                    <span className="font-semibold">คำใบ้: </span>
-                    {currentQuestion.hint}
+                {isPracticeInstant && revealedHintStep > 0 && (
+                  <div className="mt-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-950">
+                    <div className="flex items-center justify-between gap-2 font-semibold text-amber-900">
+                      <span>คำใบ้แบบ 3 ขั้นตอน (เปิดแล้ว {revealedHintStep}/3 ขั้น)</span>
+                      <span className="font-normal text-[11px] text-amber-800">
+                        บันทึกการใช้คำใบ้แยกจากข้อที่ทำเองทั้งหมด
+                      </span>
+                    </div>
+                    {threeStepHints.slice(0, revealedHintStep).map((hintText, idx) => (
+                      <div key={idx} className="border-t border-amber-200/70 pt-2">
+                        <span className="font-semibold">ขั้นที่ {idx + 1}: </span>
+                        {hintText}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
 
-              {/* Numeric / Short-Answer OR 4-Choice MCQ */}
+              {/* Numeric / Fraction / Numeric+Unit / Short-Answer OR 4-Choice MCQ */}
               {isTextInputQuestion ? (
                 <div className="mt-6 space-y-3">
                   <label className="block text-xs font-semibold text-slate-700">
-                    {currentQuestion.questionType === 'numeric'
-                      ? 'พิมพ์คำตอบเป็นตัวเลข'
-                      : 'พิมพ์คำตอบสั้น'}
+                    {currentQuestion.questionType === 'fraction'
+                      ? 'พิมพ์คำตอบเป็นเศษส่วน จำนวนคละ หรือทศนิยม (เช่น 3/4 หรือ 1 1/2)'
+                      : currentQuestion.questionType === 'numeric_unit'
+                        ? 'พิมพ์คำตอบเป็นตัวเลขพร้อมหน่วย (เช่น 150 ซม. หรือ 1.5 ม.)'
+                        : currentQuestion.questionType === 'numeric'
+                          ? 'พิมพ์คำตอบเป็นตัวเลข (รองรับเลขไทย ๐-๙)'
+                          : 'พิมพ์คำตอบสั้น'}
                   </label>
                   <div className="flex flex-wrap gap-2">
                     <input
@@ -1588,8 +1885,47 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
               )}
 
+              {/* P2-EVIDENCE: Confidence Selector (never penalized for honesty) */}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-600">ระดับความมั่นใจ:</span>
+                  <div
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+                    role="group"
+                    aria-label="ระดับความมั่นใจในการตอบ"
+                  >
+                    {(
+                      [
+                        { key: 'confident', label: 'มั่นใจ' },
+                        { key: 'unsure', label: 'ไม่แน่ใจ' },
+                        { key: 'guess', label: 'เดา' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = currentAttempt.confidence === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => handleSelectConfidence(opt.key)}
+                          className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-white text-[#0F4C81] shadow-xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  ไม่หักคะแนนเมื่อตอบตามจริง · ใช้ช่วยแยกเรื่องที่ต้องทบทวน
+                </span>
+              </div>
+
               {/* Phase 4: Unknown Answer ("ไม่ทราบคำตอบ") & Skip Question controls */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -1632,20 +1968,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       : 'border-red-200 bg-red-50/60 text-red-950'
                   }`}
                 >
-                  <div className="flex items-center gap-2 font-semibold">
-                    {revealedForCurrent.isCorrect ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                        <span>ตอบถูกต้อง!</span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="h-4 w-4 text-red-700" />
-                        <span>
-                          ตอบผิด — เฉลยที่ถูกต้องคือข้อ{' '}
-                          {CHOICE_LABELS[revealedForCurrent.correctIndex]}
-                        </span>
-                      </>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      {revealedForCurrent.isCorrect ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                          <span>
+                            {currentAttempt.isRetryAfterReveal
+                              ? 'ตอบถูกต้อง (หลังฝึกซ้ำ)'
+                              : (currentAttempt.hintsUsedCount ?? 0) > 0
+                                ? `ตอบถูกต้อง (ใช้คำใบ้ ${currentAttempt.hintsUsedCount} ขั้น)`
+                                : 'ตอบถูกต้องด้วยตนเอง!'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="h-4 w-4 text-red-700" />
+                          <span>
+                            ตอบผิด — เฉลยที่ถูกต้องคือข้อ{' '}
+                            {CHOICE_LABELS[revealedForCurrent.correctIndex]}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {currentAttempt.firstAttempt && currentAttempt.isRetryAfterReveal && (
+                      <span className="text-[11px] text-slate-600">
+                        เก็บคำตอบครั้งแรกไว้แยกแล้ว (ครั้งแรกรายงานผลเป็น{' '}
+                        {currentAttempt.firstAttempt.isCorrect ? 'ถูก' : 'ผิด'})
+                      </span>
                     )}
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-slate-800 sm:text-sm">

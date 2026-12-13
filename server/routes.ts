@@ -26,7 +26,9 @@ import {
 } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
+import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import type { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -352,8 +354,44 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   };
 
   /* ==================== HEALTH & BOOTSTRAP ==================== */
+  const serverStartedAt = new Date().toISOString();
   router.get('/health', (_req, res) => {
-    res.json({ ok: true, version: '3.0.5', timestamp: new Date().toISOString() });
+    res.json({ ok: true, version: '3.1.0', timestamp: new Date().toISOString() });
+  });
+
+  router.get('/system/version', (_req, res) => {
+    const stats = getQuestionBankAggregateStats(db);
+    const retiredCount = Math.max(0, stats.total - stats.activeCount);
+    const commitSha =
+      process.env.RENDER_GIT_COMMIT ||
+      process.env.GITHUB_SHA ||
+      process.env.COMMIT_SHA ||
+      '';
+    const runtimeEnv =
+      process.env.RENDER === 'true'
+        ? 'Render'
+        : process.env.APP_URL?.includes('run.app') || process.env.DISABLE_HMR === 'true'
+          ? 'AI Studio'
+          : 'Local / Preview';
+
+    res.json({
+      appVersion: '3.1.0',
+      runtimeEnv,
+      commitSha,
+      startedAt: serverStartedAt,
+      questionBank: {
+        total: stats.total,
+        activeCount: stats.activeCount,
+        retiredCount,
+        publishedCount: stats.byQcStatus.PUBLISHED ?? 0,
+        draftCount: stats.byQcStatus.DRAFT ?? 0,
+        reviewRequiredCount: stats.byQcStatus.REVIEW_REQUIRED ?? 0,
+        approvedCount: stats.byQcStatus.APPROVED ?? 0,
+        rejectedCount: stats.byQcStatus.REJECTED ?? 0,
+        byQcStatus: stats.byQcStatus,
+        bankVersion: `v3.1.0-live-${stats.total}q`,
+      },
+    });
   });
 
   router.get('/auth/bootstrap-status', (_req, res) => {
@@ -1376,18 +1414,101 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       }
 
       const codeHash = sha256Hex(rawCode);
-      const invite = db
-        .prepare('SELECT * FROM parent_invite_codes WHERE code_hash = ?')
-        .get(codeHash) as
-        | {
-            id: string;
-            student_id: string;
-            expires_at: string;
-            used_at: string | null;
-          }
-        | undefined;
+      const nowIso = new Date().toISOString();
 
-      if (!invite) {
+      let txOutcome:
+        | { status: 'not_found' }
+        | { status: 'used' }
+        | { status: 'expired' }
+        | { status: 'self_link' }
+        | { status: 'already_linked'; linkId: string; studentId: string }
+        | { status: 'linked'; linkId: string; studentId: string };
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const invite = db
+          .prepare('SELECT * FROM parent_invite_codes WHERE code_hash = ?')
+          .get(codeHash) as
+          | {
+              id: string;
+              student_id: string;
+              expires_at: string;
+              used_at: string | null;
+            }
+          | undefined;
+
+        if (!invite) {
+          db.exec('ROLLBACK');
+          txOutcome = { status: 'not_found' };
+        } else if (invite.student_id === parent.id) {
+          db.exec('ROLLBACK');
+          txOutcome = { status: 'self_link' };
+        } else if (invite.used_at) {
+          db.exec('ROLLBACK');
+          txOutcome = { status: 'used' };
+        } else if (new Date(invite.expires_at).getTime() <= Date.now()) {
+          db.exec('ROLLBACK');
+          txOutcome = { status: 'expired' };
+        } else {
+          const existingActive = db
+            .prepare(
+              "SELECT id FROM parent_student_links WHERE parent_id = ? AND student_id = ? AND status = 'ACTIVE'"
+            )
+            .get(parent.id, invite.student_id) as { id: string } | undefined;
+
+          if (existingActive) {
+            db.exec('COMMIT');
+            txOutcome = {
+              status: 'already_linked',
+              linkId: existingActive.id,
+              studentId: invite.student_id,
+            };
+          } else {
+            // Atomic single-use claim: only 1 concurrent caller can match used_at IS NULL
+            const claimRes = db
+              .prepare(
+                'UPDATE parent_invite_codes SET used_at = ?, used_by_parent_id = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?'
+              )
+              .run(nowIso, parent.id, invite.id, nowIso);
+
+            if (Number(claimRes.changes) !== 1) {
+              db.exec('ROLLBACK');
+              txOutcome = { status: 'used' };
+            } else {
+              const existingRevoked = db
+                .prepare(
+                  "SELECT id FROM parent_student_links WHERE parent_id = ? AND student_id = ? AND status = 'REVOKED' ORDER BY linked_at DESC LIMIT 1"
+                )
+                .get(parent.id, invite.student_id) as { id: string } | undefined;
+
+              let linkId: string;
+              if (existingRevoked) {
+                linkId = existingRevoked.id;
+                db.prepare(
+                  "UPDATE parent_student_links SET status = 'ACTIVE', linked_at = ?, revoked_at = NULL, revoked_by_user_id = NULL WHERE id = ?"
+                ).run(nowIso, linkId);
+              } else {
+                linkId = `lnk_${crypto.randomUUID()}`;
+                db.prepare(`
+                  INSERT INTO parent_student_links (id, parent_id, student_id, status, linked_at)
+                  VALUES (?, ?, ?, 'ACTIVE', ?)
+                `).run(linkId, parent.id, invite.student_id, nowIso);
+              }
+              db.exec('COMMIT');
+              txOutcome = { status: 'linked', linkId, studentId: invite.student_id };
+            }
+          }
+        }
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+        throw err;
+      }
+
+      if (txOutcome.status === 'not_found') {
         logAudit({
           actorUserId: parent.id,
           actorRole: parent.role,
@@ -1398,54 +1519,36 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         });
         return res.status(400).json({ error: 'รหัสเชิญไม่ถูกต้อง' });
       }
-
-      if (invite.used_at) {
+      if (txOutcome.status === 'self_link') {
+        return res.status(400).json({ error: 'ไม่สามารถเชื่อมโยงบัญชีของตนเองได้' });
+      }
+      if (txOutcome.status === 'used') {
         return res.status(400).json({ error: 'รหัสเชิญนี้ถูกใช้งานไปแล้ว (ใช้ได้เพียงครั้งเดียว)' });
       }
-      if (new Date(invite.expires_at).getTime() <= Date.now()) {
+      if (txOutcome.status === 'expired') {
         return res.status(400).json({ error: 'รหัสเชิญหมดอายุแล้ว กรุณาขอรหัสใหม่จากนักเรียน' });
       }
-
-      const existingLink = db
-        .prepare(
-          "SELECT id FROM parent_student_links WHERE parent_id = ? AND student_id = ? AND status = 'ACTIVE'"
-        )
-        .get(parent.id, invite.student_id) as { id: string } | undefined;
-
-      const nowIso = new Date().toISOString();
-      db.prepare('UPDATE parent_invite_codes SET used_at = ?, used_by_parent_id = ? WHERE id = ?').run(
-        nowIso,
-        parent.id,
-        invite.id
-      );
-
-      if (existingLink) {
-        return res.json({ ok: true, linkId: existingLink.id, alreadyLinked: true });
+      if (txOutcome.status === 'already_linked') {
+        return res.json({ ok: true, linkId: txOutcome.linkId, alreadyLinked: true });
       }
-
-      const linkId = `lnk_${crypto.randomUUID()}`;
-      db.prepare(`
-        INSERT INTO parent_student_links (id, parent_id, student_id, status, linked_at)
-        VALUES (?, ?, ?, 'ACTIVE', ?)
-      `).run(linkId, parent.id, invite.student_id, nowIso);
 
       const studentRow = db
         .prepare('SELECT id, display_name, username FROM users WHERE id = ?')
-        .get(invite.student_id) as { id: string; display_name: string; username: string };
+        .get(txOutcome.studentId) as { id: string; display_name: string; username: string };
 
       logAudit({
         actorUserId: parent.id,
         actorRole: parent.role,
         eventType: 'PARENT_STUDENT_LINKED',
-        targetId: invite.student_id,
+        targetId: txOutcome.studentId,
         status: 'SUCCESS',
         ipAddress: ip,
-        detail: `Parent ${parent.id} linked with Student ${invite.student_id} (${linkId})`,
+        detail: `Parent ${parent.id} linked with Student ${txOutcome.studentId} (${txOutcome.linkId})`,
       });
 
       res.status(201).json({
         ok: true,
-        linkId,
+        linkId: txOutcome.linkId,
         student: {
           id: studentRow.id,
           displayName: studentRow.display_name,
@@ -1611,18 +1714,37 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       const profile = JSON.parse(state.profile_json);
       const studyPlan = JSON.parse(state.study_plan_json || '{}');
 
+      const nowIso = new Date().toISOString();
+      const effectiveFrom = getBangkokDateKey();
+
       if (typeof req.body?.targetSchool === 'string') {
         profile.targetSchool = sanitizeText(req.body.targetSchool, 100);
       }
       if (typeof req.body?.dailyGoalQuestions === 'number') {
-        profile.dailyGoalQuestions = Math.max(6, Math.min(100, Math.round(req.body.dailyGoalQuestions)));
-        studyPlan.dailyTargetQuestions = profile.dailyGoalQuestions;
+        const previousDaily = Number(profile.dailyGoalQuestions) || 20;
+        const nextDaily = Math.max(6, Math.min(100, Math.round(req.body.dailyGoalQuestions)));
+        profile.dailyGoalQuestions = nextDaily;
+        studyPlan.dailyTargetQuestions = nextDaily;
+        if (nextDaily !== previousDaily || !profile.dailyGoalEffectiveFrom) {
+          profile.dailyGoalEffectiveFrom = effectiveFrom;
+          const prevHistory = Array.isArray(profile.goalHistory) ? profile.goalHistory : [];
+          profile.goalHistory = [
+            ...prevHistory.slice(-19),
+            {
+              type: 'daily',
+              previousTarget: previousDaily,
+              nextTarget: nextDaily,
+              effectiveFrom,
+              updatedAt: nowIso,
+              updatedBy: 'parent',
+            },
+          ];
+        }
       }
       if (typeof req.body?.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.examDate)) {
-        studyPlan.examDate = req.body.examDate;
+        studyPlan.examDate = normalizeCalendarDateYmd(req.body.examDate);
       }
 
-      const nowIso = new Date().toISOString();
       db.prepare(
         'UPDATE student_states SET profile_json = ?, study_plan_json = ?, updated_at = ? WHERE owner_user_id = ?'
       ).run(JSON.stringify(profile), JSON.stringify(studyPlan), nowIso, studentId);

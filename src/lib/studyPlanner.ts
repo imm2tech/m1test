@@ -5,6 +5,8 @@ import {
   getDueReviewEntries,
   getLocalDateKey,
 } from './adaptiveEngine';
+import { addDaysToYmd, getBangkokDateKey, normalizeCalendarDateYmd } from './dateUtils';
+import { summarizeSessionAttempts } from './reportMetrics';
 
 export interface StudyPhaseDefinition {
   key: StudyPhaseKey;
@@ -38,11 +40,10 @@ export interface StudyPlanOverview {
 }
 
 export function createDefaultStudyPlan(todayYmd: string = getLocalDateKey()): StudyPlanState {
-  const examDt = new Date(`${todayYmd}T00:00:00`);
-  examDt.setDate(examDt.getDate() + 90);
-  const examDate = getLocalDateKey(examDt);
+  const safeToday = normalizeCalendarDateYmd(todayYmd);
+  const examDate = addDaysToYmd(safeToday, 90);
   return {
-    startDate: todayYmd,
+    startDate: safeToday,
     examDate,
     baseDailyQuestions: 20,
     autoAdjustWorkload: true,
@@ -55,10 +56,13 @@ export function buildStudyPlanOverview(
   todayYmd: string = getLocalDateKey()
 ): StudyPlanOverview {
   const plan = db.studyPlan;
-  const totalPlanDays = Math.max(7, daysBetweenDates(plan.startDate, plan.examDate));
-  const rawElapsed = daysBetweenDates(plan.startDate, todayYmd) + 1;
+  const safeToday = normalizeCalendarDateYmd(todayYmd);
+  const safeStartDate = normalizeCalendarDateYmd(plan.startDate, safeToday);
+  const safeExamDate = normalizeCalendarDateYmd(plan.examDate, addDaysToYmd(safeToday, 90));
+  const totalPlanDays = Math.max(7, daysBetweenDates(safeStartDate, safeExamDate));
+  const rawElapsed = daysBetweenDates(safeStartDate, safeToday) + 1;
   const currentDay = Math.max(1, Math.min(totalPlanDays, rawElapsed));
-  const daysRemaining = Math.max(0, daysBetweenDates(todayYmd, plan.examDate));
+  const daysRemaining = Math.max(0, daysBetweenDates(safeToday, safeExamDate));
   const progressPercent = Math.min(100, Math.round((currentDay / totalPlanDays) * 100));
 
   // Scale 6 phases proportionally to totalPlanDays (exact 90-day anchors when totalPlanDays === 90)
@@ -137,10 +141,15 @@ export function buildStudyPlanOverview(
 
   const activePhase = phases.find((p) => p.status === 'current') ?? phases[phases.length - 1];
 
-  // Calculate today's completed questions
+  // Calculate today's completed questions using Asia/Bangkok calendar day & actual attempted questions
+  // (0-answer submitted sessions contribute 0, never totalQuestions)
   const todayCompletedQuestions = db.history
-    .filter((h) => (h.completedAt ?? '').slice(0, 10) === todayYmd)
-    .reduce((sum, h) => sum + h.totalQuestions, 0);
+    .filter((h) => {
+      if (h.status !== 'completed') return false;
+      const ts = h.completedAt ?? h.updatedAt;
+      return Boolean(ts) && getBangkokDateKey(ts) === safeToday;
+    })
+    .reduce((sum, h) => sum + summarizeSessionAttempts(h).attemptedCount, 0);
 
   const dueReviewCount = getDueReviewEntries(db.wrongBook).length;
   const adaptive = computeDetailedAdaptiveProfile(db);

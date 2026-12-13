@@ -26,11 +26,14 @@ import {
   AppDatabase,
   CHOICE_LABELS,
   DIFFICULTY_LABELS,
+  ERROR_CAUSE_LABELS,
+  ErrorCauseKey,
   ExamSession,
   Question,
   SUBJECTS,
   SUBJECT_MAP,
   SubjectKey,
+  TOPIC_MASTERY_LABELS,
 } from '../types/exam';
 import {
   computePerformanceAnalytics,
@@ -44,12 +47,14 @@ import {
   getStageIntervalLabel,
   normalizeWrongEntry,
 } from '../lib/adaptiveEngine';
+import { computeP3MasteryReport } from '../lib/masteryEngine';
 import { FiveColumnResultTable } from '../components/FiveColumnResultTable';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import {
   fetchAuthorizedQuestionReview,
   getSecureExamResult,
 } from '../lib/secureExamClient';
+import { getBangkokDateKey } from '../lib/dateUtils';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
@@ -60,6 +65,15 @@ interface WeakPointViewProps {
 
 export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargetedDrill }) => {
   const analytics = useMemo(() => computePerformanceAnalytics(db), [db]);
+  const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
+
+  const masteryByTopicKey = useMemo(() => {
+    const map = new Map<string, (typeof p3Report.topicMasteries)[number]>();
+    for (const tm of p3Report.topicMasteries) {
+      map.set(`${tm.subject}::${tm.topic}`, tm);
+    }
+    return map;
+  }, [p3Report.topicMasteries]);
 
   const sortedTopics = useMemo(() => {
     return [...analytics.topicStats].sort((a, b) => {
@@ -80,7 +94,7 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
             วิเคราะห์จุดอ่อนรายบทเรียน (Weak Point)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            ตรวจจับบทเรียนที่ความแม่นยำต่ำกว่า 65% หรือใช้เวลาทำเกินเกณฑ์แนะนำ เพื่อจัดชุดฝึกซ่อมตรงจุด
+            ตรวจจับบทเรียนจากหลักฐานจริง (แยกทำเอง ถูกหลังคำใบ้ และกดไม่รู้) เพื่อจัดชุดฝึกซ่อมและยืนยันความเข้าใจด้วยข้อใหม่
           </p>
         </div>
 
@@ -111,60 +125,94 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+        <table className="w-full min-w-[780px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
               <th className="px-4 py-3">วิชา / บทเรียน</th>
               <th className="px-4 py-3 text-right">ทำแล้ว</th>
-              <th className="px-4 py-3 text-right">ความแม่นยำ</th>
+              <th className="px-4 py-3 text-right">ความแม่นยำ / หลักฐาน</th>
               <th className="px-4 py-3 text-right">เวลาเฉลี่ย / เกณฑ์</th>
-              <th className="px-4 py-3">สถานะ</th>
-              <th className="px-4 py-3 text-right">ฝึกซ่อม</th>
+              <th className="px-4 py-3">ระดับความเข้าใจ</th>
+              <th className="px-4 py-3 text-right">ฝึกซ่อม / ยืนยัน</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {sortedTopics.map((t) => (
-              <tr key={`${t.subject}-${t.topic}`} className="hover:bg-slate-50">
-                <td className="px-4 py-3">
-                  <div className="font-medium text-slate-900">{t.topic}</div>
-                  <div className="text-xs text-slate-500">{SUBJECT_MAP[t.subject].nameTh}</div>
-                </td>
-                <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums">
-                  {t.attempted} ครั้ง
-                </td>
-                <td className="px-4 py-3 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                  {t.attempted > 0 ? `${t.accuracy}%` : '-'}
-                </td>
-                <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums">
-                  {t.attempted > 0 ? `${t.avgTimeSec}s` : '-'} / {t.recommendedSec}s
-                </td>
-                <td className="px-4 py-3 text-xs font-semibold">
-                  {t.status === 'weak' && (
-                    <span className="inline-flex items-center gap-1 text-red-600">
-                      <AlertTriangle className="h-3.5 w-3.5" /> ต้องเร่งทบทวน
-                    </span>
-                  )}
-                  {t.status === 'moderate' && <span className="text-amber-700">ปานกลาง</span>}
-                  {t.status === 'strong' && (
-                    <span className="inline-flex items-center gap-1 text-emerald-700">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> แม่นยำดี
-                    </span>
-                  )}
-                  {t.status === 'untested' && (
-                    <span className="text-slate-400">ยังไม่ได้ทดสอบ</span>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => onStartTargetedDrill(`ฝึกบท ${t.topic}`, t.questionIds)}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
-                  >
-                    ฝึก ({t.questionIds.length})
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {sortedTopics.map((t) => {
+              const tm = masteryByTopicKey.get(`${t.subject}::${t.topic}`);
+              const unseenIds = tm?.unseenQuestionIds ?? [];
+              return (
+                <tr key={`${t.subject}-${t.topic}`} className="hover:bg-slate-50">
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-slate-900">{t.topic}</div>
+                    <div className="text-xs text-slate-500">{SUBJECT_MAP[t.subject].nameTh}</div>
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums">
+                    {t.attempted} ครั้ง
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                      {t.attempted > 0 ? `${t.accuracy}%` : '-'}
+                    </div>
+                    {tm && tm.totalAttempts > 0 && (
+                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        ทำเอง {tm.independentCorrect} · คำใบ้ {tm.assistedCorrect} · ไม่รู้ {tm.unknownCount}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums">
+                    {t.attempted > 0 ? `${t.avgTimeSec}s` : '-'} / {t.recommendedSec}s
+                  </td>
+                  <td className="px-4 py-3 text-xs">
+                    <div className="font-semibold">
+                      {t.status === 'weak' && (
+                        <span className="inline-flex items-center gap-1 text-red-600">
+                          <AlertTriangle className="h-3.5 w-3.5" /> ต้องเร่งทบทวน
+                        </span>
+                      )}
+                      {t.status === 'moderate' && <span className="text-amber-700">ปานกลาง</span>}
+                      {t.status === 'strong' && (
+                        <span className="inline-flex items-center gap-1 text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> แม่นยำดี
+                        </span>
+                      )}
+                      {t.status === 'untested' && (
+                        <span className="text-slate-400">ยังไม่ได้ทดสอบ</span>
+                      )}
+                    </div>
+                    {tm && (
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {TOPIC_MASTERY_LABELS[tm.tier]}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onStartTargetedDrill(`ฝึกบท ${t.topic}`, t.questionIds)}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        ฝึก ({t.questionIds.length})
+                      </button>
+                      {unseenIds.length > 0 && t.attempted > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartTargetedDrill(
+                              `ยืนยันความเข้าใจบท ${t.topic} (ข้อใหม่)`,
+                              unseenIds.slice(0, 8)
+                            )
+                          }
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+                        >
+                          ข้อใหม่ ({Math.min(8, unseenIds.length)})
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -177,6 +225,8 @@ interface WrongBookViewProps {
   db: AppDatabase;
   questionMap: Map<string, Question>;
   onToggleMastered: (questionId: string) => void;
+  onMarkSelfUnderstood?: (questionId: string) => void;
+  onSetErrorCause?: (questionId: string, cause: ErrorCauseKey | null) => void;
   onUpdateNote: (questionId: string, note: string) => void;
   onStartWrongRetest: (questionIds: string[]) => void;
 }
@@ -185,15 +235,18 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   db,
   questionMap,
   onToggleMastered,
+  onMarkSelfUnderstood,
+  onSetErrorCause,
   onUpdateNote,
   onStartWrongRetest,
 }) => {
-  const [filter, setFilter] = useState<'due' | 'pending' | 'mastered' | 'all'>('due');
+  const [filter, setFilter] = useState<'due' | 'pending' | 'wrong_only' | 'unknown_only' | 'mastered' | 'all'>('due');
   const [confirmMasteredTarget, setConfirmMasteredTarget] = useState<{
+    kind: 'mastered' | 'self_understood';
     questionId: string;
     code: string;
     topic: string;
-    currentlyMastered: boolean;
+    currentlyActive: boolean;
   } | null>(null);
   const [loadedReviews, setLoadedReviews] = useState<
     Record<
@@ -231,9 +284,13 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   }, [db.wrongBook, questionMap, dueIdSet]);
 
   const pendingIds = entries.filter((e) => !e.entry.mastered).map((e) => e.question.id);
+  const wrongOnlyCount = entries.filter((e) => e.entry.entryReason !== 'unknown').length;
+  const unknownOnlyCount = entries.filter((e) => e.entry.entryReason === 'unknown').length;
   const visible = entries.filter((e) => {
     if (filter === 'due') return dueIdSet.has(e.question.id);
     if (filter === 'pending') return !e.entry.mastered;
+    if (filter === 'wrong_only') return e.entry.entryReason !== 'unknown';
+    if (filter === 'unknown_only') return e.entry.entryReason === 'unknown';
     if (filter === 'mastered') return e.entry.mastered;
     return true;
   });
@@ -320,8 +377,10 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
         {(
           [
             { key: 'due', label: `ครบกำหนดวันนี้ (${dueIds.length})` },
-            { key: 'pending', label: `รอทบทวนทั้งหมด (${pendingIds.length})` },
-            { key: 'mastered', label: `เข้าใจแล้ว (${entries.length - pendingIds.length})` },
+            { key: 'pending', label: `รอทบทวน (${pendingIds.length})` },
+            { key: 'wrong_only', label: `ตอบผิด (${wrongOnlyCount})` },
+            { key: 'unknown_only', label: `กดไม่รู้ (${unknownOnlyCount})` },
+            { key: 'mastered', label: `ผ่านยืนยัน/ปิดคิว (${entries.length - pendingIds.length})` },
             { key: 'all', label: `ทั้งหมด (${entries.length})` },
           ] as const
         ).map((tab) => (
@@ -351,7 +410,7 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                 : 'ไม่มีรายการในหมวดนี้'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            เมื่อทำข้อสอบผิดในโหมดใดก็ตาม ระบบจะดึงมาเก็บไว้และวางตาราง Spaced Repetition (1/3/7/14/30 วัน) อัตโนมัติ
+            เมื่อทำข้อสอบผิดหรือกด “ไม่ทราบคำตอบ” ระบบจะเก็บแยกประเภทและวางตาราง Spaced Repetition (1/3/7/14/30 วัน) อัตโนมัติ
           </p>
         </div>
       ) : (
@@ -364,6 +423,8 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
             const correctIdx =
               typeof rev?.correctIndex === 'number' ? rev.correctIndex : question.correctIndex;
             const explanation = rev?.explanation ?? question.explanation ?? '';
+            const isUnknownEntry = entry.entryReason === 'unknown';
+            const verifiedPasses = entry.verifiedPassCount ?? 0;
 
             return (
               <div key={question.id} className="rounded-xl border border-slate-200 bg-white p-5">
@@ -375,13 +436,30 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{question.topic}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-red-600">
-                      ผิด {entry.wrongCount} ครั้ง
-                      {entry.repeatMistakeCount > 0 ? ` (ผิดซ้ำ ${entry.repeatMistakeCount})` : ''}
+                    <span className={isUnknownEntry ? 'font-semibold text-sky-700' : 'font-semibold text-red-600'}>
+                      {isUnknownEntry
+                        ? `กด “ไม่รู้” (${entry.wrongCount} ครั้ง)`
+                        : `ตอบผิด ${entry.wrongCount} ครั้ง${entry.repeatMistakeCount > 0 ? ` (ซ้ำ ${entry.repeatMistakeCount})` : ''}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-medium text-[#0F4C81]">
                       {getStageIntervalLabel(entry.reviewStage, entry.mastered)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={
+                        verifiedPasses > 0
+                          ? 'font-semibold text-emerald-700'
+                          : entry.selfUnderstoodAt
+                            ? 'font-semibold text-amber-700'
+                            : 'text-slate-500'
+                      }
+                    >
+                      {verifiedPasses > 0
+                        ? `ผ่านยืนยันแล้ว ${verifiedPasses} ครั้ง`
+                        : entry.selfUnderstoodAt
+                          ? 'นักเรียนแจ้งว่าเข้าใจแล้ว (รอสอบยืนยัน)'
+                          : 'ยังไม่ผ่านการยืนยัน'}
                     </span>
                     {!entry.mastered && (
                       <>
@@ -395,25 +473,57 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setConfirmMasteredTarget({
-                        questionId: question.id,
-                        code: question.code,
-                        topic: question.topic,
-                        currentlyMastered: entry.mastered,
-                      })
-                    }
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap ${
-                      entry.mastered
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {entry.mastered ? 'เข้าใจแล้ว (ยกเลิก)' : 'ทำเครื่องหมายว่าเข้าใจแล้ว'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onMarkSelfUnderstood && !entry.mastered && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmMasteredTarget({
+                            kind: 'self_understood',
+                            questionId: question.id,
+                            code: question.code,
+                            topic: question.topic,
+                            currentlyActive: Boolean(entry.selfUnderstoodAt),
+                          })
+                        }
+                        className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                          entry.selfUnderstoodAt
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {entry.selfUnderstoodAt ? 'ฉันเข้าใจแล้ว (รอยืนยัน)' : 'ฉันเข้าใจแล้ว'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onStartWrongRetest([question.id])}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      สอบยืนยัน
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmMasteredTarget({
+                          kind: 'mastered',
+                          questionId: question.id,
+                          code: question.code,
+                          topic: question.topic,
+                          currentlyActive: entry.mastered,
+                        })
+                      }
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap ${
+                        entry.mastered
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {entry.mastered ? 'ปิดคิวแล้ว (นำกลับ)' : 'ปิดคิวทบทวน'}
+                    </button>
+                  </div>
                 </div>
 
                 <p className="mt-3 text-sm font-medium text-slate-900">
@@ -422,9 +532,12 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
 
                 <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                   <div className="rounded-lg border border-red-200 bg-red-50/60 px-3 py-2 text-red-900">
-                    <span className="font-semibold">คำตอบที่เคยเลือกผิด: </span>
-                    {CHOICE_LABELS[entry.lastSelectedIndex]}.{' '}
-                    {choices[entry.lastSelectedIndex] ?? '-'}
+                    <span className="font-semibold">
+                      {isUnknownEntry ? 'บันทึกตอนทำ: ' : 'คำตอบที่เคยเลือกผิด: '}
+                    </span>
+                    {isUnknownEntry
+                      ? 'กด “ไม่ทราบคำตอบ”'
+                      : `${CHOICE_LABELS[entry.lastSelectedIndex]}. ${choices[entry.lastSelectedIndex] ?? '-'}`}
                   </div>
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-emerald-900">
                     <span className="font-semibold">เฉลยที่ถูกต้อง: </span>
@@ -440,6 +553,41 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                     {explanation}
                   </p>
                 )}
+
+                {/* P3-LEARNING: Student-selected error cause strictly separated from system-inferred hint */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-700">สาเหตุที่ฉันระบุ:</span>
+                    {onSetErrorCause ? (
+                      <select
+                        value={entry.studentErrorCause ?? ''}
+                        onChange={(e) =>
+                          onSetErrorCause(
+                            question.id,
+                            (e.target.value || null) as ErrorCauseKey | null
+                          )
+                        }
+                        className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 outline-none focus:border-[#0F4C81]"
+                      >
+                        <option value="">-- เลือกสาเหตุ --</option>
+                        {(Object.keys(ERROR_CAUSE_LABELS) as ErrorCauseKey[]).map((k) => (
+                          <option key={k} value={k}>
+                            {ERROR_CAUSE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-slate-600">
+                        {entry.studentErrorCause ? ERROR_CAUSE_LABELS[entry.studentErrorCause] : 'ยังไม่ระบุ'}
+                      </span>
+                    )}
+                  </div>
+                  {entry.inferredErrorCause && (
+                    <span className="text-[11px] text-slate-500">
+                      ระบบคาดการณ์เบื้องต้น: {ERROR_CAUSE_LABELS[entry.inferredErrorCause]}
+                    </span>
+                  )}
+                </div>
 
                 <div className="mt-3">
                   <input
@@ -458,14 +606,20 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
       <ConfirmDialog
         open={Boolean(confirmMasteredTarget)}
         title={
-          confirmMasteredTarget?.currentlyMastered
-            ? 'ยืนยันนำข้อสอบกลับเข้าคิวรอทบทวน'
-            : 'ยืนยันเอาข้อสอบออกจากคิวรอทบทวน (เข้าใจแล้ว)'
+          confirmMasteredTarget?.kind === 'self_understood'
+            ? confirmMasteredTarget.currentlyActive
+              ? 'ยืนยันยกเลิกเครื่องหมาย "ฉันเข้าใจแล้ว"'
+              : 'ยืนยันบันทึกว่า "ฉันเข้าใจแล้ว (รอสอบยืนยัน)"'
+            : confirmMasteredTarget?.currentlyActive
+              ? 'ยืนยันนำข้อสอบกลับเข้าคิวรอทบทวน'
+              : 'ยืนยันปิดคิวทบทวนข้อสอบนี้'
         }
         description={
-          confirmMasteredTarget?.currentlyMastered
-            ? 'ข้อสอบนี้จะถูกนำกลับมาอยู่ในรายการรอทบทวนอีกครั้ง'
-            : 'ข้อสอบนี้จะถูกย้ายไปยังหมวด "เข้าใจแล้ว" และไม่แสดงในคิวทบทวนรายวัน'
+          confirmMasteredTarget?.kind === 'self_understood'
+            ? 'เครื่องหมาย "ฉันเข้าใจแล้ว" เป็นการบันทึกตนเองและจะยังคงอยู่ในคิวรอสอบยืนยันจนกว่าจะทำข้อสอบผ่านด้วยตนเอง'
+            : confirmMasteredTarget?.currentlyActive
+              ? 'ข้อสอบนี้จะถูกนำกลับมาอยู่ในรายการรอทบทวนอีกครั้ง'
+              : 'ข้อสอบนี้จะถูกย้ายไปยังหมวดปิดคิวทบทวนและไม่แสดงในคิวทบทวนรายวัน'
         }
         details={
           confirmMasteredTarget
@@ -473,13 +627,19 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
             : undefined
         }
         confirmLabel={
-          confirmMasteredTarget?.currentlyMastered
-            ? 'ยืนยันนำกลับเข้าคิวทบทวน'
-            : 'ยืนยันว่าเข้าใจแล้ว'
+          confirmMasteredTarget?.kind === 'self_understood'
+            ? 'ยืนยันการบันทึก'
+            : confirmMasteredTarget?.currentlyActive
+              ? 'ยืนยันนำกลับเข้าคิวทบทวน'
+              : 'ยืนยันปิดคิวทบทวน'
         }
         onConfirm={() => {
           if (confirmMasteredTarget) {
-            onToggleMastered(confirmMasteredTarget.questionId);
+            if (confirmMasteredTarget.kind === 'self_understood') {
+              onMarkSelfUnderstood?.(confirmMasteredTarget.questionId);
+            } else {
+              onToggleMastered(confirmMasteredTarget.questionId);
+            }
           }
           setConfirmMasteredTarget(null);
         }}
@@ -588,7 +748,7 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `SMART_M1_Exam_History_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `SMART_M1_Exam_History_${getBangkokDateKey()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

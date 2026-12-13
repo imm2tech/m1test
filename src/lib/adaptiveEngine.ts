@@ -3,6 +3,7 @@ import {
   DIFFICULTY_ORDER,
   DailyPretestState,
   Difficulty,
+  ErrorCauseKey,
   ExamSession,
   Question,
   SR_INTERVALS_DAYS,
@@ -13,11 +14,20 @@ import {
   WrongAnswerEntry,
 } from '../types/exam';
 
+import {
+  addDaysToYmd,
+  daysBetweenYmd,
+  getBangkokDateKey,
+} from './dateUtils';
+import {
+  inferSubjectFromQuestionId,
+  isAttemptCounted,
+  summarizeSessionAttempts,
+} from './reportMetrics';
+import { classifyAttemptEvidence } from './ruleAnswerGrader';
+
 export function getLocalDateKey(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getBangkokDateKey(date);
 }
 
 export function addDaysIso(baseIso: string, days: number): string {
@@ -32,10 +42,10 @@ export function addDaysIso(baseIso: string, days: number): string {
 }
 
 export function daysBetweenDates(fromYmd: string, toYmd: string): number {
-  const a = new Date(`${fromYmd}T00:00:00`);
-  const b = new Date(`${toYmd}T00:00:00`);
-  return Math.round((b.getTime() - a.getTime()) / 86400000);
+  return daysBetweenYmd(fromYmd, toYmd);
 }
+
+export { addDaysToYmd };
 
 /* ==================== SPACED REPETITION (1, 3, 7, 14, 30 DAYS) ==================== */
 
@@ -57,6 +67,12 @@ export function normalizeWrongEntry(entry: WrongAnswerEntry): Required<WrongAnsw
     lastReviewedAt: entry.lastReviewedAt ?? entry.lastWrongAt,
     correctStreak: entry.correctStreak ?? 0,
     repeatMistakeCount: entry.repeatMistakeCount ?? Math.max(0, entry.wrongCount - 1),
+    entryReason: entry.entryReason ?? 'wrong',
+    studentErrorCause: entry.studentErrorCause ?? null,
+    inferredErrorCause: entry.inferredErrorCause ?? null,
+    selfUnderstoodAt: entry.selfUnderstoodAt ?? null,
+    verifiedPassCount: entry.verifiedPassCount ?? (entry.mastered ? 1 : 0),
+    lastVerifiedPassAt: entry.lastVerifiedPassAt ?? (entry.mastered ? entry.masteredAt : null),
   };
 }
 
@@ -65,11 +81,17 @@ export function applySpacedRepetitionResult(
   questionId: string,
   selectedIndex: number,
   isCorrect: boolean,
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  meta?: {
+    isUnknown?: boolean;
+    inferredErrorCause?: ErrorCauseKey | null;
+    wasIndependentCorrect?: boolean;
+  }
 ): WrongAnswerEntry | null {
   if (!isCorrect) {
-    // Wrong answer: enter or reset to Stage 0 (1-day interval), reschedule automatically
+    // Wrong or "ไม่รู้" answer: enter or reset to Stage 0 (1-day interval), reschedule automatically
     const prev = existing ? normalizeWrongEntry(existing) : null;
+    const entryReason: 'wrong' | 'unknown' = meta?.isUnknown ? 'unknown' : 'wrong';
     return {
       questionId,
       wrongCount: (prev?.wrongCount ?? 0) + 1,
@@ -83,13 +105,20 @@ export function applySpacedRepetitionResult(
       lastReviewedAt: nowIso,
       correctStreak: 0,
       repeatMistakeCount: prev ? prev.repeatMistakeCount + 1 : 0,
+      entryReason,
+      studentErrorCause: prev?.studentErrorCause ?? null,
+      inferredErrorCause: meta?.inferredErrorCause ?? prev?.inferredErrorCause ?? null,
+      selfUnderstoodAt: null,
+      verifiedPassCount: prev?.verifiedPassCount ?? 0,
+      lastVerifiedPassAt: prev?.lastVerifiedPassAt ?? null,
     };
   }
 
   // Correct answer for a question already tracked in wrongBook: advance interval 1 -> 3 -> 7 -> 14 -> 30 -> mastered
   if (!existing) return null;
   const prev = normalizeWrongEntry(existing);
-  const nextStage = Math.min(5, prev.reviewStage + 1);
+  const countsAsVerifiedPass = meta?.wasIndependentCorrect !== false;
+  const nextStage = countsAsVerifiedPass ? Math.min(5, prev.reviewStage + 1) : prev.reviewStage;
   const isNowMastered = nextStage >= SR_INTERVALS_DAYS.length;
 
   return {
@@ -99,7 +128,11 @@ export function applySpacedRepetitionResult(
     masteredAt: isNowMastered ? nowIso : null,
     lastReviewedAt: nowIso,
     nextReviewAt: isNowMastered ? null : addDaysIso(nowIso, SR_INTERVALS_DAYS[nextStage]),
-    correctStreak: prev.correctStreak + 1,
+    correctStreak: countsAsVerifiedPass ? prev.correctStreak + 1 : prev.correctStreak,
+    verifiedPassCount: countsAsVerifiedPass
+      ? (prev.verifiedPassCount ?? 0) + 1
+      : (prev.verifiedPassCount ?? 0),
+    lastVerifiedPassAt: countsAsVerifiedPass ? nowIso : prev.lastVerifiedPassAt,
   };
 }
 
@@ -198,17 +231,26 @@ export function recordDailyPretestCompletion(
   session: ExamSession,
   todayYmd: string = getLocalDateKey()
 ): DailyPretestState {
+  // P1-DATE / P1-DATA: Opening or submitting a 0-answer session must NOT increment streak
+  const breakdown = summarizeSessionAttempts(session);
+  if (breakdown.attemptedCount <= 0) {
+    return current;
+  }
+
   const newRec = {
     date: todayYmd,
     sessionId: session.id,
-    questionCount: session.totalQuestions,
+    questionCount: breakdown.attemptedCount,
     score: session.score,
     accuracy: session.accuracy,
     completedAt: session.completedAt ?? new Date().toISOString(),
   };
 
   const existingDates = new Set(current.records.map((r) => r.date));
-  const records = [newRec, ...current.records].slice(0, 180);
+  const records = [newRec, ...current.records.filter((r) => r.sessionId !== session.id)].slice(
+    0,
+    180
+  );
 
   let nextStreak = current.currentStreak;
   if (!existingDates.has(todayYmd)) {
@@ -516,11 +558,12 @@ export function generateAdaptivePracticeSet(
 
 export interface ReadinessAssessment {
   hasSufficientData: boolean;
+  formulaVersion: string;
   minimumAttemptsRequired: number;
   minimumSubjectsRequired: number;
   currentAttempts: number;
   coveredSubjectsCount: number;
-  overallScore: number | null; // null when insufficient data
+  overallScore: number | null; // null when insufficient data (never disguised as 0%)
   statusLabel: string;
   components: {
     accuracyScore: number; // 55% weight
@@ -536,9 +579,21 @@ export interface ReadinessAssessment {
     avgTimeSec: number;
     sufficient: boolean;
   }>;
+  evidenceSummary: {
+    independentCorrect: number;
+    assistedCorrect: number;
+    legacyUntrackedCorrect: number;
+    unknownSelfReported: number;
+    unanswered: number;
+    needsVerificationCount: number;
+    hintsUsedTotal: number;
+  };
+  missingTopics: Array<{ subject: SubjectKey; nameTh: string; topic: string }>;
+  limitations: string[];
   disclaimer: string;
 }
 
+const READINESS_FORMULA_VERSION = '2026-12-12-p3.1';
 const MIN_TOTAL_ATTEMPTS_FOR_READINESS = 30;
 const MIN_SUBJECTS_FOR_READINESS = 4;
 
@@ -566,29 +621,77 @@ export function computeReadinessAssessment(
   let totalSec = 0;
   let totalRecSec = 0;
 
+  let independentCorrect = 0;
+  let assistedCorrect = 0;
+  let legacyUntrackedCorrect = 0;
+  let unknownSelfReported = 0;
+  let unanswered = 0;
+  let needsVerificationCount = 0;
+  let hintsUsedTotal = 0;
+  const practicedTopicKeys = new Set<string>();
+
   for (const session of db.history) {
     if (session.status !== 'completed') continue;
+    const bd = summarizeSessionAttempts(session);
+    unanswered += bd.unansweredCount;
+
     for (const qId of session.questionIds) {
       const q = qMap.get(qId);
       const att = session.attempts[qId];
-      if (!q || !att || att.selectedIndex === null) continue;
+      if (!isAttemptCounted(att)) continue;
 
+      const isText = Boolean(q && q.questionType && q.questionType !== 'mcq');
+      const ev = classifyAttemptEvidence(att, { isTextInput: isText });
+      if (ev.evidenceStatus === 'independent_correct') independentCorrect += 1;
+      else if (ev.evidenceStatus === 'assisted_correct') assistedCorrect += 1;
+      else if (ev.evidenceStatus === 'legacy_untracked_correct') legacyUntrackedCorrect += 1;
+      else if (ev.evidenceStatus === 'unknown_self_reported') unknownSelfReported += 1;
+      if (ev.needsVerification) needsVerificationCount += 1;
+      if (att.assistanceTracked === true) hintsUsedTotal += att.hintsUsedCount ?? 0;
+
+      const recSec = q?.recommendedSeconds ?? 60;
       totalAttempts += 1;
       totalSec += att.timeSpentSec;
-      totalRecSec += q.recommendedSeconds;
+      totalRecSec += recSec;
 
-      const s = perSubject[q.subject];
-      s.attempted += 1;
-      if (att.isCorrect) s.correct += 1;
-      s.totalSec += att.timeSpentSec;
-      s.recSec += q.recommendedSeconds;
+      const resolvedSubject: SubjectKey | null =
+        q?.subject ??
+        inferSubjectFromQuestionId(qId) ??
+        (session.subjectFilter !== 'all' ? session.subjectFilter : null);
 
-      if (q.difficulty === 'ADVANCED' || q.difficulty === 'HARD' || q.difficulty === 'EXPERT') {
+      if (q && resolvedSubject) {
+        practicedTopicKeys.add(`${resolvedSubject}::${q.topic}`);
+      }
+
+      if (resolvedSubject && perSubject[resolvedSubject]) {
+        const s = perSubject[resolvedSubject];
+        s.attempted += 1;
+        if (att.isCorrect) s.correct += 1;
+        s.totalSec += att.timeSpentSec;
+        s.recSec += recSec;
+      }
+
+      if (q && (q.difficulty === 'ADVANCED' || q.difficulty === 'HARD' || q.difficulty === 'EXPERT')) {
         upperTierAttempts += 1;
         if (att.isCorrect) upperTierCorrect += 1;
       }
     }
   }
+
+  // Collect topics present in active bank that have 0 attempts yet
+  const missingTopicMap = new Map<string, { subject: SubjectKey; nameTh: string; topic: string }>();
+  for (const q of db.questions) {
+    if (!q.active || (q.reviewStatus ?? 'approved') !== 'approved') continue;
+    const key = `${q.subject}::${q.topic}`;
+    if (!practicedTopicKeys.has(key) && !missingTopicMap.has(key)) {
+      missingTopicMap.set(key, {
+        subject: q.subject,
+        nameTh: SUBJECT_MAP[q.subject].nameTh,
+        topic: q.topic,
+      });
+    }
+  }
+  const missingTopics = Array.from(missingTopicMap.values());
 
   const subjectBreakdown = SUBJECTS.map((s) => {
     const st = perSubject[s.key];
@@ -607,12 +710,41 @@ export function computeReadinessAssessment(
     totalAttempts >= MIN_TOTAL_ATTEMPTS_FOR_READINESS &&
     coveredSubjectsCount >= MIN_SUBJECTS_FOR_READINESS;
 
+  const evidenceSummary = {
+    independentCorrect,
+    assistedCorrect,
+    legacyUntrackedCorrect,
+    unknownSelfReported,
+    unanswered,
+    needsVerificationCount,
+    hintsUsedTotal,
+  };
+
+  const limitations: string[] = [
+    `เกณฑ์ขั้นต่ำ (${MIN_TOTAL_ATTEMPTS_FOR_READINESS} ข้อ / ${MIN_SUBJECTS_FOR_READINESS} วิชา) ใช้เพื่อเริ่มประเมินแนวโน้ม ไม่ได้รับรองว่าครอบคลุมทุกบทเรียนหรือทุกทักษะ`,
+    'ไม่ใช่การคาดการณ์ "โอกาสสอบติด (%)" เพราะเกณฑ์รับเข้าจริงขึ้นกับข้อสอบและผู้สมัครแต่ละปี',
+  ];
+  if (missingTopics.length > 0) {
+    limitations.push(`ยังมี ${missingTopics.length} บทเรียนในคลังที่ยังไม่ได้ทดสอบ`);
+  }
+  if (legacyUntrackedCorrect > 0) {
+    limitations.push(
+      `มีคำตอบถูกจากช่วงก่อน P2 จำนวน ${legacyUntrackedCorrect} ข้อที่ไม่ระบุการใช้คำใบ้ (แสดงแยกเป็นข้อมูลเก่า)`
+    );
+  }
+  if (assistedCorrect > 0) {
+    limitations.push(
+      `มี ${assistedCorrect} ข้อที่ตอบถูกหลังใช้คำใบ้/เฉลย จึงควรยืนยันด้วยชุดสอบที่ไม่ใช้คำใบ้`
+    );
+  }
+
   const disclaimer =
     'คะแนนความพร้อมคำนวณอย่างโปร่งใสจากผลสอบจริงของนักเรียนเท่านั้น (ไม่คาดการณ์ "โอกาสสอบติด %" เพราะคะแนนตัดตัวจริงขึ้นกับจำนวนผู้สมัครและข้อสอบในแต่ละปีการศึกษา)';
 
   if (!hasSufficientData) {
     return {
       hasSufficientData: false,
+      formulaVersion: READINESS_FORMULA_VERSION,
       minimumAttemptsRequired: MIN_TOTAL_ATTEMPTS_FOR_READINESS,
       minimumSubjectsRequired: MIN_SUBJECTS_FOR_READINESS,
       currentAttempts: totalAttempts,
@@ -621,6 +753,9 @@ export function computeReadinessAssessment(
       statusLabel: 'ข้อมูลยังไม่เพียงพอ (Insufficient Data)',
       components: null,
       subjectBreakdown,
+      evidenceSummary,
+      missingTopics,
+      limitations,
       disclaimer,
     };
   }
@@ -673,6 +808,7 @@ export function computeReadinessAssessment(
 
   return {
     hasSufficientData: true,
+    formulaVersion: READINESS_FORMULA_VERSION,
     minimumAttemptsRequired: MIN_TOTAL_ATTEMPTS_FOR_READINESS,
     minimumSubjectsRequired: MIN_SUBJECTS_FOR_READINESS,
     currentAttempts: totalAttempts,
@@ -686,6 +822,9 @@ export function computeReadinessAssessment(
       consistencyRecoveryScore,
     },
     subjectBreakdown,
+    evidenceSummary,
+    missingTopics,
+    limitations,
     disclaimer,
   };
 }

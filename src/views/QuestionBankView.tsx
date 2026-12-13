@@ -327,7 +327,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {stats?.activeCount ?? db.questions.filter((q) => q.active).length}
             </span>{' '}
-            ข้อ · มีแผนภาพ SVG{' '}
+            ข้อ · Retired (ปิดใช้งาน){' '}
+            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              {stats ? Math.max(0, stats.total - stats.activeCount) : db.questions.filter((q) => !q.active).length}
+            </span>{' '}
+            ข้อ · Published{' '}
+            <span className="font-mono font-semibold text-indigo-700 tabular-nums">
+              {stats?.byQcStatus?.PUBLISHED ?? 0}
+            </span>{' '}
+            · Draft{' '}
+            <span className="font-mono font-semibold text-slate-700 tabular-nums">
+              {stats?.byQcStatus?.DRAFT ?? 0}
+            </span>{' '}
+            · มีแผนภาพ SVG{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {stats?.illustratedCount ?? 0}
             </span>{' '}
@@ -602,6 +614,35 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                     </option>
                   ))}
                 </select>
+              )}
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
+              <span>
+                ตรงตามตัวกรองปัจจุบัน:{' '}
+                <strong className="font-mono text-slate-900 tabular-nums">{total}</strong> ข้อ
+                จากคลังทั้งหมด{' '}
+                <strong className="font-mono text-slate-900 tabular-nums">
+                  {stats?.total ?? db.questions.length}
+                </strong>{' '}
+                ข้อ (หน้า {page}/{totalPages})
+              </span>
+              {(subjectFilter !== 'all' ||
+                difficultyFilter !== 'all' ||
+                qcFilter !== 'all' ||
+                search.trim().length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setSubjectFilter('all');
+                    setDifficultyFilter('all');
+                    setQcFilter('all');
+                    setPage(1);
+                  }}
+                  className="text-xs font-medium text-[#0F4C81] hover:underline"
+                >
+                  ล้างตัวกรองทั้งหมด
+                </button>
               )}
             </div>
           </div>

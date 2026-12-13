@@ -5,7 +5,25 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const commitSha =
+    process.env.RENDER_GIT_COMMIT ||
+    process.env.GITHUB_SHA ||
+    process.env.COMMIT_SHA ||
+    '';
+  const deployEnv =
+    process.env.RENDER === 'true'
+      ? 'Render'
+      : process.env.APP_URL?.includes('run.app') || process.env.DISABLE_HMR === 'true'
+        ? 'AI Studio'
+        : 'Local / Preview';
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify('3.1.0'),
+      __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+      __COMMIT_SHA__: JSON.stringify(commitSha),
+      __DEPLOY_ENV__: JSON.stringify(deployEnv),
+    },
     plugins: [
       react(),
       tailwindcss(),

@@ -1,5 +1,6 @@
 import { AppDatabase } from '../types/exam';
 import { getLocalDateKey } from './adaptiveEngine';
+import { getBangkokTimeMinutes } from './dateUtils';
 import { buildStudyPlanOverview } from './studyPlanner';
 
 export type BrowserNotificationPermissionState =
@@ -96,13 +97,13 @@ export function evaluateExamReminders(
   const dp = db.dailyPretest;
   const dailyCompletedToday = dp.lastCompletedDate === today;
 
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const currentMinutes = getBangkokTimeMinutes(now);
   const targetMinutes = parseTimeMinutes(dp.reminderTime || '18:00');
   const minutesDiff = currentMinutes - targetMinutes;
   // Trigger reminder from 15 minutes before scheduled time onward until completed
   const isDailyDueNow = Boolean(dp.reminderEnabled) && !dailyCompletedToday && minutesDiff >= -15;
 
-  const overview = buildStudyPlanOverview(db);
+  const overview = buildStudyPlanOverview(db, today);
   const daysRemaining = overview.daysRemaining;
   const reminders: ActiveExamReminder[] = [];
 

@@ -144,8 +144,11 @@ async function apiJson<T>(
   if (!res.ok) {
     const errMsg =
       typeof data?.error === 'string' ? data.error : `Server request failed (${res.status})`;
-    const err = new Error(errMsg) as Error & { status?: number };
+    const err = new Error(errMsg) as Error & { status?: number; code?: string };
     err.status = res.status;
+    if (typeof data?.code === 'string') {
+      err.code = data.code;
+    }
     throw err;
   }
   return data as T;
@@ -412,6 +415,7 @@ export async function restoreSecureExamSession(
             violationLocked: Boolean(session.integrity.violationLocked),
           }
         : undefined,
+      choiceOrders: session.choiceOrders,
     },
   });
 }
@@ -422,12 +426,16 @@ export async function saveSecureExamAnswer(
     questionId: string;
     selectedIndex?: number | null;
     textAnswer?: string | null;
+    structuredAnswer?: Record<string, unknown> | null;
+    confidence?: 'confident' | 'unsure' | 'guess' | null;
+    hintsUsedCount?: 0 | 1 | 2 | 3;
+    hintEvents?: Array<{ step: 1 | 2 | 3; at: string }>;
     timeSpentSec?: number;
     elapsedSec?: number;
     currentIndex?: number;
     reveal?: boolean;
   }
-): Promise<{ ok: boolean; attempt: QuestionAttempt; revealed?: RevealedAnswerDetail }> {
+): Promise<{ ok: boolean; attempt: QuestionAttempt; updatedAt?: string; revealed?: RevealedAnswerDetail }> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/answer`, {
     method: 'POST',
     body: payload,
@@ -511,6 +519,9 @@ export async function submitSecureExamSession(
       {
         selectedIndex?: number | null;
         textAnswer?: string | null;
+        structuredAnswer?: Record<string, unknown> | null;
+        confidence?: 'confident' | 'unsure' | 'guess' | null;
+        hintsUsedCount?: 0 | 1 | 2 | 3;
         isUnknown?: boolean;
         skipped?: boolean;
         flagged?: boolean;
