@@ -30,6 +30,7 @@ import {
   formatSeconds,
 } from '../lib/storageEngine';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface ExamCenterViewProps {
@@ -224,7 +225,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            ศูนย์สอบมาตรฐาน 6 โหมด (Secure Exam Center V3.0.5)
+            ศูนย์สอบมาตรฐาน 6 โหมด (Secure Exam Center {APP_VERSION_TAG})
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             ข้อสอบและเฉลยทั้งหมดจัดเก็บบนเซิร์ฟเวอร์เท่านั้น · โหมดสอบปลอดภัยจะไม่เปิดเผยเฉลยก่อนส่งข้อสอบเด็ดขาด

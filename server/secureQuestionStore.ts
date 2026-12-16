@@ -3,17 +3,23 @@ import {
   DIFFICULTY_ORDER,
   MAX_QUESTION_BANK_CAPACITY,
   SUBJECTS,
+  isSecureExamMode,
   mapDifficultyToLevel6,
 } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
+  AnswerCheckRule,
   Difficulty,
+  ExamModeType,
   IllustrationType,
   ProtectedQuestion,
   Question,
   QuestionInputType,
   QuestionPoolType,
   SubjectKey,
+  UnseenShortfallNotice,
+  UnseenShortfallProposal,
+  UnseenShortfallResolution,
 } from '../src/types/exam.ts';
 import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
 import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
@@ -25,6 +31,7 @@ import type {
   AcademicQcSummaryReport,
   QuestionQcResult,
 } from './academicQcValidator.ts';
+import { buildSanitizedStructuredPrompt } from '../src/lib/ruleAnswerGrader.ts';
 
 export type ExamTrackCategory = 'all' | 'pretest' | 'general' | 'gifted';
 
@@ -83,7 +90,56 @@ export interface QuestionBankAggregateStats {
 let cachedQcReport: AcademicQcSummaryReport | null = null;
 let seededForDb = new WeakSet<DatabaseSync>();
 
+function parseAcceptedAnswersAndRule(raw: string | null): {
+  acceptedAnswers?: string[];
+  answerCheckRule?: AnswerCheckRule;
+} {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return { acceptedAnswers: parsed.map(String) };
+    }
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed as { __ruleEnvelope?: unknown }).__ruleEnvelope === 1
+    ) {
+      const env = parsed as {
+        acceptedAnswers?: unknown;
+        answerCheckRule?: AnswerCheckRule;
+      };
+      return {
+        acceptedAnswers: Array.isArray(env.acceptedAnswers)
+          ? env.acceptedAnswers.map(String)
+          : undefined,
+        answerCheckRule: env.answerCheckRule,
+      };
+    }
+  } catch {
+    // ignore malformed legacy JSON
+  }
+  return {};
+}
+
+function serializeAcceptedAnswersAndRule(
+  acceptedAnswers?: string[],
+  answerCheckRule?: AnswerCheckRule
+): string | null {
+  if (answerCheckRule) {
+    return JSON.stringify({
+      __ruleEnvelope: 1,
+      ...(acceptedAnswers && acceptedAnswers.length > 0 ? { acceptedAnswers } : {}),
+      answerCheckRule,
+    });
+  }
+  return acceptedAnswers ? JSON.stringify(acceptedAnswers) : null;
+}
+
 function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
+  const { acceptedAnswers, answerCheckRule } = parseAcceptedAnswersAndRule(
+    row.accepted_answers_json
+  );
   return {
     id: row.id,
     code: row.code,
@@ -96,9 +152,8 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
     question: row.question_text,
     choices: JSON.parse(row.choices_json) as [string, string, string, string],
     correctIndex: row.correct_index as 0 | 1 | 2 | 3,
-    acceptedAnswers: row.accepted_answers_json
-      ? (JSON.parse(row.accepted_answers_json) as string[])
-      : undefined,
+    acceptedAnswers,
+    answerCheckRule,
     explanation: row.explanation,
     hint: row.hint,
     recommendedSeconds: row.recommended_seconds,
@@ -127,6 +182,7 @@ export function toSanitizedPublicQuestion(
   options: { includeHint?: boolean } = {}
 ): Question {
   const { level6 } = mapDifficultyToLevel6(q.difficulty, q.level6);
+  const structuredPrompt = buildSanitizedStructuredPrompt(q);
   return {
     id: q.id,
     code: q.code,
@@ -139,6 +195,7 @@ export function toSanitizedPublicQuestion(
     pool: q.pool ?? 'SECURE_EXAM',
     question: q.question,
     choices: [...q.choices] as [string, string, string, string],
+    ...(structuredPrompt ? { structuredPrompt } : {}),
     hint: options.includeHint ? q.hint : '',
     hints: options.includeHint && q.hints ? ([...q.hints] as [string, string, string]) : undefined,
     recommendedSeconds: q.recommendedSeconds,
@@ -593,8 +650,412 @@ export function queryProtectedQuestionsPaginated(
   };
 }
 
+function shuffleArrayInPlace<T>(arr: T[]): T[] {
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 /**
- * Selects balanced questions server-side for an exam session (never leaks unselected pool or answers).
+ * Picks up to `limit` items while diversifying topics (round-robin across topics)
+ * and randomizing order within each topic bucket.
+ */
+function pickTopicDiversified(pool: ProtectedQuestion[], limit: number, excludeIds: Set<string>): ProtectedQuestion[] {
+  if (limit <= 0 || pool.length === 0) return [];
+  const byTopic = new Map<string, ProtectedQuestion[]>();
+  for (const q of pool) {
+    if (excludeIds.has(q.id)) continue;
+    const key = q.topic || 'general';
+    const bucket = byTopic.get(key) ?? [];
+    bucket.push(q);
+    byTopic.set(key, bucket);
+  }
+  const buckets = shuffleArrayInPlace(Array.from(byTopic.values())).map((b) => shuffleArrayInPlace([...b]));
+  const picked: ProtectedQuestion[] = [];
+  let round = 0;
+  while (picked.length < limit) {
+    let addedInRound = false;
+    for (const bucket of buckets) {
+      if (picked.length >= limit) break;
+      if (round < bucket.length) {
+        const q = bucket[round];
+        if (!excludeIds.has(q.id)) {
+          picked.push(q);
+          excludeIds.add(q.id);
+          addedInRound = true;
+        }
+      }
+    }
+    if (!addedInRound) break;
+    round += 1;
+  }
+  return picked;
+}
+
+/**
+ * Picks up to `targetCount` questions from an eligible pool while preserving
+ * 6-subject balance (with explicit deterministic remainder rule when count % 6 !== 0)
+ * and topic diversity.
+ */
+function pickBalancedFromPool(
+  pool: ProtectedQuestion[],
+  params: {
+    subject: SubjectKey | 'all';
+    examTrack: ExamTrackCategory | null;
+    targetCount: number;
+    excludeIds: Set<string>;
+  }
+): ProtectedQuestion[] {
+  const { subject, examTrack, targetCount, excludeIds } = params;
+  if (targetCount <= 0 || pool.length === 0) return [];
+
+  // Track mode prioritizes authored track sourceTag items first, then matching difficulty backfill
+  if (examTrack) {
+    const trackSourceTag =
+      examTrack === 'pretest'
+        ? 'TRACK_PRETEST'
+        : examTrack === 'general'
+          ? 'TRACK_GENERAL'
+          : 'TRACK_GIFTED';
+    const primary = pool.filter((q) => q.sourceTag === trackSourceTag && !excludeIds.has(q.id));
+    const secondary = pool.filter((q) => q.sourceTag !== trackSourceTag && !excludeIds.has(q.id));
+    const pickedPrimary = pickBalancedFromPool(primary, {
+      subject,
+      examTrack: null,
+      targetCount,
+      excludeIds,
+    });
+    if (pickedPrimary.length >= targetCount) {
+      return shuffleArrayInPlace(pickedPrimary).slice(0, targetCount);
+    }
+    const pickedSecondary = pickBalancedFromPool(secondary, {
+      subject,
+      examTrack: null,
+      targetCount: targetCount - pickedPrimary.length,
+      excludeIds,
+    });
+    return shuffleArrayInPlace([...pickedPrimary, ...pickedSecondary]).slice(0, targetCount);
+  }
+
+  if (subject !== 'all') {
+    const filtered = pool.filter((q) => q.subject === subject && !excludeIds.has(q.id));
+    return shuffleArrayInPlace(pickTopicDiversified(filtered, targetCount, excludeIds));
+  }
+
+  // Balanced 6-subject quota with explicit deterministic remainder rule (SPEC.md:100)
+  const basePerSubject = Math.floor(targetCount / SUBJECTS.length);
+  const remainder = targetCount % SUBJECTS.length;
+  const picked: ProtectedQuestion[] = [];
+
+  for (let i = 0; i < SUBJECTS.length; i += 1) {
+    const subj = SUBJECTS[i];
+    const quota = basePerSubject + (i < remainder ? 1 : 0);
+    if (quota <= 0) continue;
+    const subjPool = pool.filter((q) => q.subject === subj.key && !excludeIds.has(q.id));
+    picked.push(...pickTopicDiversified(subjPool, quota, excludeIds));
+  }
+
+  // If any subject had fewer eligible items than its quota, top up from remaining eligible subjects
+  // without ever lowering QC or breaking difficulty/track constraints
+  if (picked.length < targetCount) {
+    const remainingPool = pool.filter((q) => !excludeIds.has(q.id));
+    picked.push(...pickTopicDiversified(remainingPool, targetCount - picked.length, excludeIds));
+  }
+
+  return shuffleArrayInPlace(picked).slice(0, targetCount);
+}
+
+/**
+ * Fetches all eligible active, non-REJECTED questions matching strict subject/difficulty/track criteria.
+ * NEVER lowers QC threshold or includes inactive/REJECTED questions.
+ */
+function fetchEligibleQuestions(
+  db: DatabaseSync,
+  params: {
+    subject: SubjectKey | 'all';
+    difficulty: Difficulty | null;
+    examTrack: ExamTrackCategory | null;
+  }
+): ProtectedQuestion[] {
+  const { subject, difficulty, examTrack } = params;
+
+  if (examTrack) {
+    const trackSourceTag =
+      examTrack === 'pretest'
+        ? 'TRACK_PRETEST'
+        : examTrack === 'general'
+          ? 'TRACK_GENERAL'
+          : 'TRACK_GIFTED';
+    const trackDiffs: [Difficulty, Difficulty] =
+      examTrack === 'pretest'
+        ? ['BASIC', 'NORMAL']
+        : examTrack === 'general'
+          ? ['NORMAL', 'ADVANCED']
+          : ['HARD', 'EXPERT'];
+
+    const conditions = [
+      'active = 1',
+      "qc_status != 'REJECTED'",
+      '(source_tag = ? OR difficulty IN (?, ?))',
+    ];
+    const binds: Array<string | number> = [trackSourceTag, trackDiffs[0], trackDiffs[1]];
+    if (subject !== 'all') {
+      conditions.push('subject = ?');
+      binds.push(subject);
+    }
+    if (difficulty) {
+      conditions.push('difficulty = ?');
+      binds.push(difficulty);
+    }
+    const rows = db
+      .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
+      .all(...binds) as unknown as ProtectedQuestionRow[];
+    return rows.map(rowToProtectedQuestion);
+  }
+
+  const conditions = ['active = 1', "qc_status != 'REJECTED'"];
+  const binds: Array<string | number> = [];
+  if (subject !== 'all') {
+    conditions.push('subject = ?');
+    binds.push(subject);
+  }
+  if (difficulty) {
+    conditions.push('difficulty = ?');
+    binds.push(difficulty);
+  }
+  const rows = db
+    .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
+    .all(...binds) as unknown as ProtectedQuestionRow[];
+  return rows.map(rowToProtectedQuestion);
+}
+
+/**
+ * WP-03: Collects all question IDs previously seen by a student across their server exam sessions,
+ * merged with optional client-reported seen IDs (for cross-restart Firestore history awareness).
+ */
+export function getStudentSeenQuestionIds(
+  db: DatabaseSync,
+  ownerUserId: string,
+  extraSeenIds?: string[]
+): Set<string> {
+  const seen = new Set<string>();
+  const rows = db
+    .prepare('SELECT question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ?')
+    .all(ownerUserId) as Array<{ question_ids_json: string }>;
+
+  for (const row of rows) {
+    try {
+      const ids = JSON.parse(row.question_ids_json) as unknown;
+      if (Array.isArray(ids)) {
+        for (const id of ids) {
+          if (typeof id === 'string' && id.trim()) seen.add(id.trim());
+        }
+      }
+    } catch {
+      // ignore malformed historical JSON
+    }
+  }
+
+  if (Array.isArray(extraSeenIds)) {
+    for (const id of extraSeenIds.slice(0, 2000)) {
+      if (typeof id === 'string' && id.trim()) seen.add(id.trim());
+    }
+  }
+
+  return seen;
+}
+
+export interface QuestionSelectionAnalysisResult {
+  status:
+    | 'ok'
+    | 'shortfall_confirmation_required'
+    | 'no_eligible_questions'
+    | 'no_unseen_available';
+  selected: ProtectedQuestion[];
+  unseenShortfall?: UnseenShortfallNotice;
+  proposal?: UnseenShortfallProposal;
+  distributionRule: string;
+}
+
+/**
+ * WP-03: Server-side Question Selection Engine with Unseen Shortfall Policy Enforcement.
+ * - Never lowers QC threshold (`active = 1 AND qc_status != 'REJECTED'`).
+ * - Never silently repeats seen questions or silently shrinks question count without explicit user confirmation.
+ * - Preserves subject, topic diversity, difficulty, and exam track distribution rules.
+ */
+export function selectQuestionsWithShortfallAnalysis(
+  db: DatabaseSync,
+  params: {
+    mode: ExamModeType;
+    subject: SubjectKey | 'all';
+    difficulty?: Difficulty | 'all';
+    examTrack?: ExamTrackCategory;
+    count: number;
+    requestedQuestionIds?: string[];
+    seenQuestionIds?: ReadonlySet<string>;
+    shortfallResolution?: UnseenShortfallResolution;
+  }
+): QuestionSelectionAnalysisResult {
+  ensureProtectedQuestionBankSeeded(db);
+
+  const safeCount = Math.max(1, Math.min(120, Math.floor(params.count)));
+  const diffFilter = params.difficulty && params.difficulty !== 'all' ? params.difficulty : null;
+  const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
+  const secureMode = isSecureExamMode(params.mode);
+  const resolution: UnseenShortfallResolution = params.shortfallResolution ?? 'require_confirm';
+
+  const distributionRule =
+    params.subject === 'all'
+      ? safeCount % SUBJECTS.length === 0
+        ? `กระจายเท่ากันครบ 6 วิชา (วิชาละ ${safeCount / SUBJECTS.length} ข้อ)`
+        : `กระจายครบ 6 วิชา (ขั้นต่ำวิชาละ ${Math.floor(safeCount / SUBJECTS.length)} ข้อ + เพิ่มอีก 1 ข้อให้ ${safeCount % SUBJECTS.length} วิชาตามลำดับ)`
+      : `คัดเลือกเฉพาะวิชาที่เลือกแบบกระจายหัวข้อ`;
+
+  // Explicit targeted questionIds (e.g. Wrong Book / Weak Point drill): serve exact valid active non-REJECTED items
+  if (Array.isArray(params.requestedQuestionIds) && params.requestedQuestionIds.length > 0) {
+    const boundedIds = Array.from(new Set(params.requestedQuestionIds.slice(0, 120)));
+    const map = getProtectedQuestionsByIds(db, boundedIds);
+    const ordered: ProtectedQuestion[] = [];
+    for (const id of boundedIds) {
+      const q = map.get(id);
+      if (q && q.active && q.qcStatus !== 'REJECTED') ordered.push(q);
+    }
+    if (ordered.length === 0) {
+      return { status: 'no_eligible_questions', selected: [], distributionRule };
+    }
+    return { status: 'ok', selected: ordered, distributionRule };
+  }
+
+  const eligible = fetchEligibleQuestions(db, {
+    subject: params.subject,
+    difficulty: diffFilter,
+    examTrack: track,
+  });
+
+  if (eligible.length === 0) {
+    return { status: 'no_eligible_questions', selected: [], distributionRule };
+  }
+
+  const seenSet = params.seenQuestionIds ?? new Set<string>();
+  const unseenPool = eligible.filter((q) => !seenSet.has(q.id));
+  const seenPool = eligible.filter((q) => seenSet.has(q.id));
+
+  // Case 1: Sufficient unseen eligible questions -> pick strictly unseen (0 repeats)
+  if (unseenPool.length >= safeCount) {
+    const picked = pickBalancedFromPool(unseenPool, {
+      subject: params.subject,
+      examTrack: track,
+      targetCount: safeCount,
+      excludeIds: new Set<string>(),
+    });
+    return {
+      status: 'ok',
+      selected: picked,
+      distributionRule,
+    };
+  }
+
+  // Case 2 & 3: Unseen shortfall (0 < unseen < requested) OR Zero unseen (unseen === 0)
+  const unseenAvailable = unseenPool.length;
+  const totalEligible = eligible.length;
+  const maxPossibleWithRepeats = Math.min(safeCount, totalEligible);
+  const repeatedNeeded = Math.max(0, maxPossibleWithRepeats - unseenAvailable);
+  const canUseUnseenOnly = unseenAvailable > 0;
+  const canIncludeRepeats = seenPool.length > 0 && repeatedNeeded > 0;
+  const allowedResolutions: Array<'use_unseen_only' | 'include_review_repeats'> = [];
+  if (canUseUnseenOnly) allowedResolutions.push('use_unseen_only');
+  if (canIncludeRepeats) allowedResolutions.push('include_review_repeats');
+
+  const proposal: UnseenShortfallProposal = {
+    requested: safeCount,
+    unseenAvailable,
+    totalEligible,
+    repeatedNeeded,
+    mode: params.mode,
+    isSecureExam: secureMode,
+    canUseUnseenOnly,
+    canIncludeRepeats,
+    allowedResolutions,
+    distributionRule,
+  };
+
+  // Never silently repeat or silently change count without explicit user confirmation
+  if (resolution === 'require_confirm') {
+    return {
+      status: 'shortfall_confirmation_required',
+      selected: [],
+      proposal,
+      distributionRule,
+    };
+  }
+
+  if (resolution === 'use_unseen_only') {
+    if (unseenAvailable === 0) {
+      return {
+        status: 'no_unseen_available',
+        selected: [],
+        proposal,
+        distributionRule,
+      };
+    }
+    const picked = pickBalancedFromPool(unseenPool, {
+      subject: params.subject,
+      examTrack: track,
+      targetCount: unseenAvailable,
+      excludeIds: new Set<string>(),
+    });
+    return {
+      status: 'ok',
+      selected: picked,
+      unseenShortfall: {
+        requested: safeCount,
+        unseenAvailable,
+        repeatedCount: 0,
+        totalEligible,
+        resolution: 'use_unseen_only',
+        distributionRule,
+      },
+      distributionRule,
+    };
+  }
+
+  // resolution === 'include_review_repeats':
+  // Pick ALL unseen first (balanced), then top up with seen review items (balanced), never pretending they are new!
+  const excludeIds = new Set<string>();
+  const pickedUnseen = pickBalancedFromPool(unseenPool, {
+    subject: params.subject,
+    examTrack: track,
+    targetCount: Math.min(safeCount, unseenAvailable),
+    excludeIds,
+  });
+  const remainingNeeded = Math.max(0, maxPossibleWithRepeats - pickedUnseen.length);
+  const pickedRepeats = pickBalancedFromPool(seenPool, {
+    subject: params.subject,
+    examTrack: track,
+    targetCount: remainingNeeded,
+    excludeIds,
+  });
+  const combined = shuffleArrayInPlace([...pickedUnseen, ...pickedRepeats]);
+
+  return {
+    status: 'ok',
+    selected: combined,
+    unseenShortfall: {
+      requested: safeCount,
+      unseenAvailable,
+      repeatedCount: pickedRepeats.length,
+      totalEligible,
+      resolution: 'include_review_repeats',
+      distributionRule,
+    },
+    distributionRule,
+  };
+}
+
+/**
+ * Selects balanced questions server-side for an exam session (backward-compatible wrapper).
  */
 export function selectQuestionsForExam(
   db: DatabaseSync,
@@ -606,161 +1067,17 @@ export function selectQuestionsForExam(
     requestedQuestionIds?: string[];
   }
 ): ProtectedQuestion[] {
-  ensureProtectedQuestionBankSeeded(db);
-
-  if (Array.isArray(params.requestedQuestionIds) && params.requestedQuestionIds.length > 0) {
-    const boundedIds = Array.from(new Set(params.requestedQuestionIds.slice(0, 120)));
-    const map = getProtectedQuestionsByIds(db, boundedIds);
-    const ordered: ProtectedQuestion[] = [];
-    for (const id of boundedIds) {
-      const q = map.get(id);
-      // V3.0.5 Phase 5: NEVER serve inactive or QC-REJECTED questions in exams
-      if (q && q.active && q.qcStatus !== 'REJECTED') ordered.push(q);
-    }
-    return ordered;
-  }
-
-  const safeCount = Math.max(1, Math.min(120, Math.floor(params.count)));
-  const diffFilter = params.difficulty && params.difficulty !== 'all' ? params.difficulty : null;
-  const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
-
-  // Dedicated Exam Track mode (Pre-Test / รอบทั่วไป / ห้องเรียนพิเศษ Gifted):
-  // Prioritize original authored track items first, then backfill from matching difficulty tiers.
-  if (track) {
-    const trackSourceTag =
-      track === 'pretest'
-        ? 'TRACK_PRETEST'
-        : track === 'general'
-          ? 'TRACK_GENERAL'
-          : 'TRACK_GIFTED';
-    const trackDiffs: [Difficulty, Difficulty] =
-      track === 'pretest'
-        ? ['BASIC', 'NORMAL']
-        : track === 'general'
-          ? ['NORMAL', 'ADVANCED']
-          : ['HARD', 'EXPERT'];
-
-    const picked: ProtectedQuestion[] = [];
-    const pickedIds = new Set<string>();
-
-    const primaryRows =
-      params.subject !== 'all'
-        ? (db
-            .prepare(
-              "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND source_tag = ? AND subject = ? ORDER BY RANDOM() LIMIT ?"
-            )
-            .all(trackSourceTag, params.subject, safeCount) as unknown as ProtectedQuestionRow[])
-        : (db
-            .prepare(
-              "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND source_tag = ? ORDER BY RANDOM() LIMIT ?"
-            )
-            .all(trackSourceTag, safeCount) as unknown as ProtectedQuestionRow[]);
-
-    for (const r of primaryRows) {
-      if (picked.length < safeCount && !pickedIds.has(r.id)) {
-        picked.push(rowToProtectedQuestion(r));
-        pickedIds.add(r.id);
-      }
-    }
-
-    if (picked.length < safeCount) {
-      const remaining = safeCount - picked.length;
-      const backfillRows =
-        params.subject !== 'all'
-          ? (db
-              .prepare(
-                "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? AND difficulty IN (?, ?) ORDER BY RANDOM() LIMIT ?"
-              )
-              .all(params.subject, trackDiffs[0], trackDiffs[1], remaining + 24) as unknown as ProtectedQuestionRow[])
-          : (db
-              .prepare(
-                "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND difficulty IN (?, ?) ORDER BY RANDOM() LIMIT ?"
-              )
-              .all(trackDiffs[0], trackDiffs[1], remaining + 36) as unknown as ProtectedQuestionRow[]);
-
-      for (const r of backfillRows) {
-        if (picked.length >= safeCount) break;
-        if (!pickedIds.has(r.id)) {
-          picked.push(rowToProtectedQuestion(r));
-          pickedIds.add(r.id);
-        }
-      }
-    }
-
-    for (let i = picked.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [picked[i], picked[j]] = [picked[j], picked[i]];
-    }
-    return picked.slice(0, safeCount);
-  }
-
-  if (params.subject !== 'all') {
-    const rows = diffFilter
-      ? (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? AND difficulty = ? ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(params.subject, diffFilter, safeCount) as unknown as ProtectedQuestionRow[])
-      : (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(params.subject, safeCount) as unknown as ProtectedQuestionRow[]);
-    return rows.map(rowToProtectedQuestion);
-  }
-
-  // Balanced selection across all 6 subjects (strictly excluding REJECTED questions)
-  const perSubject = Math.max(1, Math.floor(safeCount / SUBJECTS.length));
-  const picked: ProtectedQuestion[] = [];
-  const pickedIds = new Set<string>();
-
-  for (const subj of SUBJECTS) {
-    const rows = diffFilter
-      ? (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? AND difficulty = ? ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(subj.key, diffFilter, perSubject) as unknown as ProtectedQuestionRow[])
-      : (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ? ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(subj.key, perSubject) as unknown as ProtectedQuestionRow[]);
-    for (const r of rows) {
-      if (picked.length < safeCount && !pickedIds.has(r.id)) {
-        picked.push(rowToProtectedQuestion(r));
-        pickedIds.add(r.id);
-      }
-    }
-  }
-
-  if (picked.length < safeCount) {
-    const extraRows = diffFilter
-      ? (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' AND difficulty = ? ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(diffFilter, safeCount + 20) as unknown as ProtectedQuestionRow[])
-      : (db
-          .prepare(
-            "SELECT * FROM protected_questions WHERE active = 1 AND qc_status != 'REJECTED' ORDER BY RANDOM() LIMIT ?"
-          )
-          .all(safeCount + 20) as unknown as ProtectedQuestionRow[]);
-    for (const r of extraRows) {
-      if (picked.length >= safeCount) break;
-      if (!pickedIds.has(r.id)) {
-        picked.push(rowToProtectedQuestion(r));
-        pickedIds.add(r.id);
-      }
-    }
-  }
-
-  // Shuffle combined selection
-  for (let i = picked.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [picked[i], picked[j]] = [picked[j], picked[i]];
-  }
-  return picked.slice(0, safeCount);
+  const analysis = selectQuestionsWithShortfallAnalysis(db, {
+    mode: 'exam',
+    subject: params.subject,
+    difficulty: params.difficulty,
+    examTrack: params.examTrack,
+    count: params.count,
+    requestedQuestionIds: params.requestedQuestionIds,
+    seenQuestionIds: new Set<string>(),
+    shortfallResolution: 'use_unseen_only',
+  });
+  return analysis.selected;
 }
 
 export function upsertProtectedQuestionAdmin(
@@ -825,7 +1142,7 @@ export function upsertProtectedQuestionAdmin(
       question.question,
       JSON.stringify(question.choices),
       question.correctIndex,
-      question.acceptedAnswers ? JSON.stringify(question.acceptedAnswers) : null,
+      serializeAcceptedAnswersAndRule(question.acceptedAnswers, question.answerCheckRule),
       question.explanation,
       question.hint || '',
       question.recommendedSeconds || 60,
@@ -862,7 +1179,7 @@ export function upsertProtectedQuestionAdmin(
       question.question,
       JSON.stringify(question.choices),
       question.correctIndex,
-      question.acceptedAnswers ? JSON.stringify(question.acceptedAnswers) : null,
+      serializeAcceptedAnswersAndRule(question.acceptedAnswers, question.answerCheckRule),
       question.explanation,
       question.hint || '',
       question.recommendedSeconds || 60,
@@ -970,4 +1287,8 @@ export function getOrComputeAcademicQcReport(db: DatabaseSync, forceRefresh = fa
   const audit = runAcademicQualityControlAudit(questions);
   cachedQcReport = audit.report;
   return audit.report;
+}
+
+export function invalidateAcademicQcReportCache(): void {
+  cachedQcReport = null;
 }

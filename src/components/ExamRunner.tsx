@@ -33,13 +33,19 @@ import {
   Question,
   SUBJECT_MAP,
   isSecureExamMode,
+  isStructuredQuestionType,
   mapDifficultyToLevel6,
 } from '../types/exam';
-import { deriveThreeStepHints } from '../lib/ruleAnswerGrader';
+import {
+  deriveThreeStepHints,
+  gradeRuleBasedAnswer,
+  hasStructuredAnswerValue,
+} from '../lib/ruleAnswerGrader';
 import { formatSeconds } from '../lib/storageEngine';
 import { FiveColumnResultTable } from './FiveColumnResultTable';
 import { ConfirmDialog } from './ConfirmDialog';
 import { QuestionIllustration } from './QuestionIllustration';
+import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -520,7 +526,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const answeredCount = useMemo(() => {
     return session.questionIds.filter((id) => {
       const a = session.attempts[id];
-      return a && (a.selectedIndex !== null || Boolean(a.textAnswer && a.textAnswer.trim()));
+      return Boolean(
+        a &&
+          (a.selectedIndex !== null ||
+            Boolean(a.textAnswer && a.textAnswer.trim()) ||
+            hasStructuredAnswerValue(a.structuredAnswer))
+      );
     }).length;
   }, [session]);
 
@@ -621,6 +632,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             ...curAtt,
             selectedIndex: choiceIdx,
             textAnswer: null,
+            structuredAnswer: null,
             assistanceTracked: true,
             hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
             isUnknown: false,
@@ -711,6 +723,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           ...curAtt,
           selectedIndex: null,
           textAnswer: cleaned,
+          structuredAnswer: null,
           assistanceTracked: true,
           hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
           isUnknown: false,
@@ -732,6 +745,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           questionId: currentQId,
           selectedIndex: null,
           textAnswer: cleaned,
+          structuredAnswer: null,
           confidence: curAtt.confidence ?? null,
           hintsUsedCount: secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3),
           hintEvents: secureMode ? undefined : curAtt.hintEvents,
@@ -764,6 +778,123 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     resetIdleTimer,
   ]);
 
+  const handleSubmitStructuredAnswer = useCallback(
+    (structuredPayload: Record<string, unknown>) => {
+      if (idleLockedTriggeredRef.current) return;
+      const latest = sessionRef.current;
+      if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
+      const curAtt = latest.attempts[currentQId];
+      if (!curAtt || !hasStructuredAnswerValue(structuredPayload)) return;
+      resetIdleTimer();
+
+      const nowIso = new Date().toISOString();
+      const hintsUsed = secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3);
+
+      // Offline practice pool evaluates deterministically via ruleAnswerGrader; protected server sessions NEVER trust client grading
+      const isOfflinePractice =
+        !latest.serverManaged &&
+        currentQuestion.pool === 'OFFLINE_PRACTICE' &&
+        Boolean(currentQuestion.answerCheckRule);
+      const localEval = isOfflinePractice && currentQuestion.answerCheckRule
+        ? gradeRuleBasedAnswer(currentQuestion.answerCheckRule, { structuredAnswer: structuredPayload })
+        : null;
+      const localCorrect = localEval ? localEval.isCorrect : null;
+      const nextRevealed =
+        isOfflinePractice && localEval
+          ? {
+              ...(latest.revealedAnswers ?? {}),
+              [currentQId]: {
+                questionId: currentQId,
+                isCorrect: localEval.isCorrect,
+                correctIndex: currentQuestion.correctIndex ?? 0,
+                acceptedAnswers: currentQuestion.acceptedAnswers,
+                explanation: currentQuestion.explanation ?? '',
+                explanation_illustration_data: currentQuestion.explanation_illustration_data,
+              },
+            }
+          : latest.revealedAnswers;
+
+      const updated: ExamSession = {
+        ...latest,
+        revealedAnswers: nextRevealed,
+        attempts: {
+          ...latest.attempts,
+          [currentQId]: {
+            ...curAtt,
+            selectedIndex: null,
+            textAnswer: null,
+            structuredAnswer: structuredPayload,
+            assistanceTracked: true,
+            hintsUsedCount: hintsUsed,
+            isUnknown: false,
+            skipped: false,
+            isCorrect: localCorrect,
+            answeredAt: nowIso,
+            ...(isOfflinePractice && !curAtt.firstAttempt
+              ? {
+                  firstAttempt: {
+                    selectedIndex: null,
+                    textAnswer: null,
+                    structuredAnswer: structuredPayload,
+                    isCorrect: localCorrect,
+                    confidence: curAtt.confidence ?? null,
+                    hintsUsedCount: hintsUsed,
+                    recordedAt: nowIso,
+                  },
+                }
+              : {}),
+          },
+        },
+      };
+
+      triggerAutoSave(
+        updated,
+        latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
+      );
+
+      if (latest.serverManaged && onSaveAnswer) {
+        const seq = ++saveSeqRef.current;
+        void Promise.resolve(
+          onSaveAnswer({
+            session: updated,
+            questionId: currentQId,
+            selectedIndex: null,
+            textAnswer: null,
+            structuredAnswer: structuredPayload,
+            confidence: curAtt.confidence ?? null,
+            hintsUsedCount: hintsUsed,
+            hintEvents: secureMode ? undefined : curAtt.hintEvents,
+            timeSpentSec: curAtt.timeSpentSec,
+            elapsedSec: updated.elapsedSec,
+            currentIndex: updated.currentIndex,
+          })
+        )
+          .then((ok) => {
+            if (seq !== saveSeqRef.current) return;
+            if (ok === false) {
+              setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+            } else {
+              setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
+            }
+          })
+          .catch(() => {
+            if (seq !== saveSeqRef.current) return;
+            setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          });
+      }
+    },
+    [
+      currentQId,
+      currentQuestion,
+      secureMode,
+      revealedHintStep,
+      onSaveAnswer,
+      triggerAutoSave,
+      setSaveIndicator,
+      resetIdleTimer,
+    ]
+  );
+
   const handleMarkUnknownAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
     const latest = sessionRef.current;
@@ -780,6 +911,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           ...curAtt,
           selectedIndex: null,
           textAnswer: null,
+          structuredAnswer: null,
           isUnknown: true,
           skipped: false,
           isCorrect: null,
@@ -834,6 +966,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           ...curAtt,
           selectedIndex: null,
           textAnswer: null,
+          structuredAnswer: null,
           isUnknown: false,
           skipped: true,
           isCorrect: null,
@@ -874,7 +1007,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
@@ -891,17 +1027,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }
       }
 
+      const activeQ = questionMap.get(sessionRef.current.questionIds[sessionRef.current.currentIndex]);
+      const allowMcqHotkeys = !activeQ || !activeQ.questionType || activeQ.questionType === 'mcq';
       const key = e.key.toLowerCase();
-      if (key === 'a' || key === '1') {
+      if (allowMcqHotkeys && (key === 'a' || key === '1')) {
         e.preventDefault();
         handleSelectChoice(0);
-      } else if (key === 'b' || key === '2') {
+      } else if (allowMcqHotkeys && (key === 'b' || key === '2')) {
         e.preventDefault();
         handleSelectChoice(1);
-      } else if (key === 'c' || key === '3') {
+      } else if (allowMcqHotkeys && (key === 'c' || key === '3')) {
         e.preventDefault();
         handleSelectChoice(2);
-      } else if (key === 'd' || key === '4') {
+      } else if (allowMcqHotkeys && (key === 'd' || key === '4')) {
         e.preventDefault();
         handleSelectChoice(3);
       } else if (key === 'u') {
@@ -925,6 +1063,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     session.isPaused,
     confirmSubmit,
     secureMode,
+    questionMap,
     recordIntegrityEvent,
     handleSelectChoice,
     handleMarkUnknownAction,
@@ -936,7 +1075,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const passThreshold = session.accuracy >= 70;
     const grayCount = session.questionIds.filter((id) => {
       const a = session.attempts[id];
-      return !a || a.isUnknown || a.skipped || (a.selectedIndex === null && !a.textAnswer);
+      return (
+        !a ||
+        a.isUnknown ||
+        a.skipped ||
+        (a.selectedIndex === null && !a.textAnswer && !hasStructuredAnswerValue(a.structuredAnswer))
+      );
     }).length;
     const wrongCount = Math.max(0, session.totalQuestions - session.score - grayCount);
 
@@ -1138,6 +1282,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     currentQuestion.questionType === 'fraction' ||
     currentQuestion.questionType === 'numeric_unit' ||
     currentQuestion.questionType === 'short_answer';
+  const isStructuredQuestion = isStructuredQuestionType(currentQuestion.questionType);
 
   const handleRevealNextHint = () => {
     if (secureMode || isLocked) return;
@@ -1181,13 +1326,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     };
     triggerAutoSave(updated);
     const hasAnswer =
-      currentAttempt.selectedIndex !== null || Boolean(currentAttempt.textAnswer?.trim());
+      currentAttempt.selectedIndex !== null ||
+      Boolean(currentAttempt.textAnswer?.trim()) ||
+      hasStructuredAnswerValue(currentAttempt.structuredAnswer);
     if (updated.serverManaged && hasAnswer && onSaveAnswer) {
       void onSaveAnswer({
         session: updated,
         questionId: currentQId,
         selectedIndex: currentAttempt.selectedIndex,
         textAnswer: currentAttempt.textAnswer ?? null,
+        structuredAnswer: currentAttempt.structuredAnswer ?? null,
         confidence: toggled,
         hintsUsedCount: secureMode ? 0 : ((currentAttempt.hintsUsedCount ?? 0) as 0 | 1 | 2 | 3),
         hintEvents: secureMode ? undefined : currentAttempt.hintEvents,
@@ -1203,7 +1351,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const showInstantFeedback = Boolean(
     isPracticeInstant &&
       revealedForCurrent &&
-      (currentAttempt.selectedIndex !== null || Boolean(currentAttempt.textAnswer))
+      (currentAttempt.selectedIndex !== null ||
+        Boolean(currentAttempt.textAnswer) ||
+        hasStructuredAnswerValue(currentAttempt.structuredAnswer))
   );
 
   const handleToggleFlag = () => {
@@ -1523,6 +1673,24 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </div>
         </div>
 
+        {session.unseenShortfall && (
+          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
+            <span className="font-semibold">แจ้งสถานะความใหม่ของชุดข้อสอบ: </span>
+            {session.unseenShortfall.repeatedCount > 0 ? (
+              <span>
+                ขอทั้งหมด {session.unseenShortfall.requested} ข้อ · ใช้ข้อสอบใหม่{' '}
+                {session.unseenShortfall.unseenAvailable} ข้อ + ข้อทบทวนเดิม{' '}
+                {session.unseenShortfall.repeatedCount} ข้อ (ยืนยันโดยผู้เรียนแล้ว — ไม่ปลอมเป็นข้อใหม่)
+              </span>
+            ) : (
+              <span>
+                ขอทั้งหมด {session.unseenShortfall.requested} ข้อ · เลือกทำเฉพาะข้อสอบใหม่ที่มีอยู่จริง{' '}
+                {session.unseenShortfall.unseenAvailable} ข้อ (ไม่ใช้ข้อซ้ำ)
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
           <div
             className={`h-full transition-all duration-300 ${
@@ -1792,8 +1960,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 )}
               </div>
 
-              {/* Numeric / Fraction / Numeric+Unit / Short-Answer OR 4-Choice MCQ */}
-              {isTextInputQuestion ? (
+              {/* Structured (step_fill / matching / ordering / answer_reason) OR Text/Numeric OR 4-Choice MCQ */}
+              {isStructuredQuestion ? (
+                <StructuredQuestionWidget
+                  question={currentQuestion}
+                  savedStructuredAnswer={currentAttempt.structuredAnswer}
+                  disabled={isLocked || session.isPaused || isSubmitting}
+                  showInstantFeedback={showInstantFeedback}
+                  revealedIsCorrect={revealedForCurrent?.isCorrect ?? null}
+                  onActivity={resetIdleTimer}
+                  onSubmitStructured={handleSubmitStructuredAnswer}
+                />
+              ) : isTextInputQuestion ? (
                 <div className="mt-6 space-y-3">
                   <label className="block text-xs font-semibold text-slate-700">
                     {currentQuestion.questionType === 'fraction'
@@ -1955,7 +2133,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
 
                 <span className="hidden text-[11px] text-slate-400 sm:inline">
-                  คีย์ลัด: A/B/C/D ตอบ · U ไม่ทราบ · S ข้าม · ←/→ เปลี่ยนข้อ
+                  {isTextInputQuestion || isStructuredQuestion
+                    ? 'คีย์ลัด: U ไม่ทราบ · S ข้าม · ←/→ เปลี่ยนข้อ'
+                    : 'คีย์ลัด: A/B/C/D ตอบ · U ไม่ทราบ · S ข้าม · ←/→ เปลี่ยนข้อ'}
                 </span>
               </div>
 
@@ -1985,8 +2165,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         <>
                           <XCircle className="h-4 w-4 text-red-700" />
                           <span>
-                            ตอบผิด — เฉลยที่ถูกต้องคือข้อ{' '}
-                            {CHOICE_LABELS[revealedForCurrent.correctIndex]}
+                            {isTextInputQuestion || isStructuredQuestion
+                              ? revealedForCurrent.acceptedAnswers &&
+                                revealedForCurrent.acceptedAnswers.length > 0
+                                ? `ตอบไม่ถูกต้อง — คำตอบที่ถูกต้อง: ${revealedForCurrent.acceptedAnswers[0]}`
+                                : 'ตอบไม่ถูกต้อง — ตรวจสอบคำอธิบายเฉลยด้านล่าง'
+                              : `ตอบผิด — เฉลยที่ถูกต้องคือข้อ ${CHOICE_LABELS[revealedForCurrent.correctIndex]}`}
                           </span>
                         </>
                       )}
@@ -2068,7 +2252,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 const att = session.attempts[qId];
                 const isCurrent = idx === session.currentIndex;
                 const answered = Boolean(
-                  att && (att.selectedIndex !== null || Boolean(att.textAnswer && att.textAnswer.trim()))
+                  att &&
+                    (att.selectedIndex !== null ||
+                      Boolean(att.textAnswer && att.textAnswer.trim()) ||
+                      hasStructuredAnswerValue(att.structuredAnswer))
                 );
                 const isGray = Boolean(att && (att.isUnknown || att.skipped));
                 const flagged = att?.flagged;
@@ -2130,7 +2317,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
 
-            {(currentAttempt.selectedIndex !== null || currentAttempt.isUnknown || currentAttempt.skipped) &&
+            {(currentAttempt.selectedIndex !== null ||
+              Boolean(currentAttempt.textAnswer?.trim()) ||
+              hasStructuredAnswerValue(currentAttempt.structuredAnswer) ||
+              currentAttempt.isUnknown ||
+              currentAttempt.skipped) &&
               !isPracticeInstant && (
                 <button
                   type="button"
@@ -2143,6 +2334,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           ...currentAttempt,
                           selectedIndex: null,
                           textAnswer: null,
+                          structuredAnswer: null,
                           isUnknown: false,
                           skipped: false,
                           isCorrect: null,
@@ -2157,6 +2349,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         questionId: currentQId,
                         selectedIndex: null,
                         textAnswer: null,
+                        structuredAnswer: null,
                         timeSpentSec: currentAttempt.timeSpentSec,
                         elapsedSec: updated.elapsedSec,
                         currentIndex: updated.currentIndex,

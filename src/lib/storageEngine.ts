@@ -192,7 +192,7 @@ export function createInitialDatabase(): AppDatabase {
         'INFO',
         'System',
         'INIT_V304',
-        'เริ่มต้นระบบ SMART M.1 EXAM MASTER V3.0.4 (Server-Only Protected Question Bank & Secure Exam Engine)'
+        'เริ่มต้นระบบ SMART M.1 EXAM MASTER (Server-Only Protected Question Bank & Secure Exam Engine)'
       ),
     ],
     lastWatchdog: null,

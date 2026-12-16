@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import type { Request, Response, NextFunction, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
@@ -355,8 +357,20 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
   /* ==================== HEALTH & BOOTSTRAP ==================== */
   const serverStartedAt = new Date().toISOString();
+  let serverAppVersion = '3.1.0';
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'package.json');
+    const pkgRaw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    if (pkgRaw.version && pkgRaw.version.trim()) {
+      serverAppVersion = pkgRaw.version.trim();
+    }
+  } catch {
+    // fallback preserved
+  }
+  const LEGACY_SCHEMA_VERSION = '3.0.5';
+
   router.get('/health', (_req, res) => {
-    res.json({ ok: true, version: '3.1.0', timestamp: new Date().toISOString() });
+    res.json({ ok: true, version: serverAppVersion, timestamp: new Date().toISOString() });
   });
 
   router.get('/system/version', (_req, res) => {
@@ -375,7 +389,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
           : 'Local / Preview';
 
     res.json({
-      appVersion: '3.1.0',
+      appVersion: serverAppVersion,
+      schemaVersion: LEGACY_SCHEMA_VERSION,
       runtimeEnv,
       commitSha,
       startedAt: serverStartedAt,
@@ -389,7 +404,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         approvedCount: stats.byQcStatus.APPROVED ?? 0,
         rejectedCount: stats.byQcStatus.REJECTED ?? 0,
         byQcStatus: stats.byQcStatus,
-        bankVersion: `v3.1.0-live-${stats.total}q`,
+        bankVersion: `v${serverAppVersion}-live-${stats.total}q`,
       },
     });
   });
@@ -2018,6 +2033,179 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       });
 
       res.json({ ok: true, user: toPublicUser(updated) });
+    }
+  );
+
+  router.post(
+    '/admin/users',
+    requireAuth,
+    requireRole(['ADMIN', 'SUPER_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.authUser!;
+      const rawUsername = String(req.body?.username || '');
+      const rawEmail = String(req.body?.email || '');
+      const rawDisplayName = sanitizeText(req.body?.displayName, 80);
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const requestedRole = String(req.body?.role || 'STUDENT').toUpperCase() as UserRole;
+
+      if (!['STUDENT', 'PARENT', 'ADMIN'].includes(requestedRole)) {
+        return res
+          .status(400)
+          .json({ error: 'บทบาทที่อนุญาตให้สร้างได้คือ STUDENT, PARENT หรือ ADMIN เท่านั้น' });
+      }
+      if (requestedRole === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
+        logAudit({
+          actorUserId: actor.id,
+          actorRole: actor.role,
+          eventType: 'ADMIN_CREATE_USER_DENIED',
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: 'ADMIN attempted to create privileged ADMIN account',
+        });
+        return res
+          .status(403)
+          .json({ error: 'เฉพาะ SUPER_ADMIN เท่านั้นที่สร้างบัญชี ADMIN ได้' });
+      }
+
+      const usernameErr = validateUsername(rawUsername);
+      if (usernameErr) return res.status(400).json({ error: usernameErr });
+      const emailErr = validateEmail(rawEmail);
+      if (emailErr) return res.status(400).json({ error: emailErr });
+      const passErr = validatePasswordStrength(password);
+      if (passErr) return res.status(400).json({ error: passErr });
+
+      const username = normalizeUsername(rawUsername);
+      const email = normalizeEmail(rawEmail);
+      const displayName = rawDisplayName || username;
+
+      const existing = db
+        .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+        .get(username, email) as { id: string } | undefined;
+      if (existing) {
+        return res.status(409).json({ error: 'ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานในระบบแล้ว' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const userId = `usr_${crypto.randomUUID()}`;
+      const { hash, salt } = hashPassword(password);
+      const recoveryKey = generateRecoveryKey();
+      const recoveryKeyHash = sha256Hex(recoveryKey);
+
+      db.prepare(
+        `INSERT INTO users (
+          id, username, email, display_name, role, status, auth_provider,
+          password_hash, password_salt, recovery_key_hash, email_verified,
+          parental_consent_accepted, parental_consent_at, created_at, updated_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'password', ?, ?, ?, 1, 1, ?, ?, ?, ?)`
+      ).run(
+        userId,
+        username,
+        email,
+        displayName,
+        requestedRole,
+        hash,
+        salt,
+        recoveryKeyHash,
+        nowIso,
+        nowIso,
+        nowIso,
+        nowIso
+      );
+
+      if (requestedRole === 'STUDENT') {
+        ensureStudentStateRow(userId, displayName);
+      }
+
+      const created = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as DbUserRow;
+      logAudit({
+        actorUserId: actor.id,
+        actorRole: actor.role,
+        eventType: 'ADMIN_CREATE_USER_WITH_PASSWORD',
+        targetId: userId,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `${actor.role} created ${requestedRole} account @${username} (${email})`,
+      });
+
+      res.status(201).json({ ok: true, user: toPublicUser(created) });
+    }
+  );
+
+  router.patch(
+    '/admin/users/:userId/password',
+    requireAuth,
+    requireRole(['ADMIN', 'SUPER_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.authUser!;
+      const targetId = String(req.params.userId || '');
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      const passErr = validatePasswordStrength(newPassword);
+      if (passErr) return res.status(400).json({ error: passErr });
+
+      const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as unknown as
+        | DbUserRow
+        | undefined;
+      if (!target) return res.status(404).json({ error: 'ไม่พบบัญชีผู้ใช้' });
+
+      if (
+        target.id !== actor.id &&
+        (target.role === 'ADMIN' || target.role === 'SUPER_ADMIN') &&
+        actor.role !== 'SUPER_ADMIN'
+      ) {
+        logAudit({
+          actorUserId: actor.id,
+          actorRole: actor.role,
+          eventType: 'ADMIN_PASSWORD_CHANGE_DENIED',
+          targetId,
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: 'ADMIN attempted to set password of another privileged account',
+        });
+        return res
+          .status(403)
+          .json({ error: 'เฉพาะ SUPER_ADMIN เท่านั้นที่แก้ไขรหัสผ่านของบัญชี ADMIN/SUPER_ADMIN อื่นได้' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const { hash, salt } = hashPassword(newPassword);
+      const nextProvider =
+        target.auth_provider === 'google' ? 'hybrid' : target.auth_provider || 'password';
+
+      db.prepare(
+        `UPDATE users
+         SET password_hash = ?, password_salt = ?, auth_provider = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(hash, salt, nextProvider, nowIso, targetId);
+
+      // Immediately revoke active sessions (preserve actor's own current session if self-updating)
+      if (target.id === actor.id && req.authSessionId) {
+        db.prepare(
+          'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL'
+        ).run(nowIso, targetId, req.authSessionId);
+      } else {
+        db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(
+          nowIso,
+          targetId
+        );
+      }
+
+      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as unknown as DbUserRow;
+      logAudit({
+        actorUserId: actor.id,
+        actorRole: actor.role,
+        eventType: 'ADMIN_SET_USER_PASSWORD',
+        targetId,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `${actor.role} updated password for @${target.username} and revoked prior sessions`,
+      });
+
+      res.json({
+        ok: true,
+        user: toPublicUser(updated),
+        message: `บันทึกรหัสผ่านใหม่ให้ @${target.username} เรียบร้อยแล้ว`,
+      });
     }
   );
 

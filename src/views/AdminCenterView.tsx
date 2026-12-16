@@ -31,6 +31,7 @@ import {
   X,
   FileUp,
   Sparkles,
+  UserPlus,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -87,7 +88,13 @@ import {
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
+import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
 import { QuestionImportModal } from '../components/QuestionImportModal';
+import {
+  CreateUserWithPasswordModal,
+  ManageMyPasswordModal,
+} from '../components/AdminPasswordModals';
+import { APP_VERSION_TAG } from '../lib/appVersion';
 
 interface AuthActionResult {
   authorized: boolean;
@@ -117,7 +124,7 @@ interface AdminCenterViewProps {
   onAddLog: (level: 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR', module: string, action: string, message: string) => void;
 }
 
-type AdminTab = 'users' | 'academic_qc' | 'security' | 'cloud' | 'qa' | 'maintenance';
+type AdminTab = 'users' | 'academic_qc' | 'mastery_policy' | 'security' | 'cloud' | 'qa' | 'maintenance';
 
 export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   db,
@@ -181,6 +188,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importModalMode, setImportModalMode] = useState<'spreadsheet' | 'media'>('media');
   const [qcRefreshKey, setQcRefreshKey] = useState(0);
+  const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
+  const [myPasswordModalOpen, setMyPasswordModalOpen] = useState(false);
 
   React.useEffect(() => {
     const unsub = subscribeFirestoreUsage(() => {
@@ -761,7 +770,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            ศูนย์ผู้ดูแลระบบและระบบติดตั้งอัตโนมัติ (Admin Center V3.0.5)
+            ศูนย์ผู้ดูแลระบบและระบบติดตั้งอัตโนมัติ (Admin Center {APP_VERSION_TAG})
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             ติดตั้งและซิงก์ Google Drive / Google Sheets อัตโนมัติ, ดาวน์โหลด Source Code ZIP, ทดสอบ QA จริง, สำรองข้อมูล และกู้คืนระบบ
@@ -822,6 +831,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   : `Users & Roles (${managedUsers.length})`,
             },
             { key: 'academic_qc', label: 'Academic Quality Control' },
+            { key: 'mastery_policy', label: 'Mastery Policy (P3)' },
             { key: 'security', label: 'Security Dashboard & Audit Logs' },
             { key: 'cloud', label: 'Cloud Provisioning & Installer' },
             { key: 'qa', label: 'Automated QA & Acceptance' },
@@ -855,6 +865,19 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
+      {tab === 'mastery_policy' && (
+        <MasteryPolicyConfigPanel
+          onPolicyApplied={(policy) => {
+            onAddLog(
+              'SUCCESS',
+              'MASTERY_POLICY',
+              'POLICY_UPDATED',
+              `อัปเดตนโยบาย P3 Mastery เป็นเวอร์ชัน ${policy.version}`
+            );
+          }}
+        />
+      )}
+
       {tab === 'academic_qc' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-200 bg-indigo-50/60 p-5">
@@ -986,15 +1009,35 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                     : ' ดูผลสอบนักเรียน แก้ไขชื่อ ส่งรีเซ็ตรหัสผ่าน ระงับ/เปิดบัญชี STUDENT & PARENT และจัดการการเชื่อมผู้ปกครองได้ (การเปลี่ยนบทบาทและลบถาวรเฉพาะ SUPER_ADMIN)'}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={adminBusy}
-                onClick={() => void refreshAdminServerData()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${adminBusy ? 'animate-spin' : ''}`} />
-                รีเฟรชรายชื่อ
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => setCreateUserModalOpen(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  สร้างผู้ใช้ + กำหนดรหัสผ่าน
+                </button>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => setMyPasswordModalOpen(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  ตั้ง / แก้ไขรหัสผ่าน Admin
+                </button>
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => void refreshAdminServerData()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${adminBusy ? 'animate-spin' : ''}`} />
+                  รีเฟรชรายชื่อ
+                </button>
+              </div>
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -1162,7 +1205,17 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                 </button>
                               )}
 
-                              {canManageProfile && (
+                              {u.id === authUser.id ? (
+                                <button
+                                  type="button"
+                                  disabled={adminBusy}
+                                  onClick={() => setMyPasswordModalOpen(true)}
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-[#0F4C81] hover:bg-sky-100"
+                                >
+                                  <KeyRound className="h-3.5 w-3.5" />
+                                  ตั้ง/แก้รหัสผ่าน
+                                </button>
+                              ) : canManageProfile ? (
                                 <button
                                   type="button"
                                   disabled={adminBusy}
@@ -1170,10 +1223,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                     setConfirmAction({
                                       title: `ส่งลิงก์ตั้งรหัสผ่านใหม่ให้ ${u.displayName}`,
                                       description:
-                                        'ระบบจะส่งอีเมลรีเซ็ตรหัสผ่านจาก Firebase Authentication ไปยังอีเมลของผู้ใช้โดยตรง (ไม่มีการแสดงหรือบันทึกรหัสผ่าน)',
+                                        'ระบบจะส่งอีเมลรีเซ็ตรหัสผ่านจาก Firebase Authentication ไปยังอีเมลของผู้ใช้โดยตรงเพื่อให้ตั้งรหัสผ่านใหม่ได้อย่างปลอดภัย (ไม่มีการเก็บรหัสผ่านแบบข้อความธรรมดา)',
                                       details: [`อีเมลปลายทาง: ${u.email}`, `ผู้ใช้: @${u.username}`],
                                       danger: false,
-                                      confirmLabel: 'ส่งอีเมลรีเซ็ตรหัสผ่าน',
+                                      confirmLabel: 'ส่งอีเมลตั้งรหัสผ่านใหม่',
                                       action: () => handleSendPasswordReset(u),
                                     })
                                   }
@@ -1182,7 +1235,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                   <Mail className="h-3.5 w-3.5" />
                                   รีเซ็ตรหัส
                                 </button>
-                              )}
+                              ) : null}
 
                               {canSuspend && (
                                 <button
@@ -2550,6 +2603,27 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             `นำเข้าข้อสอบจากไฟล์เข้าคลังระบบ ${importedCount} ข้อ`
           );
           onQuestionsImported?.(importedCount);
+        }}
+      />
+
+      <CreateUserWithPasswordModal
+        open={createUserModalOpen}
+        isSuperAdmin={isSuperAdmin}
+        onClose={() => setCreateUserModalOpen(false)}
+        onCreated={(createdUser, msg) => {
+          setManagedUsers((prev) => [createdUser, ...prev.filter((u) => u.id !== createdUser.id)]);
+          setAdminMsg(msg);
+          onAddLog('SUCCESS', 'AdminUsers', 'CREATE_USER_PASSWORD', msg);
+          void refreshAdminServerData();
+        }}
+      />
+
+      <ManageMyPasswordModal
+        open={myPasswordModalOpen}
+        onClose={() => setMyPasswordModalOpen(false)}
+        onSuccess={(msg) => {
+          setAdminMsg(msg);
+          onAddLog('SUCCESS', 'AdminSecurity', 'ADMIN_PASSWORD_UPDATED', msg);
         }}
       />
 

@@ -1,3 +1,4 @@
+import { deleteApp, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   User as FirebaseUser,
@@ -5,8 +6,12 @@ import {
   browserSessionPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
+  getAuth,
+  inMemoryPersistence,
+  linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
   EmailAuthProvider,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -14,6 +19,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -26,6 +32,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getFirestore,
   limit,
   orderBy,
   query,
@@ -69,6 +76,7 @@ import {
   FIRESTORE_DATABASE_ID,
   OperationType,
   firebaseAuth,
+  firebaseClientConfig,
   firestoreDb,
   handleFirestoreError,
 } from './firebaseClient';
@@ -2197,6 +2205,318 @@ export async function adminSendUserPasswordResetFirestore(
     ok: true,
     message: `ส่งลิงก์ตั้งรหัสผ่านใหม่ไปยัง ${targetUser.email} เรียบร้อยแล้ว`,
   };
+}
+
+export function generateStrongPassword(length = 12): string {
+  const safeLen = Math.max(8, Math.min(32, Math.round(length)));
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%&*';
+  const all = upper + lower + digits + symbols;
+  const pick = (pool: string): string => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return pool[arr[0] % pool.length];
+  };
+  const chars: string[] = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < safeLen) {
+    chars.push(pick(all));
+  }
+  // Fisher-Yates shuffle with CSPRNG
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    const j = arr[0] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
+
+export function getMyPasswordProviderStatus(): {
+  hasPasswordProvider: boolean;
+  hasGoogleProvider: boolean;
+  email: string | null;
+} {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) {
+    return { hasPasswordProvider: false, hasGoogleProvider: false, email: null };
+  }
+  const providers = fbUser.providerData.map((p) => p.providerId);
+  return {
+    hasPasswordProvider: providers.includes('password'),
+    hasGoogleProvider: providers.includes('google.com'),
+    email: fbUser.email ?? null,
+  };
+}
+
+/**
+ * Allows the signed-in Admin or User to create/link an Email+Password login (if Google-only)
+ * OR update their existing password cleanly via Firebase Auth + immutable audit log.
+ */
+export async function setOrChangeMyPasswordFirestore(payload: {
+  currentPassword?: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; mode: 'created' | 'updated'; message: string }> {
+  const fbUser = firebaseAuth.currentUser;
+  const actor = cachedCurrentUser;
+  if (!fbUser || !actor || !fbUser.email) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชีที่มีอีเมลก่อนตั้งหรือแก้ไขรหัสผ่าน');
+  }
+
+  const newPassword = payload.newPassword;
+  if (typeof newPassword !== 'string' || newPassword.trim().length === 0 || newPassword.length < 6) {
+    throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  }
+  if (newPassword.length > 128) {
+    throw new Error('รหัสผ่านใหม่ต้องไม่เกิน 128 ตัวอักษร');
+  }
+
+  const { hasPasswordProvider, hasGoogleProvider } = getMyPasswordProviderStatus();
+
+  try {
+    if (!hasPasswordProvider) {
+      // Account signed in via Google only -> link a new email/password credential
+      const cred = EmailAuthProvider.credential(fbUser.email, newPassword);
+      try {
+        await linkWithCredential(fbUser, cred);
+      } catch (linkErr: unknown) {
+        const code = (linkErr as { code?: string })?.code ?? '';
+        if (code === 'auth/requires-recent-login' && hasGoogleProvider) {
+          await reauthenticateWithPopup(fbUser, new GoogleAuthProvider());
+          await linkWithCredential(fbUser, cred);
+        } else {
+          throw linkErr;
+        }
+      }
+      await writeAuditLogSafe({
+        actorUid: fbUser.uid,
+        actorRole: actor.role,
+        eventType: 'USER_PASSWORD_CREATED',
+        targetId: fbUser.uid,
+        status: 'SUCCESS',
+        detail: `Linked email/password login credential for ${actor.email}`,
+      });
+      return {
+        ok: true,
+        mode: 'created',
+        message: 'กำหนดและสร้างรหัสผ่านสำหรับบัญชีของคุณเรียบร้อยแล้ว (สามารถใช้เข้าสู่ระบบด้วยอีเมล+รหัสผ่านได้ทันที)',
+      };
+    }
+
+    // Account already has email/password -> reauthenticate then update password
+    if (payload.currentPassword && payload.currentPassword.length > 0) {
+      const currentCred = EmailAuthProvider.credential(fbUser.email, payload.currentPassword);
+      await reauthenticateWithCredential(fbUser, currentCred);
+    } else if (hasGoogleProvider) {
+      await reauthenticateWithPopup(fbUser, new GoogleAuthProvider());
+    } else {
+      throw new Error('กรุณากรอกรหัสผ่านเดิมเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่าน');
+    }
+
+    await updatePassword(fbUser, newPassword);
+
+    await writeAuditLogSafe({
+      actorUid: fbUser.uid,
+      actorRole: actor.role,
+      eventType: 'USER_PASSWORD_UPDATED',
+      targetId: fbUser.uid,
+      status: 'SUCCESS',
+      detail: `Updated account password for ${actor.email}`,
+    });
+
+    return {
+      ok: true,
+      mode: 'updated',
+      message: 'แก้ไขรหัสผ่านบัญชีของคุณเรียบร้อยแล้ว',
+    };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('รหัสผ่านเดิมไม่ถูกต้อง กรุณาตรวจสอบแล้วลองใหม่อีกครั้ง');
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('รหัสผ่านใหม่ยังไม่ปลอดภัยพอ กรุณาตั้งอย่างน้อย 6 ตัวอักษรขึ้นไป');
+    }
+    if (code === 'auth/requires-recent-login') {
+      throw new Error('กรุณากรอกรหัสผ่านเดิม หรือออกจากระบบแล้วเข้าสู่ระบบใหม่ก่อนเปลี่ยนรหัสผ่าน');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error('ยังไม่ได้เปิดใช้งาน Email/Password Sign-in ใน Firebase Console ของโปรเจกต์นี้');
+    }
+    throw new Error(err instanceof Error ? mapFirebaseError(err) : 'ไม่สามารถบันทึกรหัสผ่านได้');
+  }
+}
+
+/**
+ * Admin / SUPER_ADMIN creates a new user account with a chosen password via an isolated
+ * secondary Firebase App (in-memory persistence) so the Admin stays signed in.
+ * Strictly respects existing Firestore Security Rules without weakening any rule.
+ */
+export async function adminCreateUserWithPasswordFirestore(payload: {
+  username: string;
+  email: string;
+  displayName: string;
+  password: string;
+  role: 'STUDENT' | 'PARENT' | 'ADMIN';
+}): Promise<{ ok: true; user: AuthUser; message: string }> {
+  const fbUser = firebaseAuth.currentUser;
+  const actor = cachedCurrentUser;
+  if (!fbUser || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
+    throw new Error('เฉพาะผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) เท่านั้นที่สร้างบัญชีผู้ใช้พร้อมรหัสผ่านได้');
+  }
+  if (payload.role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
+    throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่สร้างบัญชี ADMIN ได้');
+  }
+
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail) || normalizedEmail.length > 160) {
+    throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+  }
+  const cleanDisplayName = payload.displayName.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80);
+  if (cleanDisplayName.length < 1) {
+    throw new Error('กรุณาระบุชื่อแสดงผลของผู้ใช้');
+  }
+  const password = payload.password;
+  if (typeof password !== 'string' || password.trim().length === 0 || password.length < 6) {
+    throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  }
+  if (password.length > 128) {
+    throw new Error('รหัสผ่านต้องไม่เกิน 128 ตัวอักษร');
+  }
+
+  const randBytes = new Uint8Array(6);
+  crypto.getRandomValues(randBytes);
+  const randSuffix = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const secondaryApp = initializeApp(firebaseClientConfig, `admin-user-create-${Date.now()}-${randSuffix}`);
+  const secondaryAuth = getAuth(secondaryApp);
+  const secondaryDb = getFirestore(secondaryApp, FIRESTORE_DATABASE_ID);
+
+  try {
+    await setPersistence(secondaryAuth, inMemoryPersistence);
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, normalizedEmail, password);
+    const newUid = cred.user.uid;
+    const cleanUsername = sanitizeUsername(payload.username || normalizedEmail.split('@')[0], newUid);
+
+    try {
+      await updateProfile(cred.user, { displayName: cleanDisplayName });
+    } catch {
+      // Non-fatal
+    }
+
+    const nowIso = new Date().toISOString();
+    const baseUserDoc = {
+      uid: newUid,
+      username: cleanUsername,
+      email: normalizedEmail,
+      displayName: cleanDisplayName,
+      role: payload.role,
+      status: actor.role === 'SUPER_ADMIN' ? 'ACTIVE' : 'PENDING_APPROVAL',
+      authProvider: 'password' as const,
+      emailVerified: false,
+      parentalConsentAccepted: true,
+      parentalConsentAt: nowIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+    };
+
+    if (actor.role === 'SUPER_ADMIN') {
+      // SUPER_ADMIN provisions /users, /admins (if ADMIN), and /student_states (if STUDENT) atomically
+      const batch = writeBatch(firestoreDb);
+      batch.set(doc(firestoreDb, 'users', newUid), baseUserDoc);
+      if (payload.role === 'ADMIN') {
+        batch.set(doc(firestoreDb, 'admins', newUid), {
+          uid: newUid,
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          grantedBy: fbUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (payload.role === 'STUDENT') {
+        batch.set(
+          doc(firestoreDb, 'student_states', newUid),
+          buildDefaultStudentStateDoc(newUid, cleanDisplayName)
+        );
+      }
+      await batch.commit();
+      recordFirestoreWrite(payload.role === 'PARENT' ? 1 : 2);
+    } else {
+      // ADMIN creates /users/{newUid} via the newly created user's session (PENDING_APPROVAL),
+      // then immediately approves it to ACTIVE using the primary ADMIN session per firestore.rules
+      await setDoc(doc(secondaryDb, 'users', newUid), baseUserDoc);
+      recordFirestoreWrite(1);
+
+      const batch = writeBatch(firestoreDb);
+      batch.update(doc(firestoreDb, 'users', newUid), {
+        status: 'ACTIVE',
+        updatedAt: serverTimestamp(),
+      });
+      if (payload.role === 'STUDENT') {
+        batch.set(
+          doc(firestoreDb, 'student_states', newUid),
+          buildDefaultStudentStateDoc(newUid, cleanDisplayName)
+        );
+      }
+      await batch.commit();
+      recordFirestoreWrite(payload.role === 'STUDENT' ? 2 : 1);
+    }
+
+    await writeAuditLogSafe({
+      actorUid: fbUser.uid,
+      actorRole: actor.role,
+      eventType: 'ADMIN_CREATE_USER_WITH_PASSWORD',
+      targetId: newUid,
+      status: 'SUCCESS',
+      detail: `${actor.role} created ${payload.role} account @${cleanUsername} (${normalizedEmail})`,
+    });
+
+    const createdUser: AuthUser = {
+      id: newUid,
+      username: cleanUsername,
+      email: normalizedEmail,
+      displayName: cleanDisplayName,
+      role: payload.role,
+      status: 'ACTIVE',
+      authProvider: 'password',
+      emailVerified: false,
+      parentalConsentAccepted: true,
+      parentalConsentAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastLoginAt: nowIso,
+    };
+
+    return {
+      ok: true,
+      user: createdUser,
+      message: `สร้างบัญชี ${cleanDisplayName} (${normalizedEmail}) พร้อมกำหนดรหัสผ่านเรียบร้อยแล้ว`,
+    };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'auth/email-already-in-use') {
+      throw new Error('อีเมลนี้มีบัญชีอยู่ในระบบแล้ว หากต้องการตั้งรหัสผ่านใหม่ให้กดปุ่ม "รีเซ็ตรหัส" เพื่อส่งลิงก์ทางอีเมล');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error('ยังไม่ได้เปิดใช้งาน Email/Password Sign-in ใน Firebase Console ของโปรเจกต์นี้');
+    }
+    throw new Error(err instanceof Error ? mapFirebaseError(err) : 'ไม่สามารถสร้างบัญชีผู้ใช้ได้');
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore cleanup error
+    }
+    try {
+      await deleteApp(secondaryApp);
+    } catch {
+      // ignore cleanup error
+    }
+  }
 }
 
 export async function adminListParentLinksFirestore(): Promise<{ links: AdminParentLinkRecord[] }> {

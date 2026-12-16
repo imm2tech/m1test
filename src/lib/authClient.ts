@@ -14,6 +14,7 @@ import {
 } from '../types/auth';
 import { Question } from '../types/exam';
 import {
+  adminCreateUserWithPasswordFirestore,
   adminGetAuditLogsFirestore,
   adminGetSecuritySummaryFirestore,
   adminGetStudentInsightFirestore,
@@ -31,8 +32,10 @@ import {
   deleteMyAccountFirestore,
   superAdminDeleteUserAccountFirestore,
   exportMyAccountDataFirestore,
+  generateStrongPassword,
   getBootstrapStatusFirestore,
   getCachedAuthUser,
+  getMyPasswordProviderStatus,
   getParentChildrenFirestore,
   getSharedQuestionsFirestore,
   getStudentLinksFirestore,
@@ -50,6 +53,7 @@ import {
   runIdempotentSqliteToFirestoreMigration,
   saveStudentStateFirestore,
   sendPasswordResetPersistent,
+  setOrChangeMyPasswordFirestore,
   signInGooglePersistent,
   subscribePersistentAuth,
   updateParentChildGoalsFirestore,
@@ -81,6 +85,9 @@ export const loginWithEmailPassword = loginEmailPasswordPersistent;
 export const resendVerificationEmail = resendVerificationEmailPersistent;
 export const reloadEmailVerificationStatus = reloadEmailVerificationStatusPersistent;
 export const sendFirebasePasswordReset = sendPasswordResetPersistent;
+export const getMyPasswordStatus = getMyPasswordProviderStatus;
+export const setOrChangeMyPassword = setOrChangeMyPasswordFirestore;
+export const generateSecurePassword = generateStrongPassword;
 
 export const getCurrentSession = async (): Promise<{
   user: AuthUser;
@@ -175,6 +182,13 @@ export const adminUpdateUserDisplayName = (userId: string, displayName: string) 
   adminUpdateUserDisplayNameFirestore(userId, displayName);
 export const adminSendUserPasswordReset = (userId: string) =>
   adminSendUserPasswordResetFirestore(userId);
+export const adminCreateUserWithPassword = (payload: {
+  username: string;
+  email: string;
+  displayName: string;
+  password: string;
+  role: 'STUDENT' | 'PARENT' | 'ADMIN';
+}) => adminCreateUserWithPasswordFirestore(payload);
 export const adminGetStudentInsight = (studentId: string): Promise<AdminStudentInsight> =>
   adminGetStudentInsightFirestore(studentId);
 export const adminListParentLinks = (): Promise<{ links: AdminParentLinkRecord[] }> =>

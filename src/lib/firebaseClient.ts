@@ -7,6 +7,7 @@ import { recordFirestoreQuotaError, recordFirestoreRead } from './firestoreUsage
 export const DEPLOYMENT_OWNER_EMAIL = 'immb251@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const firebaseClientConfig = Object.freeze({ ...firebaseConfig });
 
 // Reuse existing initialized Firebase app across all modules (Admin Workspace OAuth & User Auth)
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);

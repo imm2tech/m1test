@@ -49,6 +49,7 @@ import {
   updateParentChildGoals,
 } from '../lib/authClient';
 import { downloadParentProgressPdf } from '../lib/parentReportPdf';
+import { APP_BRAND_NAME, APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 interface ParentDashboardViewProps {
@@ -327,7 +328,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
   const handleDownloadParentReport = () => {
     const lines = [
-      `รายงานความก้าวหน้าการเตรียมสอบเข้า ม.1 — SMART M.1 EXAM MASTER V3.0.5 (6 วิชา)`,
+      `รายงานความก้าวหน้าการเตรียมสอบเข้า ม.1 — ${APP_BRAND_NAME} (6 วิชา)`,
       `วันที่ออกรายงาน: ${new Date().toLocaleString('th-TH', { timeZone: BANGKOK_TIMEZONE })}`,
       `ผู้ปกครอง: ${authUser.displayName} (${authUser.email})`,
       `นักเรียน: ${viewDb.profile.name} (${viewDb.profile.grade})`,
@@ -406,7 +407,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            แดชบอร์ดผู้ปกครอง (Parent Dashboard V3.0.5)
+            แดชบอร์ดผู้ปกครอง (Parent Dashboard {APP_VERSION_TAG})
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             เชื่อมต่อและติดตามผลบุตรหลานได้หลายคนแบบแยกบัญชีอิสระ รายงานรายวัน รายสัปดาห์ รายเดือน ครบทั้ง 6 วิชา และตั้งเป้าหมายการเรียน
@@ -1082,6 +1083,12 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                               >
                                 {h.score}/{h.totalQuestions} ({h.accuracy}%)
                               </span>
+                              {h.regradeHistory && h.regradeHistory.length > 0 && (
+                                <div className="mt-0.5 font-sans text-[10px] font-medium text-amber-700">
+                                  ปรับคะแนนแล้ว (เดิม {h.regradeHistory[0].originalScore}/
+                                  {h.regradeHistory[0].originalTotalQuestions})
+                                </div>
+                              )}
                             </td>
                             <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums">
                               {formatSeconds(h.elapsedSec)}

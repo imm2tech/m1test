@@ -2,7 +2,11 @@ import {
   AppDatabase,
   ErrorCauseKey,
   ExamSession,
+  MasteryPolicyChangeDiffItem,
   MasteryPolicyConfig,
+  MasteryPolicyEditableFields,
+  MasteryPolicyValidationError,
+  MasteryPolicyValidationResult,
   Question,
   QuestionAttempt,
   SUBJECTS,
@@ -29,7 +33,7 @@ import { inferSubjectFromQuestionId, summarizeSessionAttempts } from './reportMe
 
 export const P3_MASTERY_POLICY_VERSION = '2026-12-12-p3.1';
 
-export const DEFAULT_MASTERY_POLICY: MasteryPolicyConfig = {
+export const DEFAULT_MASTERY_POLICY: MasteryPolicyConfig = Object.freeze({
   version: P3_MASTERY_POLICY_VERSION,
   minUniqueQuestions: 3,
   minSessions: 2,
@@ -37,7 +41,211 @@ export const DEFAULT_MASTERY_POLICY: MasteryPolicyConfig = {
   promoteMasteredAccuracyPct: 80,
   demoteMasteredAccuracyPct: 70,
   minRecentCoverageDays: 30,
-};
+});
+
+export const MASTERY_POLICY_BOUNDS = {
+  minUniqueQuestions: { min: 2, max: 30, labelTh: 'จำนวนข้อใหม่ไม่ซ้ำขั้นต่ำ', unitTh: 'ข้อ' },
+  minSessions: { min: 2, max: 10, labelTh: 'จำนวนรอบสอบขั้นต่ำ', unitTh: 'รอบ' },
+  minIndependentAccuracyPct: { min: 30, max: 95, labelTh: 'ความแม่นยำทำเองขั้นต่ำ (ระดับเข้าใจดี)', unitTh: '%' },
+  demoteMasteredAccuracyPct: { min: 40, max: 95, labelTh: 'เกณฑ์คงระดับยืนยันแล้ว (Hysteresis Floor)', unitTh: '%' },
+  promoteMasteredAccuracyPct: { min: 50, max: 100, labelTh: 'เกณฑ์เลื่อนขั้นยืนยันแล้ว (Mastered)', unitTh: '%' },
+  minRecentCoverageDays: { min: 7, max: 365, labelTh: 'ช่วงวันหลักฐานล่าสุด (Recency Window)', unitTh: 'วัน' },
+  minHysteresisGapPct: 5,
+} as const;
+
+let activeMasteryPolicyRuntime: MasteryPolicyConfig = { ...DEFAULT_MASTERY_POLICY };
+
+export function getActiveMasteryPolicy(): MasteryPolicyConfig {
+  return { ...activeMasteryPolicyRuntime };
+}
+
+export function setActiveMasteryPolicy(policy: MasteryPolicyConfig | null | undefined): MasteryPolicyConfig {
+  if (!policy) {
+    activeMasteryPolicyRuntime = { ...DEFAULT_MASTERY_POLICY };
+    return getActiveMasteryPolicy();
+  }
+  const check = validateMasteryPolicyInput(policy);
+  if (!check.valid || !check.normalized) {
+    return getActiveMasteryPolicy();
+  }
+  const version =
+    typeof policy.version === 'string' && policy.version.trim().length > 0
+      ? policy.version.trim().slice(0, 64)
+      : P3_MASTERY_POLICY_VERSION;
+  activeMasteryPolicyRuntime = {
+    version,
+    ...check.normalized,
+  };
+  return getActiveMasteryPolicy();
+}
+
+export function validateMasteryPolicyInput(
+  raw: Partial<MasteryPolicyEditableFields> | Record<string, unknown> | null | undefined
+): MasteryPolicyValidationResult {
+  const errors: MasteryPolicyValidationError[] = [];
+  if (!raw || typeof raw !== 'object') {
+    return {
+      valid: false,
+      errors: [
+        {
+          field: 'minUniqueQuestions',
+          code: 'INVALID_PAYLOAD',
+          message: 'ข้อมูลนโยบาย Mastery ไม่ถูกต้อง',
+        },
+      ],
+    };
+  }
+
+  const checkIntField = (
+    field: keyof MasteryPolicyEditableFields,
+    bounds: { min: number; max: number; labelTh: string; unitTh: string }
+  ): number | null => {
+    const val = (raw as Record<string, unknown>)[field];
+    const num = typeof val === 'number' ? val : Number(val);
+    if (
+      val === null ||
+      val === undefined ||
+      val === '' ||
+      typeof val === 'boolean' ||
+      !Number.isFinite(num) ||
+      !Number.isInteger(num)
+    ) {
+      errors.push({
+        field,
+        code: 'INVALID_INTEGER',
+        message: `${bounds.labelTh} ต้องเป็นจำนวนเต็มระหว่าง ${bounds.min}–${bounds.max} ${bounds.unitTh}`,
+      });
+      return null;
+    }
+    if (num < bounds.min || num > bounds.max) {
+      errors.push({
+        field,
+        code: 'OUT_OF_RANGE',
+        message: `${bounds.labelTh} ต้องอยู่ระหว่าง ${bounds.min}–${bounds.max} ${bounds.unitTh} (ได้รับ ${num})`,
+      });
+      return null;
+    }
+    return num;
+  };
+
+  const minUniqueQuestions = checkIntField(
+    'minUniqueQuestions',
+    MASTERY_POLICY_BOUNDS.minUniqueQuestions
+  );
+  const minSessions = checkIntField('minSessions', MASTERY_POLICY_BOUNDS.minSessions);
+  const minIndependentAccuracyPct = checkIntField(
+    'minIndependentAccuracyPct',
+    MASTERY_POLICY_BOUNDS.minIndependentAccuracyPct
+  );
+  const demoteMasteredAccuracyPct = checkIntField(
+    'demoteMasteredAccuracyPct',
+    MASTERY_POLICY_BOUNDS.demoteMasteredAccuracyPct
+  );
+  const promoteMasteredAccuracyPct = checkIntField(
+    'promoteMasteredAccuracyPct',
+    MASTERY_POLICY_BOUNDS.promoteMasteredAccuracyPct
+  );
+  const minRecentCoverageDays = checkIntField(
+    'minRecentCoverageDays',
+    MASTERY_POLICY_BOUNDS.minRecentCoverageDays
+  );
+
+  // Strict threshold order & hysteresis invariants (prevents single-slip oscillation and inverted tiers)
+  if (
+    minIndependentAccuracyPct !== null &&
+    demoteMasteredAccuracyPct !== null &&
+    minIndependentAccuracyPct > demoteMasteredAccuracyPct
+  ) {
+    errors.push({
+      field: 'thresholdOrder',
+      code: 'PROFICIENT_ABOVE_DEMOTE',
+      message: `เกณฑ์ระดับเข้าใจดี (${minIndependentAccuracyPct}%) ต้องไม่สูงกว่าเกณฑ์คงระดับยืนยันแล้ว (${demoteMasteredAccuracyPct}%)`,
+    });
+  }
+
+  if (
+    minIndependentAccuracyPct !== null &&
+    promoteMasteredAccuracyPct !== null &&
+    minIndependentAccuracyPct >= promoteMasteredAccuracyPct
+  ) {
+    errors.push({
+      field: 'thresholdOrder',
+      code: 'PROFICIENT_NOT_BELOW_PROMOTE',
+      message: `เกณฑ์ระดับเข้าใจดี (${minIndependentAccuracyPct}%) ต้องต่ำกว่าเกณฑ์เลื่อนขั้นยืนยันแล้ว (${promoteMasteredAccuracyPct}%)`,
+    });
+  }
+
+  if (
+    demoteMasteredAccuracyPct !== null &&
+    promoteMasteredAccuracyPct !== null
+  ) {
+    if (demoteMasteredAccuracyPct >= promoteMasteredAccuracyPct) {
+      errors.push({
+        field: 'thresholdOrder',
+        code: 'DEMOTE_NOT_BELOW_PROMOTE',
+        message: `เกณฑ์คงระดับยืนยันแล้ว (${demoteMasteredAccuracyPct}%) ต้องต่ำกว่าเกณฑ์เลื่อนขั้น (${promoteMasteredAccuracyPct}%) เพื่อรักษา Hysteresis`,
+      });
+    } else if (
+      promoteMasteredAccuracyPct - demoteMasteredAccuracyPct <
+      MASTERY_POLICY_BOUNDS.minHysteresisGapPct
+    ) {
+      errors.push({
+        field: 'thresholdOrder',
+        code: 'HYSTERESIS_BAND_TOO_NARROW',
+        message: `ช่วงกันการแกว่งของระดับ (Promote − Demote) ต้องห่างกันอย่างน้อย ${MASTERY_POLICY_BOUNDS.minHysteresisGapPct}%`,
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    errors: [],
+    normalized: {
+      minUniqueQuestions: minUniqueQuestions!,
+      minSessions: minSessions!,
+      minIndependentAccuracyPct: minIndependentAccuracyPct!,
+      promoteMasteredAccuracyPct: promoteMasteredAccuracyPct!,
+      demoteMasteredAccuracyPct: demoteMasteredAccuracyPct!,
+      minRecentCoverageDays: minRecentCoverageDays!,
+    },
+  };
+}
+
+export function diffMasteryPolicies(
+  before: MasteryPolicyEditableFields,
+  after: MasteryPolicyEditableFields
+): MasteryPolicyChangeDiffItem[] {
+  const fields: Array<keyof MasteryPolicyEditableFields> = [
+    'minUniqueQuestions',
+    'minSessions',
+    'minIndependentAccuracyPct',
+    'demoteMasteredAccuracyPct',
+    'promoteMasteredAccuracyPct',
+    'minRecentCoverageDays',
+  ];
+  const diffs: MasteryPolicyChangeDiffItem[] = [];
+  for (const field of fields) {
+    if (before[field] !== after[field]) {
+      const meta = MASTERY_POLICY_BOUNDS[field];
+      diffs.push({
+        field,
+        labelTh: meta.labelTh,
+        unitTh: meta.unitTh,
+        before: before[field],
+        after: after[field],
+      });
+    }
+  }
+  return diffs;
+}
+
+export function isMatchingDefaultMasteryPolicy(policy: MasteryPolicyEditableFields): boolean {
+  return diffMasteryPolicies(DEFAULT_MASTERY_POLICY, policy).length === 0;
+}
 
 export interface EvidenceBreakdownSummary {
   totalQuestionsInSets: number;
@@ -179,6 +387,14 @@ export function computeEvidenceBreakdown(
     for (const qId of qIds) {
       const att = attempts[qId];
       if (!att) continue;
+      // WP-04: Withdrawn defective questions never penalize mastery and never inflate independent skill evidence.
+      if (att.withdrawn) {
+        if (att.withdrawn.effectiveRule !== 'exclude_from_total' && att.isCorrect === true) {
+          attemptedCount += 1;
+          correctTotal += 1;
+        }
+        continue;
+      }
       if (att.skipped) skippedCount += 1;
 
       const q = questionMap.get(qId);
@@ -272,7 +488,7 @@ export function computeP3MasteryReport(
   } = {}
 ): P3MasteryReport {
   const policy: MasteryPolicyConfig = {
-    ...DEFAULT_MASTERY_POLICY,
+    ...activeMasteryPolicyRuntime,
     ...(options.policy ?? {}),
   };
   const now = options.now ?? new Date();
@@ -352,7 +568,7 @@ export function computeP3MasteryReport(
 
     for (const qId of qIds) {
       const att = attempts[qId];
-      if (!att) continue;
+      if (!att || att.withdrawn) continue;
       const q = qMap.get(qId);
       const isText = Boolean(q && q.questionType && q.questionType !== 'mcq');
       const classified = classifyAttemptEvidence(att, { isTextInput: isText });

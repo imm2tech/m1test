@@ -111,6 +111,79 @@ export interface MasteryPolicyConfig {
   minRecentCoverageDays: number;
 }
 
+export type MasteryPolicyEditableFields = Omit<MasteryPolicyConfig, 'version'>;
+
+export interface MasteryPolicyValidationError {
+  field: keyof MasteryPolicyEditableFields | 'thresholdOrder' | 'reason' | 'confirmed';
+  code: string;
+  message: string;
+}
+
+export interface MasteryPolicyValidationResult {
+  valid: boolean;
+  errors: MasteryPolicyValidationError[];
+  normalized?: MasteryPolicyEditableFields;
+}
+
+export interface MasteryPolicyChangeDiffItem {
+  field: keyof MasteryPolicyEditableFields;
+  labelTh: string;
+  unitTh: string;
+  before: number;
+  after: number;
+}
+
+export interface MasteryPolicyHistoryRecord {
+  auditId: string;
+  version: string;
+  action: 'update' | 'reset_default';
+  actorUserId: string;
+  actorRole: string;
+  actorEmail?: string | null;
+  timestamp: string;
+  reason: string;
+  before: MasteryPolicyConfig;
+  after: MasteryPolicyConfig;
+  changes: MasteryPolicyChangeDiffItem[];
+}
+
+export interface MasteryPolicyPreviewResult {
+  valid: boolean;
+  errors: MasteryPolicyValidationError[];
+  currentPolicy: MasteryPolicyConfig;
+  proposedPolicy?: MasteryPolicyConfig;
+  nextVersion?: string;
+  hasChanges: boolean;
+  isResetToDefault: boolean;
+  changes: MasteryPolicyChangeDiffItem[];
+  retroactiveScoreImpact: 'none';
+  noticeTh: string;
+}
+
+export interface MasteryPolicyStateResponse {
+  activePolicy: MasteryPolicyConfig;
+  defaultPolicy: MasteryPolicyConfig;
+  isDefault: boolean;
+  lastUpdatedAt: string | null;
+  lastUpdatedBy: string | null;
+  lastUpdatedRole: string | null;
+  lastReason: string | null;
+  lastAuditId: string | null;
+  history: MasteryPolicyHistoryRecord[];
+}
+
+export interface MasteryPolicyMutationResult {
+  ok: true;
+  auditId: string;
+  version: string;
+  action: 'update' | 'reset_default';
+  activePolicy: MasteryPolicyConfig;
+  previousPolicy: MasteryPolicyConfig;
+  changes: MasteryPolicyChangeDiffItem[];
+  timestamp: string;
+  reason: string;
+}
+
 /**
  * P2-ANSWER: Server-only deterministic grading rule (NEVER sent to non-admin clients before reveal).
  * Strictly zero-eval and non-AI authoritative.
@@ -301,6 +374,53 @@ export function normalizeDifficulty(raw: string | undefined): Difficulty {
 
 export type QuestionReviewStatus = 'approved' | 'pending_review' | 'rejected';
 
+/**
+ * WP-02: Non-secret client UI prompt metadata for structured answer types
+ * (step_fill, matching, ordering, answer_reason).
+ * STRICT SECURITY RULE: NEVER contains expected answers, expectedPairs, expectedOrder, or expectedReasonIds.
+ */
+export type StructuredQuestionPrompt =
+  | {
+      kind: 'step_fill';
+      steps: Array<{
+        key: string;
+        label: string;
+        placeholder?: string;
+        inputMode?: 'decimal' | 'text';
+      }>;
+    }
+  | {
+      kind: 'matching';
+      leftItems: Array<{ id: string; label: string }>;
+      /** Deterministically shuffled on server so array order NEVER reveals expectedPairs. */
+      rightItems: Array<{ id: string; label: string }>;
+    }
+  | {
+      kind: 'ordering';
+      directionLabel?: string;
+      /** Deterministically scrambled on server (guaranteed !== expectedOrder when length >= 2). */
+      items: Array<{ id: string; label: string }>;
+    }
+  | {
+      kind: 'answer_reason';
+      answerLabel?: string;
+      answerPlaceholder?: string;
+      answerInputMode?: 'decimal' | 'text';
+      reasonLabel?: string;
+      reasonOptions: Array<{ id: string; label: string }>;
+    };
+
+export const STRUCTURED_QUESTION_TYPES: ReadonlySet<QuestionInputType> = new Set<QuestionInputType>([
+  'step_fill',
+  'matching',
+  'ordering',
+  'answer_reason',
+]);
+
+export function isStructuredQuestionType(type?: QuestionInputType | null): boolean {
+  return Boolean(type && STRUCTURED_QUESTION_TYPES.has(type));
+}
+
 export interface Question {
   id: string;
   code: string;
@@ -314,6 +434,11 @@ export interface Question {
   pool?: QuestionPoolType;
   question: string;
   choices: [string, string, string, string];
+  /**
+   * WP-02: Non-secret UI metadata for structured widgets (step_fill, matching, ordering, answer_reason).
+   * Safe to send to client before reveal; contains zero answer keys.
+   */
+  structuredPrompt?: StructuredQuestionPrompt;
   /**
    * V3.0.4: Server-only protected answer key.
    * Undefined on client for unsubmitted questions (populated only after authorized server submission or for ADMIN).
@@ -399,6 +524,152 @@ export interface QuestionAttempt {
   firstAttempt?: PracticeFirstAttemptSnapshot | null;
   retryCount?: number;
   isRetryAfterReveal?: boolean;
+  /** WP-04: Preserved original grading snapshot before any audited question withdrawal/regrade. */
+  originalGradeSnapshot?: AttemptOriginalGradeSnapshot | null;
+  /** WP-04: Set when this question was withdrawn as defective by an authorized admin. */
+  withdrawn?: AttemptWithdrawalInfo | null;
+}
+
+export const WP04_REGRADE_POLICY_VERSION = '2026-12-12-wp04.1';
+
+export type RegradePolicyMode = 'award_credit' | 'exclude_from_total';
+
+export interface AttemptOriginalGradeSnapshot {
+  isCorrect: boolean | null;
+  evidenceStatus?: AttemptEvidenceStatus;
+  selectedIndex: number | null;
+  textAnswer?: string | null;
+  structuredAnswer?: Record<string, unknown> | null;
+  isUnknown?: boolean;
+  skipped?: boolean;
+  recordedAt: string;
+}
+
+export interface AttemptWithdrawalInfo {
+  questionId: string;
+  auditId: string;
+  withdrawnAt: string;
+  reason: string;
+  policyVersion: string;
+  policyMode: RegradePolicyMode;
+  effectiveRule: 'award_credit' | 'exclude_from_total' | 'award_credit_protected';
+  actorUserId: string;
+}
+
+export interface SessionRegradeRecord {
+  auditId: string;
+  idempotencyKey: string;
+  questionId: string;
+  actorUserId: string;
+  actorRole: string;
+  reason: string;
+  timestamp: string;
+  policyVersion: string;
+  policyMode: RegradePolicyMode;
+  effectiveRule: 'award_credit' | 'exclude_from_total' | 'award_credit_protected';
+  originalScore: number;
+  newScore: number;
+  originalTotalQuestions: number;
+  newTotalQuestions: number;
+  originalAccuracy: number;
+  newAccuracy: number;
+  originalIsCorrect: boolean | null;
+  newIsCorrect: boolean | null;
+}
+
+export interface QuestionWithdrawalSessionImpact {
+  sessionId: string;
+  attemptId: string;
+  ownerUserId: string;
+  title: string;
+  mode: ExamModeType;
+  status: 'in_progress' | 'completed';
+  completedAt: string | null;
+  originalScore: number;
+  newScore: number;
+  originalTotalQuestions: number;
+  newTotalQuestions: number;
+  originalAccuracy: number;
+  newAccuracy: number;
+  scoreDelta: number;
+  accuracyDelta: number;
+  originalIsCorrect: boolean | null;
+  newIsCorrect: boolean | null;
+  effectiveRule: 'award_credit' | 'exclude_from_total' | 'award_credit_protected';
+  willRemoveFromWrongBook: boolean;
+}
+
+export interface QuestionWithdrawalPreview {
+  questionId: string;
+  questionCode: string;
+  subject: SubjectKey;
+  topic: string;
+  currentQcStatus: AcademicQcStatus;
+  isActive: boolean;
+  alreadyWithdrawn: boolean;
+  existingAuditId?: string | null;
+  policyVersion: string;
+  policyMode: RegradePolicyMode;
+  affectedStudentCount: number;
+  affectedCompletedSessionCount: number;
+  affectedInProgressSessionCount: number;
+  studentsImprovedCount: number;
+  studentsHarmedCount: number;
+  wrongBookAffectedCount: number;
+  sessionImpacts: QuestionWithdrawalSessionImpact[];
+}
+
+export interface QuestionWithdrawalExecutionResult {
+  ok: true;
+  idempotentReplay: boolean;
+  alreadyWithdrawn: boolean;
+  auditId: string;
+  idempotencyKey: string;
+  questionId: string;
+  questionCode: string;
+  actorUserId: string;
+  actorRole: string;
+  reason: string;
+  timestamp: string;
+  policyVersion: string;
+  policyMode: RegradePolicyMode;
+  affectedStudentCount: number;
+  affectedCompletedSessionCount: number;
+  affectedInProgressSessionCount: number;
+  wrongBookRemovedCount: number;
+  adjustments: QuestionWithdrawalSessionImpact[];
+}
+
+export interface QuestionWithdrawalAuditRecord {
+  logId: string;
+  auditId: string;
+  idempotencyKey: string;
+  questionId: string;
+  questionCode: string;
+  actorUserId: string;
+  actorRole: string;
+  reason: string;
+  timestamp: string;
+  policyVersion: string;
+  policyMode: RegradePolicyMode;
+  affectedStudentCount: number;
+  affectedCompletedSessionCount: number;
+  affectedInProgressSessionCount: number;
+  wrongBookRemovedCount: number;
+  adjustments: Array<{
+    sessionId: string;
+    attemptId: string;
+    ownerUserId: string;
+    scoreBefore: number;
+    scoreAfter: number;
+    totalBefore: number;
+    totalAfter: number;
+    accuracyBefore: number;
+    accuracyAfter: number;
+    originalIsCorrect: boolean | null;
+    newIsCorrect: boolean | null;
+    effectiveRule: string;
+  }>;
 }
 
 export interface ExamIntegritySummary {
@@ -449,12 +720,37 @@ export interface ExamSession {
   integrity?: ExamIntegritySummary;
   /** P2-TIME: Exam invigilation policy ('log_only' default vs opt-in 'supervised_strict' with 3x/5m lock). */
   strictPolicy?: ExamStrictPolicy;
-  /** P2-ATTEMPT: Discloses if requested unseen count exceeded available unseen bank items. */
-  unseenShortfall?: {
-    requested: number;
-    unseenAvailable: number;
-    repeatedCount: number;
-  };
+  /** P2-ATTEMPT / WP-03: Discloses if requested unseen count exceeded available unseen bank items. */
+  unseenShortfall?: UnseenShortfallNotice;
+  /** WP-04: Audited retroactive regrade history when a defective question in this session was withdrawn. */
+  regradeHistory?: SessionRegradeRecord[];
+}
+
+export type UnseenShortfallResolution =
+  | 'require_confirm'
+  | 'use_unseen_only'
+  | 'include_review_repeats';
+
+export interface UnseenShortfallNotice {
+  requested: number;
+  unseenAvailable: number;
+  repeatedCount: number;
+  totalEligible?: number;
+  resolution?: 'use_unseen_only' | 'include_review_repeats';
+  distributionRule?: string;
+}
+
+export interface UnseenShortfallProposal {
+  requested: number;
+  unseenAvailable: number;
+  totalEligible: number;
+  repeatedNeeded: number;
+  mode: ExamModeType;
+  isSecureExam: boolean;
+  canUseUnseenOnly: boolean;
+  canIncludeRepeats: boolean;
+  allowedResolutions: Array<'use_unseen_only' | 'include_review_repeats'>;
+  distributionRule: string;
 }
 
 export interface WrongAnswerEntry {
@@ -511,12 +807,25 @@ export type StudyPhaseKey =
   | 'weak_recovery'
   | 'final_prep';
 
+export interface StudyPlanPinnedTopic {
+  subject: SubjectKey;
+  topic: string;
+  category: 'weak_topic' | 'insufficient_evidence' | 'verify_consolidate';
+  recommendedQuestions: number;
+}
+
 export interface StudyPlanState {
   startDate: string; // YYYY-MM-DD
   examDate: string; // YYYY-MM-DD (default startDate + 90 days)
   baseDailyQuestions: number;
   autoAdjustWorkload: boolean;
   completedMilestones: string[];
+  /** WP-06: Active MasteryPolicyConfig version when the plan was last confirmed/synced */
+  lastSyncedPolicyVersion?: string;
+  /** WP-06: ISO timestamp when the user last confirmed a plan adjustment */
+  lastRebuiltAt?: string;
+  /** WP-06: Confirmed prioritized focus topics from P3 Mastery Report */
+  pinnedFocusTopics?: StudyPlanPinnedTopic[];
 }
 
 export interface TargetSchool {

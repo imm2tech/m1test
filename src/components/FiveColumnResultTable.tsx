@@ -9,6 +9,10 @@ import {
   Clock,
 } from 'lucide-react';
 import { CHOICE_LABELS, ExamSession, Question, SUBJECT_MAP } from '../types/exam';
+import {
+  formatStructuredAnswerSummary,
+  hasStructuredAnswerValue,
+} from '../lib/ruleAnswerGrader';
 import { formatSeconds } from '../lib/storageEngine';
 import { QuestionIllustration } from './QuestionIllustration';
 
@@ -48,12 +52,18 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
         const isUnansweredOrUnknown =
           Boolean(attempt.isUnknown) ||
           Boolean(attempt.skipped) ||
-          (attempt.selectedIndex === null && !attempt.textAnswer);
-        const status: 'correct' | 'wrong' | 'gray' = attempt.isCorrect
-          ? 'correct'
-          : isUnansweredOrUnknown
+          (attempt.selectedIndex === null &&
+            !attempt.textAnswer &&
+            !hasStructuredAnswerValue(attempt.structuredAnswer));
+        const status: 'correct' | 'wrong' | 'gray' = attempt.withdrawn
+          ? attempt.withdrawn.effectiveRule === 'exclude_from_total'
             ? 'gray'
-            : 'wrong';
+            : 'correct'
+          : attempt.isCorrect
+            ? 'correct'
+            : isUnansweredOrUnknown
+              ? 'gray'
+              : 'wrong';
 
         return {
           index: idx + 1,
@@ -129,6 +139,28 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
         </div>
       </div>
 
+      {session.regradeHistory && session.regradeHistory.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950">
+          <div className="font-semibold text-amber-900">
+            มีการปรับคะแนนย้อนหลังจากการถอนข้อสอบที่ผิดพลาด ({session.regradeHistory.length} รายการ)
+          </div>
+          <div className="mt-1 space-y-1">
+            {session.regradeHistory.map((rec) => (
+              <div key={rec.auditId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-amber-900/90">
+                <span className="font-mono font-semibold">{rec.questionId}</span>
+                <span>
+                  คะแนนเดิม {rec.originalScore}/{rec.originalTotalQuestions} ({rec.originalAccuracy}%) → คะแนนใหม่{' '}
+                  <strong>
+                    {rec.newScore}/{rec.newTotalQuestions} ({rec.newAccuracy}%)
+                  </strong>
+                </span>
+                <span>· เหตุผล: {rec.reason}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-[760px] border-collapse text-left text-sm">
           <thead>
@@ -170,9 +202,14 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                       ? 'ข้ามข้อ'
                       : attempt.textAnswer
                         ? attempt.textAnswer
-                        : attempt.selectedIndex !== null
-                          ? `${CHOICE_LABELS[attempt.selectedIndex]}. ${question.choices[attempt.selectedIndex] ?? ''}`
-                          : 'ไม่ได้ตอบ';
+                        : hasStructuredAnswerValue(attempt.structuredAnswer)
+                          ? formatStructuredAnswerSummary(
+                              attempt.structuredAnswer,
+                              question.structuredPrompt
+                            )
+                          : attempt.selectedIndex !== null
+                            ? `${CHOICE_LABELS[attempt.selectedIndex]}. ${question.choices[attempt.selectedIndex] ?? ''}`
+                            : 'ไม่ได้ตอบ';
 
                   const correctChoiceText =
                     acceptedAnswers && acceptedAnswers.length > 0 && question.questionType && question.questionType !== 'mcq'
@@ -238,7 +275,14 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
 
                         <td className="px-4 py-3.5 text-right align-top">
                           <div className="inline-flex items-center justify-end gap-1.5 text-xs font-semibold">
-                            {status === 'correct' ? (
+                            {attempt.withdrawn ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-amber-800 border border-amber-200">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                {attempt.withdrawn.effectiveRule === 'exclude_from_total'
+                                  ? 'ถอนข้อสอบ (ตัดออก)'
+                                  : 'ถอนข้อสอบ (ให้คะแนน)'}
+                              </span>
+                            ) : status === 'correct' ? (
                               <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 ถูกต้อง

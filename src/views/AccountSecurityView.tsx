@@ -27,6 +27,7 @@ import {
 } from '../lib/authClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { SelfPasswordPanel } from '../components/AdminPasswordModals';
 import {
   CLIENT_BUILD_INFO,
   ServerSystemVersionInfo,
@@ -390,6 +391,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         )}
       </div>
 
+      {/* Password Management (Create/Link or Edit Own Password) */}
+      <SelfPasswordPanel
+        onSuccess={(msg) => {
+          setError(null);
+          setMessage(msg);
+        }}
+      />
+
       {/* Legacy Record Verified Ownership Claim (only shown when pre-auth local history exists) */}
       {legacyLocalRecordSummary && (
         <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-6">
@@ -616,7 +625,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               {serverVersion?.runtimeEnv ?? CLIENT_BUILD_INFO.deployEnv})
             </div>
             <div className="mt-0.5 text-[11px] text-slate-500">
-              Commit:{' '}
+              Schema: v{serverVersion?.schemaVersion ?? CLIENT_BUILD_INFO.schemaVersion} · Commit:{' '}
               {(serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha)
                 ? (serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha).slice(0, 10)
                 : 'ไม่ระบุในสภาพแวดล้อมนี้'}

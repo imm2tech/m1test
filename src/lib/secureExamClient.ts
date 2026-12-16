@@ -3,10 +3,21 @@ import {
   Difficulty,
   ExamModeType,
   ExamSession,
+  MasteryPolicyConfig,
+  MasteryPolicyEditableFields,
+  MasteryPolicyMutationResult,
+  MasteryPolicyPreviewResult,
+  MasteryPolicyStateResponse,
   Question,
   QuestionAttempt,
+  QuestionWithdrawalAuditRecord,
+  QuestionWithdrawalExecutionResult,
+  QuestionWithdrawalPreview,
+  RegradePolicyMode,
   RevealedAnswerDetail,
   SubjectKey,
+  UnseenShortfallProposal,
+  UnseenShortfallResolution,
 } from '../types/exam';
 import { firebaseAuth } from './firebaseClient';
 
@@ -129,7 +140,7 @@ async function buildAuthHeaders(isMutation: boolean): Promise<Record<string, str
 
 async function apiJson<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown } = {}
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
   const isMutation = method !== 'GET';
@@ -144,10 +155,19 @@ async function apiJson<T>(
   if (!res.ok) {
     const errMsg =
       typeof data?.error === 'string' ? data.error : `Server request failed (${res.status})`;
-    const err = new Error(errMsg) as Error & { status?: number; code?: string };
+    const err = new Error(errMsg) as Error & {
+      status?: number;
+      code?: string;
+      shortfall?: UnseenShortfallProposal;
+      data?: Record<string, unknown>;
+    };
     err.status = res.status;
+    err.data = data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined;
     if (typeof data?.code === 'string') {
       err.code = data.code;
+    }
+    if (data?.shortfall && typeof data.shortfall === 'object') {
+      err.shortfall = data.shortfall as UnseenShortfallProposal;
     }
     throw err;
   }
@@ -344,6 +364,8 @@ export async function createSecureExamSession(payload: {
   examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
   count?: number;
   questionIds?: string[];
+  seenQuestionIds?: string[];
+  shortfallResolution?: UnseenShortfallResolution;
   timeLimitSec?: number | null;
   perQuestionTargetSec?: number | null;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
@@ -553,5 +575,86 @@ export async function deleteSecureExamSession(
 ): Promise<{ ok: boolean; id: string }> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function previewAdminQuestionWithdrawal(
+  questionId: string,
+  policyMode: RegradePolicyMode = 'award_credit'
+): Promise<{ ok: true; preview: QuestionWithdrawalPreview }> {
+  return apiJson(`/api/questions/admin/${encodeURIComponent(questionId)}/withdraw-preview`, {
+    method: 'POST',
+    body: { policyMode },
+  });
+}
+
+export async function executeAdminQuestionWithdrawal(
+  questionId: string,
+  payload: {
+    reason: string;
+    confirmed: boolean;
+    policyMode?: RegradePolicyMode;
+    idempotencyKey?: string;
+  }
+): Promise<QuestionWithdrawalExecutionResult> {
+  return apiJson(`/api/questions/admin/${encodeURIComponent(questionId)}/withdraw`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function fetchAdminWithdrawalAudits(options?: {
+  questionId?: string;
+  limit?: number;
+}): Promise<{ audits: QuestionWithdrawalAuditRecord[] }> {
+  const params = new URLSearchParams();
+  if (options?.questionId) params.set('questionId', options.questionId);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  return apiJson(`/api/questions/admin/withdrawal-audits${qs ? `?${qs}` : ''}`);
+}
+
+export async function fetchActiveMasteryPolicy(): Promise<{
+  activePolicy: MasteryPolicyConfig;
+  defaultPolicy: MasteryPolicyConfig;
+  isDefault: boolean;
+  lastUpdatedAt: string | null;
+}> {
+  return apiJson('/api/system/mastery-policy');
+}
+
+export async function fetchAdminMasteryPolicyState(
+  limit = 30
+): Promise<MasteryPolicyStateResponse> {
+  return apiJson(`/api/admin/mastery-policy?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export async function previewAdminMasteryPolicy(
+  policy: Partial<MasteryPolicyEditableFields>
+): Promise<{ ok: boolean; preview: MasteryPolicyPreviewResult }> {
+  return apiJson('/api/admin/mastery-policy/preview', {
+    method: 'POST',
+    body: { policy },
+  });
+}
+
+export async function saveAdminMasteryPolicy(payload: {
+  policy: MasteryPolicyEditableFields;
+  reason: string;
+  confirmed: boolean;
+}): Promise<MasteryPolicyMutationResult> {
+  return apiJson('/api/admin/mastery-policy', {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export async function resetAdminMasteryPolicy(payload: {
+  reason: string;
+  confirmed: boolean;
+}): Promise<MasteryPolicyMutationResult> {
+  return apiJson('/api/admin/mastery-policy/reset', {
+    method: 'POST',
+    body: payload,
   });
 }

@@ -8,6 +8,7 @@ import {
 import { computeReadinessAssessment, getDueReviewEntries } from './adaptiveEngine';
 import { computeP3MasteryReport } from './masteryEngine';
 import { BANGKOK_TIMEZONE, getBangkokDateKey } from './dateUtils';
+import { APP_BRAND_NAME } from './appVersion';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
@@ -195,7 +196,7 @@ export async function downloadParentProgressPdf(params: {
 
   ctx.fillStyle = '#BAE6FD';
   ctx.font = `600 18px ${fontStack}`;
-  ctx.fillText('SMART M.1 EXAM MASTER V3.0.5 · รายงานสรุปผลการเรียนสำหรับผู้ปกครอง', 60, 52);
+  ctx.fillText(`${APP_BRAND_NAME} · รายงานสรุปผลการเรียนสำหรับผู้ปกครอง`, 60, 52);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `700 36px ${fontStack}`;
@@ -591,7 +592,7 @@ export async function downloadParentProgressPdf(params: {
   ctx.fillText(
     truncateText(
       ctx,
-      `หมายเหตุ: รายงานนี้สร้างจากผลการสอบจริงในระบบ SMART M.1 EXAM MASTER V3.0.5 เท่านั้น${scopeFooter}`,
+      `หมายเหตุ: รายงานนี้สร้างจากผลการสอบจริงในระบบ ${APP_BRAND_NAME} เท่านั้น${scopeFooter}`,
       CANVAS_W - 120
     ),
     60,

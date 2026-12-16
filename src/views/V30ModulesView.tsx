@@ -16,6 +16,12 @@ import {
   Trash2,
   Edit3,
   Info,
+  Clock,
+  RefreshCw,
+  Eye,
+  X,
+  Target,
+  HelpCircle,
 } from 'lucide-react';
 import {
   AppDatabase,
@@ -32,10 +38,17 @@ import {
   buildDailyPretestQuestions,
   computeReadinessAssessment,
   generateAdaptivePracticeSet,
-  getDueReviewEntries,
   getLocalDateKey,
 } from '../lib/adaptiveEngine';
-import { buildStudyPlanOverview } from '../lib/studyPlanner';
+import {
+  PlannerTopicCategory,
+  StudyPlanAdjustmentPreview,
+  StudyPlanChecklistItem,
+  StudyPlanTopicRecommendation,
+  applyStudyPlanAdjustment,
+  buildStudyPlanOverview,
+  previewStudyPlanAdjustment,
+} from '../lib/studyPlanner';
 import { parseAndValidateImportedQuestions } from '../lib/expansionEngine';
 import { isSafeHttpsUrl } from '../data/schoolTargets';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -424,12 +437,10 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
   const [examDateDraft, setExamDateDraft] = useState(db.studyPlan.examDate);
   const [baseDailyDraft, setBaseDailyDraft] = useState(db.studyPlan.baseDailyQuestions);
   const [autoAdjustDraft, setAutoAdjustDraft] = useState(db.studyPlan.autoAdjustWorkload);
-  const [pendingPlanConfirm, setPendingPlanConfirm] = useState<{
-    title: string;
-    description: string;
-    details: string[];
-    action: () => void;
-  } | null>(null);
+  const [pendingPreview, setPendingPreview] = useState<StudyPlanAdjustmentPreview | null>(null);
+  const [activeFocusTab, setActiveFocusTab] = useState<PlannerTopicCategory>(() =>
+    overview.weakTopics.length > 0 ? 'weak_topic' : 'insufficient_evidence'
+  );
 
   React.useEffect(() => {
     setExamDateDraft(db.studyPlan.examDate);
@@ -448,44 +459,135 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
     [db, primarySchool]
   );
 
-  const handleLaunchChecklist = (item: StudyPlanner90ViewProps extends never ? never : typeof overview.dailyChecklist[number]) => {
+  const openPlanPreview = (syncP3FocusTopics = true) => {
+    const clamped = Math.max(6, Math.min(60, Math.round(baseDailyDraft) || 20));
+    const preview = previewStudyPlanAdjustment(db, {
+      examDate: examDateDraft,
+      baseDailyQuestions: clamped,
+      autoAdjustWorkload: autoAdjustDraft,
+      syncP3FocusTopics,
+    });
+    setPendingPreview(preview);
+  };
+
+  const handleConfirmPreview = () => {
+    if (!pendingPreview) return;
+    const nextPlan = applyStudyPlanAdjustment(db.studyPlan, pendingPreview);
+    setPendingPreview(null);
+    onUpdateStudyPlan(nextPlan);
+  };
+
+  const handleCancelPreview = () => {
+    setPendingPreview(null);
+  };
+
+  const handleLaunchChecklist = (item: StudyPlanChecklistItem) => {
     if (item.actionType === 'daily_pretest') {
       onStartDailyPretest(item.questionCount);
       return;
     }
     if (item.actionType === 'spaced_review') {
-      const dueIds = getDueReviewEntries(db.wrongBook).map((e) => e.questionId).slice(0, 20);
+      const dueIds = (item.recommendedQuestionIds ?? overview.activeDueWrongBookIds).slice(0, 20);
       if (dueIds.length > 0) {
         onStartTargetedIds('wrong_book', `ทบทวน Spaced Repetition (${dueIds.length} ข้อ)`, dueIds);
       }
       return;
     }
     if (item.actionType === 'mock_exam') {
-      const set = generateAdaptivePracticeSet(db, { count: item.questionCount, includeDueReview: false });
+      const set = generateAdaptivePracticeSet(db, {
+        count: item.questionCount,
+        includeDueReview: false,
+      });
       onStartTargetedIds('exam', `Mock Exam ตามแผน 90 วัน (${set.questionIds.length} ข้อ)`, set.questionIds);
+      return;
+    }
+    if (item.recommendedQuestionIds && item.recommendedQuestionIds.length > 0) {
+      onStartTargetedIds(
+        'adaptive',
+        `ชุดฝึก P3 ตามแผน (${item.recommendedQuestionIds.length} ข้อใหม่)`,
+        item.recommendedQuestionIds
+      );
       return;
     }
     const adaptive = generateAdaptivePracticeSet(db, { count: item.questionCount });
     onStartTargetedIds('adaptive', adaptive.summary, adaptive.questionIds);
   };
 
+  const handleLaunchTopicRecommendation = (
+    rec: StudyPlanTopicRecommendation,
+    useReviewFallback = false
+  ) => {
+    if (!useReviewFallback && rec.selectedQuestionIds.length > 0) {
+      onStartTargetedIds(
+        'adaptive',
+        `แผน P3: ${rec.subjectNameTh} — ${rec.topic} (${rec.selectedQuestionIds.length} ข้อใหม่)`,
+        rec.selectedQuestionIds
+      );
+      return;
+    }
+    if (rec.reviewFallbackQuestionIds.length > 0) {
+      onStartTargetedIds(
+        'wrong_book',
+        `ทบทวนข้อเดิม: ${rec.subjectNameTh} — ${rec.topic} (${rec.reviewFallbackQuestionIds.length} ข้อ)`,
+        rec.reviewFallbackQuestionIds
+      );
+    }
+  };
+
+  const tierLabelTh = (tier: StudyPlanTopicRecommendation['masteryTier']): string => {
+    if (tier === 'developing') return 'กำลังพัฒนา (จุดอ่อน)';
+    if (tier === 'insufficient') return 'หลักฐานยังไม่พอ';
+    if (tier === 'proficient') return 'เข้าใจดี';
+    return 'ยืนยันแล้ว (Mastered)';
+  };
+
+  const visibleTopicList =
+    activeFocusTab === 'weak_topic'
+      ? overview.weakTopics
+      : activeFocusTab === 'insufficient_evidence'
+        ? overview.insufficientEvidenceTopics
+        : overview.verifyConsolidateTopics;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            แผนการเรียน 90 วัน & การประเมินความพร้อม (90-Day Planner)
+            แผนการเรียน 90 วัน & การประเมินความพร้อม (Smart P3 Planner)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            แบ่งแผนเตรียมสอบเป็น 6 ระยะตามวันสอบจริง พร้อมปรับภาระงานรายวันอัตโนมัติตามความก้าวหน้าและข้อที่รอทบทวน
+            จัดลำดับการฝึกตามผล P3 Mastery, ความมั่นใจ, First Attempt และสมุดข้อผิด โดยแยกจุดอ่อนออกจากบทที่หลักฐานยังไม่พอ
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+            <span className="font-mono">
+              นโยบาย Mastery: <strong className="text-slate-700">v{overview.p3PolicyVersion}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3.5 w-3.5 text-[#0F4C81]" />
+              เวลาฝึกประมาณวันนี้: <strong className="font-mono text-slate-700">~{overview.estimatedTotalMinutes} นาที</strong>
+            </span>
+            {db.studyPlan.lastSyncedPolicyVersion && (
+              <span className="font-mono">
+                ซิงก์แผนล่าสุด: v{db.studyPlan.lastSyncedPolicyVersion}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openPlanPreview(true)}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            ปรับแผนตามผล P3 ล่าสุด (Preview)
+          </button>
+
           {plannerNotifPerm === 'granted' ? (
-            <span className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+            <span className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
               <Bell className="h-3.5 w-3.5" />
-              เปิดแจ้งเตือนวันสอบจริงแล้ว (90/60/30/14/7..0 วัน)
+              เปิดแจ้งเตือนวันสอบจริงแล้ว
             </span>
           ) : plannerNotifPerm !== 'unsupported' ? (
             <button
@@ -501,17 +603,17 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
                   );
                 }
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
             >
               <Bell className="h-3.5 w-3.5" />
-              เปิดแจ้งเตือนนับถอยหลังวันสอบจริง
+              เปิดแจ้งเตือนนับถอยหลังวันสอบ
             </button>
           ) : null}
         </div>
       </div>
 
       {/* Config + Countdown Strip */}
-      <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <div className="text-xs text-slate-500">นับถอยหลังวันสอบ</div>
           <div className="mt-1 font-mono text-2xl font-bold text-[#0F4C81] tabular-nums">
@@ -522,7 +624,7 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
           </div>
         </div>
         <div>
-          <div className="text-xs text-slate-500">เป้าหมายวันนี้ (ปรับอัตโนมัติ)</div>
+          <div className="text-xs text-slate-500">เป้าหมายวันนี้ (ปรับตาม P3)</div>
           <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {overview.todayCompletedQuestions} / {overview.todayRecommendedQuestions} ข้อ
           </div>
@@ -539,7 +641,7 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
               if (!e.target.value) return;
               setExamDateDraft(e.target.value);
             }}
-            className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
+            className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
           />
         </div>
         <div className="space-y-2">
@@ -554,49 +656,26 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
             onChange={(e) =>
               setBaseDailyDraft(Math.max(6, Math.min(60, Number(e.target.value) || 20)))
             }
-            className="min-h-[36px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
+            className="min-h-[44px] w-full rounded-lg border border-slate-200 px-3 py-1 font-mono text-xs"
           />
-          <label className="flex items-center gap-2 text-xs text-slate-700">
+          <label className="flex min-h-[32px] items-center gap-2 text-xs text-slate-700">
             <input
               type="checkbox"
               checked={autoAdjustDraft}
               onChange={(e) => setAutoAdjustDraft(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#0F4C81]"
+              className="h-4 w-4 accent-[#0F4C81]"
             />
             ปรับภาระงานรายวันอัตโนมัติ
           </label>
           {hasPlanChanges && (
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  const clamped = Math.max(6, Math.min(60, Math.round(baseDailyDraft) || 20));
-                  const dir =
-                    clamped > db.studyPlan.baseDailyQuestions
-                      ? `เพิ่มขึ้น (${db.studyPlan.baseDailyQuestions} → ${clamped} ข้อ/วัน)`
-                      : clamped < db.studyPlan.baseDailyQuestions
-                        ? `ลดลง (${db.studyPlan.baseDailyQuestions} → ${clamped} ข้อ/วัน)`
-                        : `${clamped} ข้อ/วัน (เท่าเดิม)`;
-                  setPendingPlanConfirm({
-                    title: 'ยืนยันการปรับแผนการเรียน 90 วัน',
-                    description: 'ตรวจสอบการเปลี่ยนแปลงวันสอบและปริมาณงานรายวันก่อนบันทึก',
-                    details: [
-                      `วันสอบเป้าหมาย: ${db.studyPlan.examDate} → ${examDateDraft}`,
-                      `ปริมาณงานฐาน/วัน: ${dir}`,
-                      `ปรับภาระงานอัตโนมัติ: ${autoAdjustDraft ? 'เปิด' : 'ปิด'}`,
-                    ],
-                    action: () =>
-                      onUpdateStudyPlan({
-                        ...db.studyPlan,
-                        examDate: examDateDraft,
-                        baseDailyQuestions: clamped,
-                        autoAdjustWorkload: autoAdjustDraft,
-                      }),
-                  });
-                }}
-                className="inline-flex min-h-[32px] items-center rounded-lg bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                onClick={() => openPlanPreview(true)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
               >
-                บันทึกการปรับแผน
+                <Eye className="h-3.5 w-3.5" />
+                ดูตัวอย่างก่อนปรับแผน
               </button>
               <button
                 type="button"
@@ -605,7 +684,7 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
                   setBaseDailyDraft(db.studyPlan.baseDailyQuestions);
                   setAutoAdjustDraft(db.studyPlan.autoAdjustWorkload);
                 }}
-                className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-600 hover:bg-slate-50"
               >
                 ยกเลิก
               </button>
@@ -614,23 +693,185 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
         </div>
       </div>
 
+      {/* WP-06: P3 Personalized Topic Priority Section (Strictly Separating Weak vs Insufficient Evidence) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Target className="h-4 w-4 text-[#0F4C81]" />
+              <h2 className="text-base font-semibold text-slate-900">
+                ลำดับหัวข้อฝึกส่วนตัวตามหลักฐาน P3 Mastery
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              แยกชัดเจนระหว่าง <strong>จุดอ่อนที่มีหลักฐานยืนยัน</strong> กับ{' '}
+              <strong>บทที่ยังมีหลักฐานไม่พอ</strong> (ต้องทำอย่างน้อย {overview.p3Policy.minUniqueQuestions}{' '}
+              ข้อไม่ซ้ำใน {overview.p3Policy.minSessions} รอบก่อนสรุป)
+            </p>
+          </div>
+          {overview.excludedWithdrawnCount > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              คัดกรองข้อสอบที่ถูกถอน/ไม่ผ่านเกณฑ์ออก{' '}
+              <strong className="font-mono text-slate-800">{overview.excludedWithdrawnCount}</strong> ข้อแล้ว
+              (ไม่นำมาคิดเป็นจุดอ่อน)
+            </div>
+          )}
+        </div>
+
+        {/* Category Tabs */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => setActiveFocusTab('weak_topic')}
+            className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+              activeFocusTab === 'weak_topic'
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div>จุดอ่อนที่ควรแก้ก่อน ({overview.weakTopics.length})</div>
+            <div className="mt-0.5 text-[11px] font-normal opacity-80">
+              มีหลักฐานยืนยันความเข้าใจต่ำกว่าเกณฑ์/ผิดซ้ำ
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveFocusTab('insufficient_evidence')}
+            className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+              activeFocusTab === 'insufficient_evidence'
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div>หลักฐานยังไม่พอ — รอประเมิน ({overview.insufficientEvidenceTopics.length})</div>
+            <div className="mt-0.5 text-[11px] font-normal opacity-80">
+              ยังไม่สรุปว่าเป็นจุดอ่อน แนะนำฝึกเก็บหลักฐานเพิ่ม
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveFocusTab('verify_consolidate')}
+            className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-xs font-semibold transition ${
+              activeFocusTab === 'verify_consolidate'
+                ? 'border-sky-300 bg-sky-50 text-[#0F4C81]'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div>ทบทวน / ยืนยันความเข้าใจ ({overview.verifyConsolidateTopics.length})</div>
+            <div className="mt-0.5 text-[11px] font-normal opacity-80">
+              ต่อยอดเป็น Mastered หรือคงความแม่นยำตามรอบเวลา
+            </div>
+          </button>
+        </div>
+
+        {/* Recommendations List */}
+        {visibleTopicList.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 flex items-start gap-2">
+            <HelpCircle className="h-4 w-4 shrink-0 text-slate-400 mt-0.5" />
+            <span>
+              {activeFocusTab === 'weak_topic'
+                ? 'ยังไม่พบหัวข้อจุดอ่อนที่มีหลักฐานยืนยันตามเกณฑ์ปัจจุบัน — ลองดูแท็บ "หลักฐานยังไม่พอ" เพื่อเก็บข้อมูลให้ครบทุกบท'
+                : activeFocusTab === 'insufficient_evidence'
+                  ? 'ทุกบทในคลังมีหลักฐานเพียงพอตามนโยบาย Mastery แล้ว'
+                  : 'ยังไม่มีหัวข้อที่ต้องทบทวนหรือยืนยันเพิ่มเติมในขณะนี้'}
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visibleTopicList.slice(0, 6).map((rec) => (
+              <div
+                key={rec.id}
+                className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2.5"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-[#0F4C81]">
+                        {rec.subjectNameTh}
+                      </span>
+                      <span className="text-sm font-bold text-slate-900">{rec.topic}</span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                          rec.category === 'weak_topic'
+                            ? 'bg-rose-100 text-rose-800'
+                            : rec.category === 'insufficient_evidence'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-sky-100 text-[#0F4C81]'
+                        }`}
+                      >
+                        {tierLabelTh(rec.masteryTier)}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-700">{rec.reasonTh}</p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 font-mono">
+                      <span>แนะนำ: {rec.recommendedQuestions} ข้อ</span>
+                      <span>ข้อใหม่พร้อมฝึก: {rec.unseenAvailable} ข้อ</span>
+                      <span>เวลาประมาณ: ~{rec.estimatedMinutes} นาที</span>
+                      {rec.signals.dueWrongBookCount > 0 && (
+                        <span className="text-rose-700">
+                          สมุดข้อผิดครบกำหนด: {rec.signals.dueWrongBookCount} ข้อ
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center shrink-0">
+                    {rec.selectedQuestionIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleLaunchTopicRecommendation(rec, false)}
+                        className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        ฝึกข้อใหม่ ({rec.selectedQuestionIds.length} ข้อ)
+                      </button>
+                    )}
+                    {rec.unseenShortfall && rec.reviewFallbackQuestionIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleLaunchTopicRecommendation(rec, true)}
+                        className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        ทบทวนข้อเดิม ({rec.reviewFallbackQuestionIds.length} ข้อ)
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {rec.unseenShortfall && rec.unseenShortfallNoteTh && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                    <span>{rec.unseenShortfallNoteTh}</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Today's Checklist + Transparent Readiness Assessment */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7 space-y-4">
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-[#0F4C81]" />
-            <h2 className="text-base font-semibold text-slate-900">
-              ภารกิจประจำวันนี้ — {overview.activePhase.titleTh}
-            </h2>
+        <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-7 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-[#0F4C81]" />
+              <h2 className="text-base font-semibold text-slate-900">
+                ภารกิจประจำวันนี้ — {overview.activePhase.titleTh}
+              </h2>
+            </div>
+            <span className="font-mono text-xs text-slate-500">
+              รวม ~{overview.estimatedTotalMinutes} นาที
+            </span>
           </div>
 
           <div className="space-y-3">
             {overview.dailyChecklist.map((task) => (
               <div
                 key={task.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-4"
+                className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-4 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                     {task.done ? (
                       <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
@@ -639,13 +880,19 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
                     )}
                     <span>{task.label}</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-600">{task.detail}</p>
+                  <p className="text-xs text-slate-600">{task.detail}</p>
+                  <div className="font-mono text-[11px] text-slate-500">
+                    เวลาประมาณ ~{task.estimatedMinutes} นาที
+                  </div>
+                  {task.unseenShortfall && task.unseenShortfallNoteTh && (
+                    <div className="text-[11px] text-amber-800">{task.unseenShortfallNoteTh}</div>
+                  )}
                 </div>
                 <button
                   type="button"
                   disabled={task.actionType === 'spaced_review' && overview.dueReviewCount === 0}
                   onClick={() => handleLaunchChecklist(task)}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-40 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-40 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" />
                   เริ่มทำ
@@ -683,7 +930,7 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
         </div>
 
         {/* Transparent Readiness Assessment */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5 space-y-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-5 space-y-4">
           <h2 className="text-base font-semibold text-slate-900">
             การประเมินความพร้อมอย่างโปร่งใส (Readiness Assessment)
           </h2>
@@ -781,19 +1028,152 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
         </div>
       </div>
 
-      <ConfirmDialog
-        open={Boolean(pendingPlanConfirm)}
-        title={pendingPlanConfirm?.title ?? ''}
-        description={pendingPlanConfirm?.description ?? ''}
-        details={pendingPlanConfirm?.details}
-        confirmLabel="ยืนยันบันทึกแผน"
-        onConfirm={() => {
-          const fn = pendingPlanConfirm?.action;
-          setPendingPlanConfirm(null);
-          if (fn) fn();
-        }}
-        onCancel={() => setPendingPlanConfirm(null)}
-      />
+      {/* WP-06: Preview / Confirm / Cancel Modal */}
+      {pendingPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-3 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="study-plan-preview-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="study-plan-preview-title" className="text-base font-bold text-slate-900">
+                  ตัวอย่างการปรับแผนการเรียน (Plan Adjustment Preview)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  คำนวณจากนโยบาย P3 Mastery <strong className="font-mono">v{pendingPreview.policyVersion}</strong> — ตรวจสอบรายละเอียดก่อนกดยืนยัน
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelPreview}
+                aria-label="ปิดหน้าต่างตัวอย่างแผน"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Diff Table */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <div className="text-xs font-semibold text-slate-800">สรุปสิ่งที่เปลี่ยนแปลง</div>
+              {pendingPreview.changes.length === 0 ? (
+                <p className="text-xs text-slate-600">
+                  ค่าตั้งต้นและลำดับหัวข้อตรงกับแผนล่าสุดแล้ว (กดยืนยันเพื่ออัปเดตเวลาซิงก์ล่าสุด หรือกดยกเลิกเพื่อปิด)
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {pendingPreview.changes.map((c) => (
+                    <div
+                      key={c.field}
+                      className="flex flex-col gap-0.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <span className="font-medium text-slate-700">{c.labelTh}</span>
+                      <span className="font-mono text-slate-900">
+                        <span className="text-slate-400 line-through">{c.before}</span> →{' '}
+                        <strong className="text-[#0F4C81]">{c.after}</strong>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Preview Impact Summary */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <div className="rounded-lg border border-slate-200 p-3">
+                <div className="text-slate-500">โควตาวันนี้หลังปรับแผน</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#0F4C81]">
+                  {pendingPreview.previewOverview.todayRecommendedQuestions} ข้อ
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  เวลาประมาณ ~{pendingPreview.previewOverview.estimatedTotalMinutes} นาที
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <div className="text-slate-500">หัวข้อจุดอ่อนยืนยันแล้ว</div>
+                <div className="mt-1 font-mono text-lg font-bold text-rose-700">
+                  {pendingPreview.previewOverview.weakTopics.length} บท
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  หลักฐานยังไม่พอ: {pendingPreview.previewOverview.insufficientEvidenceTopics.length} บท
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <div className="text-slate-500">งานเดิมที่เก็บรักษาไว้</div>
+                <div className="mt-1 font-mono text-lg font-bold text-emerald-700">
+                  {pendingPreview.preservedTodayCompletedQuestions} ข้อวันนี้
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Milestone เดิม: {pendingPreview.preservedCompletedMilestonesCount} รายการ
+                </div>
+              </div>
+            </div>
+
+            {/* Top P3 Focus Preview */}
+            {pendingPreview.proposedPlan.pinnedFocusTopics &&
+              pendingPreview.proposedPlan.pinnedFocusTopics.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-800">
+                    หัวข้อโฟกัสที่แผนจะจัดลำดับก่อน
+                  </div>
+                  <div className="space-y-1.5">
+                    {pendingPreview.proposedPlan.pinnedFocusTopics.map((t, idx) => (
+                      <div
+                        key={`${t.subject}-${t.topic}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                      >
+                        <span>
+                          <strong className="text-[#0F4C81]">{SUBJECT_MAP[t.subject]?.nameTh ?? t.subject}</strong> — {t.topic}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-600">
+                          {t.category === 'weak_topic'
+                            ? 'จุดอ่อนยืนยันแล้ว'
+                            : 'เก็บหลักฐานเพิ่ม'}{' '}
+                          · {t.recommendedQuestions} ข้อ
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {pendingPreview.unseenShortfallCount > 0 && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  พบ {pendingPreview.unseenShortfallCount} บทที่มีข้อสอบใหม่น้อยกว่าจำนวนที่แนะนำ — ระบบจะไม่ผสมข้อสอบซ้ำโดยไม่แจ้ง และเปิดให้เลือกทบทวนข้อเดิมได้เอง
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+              <span>{pendingPreview.guaranteeTh}</span>
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={handleCancelPreview}
+                className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                ยกเลิก (ไม่เปลี่ยนแปลงแผน)
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPreview}
+                className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                ยืนยันปรับแผนการเรียน
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

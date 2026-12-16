@@ -41,6 +41,8 @@ import {
   StudyPlanState,
   SubjectKey,
   TargetSchool,
+  UnseenShortfallProposal,
+  UnseenShortfallResolution,
 } from './types/exam';
 import { AuthUser, UserRole } from './types/auth';
 import {
@@ -53,6 +55,7 @@ import {
   finalizeExamSession,
   runWatchdogAndRepair,
 } from './lib/storageEngine';
+import { APP_BRAND_NAME, APP_VERSION_TAG } from './lib/appVersion';
 import {
   ScopeInspectionResult,
   clearCachedAccessToken,
@@ -88,6 +91,7 @@ import {
 import {
   createSecureExamSession,
   deleteSecureExamSession,
+  fetchActiveMasteryPolicy,
   fetchQuestionMetadata,
   getSecureExamResult,
   getSecureExamSession,
@@ -99,6 +103,7 @@ import {
   submitSecureExamSession,
   syncSecureExamProgress,
 } from './lib/secureExamClient';
+import { setActiveMasteryPolicy } from './lib/masteryEngine';
 import { normalizeCalendarDateYmd } from './lib/dateUtils';
 import { isAttemptCounted } from './lib/reportMetrics';
 import { OFFLINE_PRACTICE_POOL } from './data/offlinePracticePool';
@@ -113,6 +118,7 @@ import {
   requestBrowserNotificationPermission,
 } from './lib/reminderEngine';
 import { ExamRunner } from './components/ExamRunner';
+import { UnseenShortfallDialog } from './components/UnseenShortfallDialog';
 import { DashboardView } from './views/DashboardView';
 import { ExamCenterView } from './views/ExamCenterView';
 import { QuestionBankView } from './views/QuestionBankView';
@@ -258,6 +264,21 @@ export default function App() {
   const [completedPreviewSession, setCompletedPreviewSession] = useState<ExamSession | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
+  const [pendingShortfall, setPendingShortfall] = useState<{
+    params: {
+      mode: ExamModeType;
+      title: string;
+      subject?: SubjectKey | 'all';
+      difficulty?: Difficulty | 'all';
+      examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+      count?: number;
+      questionIds?: string[];
+      timeLimitSec?: number | null;
+      perQuestionTargetSec?: number | null;
+    };
+    proposal: UnseenShortfallProposal;
+  } | null>(null);
+  const [resolvingShortfall, setResolvingShortfall] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [retryingCloudSync, setRetryingCloudSync] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -283,6 +304,23 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
+
+  // WP-05: Hydrate server-authoritative versioned MasteryPolicyConfig once on startup
+  useEffect(() => {
+    let active = true;
+    void fetchActiveMasteryPolicy()
+      .then((res) => {
+        if (active && res?.activePolicy) {
+          setActiveMasteryPolicy(res.activePolicy);
+        }
+      })
+      .catch(() => {
+        // Fallback gracefully to DEFAULT_MASTERY_POLICY when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Hydrate strictly isolated per-user state from the authenticated backend
   const hydrateUserWorkspace = useCallback(async (user: AuthUser) => {
@@ -860,20 +898,38 @@ export default function App() {
   }, []);
 
   const launchServerExam = useCallback(
-    async (params: {
-      mode: ExamModeType;
-      title: string;
-      subject?: SubjectKey | 'all';
-      difficulty?: Difficulty | 'all';
-      examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
-      count?: number;
-      questionIds?: string[];
-      timeLimitSec?: number | null;
-      perQuestionTargetSec?: number | null;
-    }) => {
+    async (
+      params: {
+        mode: ExamModeType;
+        title: string;
+        subject?: SubjectKey | 'all';
+        difficulty?: Difficulty | 'all';
+        examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+        count?: number;
+        questionIds?: string[];
+        timeLimitSec?: number | null;
+        perQuestionTargetSec?: number | null;
+      },
+      shortfallResolution?: UnseenShortfallResolution
+    ) => {
       setExamErrorBanner(null);
       try {
-        const res = await createSecureExamSession(params);
+        const clientSeenIds =
+          !params.questionIds || params.questionIds.length === 0
+            ? Array.from(
+                new Set(
+                  [...db.history, ...db.activeSessions].flatMap((s) =>
+                    Array.isArray(s.questionIds) ? s.questionIds : []
+                  )
+                )
+              )
+            : undefined;
+        const res = await createSecureExamSession({
+          ...params,
+          ...(clientSeenIds && clientSeenIds.length > 0 ? { seenQuestionIds: clientSeenIds } : {}),
+          ...(shortfallResolution ? { shortfallResolution } : {}),
+        });
+        setPendingShortfall(null);
         mergeSessionQuestionsIntoMemory(res.questions);
         setCompletedPreviewSession(null);
         setDb((prev) => ({
@@ -892,12 +948,41 @@ export default function App() {
         setRunningSessionId(res.session.id);
         setMobileMenuOpen(false);
       } catch (err) {
+        const typedErr = err as Error & {
+          status?: number;
+          code?: string;
+          shortfall?: UnseenShortfallProposal;
+        };
+        if (
+          typedErr?.status === 409 &&
+          typedErr?.code === 'UNSEEN_SHORTFALL_CONFIRMATION_REQUIRED' &&
+          typedErr.shortfall
+        ) {
+          setPendingShortfall({
+            params,
+            proposal: typedErr.shortfall,
+          });
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างชุดข้อสอบจากเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
         appendLog('ERROR', 'SecureExamEngine', 'START_SESSION_FAIL', msg);
       }
     },
-    [mergeSessionQuestionsIntoMemory, appendLog]
+    [db.history, db.activeSessions, mergeSessionQuestionsIntoMemory, appendLog]
+  );
+
+  const handleResolveShortfall = useCallback(
+    async (resolution: 'use_unseen_only' | 'include_review_repeats') => {
+      if (!pendingShortfall || resolvingShortfall) return;
+      setResolvingShortfall(true);
+      try {
+        await launchServerExam(pendingShortfall.params, resolution);
+      } finally {
+        setResolvingShortfall(false);
+      }
+    },
+    [pendingShortfall, resolvingShortfall, launchServerExam]
   );
 
   const handleStartOfflinePractice = () => {
@@ -1742,7 +1827,7 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
         <div className="rounded-xl border border-slate-200 bg-white px-6 py-5 text-center shadow-xs">
           <div className="font-display text-sm font-bold text-slate-900">
-            SMART M.1 EXAM MASTER V3.0.5
+            {APP_BRAND_NAME}
           </div>
           <p className="mt-1.5 text-xs text-slate-500">กำลังตรวจสอบเซสชันความปลอดภัย...</p>
         </div>
@@ -1777,12 +1862,15 @@ export default function App() {
       {/* Desktop Sidebar */}
       <aside className="hidden w-[256px] shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
         <div className="flex h-14 items-center border-b border-slate-200 px-5">
-          <button
+            <button
             type="button"
             onClick={() => handleNavigate(getDefaultModuleForRole(authUser.role))}
-            className="text-left font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap"
+            className="flex items-center gap-1.5 text-left font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap"
           >
-            SMART M.1 EXAM MASTER
+            <span>SMART M.1 EXAM MASTER</span>
+            <span className="font-mono text-[10px] font-semibold text-[#0F4C81]">
+              {APP_VERSION_TAG}
+            </span>
           </button>
         </div>
 
@@ -1854,8 +1942,11 @@ export default function App() {
           />
           <div className="relative z-10 flex w-[272px] max-w-[82vw] flex-col bg-white shadow-xl">
             <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
-              <span className="font-display text-sm font-bold text-slate-900">
-                SMART M.1 EXAM MASTER
+              <span className="flex items-center gap-1.5 font-display text-sm font-bold text-slate-900">
+                <span>SMART M.1 EXAM MASTER</span>
+                <span className="font-mono text-[10px] font-semibold text-[#0F4C81]">
+                  {APP_VERSION_TAG}
+                </span>
               </span>
               <button
                 type="button"
@@ -2369,6 +2460,16 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <UnseenShortfallDialog
+        open={Boolean(pendingShortfall)}
+        proposal={pendingShortfall?.proposal ?? null}
+        examTitle={pendingShortfall?.params.title ?? ''}
+        isLoading={resolvingShortfall}
+        onChooseUnseenOnly={() => void handleResolveShortfall('use_unseen_only')}
+        onChooseIncludeRepeats={() => void handleResolveShortfall('include_review_repeats')}
+        onCancel={() => setPendingShortfall(null)}
+      />
     </div>
   );
 }

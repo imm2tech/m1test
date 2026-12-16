@@ -3,6 +3,7 @@ import type {
   AttemptEvidenceStatus,
   Question,
   QuestionAttempt,
+  StructuredQuestionPrompt,
 } from '../types/exam';
 
 /**
@@ -423,7 +424,7 @@ export function classifyAttemptEvidence(
   const hasAnswer =
     attempt.selectedIndex !== null ||
     (typeof attempt.textAnswer === 'string' && attempt.textAnswer.trim().length > 0) ||
-    Boolean(attempt.structuredAnswer && Object.keys(attempt.structuredAnswer).length > 0);
+    hasStructuredAnswerValue(attempt.structuredAnswer);
 
   if (attempt.skipped || !hasAnswer) {
     return {
@@ -566,3 +567,328 @@ export const QC_VERIFIED_P2_RULE_SAMPLES: Array<{
     },
   },
 ];
+
+/**
+ * WP-02: Checks whether a structuredAnswer object contains at least one meaningful user response.
+ * Prevents empty scaffolds (e.g. `{ steps: { s1: '' } }` or `{ order: [] }`) from falsely counting as answered.
+ */
+export function hasStructuredAnswerValue(
+  structured: Record<string, unknown> | null | undefined
+): boolean {
+  if (!structured || typeof structured !== 'object' || Array.isArray(structured)) return false;
+
+  if (structured.steps && typeof structured.steps === 'object' && !Array.isArray(structured.steps)) {
+    const entries = Object.values(structured.steps as Record<string, unknown>);
+    if (entries.some((v) => typeof v === 'string' && v.trim().length > 0)) return true;
+  }
+
+  if (structured.pairs && typeof structured.pairs === 'object' && !Array.isArray(structured.pairs)) {
+    const entries = Object.values(structured.pairs as Record<string, unknown>);
+    if (entries.some((v) => typeof v === 'string' && v.trim().length > 0)) return true;
+  }
+
+  if (Array.isArray(structured.order)) {
+    if (structured.order.some((v) => typeof v === 'string' && v.trim().length > 0)) return true;
+  }
+
+  if (typeof structured.answerText === 'string' && structured.answerText.trim().length > 0) {
+    return true;
+  }
+  if (typeof structured.reasonId === 'string' && structured.reasonId.trim().length > 0) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * WP-02: Formats a student's structuredAnswer into concise Thai text for result review tables.
+ */
+export function formatStructuredAnswerSummary(
+  structured: Record<string, unknown> | null | undefined,
+  prompt?: StructuredQuestionPrompt
+): string {
+  if (!hasStructuredAnswerValue(structured) || !structured) return 'ไม่ได้ตอบ';
+
+  if (structured.steps && typeof structured.steps === 'object' && !Array.isArray(structured.steps)) {
+    const stepsMap = structured.steps as Record<string, unknown>;
+    const stepMeta = prompt?.kind === 'step_fill' ? prompt.steps : [];
+    const parts = Object.entries(stepsMap)
+      .filter(([, val]) => typeof val === 'string' && val.trim().length > 0)
+      .map(([k, val]) => {
+        const label = stepMeta.find((s) => s.key === k)?.label ?? k;
+        return `${label} ${String(val).trim()}`;
+      });
+    if (parts.length > 0) return parts.join(' · ');
+  }
+
+  if (structured.pairs && typeof structured.pairs === 'object' && !Array.isArray(structured.pairs)) {
+    const pairsMap = structured.pairs as Record<string, unknown>;
+    const leftMeta = prompt?.kind === 'matching' ? prompt.leftItems : [];
+    const rightMeta = prompt?.kind === 'matching' ? prompt.rightItems : [];
+    const parts = Object.entries(pairsMap)
+      .filter(([, val]) => typeof val === 'string' && val.trim().length > 0)
+      .map(([lKey, rVal]) => {
+        const lLabel = leftMeta.find((i) => i.id === lKey)?.label ?? lKey;
+        const rLabel = rightMeta.find((i) => i.id === String(rVal))?.label ?? String(rVal);
+        return `${lLabel} → ${rLabel}`;
+      });
+    if (parts.length > 0) return parts.join(' | ');
+  }
+
+  if (Array.isArray(structured.order)) {
+    const itemsMeta = prompt?.kind === 'ordering' ? prompt.items : [];
+    const parts = structured.order
+      .map((id) => String(id).trim())
+      .filter(Boolean)
+      .map((id) => itemsMeta.find((i) => i.id === id)?.label ?? id);
+    if (parts.length > 0) return parts.join(' → ');
+  }
+
+  const answerText = typeof structured.answerText === 'string' ? structured.answerText.trim() : '';
+  const reasonId = typeof structured.reasonId === 'string' ? structured.reasonId.trim() : '';
+  if (answerText || reasonId) {
+    const reasonMeta = prompt?.kind === 'answer_reason' ? prompt.reasonOptions : [];
+    const reasonLabel = reasonMeta.find((r) => r.id === reasonId)?.label ?? reasonId;
+    if (answerText && reasonLabel) return `คำตอบ: ${answerText} (เหตุผล: ${reasonLabel})`;
+    if (answerText) return `คำตอบ: ${answerText}`;
+    return `เหตุผล: ${reasonLabel}`;
+  }
+
+  return 'บันทึกคำตอบแล้ว';
+}
+
+function deterministicSeedHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function deterministicShuffle<T>(items: T[], seed: string): T[] {
+  const arr = [...items];
+  let state = deterministicSeedHash(seed) || 1;
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = state % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function inferInputModeFromRule(rule?: AnswerCheckRule): 'decimal' | 'text' {
+  if (!rule) return 'text';
+  return rule.kind === 'numeric' ? 'decimal' : 'text';
+}
+
+/**
+ * WP-02 STRICT NON-SECRET SANITIZER:
+ * Derives client-safe StructuredQuestionPrompt metadata for `step_fill`, `matching`, `ordering`,
+ * and `answer_reason` without EVER leaking expected answers, expectedPairs, expectedOrder, or expectedReasonIds.
+ */
+export function buildSanitizedStructuredPrompt(
+  question: Pick<Question, 'id' | 'questionType' | 'choices' | 'illustration_data' | 'answerCheckRule' | 'structuredPrompt'>
+): StructuredQuestionPrompt | undefined {
+  const qType = question.questionType;
+  if (
+    qType !== 'step_fill' &&
+    qType !== 'matching' &&
+    qType !== 'ordering' &&
+    qType !== 'answer_reason'
+  ) {
+    return undefined;
+  }
+
+  const rawOverride =
+    question.structuredPrompt ??
+    (question.illustration_data?.structuredPrompt &&
+    typeof question.illustration_data.structuredPrompt === 'object' &&
+    !Array.isArray(question.illustration_data.structuredPrompt)
+      ? (question.illustration_data.structuredPrompt as Record<string, unknown>)
+      : undefined);
+
+  const rule = question.answerCheckRule;
+
+  if (qType === 'step_fill') {
+    const overrideSteps =
+      rawOverride && rawOverride.kind === 'step_fill' && Array.isArray((rawOverride as { steps?: unknown }).steps)
+        ? ((rawOverride as { steps: Array<{ key?: unknown; label?: unknown; placeholder?: unknown; inputMode?: unknown }> }).steps)
+        : [];
+    if (overrideSteps.length > 0) {
+      return {
+        kind: 'step_fill',
+        steps: overrideSteps
+          .map((s, idx) => ({
+            key: typeof s.key === 'string' && s.key.trim() ? s.key.trim() : `step${idx + 1}`,
+            label: typeof s.label === 'string' && s.label.trim() ? s.label.trim() : `ขั้นที่ ${idx + 1}`,
+            placeholder: typeof s.placeholder === 'string' ? s.placeholder : undefined,
+            inputMode: s.inputMode === 'decimal' ? ('decimal' as const) : ('text' as const),
+          })),
+      };
+    }
+    if (rule && rule.kind === 'step_fill' && Array.isArray(rule.steps) && rule.steps.length > 0) {
+      return {
+        kind: 'step_fill',
+        steps: rule.steps.map((step, idx) => ({
+          key: step.key,
+          label: step.label?.trim() || `ขั้นที่ ${idx + 1}`,
+          placeholder: step.rule.kind === 'numeric' ? 'กรอกตัวเลข' : 'กรอกคำตอบขั้นตอนนี้',
+          inputMode: inferInputModeFromRule(step.rule),
+        })),
+      };
+    }
+    return {
+      kind: 'step_fill',
+      steps: [
+        { key: 'step1', label: 'ขั้นที่ 1', placeholder: 'กรอกคำตอบขั้นที่ 1', inputMode: 'text' },
+        { key: 'step2', label: 'ขั้นที่ 2', placeholder: 'กรอกคำตอบขั้นที่ 2', inputMode: 'text' },
+      ],
+    };
+  }
+
+  if (qType === 'matching') {
+    const overrideLeft =
+      rawOverride && rawOverride.kind === 'matching' && Array.isArray((rawOverride as { leftItems?: unknown }).leftItems)
+        ? ((rawOverride as { leftItems: Array<{ id?: unknown; label?: unknown }> }).leftItems)
+            .filter((i) => typeof i?.id === 'string' && i.id.trim().length > 0)
+            .map((i) => ({ id: String(i.id).trim(), label: typeof i.label === 'string' && i.label.trim() ? i.label.trim() : String(i.id).trim() }))
+        : [];
+    const overrideRight =
+      rawOverride && rawOverride.kind === 'matching' && Array.isArray((rawOverride as { rightItems?: unknown }).rightItems)
+        ? ((rawOverride as { rightItems: Array<{ id?: unknown; label?: unknown }> }).rightItems)
+            .filter((i) => typeof i?.id === 'string' && i.id.trim().length > 0)
+            .map((i) => ({ id: String(i.id).trim(), label: typeof i.label === 'string' && i.label.trim() ? i.label.trim() : String(i.id).trim() }))
+        : [];
+
+    let leftItems = overrideLeft;
+    let rightItems = overrideRight;
+
+    if ((leftItems.length === 0 || rightItems.length === 0) && rule && rule.kind === 'matching') {
+      const entries = Object.entries(rule.expectedPairs ?? {});
+      if (leftItems.length === 0) {
+        leftItems = entries.map(([k]) => ({ id: k, label: k }));
+      }
+      if (rightItems.length === 0) {
+        const uniqueRight = Array.from(new Set(entries.map(([, v]) => String(v))));
+        rightItems = uniqueRight.map((v) => ({ id: v, label: v }));
+      }
+    }
+
+    // Deterministically shuffle rightItems so array order NEVER leaks expectedPairs
+    const shuffledRight = deterministicShuffle(rightItems, `${question.id}:matching:right`);
+    if (
+      rule &&
+      rule.kind === 'matching' &&
+      shuffledRight.length >= 2 &&
+      leftItems.length === shuffledRight.length
+    ) {
+      const allAligned = leftItems.every(
+        (l, idx) => rule.expectedPairs[l.id] === shuffledRight[idx]?.id
+      );
+      if (allAligned) {
+        const first = shuffledRight.shift()!;
+        shuffledRight.push(first);
+      }
+    }
+
+    return {
+      kind: 'matching',
+      leftItems,
+      rightItems: shuffledRight,
+    };
+  }
+
+  if (qType === 'ordering') {
+    const overrideItems =
+      rawOverride && rawOverride.kind === 'ordering' && Array.isArray((rawOverride as { items?: unknown }).items)
+        ? ((rawOverride as { items: Array<{ id?: unknown; label?: unknown }> }).items)
+            .filter((i) => typeof i?.id === 'string' && i.id.trim().length > 0)
+            .map((i) => ({ id: String(i.id).trim(), label: typeof i.label === 'string' && i.label.trim() ? i.label.trim() : String(i.id).trim() }))
+        : [];
+    const directionLabel =
+      rawOverride && rawOverride.kind === 'ordering' && typeof (rawOverride as { directionLabel?: unknown }).directionLabel === 'string'
+        ? String((rawOverride as { directionLabel: string }).directionLabel)
+        : undefined;
+
+    const baseItems =
+      overrideItems.length > 0
+        ? overrideItems
+        : rule && rule.kind === 'ordering'
+          ? rule.expectedOrder.map((id) => ({ id, label: id }))
+          : (question.choices ?? [])
+              .map((c) => c.trim())
+              .filter(Boolean)
+              .map((c) => ({ id: c, label: c }));
+
+    // Deterministically scramble items and guarantee initial display order !== expectedOrder (when >= 2)
+    const scrambled = deterministicShuffle(baseItems, `${question.id}:ordering:items`);
+    if (rule && rule.kind === 'ordering' && scrambled.length >= 2) {
+      const matchesExpected =
+        scrambled.length === rule.expectedOrder.length &&
+        scrambled.every((item, idx) => item.id === rule.expectedOrder[idx]);
+      if (matchesExpected) {
+        const tmp = scrambled[0];
+        scrambled[0] = scrambled[scrambled.length - 1];
+        scrambled[scrambled.length - 1] = tmp;
+      }
+    }
+
+    return {
+      kind: 'ordering',
+      directionLabel,
+      items: scrambled,
+    };
+  }
+
+  // answer_reason
+  const overrideReasons =
+    rawOverride &&
+    rawOverride.kind === 'answer_reason' &&
+    Array.isArray((rawOverride as { reasonOptions?: unknown }).reasonOptions)
+      ? ((rawOverride as { reasonOptions: Array<{ id?: unknown; label?: unknown }> }).reasonOptions)
+          .filter((r) => typeof r?.id === 'string' && r.id.trim().length > 0)
+          .map((r) => ({
+            id: String(r.id).trim(),
+            label: typeof r.label === 'string' && r.label.trim() ? r.label.trim() : String(r.id).trim(),
+          }))
+      : [];
+
+  const fallbackReasons =
+    overrideReasons.length > 0
+      ? overrideReasons
+      : (question.choices ?? [])
+          .map((choice, idx) => ({ id: `reason_${idx + 1}`, label: choice.trim() }))
+          .filter((r) => r.label.length > 0);
+
+  const answerInputMode: 'decimal' | 'text' =
+    rawOverride && rawOverride.kind === 'answer_reason' && (rawOverride as { answerInputMode?: unknown }).answerInputMode === 'decimal'
+      ? 'decimal'
+      : rule && rule.kind === 'answer_reason'
+        ? inferInputModeFromRule(rule.answerRule)
+        : 'text';
+
+  return {
+    kind: 'answer_reason',
+    answerLabel:
+      rawOverride && rawOverride.kind === 'answer_reason' && typeof (rawOverride as { answerLabel?: unknown }).answerLabel === 'string'
+        ? String((rawOverride as { answerLabel: string }).answerLabel)
+        : 'ส่วนที่ 1: คำตอบของคุณ',
+    answerPlaceholder:
+      rawOverride && rawOverride.kind === 'answer_reason' && typeof (rawOverride as { answerPlaceholder?: unknown }).answerPlaceholder === 'string'
+        ? String((rawOverride as { answerPlaceholder: string }).answerPlaceholder)
+        : answerInputMode === 'decimal'
+          ? 'พิมพ์คำตอบเป็นตัวเลข'
+          : 'พิมพ์คำตอบของคุณ...',
+    answerInputMode,
+    reasonLabel:
+      rawOverride && rawOverride.kind === 'answer_reason' && typeof (rawOverride as { reasonLabel?: unknown }).reasonLabel === 'string'
+        ? String((rawOverride as { reasonLabel: string }).reasonLabel)
+        : 'ส่วนที่ 2: เลือกเหตุผลที่รองรับคำตอบ',
+    reasonOptions: fallbackReasons,
+  };
+}
+

@@ -5,6 +5,10 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const pkgJson = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
+  ) as { version?: string };
+  const appVersion = (pkgJson.version || '3.1.0').trim();
   const commitSha =
     process.env.RENDER_GIT_COMMIT ||
     process.env.GITHUB_SHA ||
@@ -19,7 +23,7 @@ export default defineConfig(() => {
 
   return {
     define: {
-      __APP_VERSION__: JSON.stringify('3.1.0'),
+      __APP_VERSION__: JSON.stringify(appVersion),
       __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
       __COMMIT_SHA__: JSON.stringify(commitSha),
       __DEPLOY_ENV__: JSON.stringify(deployEnv),

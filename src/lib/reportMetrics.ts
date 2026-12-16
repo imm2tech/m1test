@@ -1,5 +1,6 @@
 import { ExamSession, QuestionAttempt, SubjectKey } from '../types/exam';
 import { getBangkokDateKey, getBangkokWindowDateRange } from './dateUtils';
+import { hasStructuredAnswerValue } from './ruleAnswerGrader';
 
 export type ReportTimeframeKey = 'daily' | 'weekly' | 'monthly';
 
@@ -28,6 +29,7 @@ export function isAttemptAnsweredDirect(att: QuestionAttempt | undefined | null)
   if (!att) return false;
   if (att.selectedIndex !== null && att.selectedIndex !== undefined) return true;
   if (typeof att.textAnswer === 'string' && att.textAnswer.trim().length > 0) return true;
+  if (hasStructuredAnswerValue(att.structuredAnswer)) return true;
   return false;
 }
 
@@ -42,9 +44,9 @@ export function isAttemptCounted(att: QuestionAttempt | undefined | null): boole
  */
 export function summarizeSessionAttempts(session: ExamSession): SessionAttemptBreakdown {
   const qIds = Array.isArray(session.questionIds) ? session.questionIds : [];
-  const totalQuestions = Math.max(qIds.length, Number(session.totalQuestions) || 0);
   const attemptsMap = session.attempts ?? {};
 
+  let excludedWithdrawn = 0;
   let answeredDirect = 0;
   let unknownCount = 0;
   let correctCount = 0;
@@ -52,6 +54,15 @@ export function summarizeSessionAttempts(session: ExamSession): SessionAttemptBr
   for (const qId of qIds) {
     const att = attemptsMap[qId];
     if (!att) continue;
+    if (att.withdrawn?.effectiveRule === 'exclude_from_total') {
+      excludedWithdrawn += 1;
+      continue;
+    }
+    if (att.withdrawn && att.isCorrect === true) {
+      answeredDirect += 1;
+      correctCount += 1;
+      continue;
+    }
     if (isAttemptAnsweredDirect(att)) {
       answeredDirect += 1;
       if (att.isCorrect === true) correctCount += 1;
@@ -60,6 +71,8 @@ export function summarizeSessionAttempts(session: ExamSession): SessionAttemptBr
     }
   }
 
+  const baseTotal = qIds.length > 0 ? Math.max(0, qIds.length - excludedWithdrawn) : Number(session.totalQuestions) || 0;
+  const totalQuestions = Math.max(baseTotal, Number(session.totalQuestions) || 0);
   const attemptedCount = answeredDirect + unknownCount;
   const unansweredCount = Math.max(0, totalQuestions - attemptedCount);
   const wrongCount = Math.max(0, attemptedCount - correctCount);

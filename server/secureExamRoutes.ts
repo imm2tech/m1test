@@ -14,11 +14,15 @@ import type {
   Question,
   QuestionAttempt,
   RevealedAnswerDetail,
+  SessionRegradeRecord,
   SubjectKey,
+  UnseenShortfallNotice,
+  UnseenShortfallResolution,
 } from '../src/types/exam.ts';
 import {
   classifyAttemptEvidence,
   gradeRuleBasedAnswer,
+  hasStructuredAnswerValue,
   normalizeAllowlistText,
   parseStrictRational,
 } from '../src/lib/ruleAnswerGrader.ts';
@@ -33,16 +37,32 @@ import {
   getProtectedQuestionById,
   getProtectedQuestionsByIds,
   getQuestionBankAggregateStats,
+  getStudentSeenQuestionIds,
   listQuestionMetadataIndex,
   queryProtectedQuestionsPaginated,
   revalidateProtectedQuestionsAdmin,
   selectQuestionsForExam,
+  selectQuestionsWithShortfallAnalysis,
   toSanitizedPublicQuestion,
   updateQuestionQcStatusAdmin,
   upsertProtectedQuestionAdmin,
 } from './secureQuestionStore.ts';
 import { runAcademicQualityControlAudit } from './academicQcValidator.ts';
 import { extractQuestionsFromExamMedia } from './questionImportExtractor.ts';
+import {
+  executeQuestionWithdrawalAndRegrade,
+  listQuestionWithdrawalAudits,
+  normalizeRegradePolicyMode,
+  parseRegradeHistoryFromIntegrityJson,
+  previewQuestionWithdrawal,
+  QuestionWithdrawalError,
+} from './questionWithdrawalService.ts';
+import {
+  getMasteryPolicyStateFromDb,
+  MasteryPolicyServiceError,
+  previewMasteryPolicyUpdate,
+  saveMasteryPolicyConfig,
+} from './masteryPolicyService.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -210,6 +230,58 @@ function getDisplayedCorrectIndex(
   return idx >= 0 && idx <= 3 ? (idx as 0 | 1 | 2 | 3) : origCorrectIndex;
 }
 
+function sanitizeStructuredAnswerPayload(
+  raw: unknown,
+  fallback: Record<string, unknown> | null
+): Record<string, unknown> | null {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  if (src.steps && typeof src.steps === 'object' && !Array.isArray(src.steps)) {
+    const stepsOut: Record<string, string> = {};
+    for (const [k, v] of Object.entries(src.steps as Record<string, unknown>).slice(0, 16)) {
+      const cleanKey = sanitizeText(k, 48);
+      if (cleanKey && typeof v === 'string') {
+        stepsOut[cleanKey] = v.trim().slice(0, 160);
+      }
+    }
+    out.steps = stepsOut;
+  }
+
+  if (src.pairs && typeof src.pairs === 'object' && !Array.isArray(src.pairs)) {
+    const pairsOut: Record<string, string> = {};
+    for (const [k, v] of Object.entries(src.pairs as Record<string, unknown>).slice(0, 16)) {
+      const cleanKey = sanitizeText(k, 64);
+      if (cleanKey && typeof v === 'string') {
+        const cleanVal = v.trim().slice(0, 120);
+        if (cleanVal) pairsOut[cleanKey] = cleanVal;
+      }
+    }
+    out.pairs = pairsOut;
+  }
+
+  if (Array.isArray(src.order)) {
+    out.order = src.order
+      .slice(0, 16)
+      .map((item) => (typeof item === 'string' ? item.trim().slice(0, 120) : String(item ?? '').trim().slice(0, 120)))
+      .filter(Boolean);
+  }
+
+  if (typeof src.answerText === 'string') {
+    out.answerText = src.answerText.trim().slice(0, 160);
+  }
+
+  if (typeof src.reasonId === 'string') {
+    out.reasonId = src.reasonId.trim().slice(0, 80);
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary {
   return {
     choicesShuffled,
@@ -257,6 +329,44 @@ function parseIntegrityState(
   return createInitialIntegrity(choicesShuffledFallback);
 }
 
+function parseShortfallMetaFromIntegrityJson(
+  raw: string | null | undefined
+): UnseenShortfallNotice | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { __unseenShortfall?: unknown };
+    const sf = parsed?.__unseenShortfall;
+    if (
+      sf &&
+      typeof sf === 'object' &&
+      typeof (sf as UnseenShortfallNotice).requested === 'number' &&
+      typeof (sf as UnseenShortfallNotice).unseenAvailable === 'number' &&
+      typeof (sf as UnseenShortfallNotice).repeatedCount === 'number'
+    ) {
+      return sf as UnseenShortfallNotice;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function serializeIntegrityWithMeta(
+  integrity: ExamIntegritySummary,
+  unseenShortfall?: UnseenShortfallNotice,
+  regradeHistory?: SessionRegradeRecord[]
+): string {
+  const hasRegrade = Array.isArray(regradeHistory) && regradeHistory.length > 0;
+  if (!unseenShortfall && !hasRegrade) {
+    return JSON.stringify(integrity);
+  }
+  return JSON.stringify({
+    ...integrity,
+    ...(unseenShortfall ? { __unseenShortfall: unseenShortfall } : {}),
+    ...(hasRegrade ? { __regradeHistory: regradeHistory } : {}),
+  });
+}
+
 function computeFinalIntegritySummary(
   base: ExamIntegritySummary,
   questionIds: string[],
@@ -275,13 +385,15 @@ function computeFinalIntegritySummary(
       continue;
     }
     const answered =
-      att.selectedIndex !== null || Boolean(att.textAnswer && att.textAnswer.trim());
+      att.selectedIndex !== null ||
+      Boolean(att.textAnswer && att.textAnswer.trim()) ||
+      hasStructuredAnswerValue(att.structuredAnswer);
     if (!answered) {
       currentStreak = 0;
       prevChoice = null;
       continue;
     }
-    if (att.timeSpentSec <= 4) {
+    if (att.selectedIndex !== null && att.timeSpentSec <= 4) {
       rapidGuessCount += 1;
     }
     if (att.selectedIndex !== null) {
@@ -477,6 +589,8 @@ function rowToExamSession(
   const integrity = row.integrity_json
     ? parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode))
     : undefined;
+  const unseenShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
+  const regradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
   const deadlineAt = computeServerDeadlineIso(row);
   return {
     id: row.id,
@@ -505,6 +619,8 @@ function rowToExamSession(
     ...(Object.keys(choiceOrders).length > 0 ? { choiceOrders } : {}),
     ...(isCompleted && revealedAnswers ? { revealedAnswers } : {}),
     ...(integrity ? { integrity } : {}),
+    ...(unseenShortfall ? { unseenShortfall } : {}),
+    ...(regradeHistory.length > 0 ? { regradeHistory } : {}),
   };
 }
 
@@ -860,6 +976,183 @@ export function createSecureExamRouter(
   );
 
   router.get(
+    '/questions/admin/withdrawal-audits',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const questionId =
+        typeof req.query.questionId === 'string'
+          ? sanitizeText(req.query.questionId, 128)
+          : undefined;
+      const limit =
+        typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+      const audits = listQuestionWithdrawalAudits(db, { questionId, limit });
+      return res.json({ audits });
+    }
+  );
+
+  router.post(
+    '/questions/admin/:id/withdraw-preview',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const id = sanitizeText(req.params.id, 128);
+      const policyMode = normalizeRegradePolicyMode(req.body?.policyMode);
+      try {
+        const preview = previewQuestionWithdrawal(db, { questionId: id, policyMode });
+        return res.json({ ok: true, preview });
+      } catch (err) {
+        if (err instanceof QuestionWithdrawalError) {
+          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+        }
+        return res.status(500).json({ error: 'ไม่สามารถคำนวณผลกระทบการถอนข้อสอบได้' });
+      }
+    }
+  );
+
+  router.post(
+    '/questions/admin/:id/withdraw',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const id = sanitizeText(req.params.id, 128);
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const confirmed = req.body?.confirmed === true;
+      const policyMode = normalizeRegradePolicyMode(req.body?.policyMode);
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === 'string'
+          ? sanitizeText(req.body.idempotencyKey, 128)
+          : undefined;
+
+      try {
+        const result = executeQuestionWithdrawalAndRegrade(db, {
+          questionId: id,
+          actorUserId: req.verifiedPrincipal!.id,
+          actorRole: req.verifiedPrincipal!.role,
+          reason,
+          confirmed,
+          policyMode,
+          idempotencyKey,
+          ipAddress: getClientIp(req),
+        });
+        return res.json(result);
+      } catch (err) {
+        if (err instanceof QuestionWithdrawalError) {
+          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+        }
+        return res.status(500).json({ error: 'ไม่สามารถถอนข้อสอบและปรับคะแนนได้ (ธุรกรรมถูกยกเลิกอย่างปลอดภัย)' });
+      }
+    }
+  );
+
+  // ==================== WP-05: VERSIONED MASTERY POLICY CONFIG ====================
+  router.get('/system/mastery-policy', (_req, res) => {
+    const state = getMasteryPolicyStateFromDb(db, 1);
+    return res.json({
+      activePolicy: state.activePolicy,
+      defaultPolicy: state.defaultPolicy,
+      isDefault: state.isDefault,
+      lastUpdatedAt: state.lastUpdatedAt,
+    });
+  });
+
+  router.get(
+    '/admin/mastery-policy',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const limit =
+        typeof req.query.limit === 'string' ? Number(req.query.limit) : 30;
+      const state = getMasteryPolicyStateFromDb(db, limit);
+      return res.json(state);
+    }
+  );
+
+  router.post(
+    '/admin/mastery-policy/preview',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const candidate =
+        req.body?.policy && typeof req.body.policy === 'object'
+          ? (req.body.policy as Record<string, unknown>)
+          : (req.body as Record<string, unknown>);
+      const preview = previewMasteryPolicyUpdate(db, candidate);
+      return res.json({ ok: preview.valid, preview });
+    }
+  );
+
+  router.put(
+    '/admin/mastery-policy',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const candidate =
+        req.body?.policy && typeof req.body.policy === 'object'
+          ? (req.body.policy as Record<string, unknown>)
+          : {};
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const confirmed = req.body?.confirmed === true;
+
+      try {
+        const result = saveMasteryPolicyConfig(db, {
+          candidate,
+          reason,
+          confirmed,
+          actorUserId: req.verifiedPrincipal!.id,
+          actorRole: req.verifiedPrincipal!.role,
+          actorEmail: req.verifiedPrincipal!.email,
+          ipAddress: getClientIp(req),
+          isResetToDefault: false,
+        });
+        return res.json(result);
+      } catch (err) {
+        if (err instanceof MasteryPolicyServiceError) {
+          return res.status(err.statusCode).json({
+            error: err.message,
+            code: err.code,
+            ...(err.errors ? { errors: err.errors } : {}),
+          });
+        }
+        return res.status(500).json({ error: 'ไม่สามารถบันทึกนโยบาย Mastery ได้' });
+      }
+    }
+  );
+
+  router.post(
+    '/admin/mastery-policy/reset',
+    requireVerifiedUser({ bypassCache: true }),
+    requireAdminPrincipal,
+    (req: SecureExamRequest, res) => {
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+      const confirmed = req.body?.confirmed === true;
+
+      try {
+        const result = saveMasteryPolicyConfig(db, {
+          candidate: {},
+          reason,
+          confirmed,
+          actorUserId: req.verifiedPrincipal!.id,
+          actorRole: req.verifiedPrincipal!.role,
+          actorEmail: req.verifiedPrincipal!.email,
+          ipAddress: getClientIp(req),
+          isResetToDefault: true,
+        });
+        return res.json(result);
+      } catch (err) {
+        if (err instanceof MasteryPolicyServiceError) {
+          return res.status(err.statusCode).json({
+            error: err.message,
+            code: err.code,
+            ...(err.errors ? { errors: err.errors } : {}),
+          });
+        }
+        return res.status(500).json({ error: 'ไม่สามารถคืนค่านโยบาย Mastery เป็นค่าเริ่มต้นได้' });
+      }
+    }
+  );
+
+  router.get(
     '/questions/admin/:id',
     requireVerifiedUser({ bypassCache: true }),
     requireAdminPrincipal,
@@ -1207,16 +1500,50 @@ export function createSecureExamRouter(
       const requestedQuestionIds = Array.isArray(req.body?.questionIds)
         ? (req.body.questionIds.filter((x: unknown): x is string => typeof x === 'string'))
         : undefined;
+      const clientSeenQuestionIds = Array.isArray(req.body?.seenQuestionIds)
+        ? (req.body.seenQuestionIds.filter((x: unknown): x is string => typeof x === 'string'))
+        : undefined;
+      const rawResolution = req.body?.shortfallResolution;
+      const shortfallResolution: UnseenShortfallResolution =
+        rawResolution === 'use_unseen_only' || rawResolution === 'include_review_repeats'
+          ? rawResolution
+          : 'require_confirm';
 
-      const selected = selectQuestionsForExam(db, {
+      const seenQuestionIds = getStudentSeenQuestionIds(db, principal.id, clientSeenQuestionIds);
+      const selection = selectQuestionsWithShortfallAnalysis(db, {
+        mode,
         subject,
         difficulty,
         examTrack,
         count,
         requestedQuestionIds,
+        seenQuestionIds,
+        shortfallResolution,
       });
 
-      if (selected.length === 0) {
+      if (selection.status === 'shortfall_confirmation_required' && selection.proposal) {
+        const sf = selection.proposal;
+        const msg =
+          sf.unseenAvailable === 0
+            ? `คุณทำข้อสอบใหม่ที่ผ่านเกณฑ์ในเงื่อนไขนี้ครบหมดแล้ว (ข้อใหม่คงเหลือ 0 ข้อ จากคลังที่เปิดใช้ ${sf.totalEligible} ข้อ) กรุณาเลือกทางเลือกก่อนเริ่ม`
+            : `ข้อสอบใหม่ที่ผ่านเกณฑ์มีไม่พอตามจำนวนที่ขอ (ขอ ${sf.requested} ข้อ · มีข้อใหม่ ${sf.unseenAvailable} ข้อ) กรุณายืนยันทางเลือกก่อนเริ่ม`;
+        return res.status(409).json({
+          error: msg,
+          code: 'UNSEEN_SHORTFALL_CONFIRMATION_REQUIRED',
+          shortfall: sf,
+        });
+      }
+
+      if (selection.status === 'no_unseen_available' && selection.proposal) {
+        return res.status(409).json({
+          error: 'ไม่มีข้อสอบใหม่คงเหลือในเงื่อนไขนี้ กรุณาเลือกทบทวนข้อเดิมหรือเปลี่ยนวิชา/ระดับความยาก',
+          code: 'NO_UNSEEN_QUESTIONS_AVAILABLE',
+          shortfall: selection.proposal,
+        });
+      }
+
+      const selected = selection.selected;
+      if (selection.status === 'no_eligible_questions' || selected.length === 0) {
         return res.status(400).json({ error: 'No active questions matched the requested criteria' });
       }
 
@@ -1224,12 +1551,19 @@ export function createSecureExamRouter(
       const nowIso = new Date().toISOString();
       const sessionId = `SES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const title = sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
-      const timeLimitSec =
+      const baseTimeLimitSec =
         typeof req.body?.timeLimitSec === 'number' && req.body.timeLimitSec > 0
           ? Math.min(14400, Math.floor(req.body.timeLimitSec))
           : mode === 'full_mock'
             ? 120 * 60
             : null;
+      // Scale time proportionally when user confirms fewer unseen-only questions
+      const timeLimitSec =
+        baseTimeLimitSec !== null &&
+        selection.unseenShortfall?.resolution === 'use_unseen_only' &&
+        selected.length < count
+          ? Math.max(60, Math.round((baseTimeLimitSec * selected.length) / count))
+          : baseTimeLimitSec;
       const perQuestionTargetSec =
         typeof req.body?.perQuestionTargetSec === 'number' && req.body.perQuestionTargetSec > 0
           ? Math.min(600, Math.floor(req.body.perQuestionTargetSec))
@@ -1256,6 +1590,7 @@ export function createSecureExamRouter(
         choiceOrders[q.id] = generateChoicePermutation(q, secureMode);
       }
       const initialIntegrity = createInitialIntegrity(secureMode);
+      const integrityJson = serializeIntegrityWithMeta(initialIntegrity, selection.unseenShortfall);
 
       db.prepare(`
         INSERT INTO secure_exam_sessions (
@@ -1280,7 +1615,7 @@ export function createSecureExamRouter(
         nowIso,
         nowIso,
         JSON.stringify(choiceOrders),
-        JSON.stringify(initialIntegrity)
+        integrityJson
       );
 
       const row = db
@@ -1724,10 +2059,10 @@ export function createSecureExamRouter(
           : null;
     const textAnswer =
       typeof req.body?.textAnswer === 'string' ? req.body.textAnswer.trim().slice(0, 160) : null;
-    const structuredAnswer =
-      req.body?.structuredAnswer && typeof req.body.structuredAnswer === 'object' && !Array.isArray(req.body.structuredAnswer)
-        ? (req.body.structuredAnswer as Record<string, unknown>)
-        : prevAttempt.structuredAnswer ?? null;
+    const structuredAnswer = sanitizeStructuredAnswerPayload(
+      req.body?.structuredAnswer,
+      prevAttempt.structuredAnswer ?? null
+    );
     const confidence =
       req.body?.confidence !== undefined
         ? sanitizeConfidence(req.body.confidence)
@@ -1760,7 +2095,7 @@ export function createSecureExamRouter(
     const hasAnswer =
       selectedIndex !== null ||
       (textAnswer !== null && textAnswer.length > 0) ||
-      Boolean(structuredAnswer && Object.keys(structuredAnswer).length > 0);
+      hasStructuredAnswerValue(structuredAnswer);
     const prevHadReveal =
       Boolean(prevAttempt.firstAttempt) || (prevAttempt.revealEvents?.length ?? 0) > 0;
 
@@ -1893,6 +2228,7 @@ export function createSecureExamRouter(
       }),
       selectedIndex: null,
       textAnswer: null,
+      structuredAnswer: null,
       isUnknown: false,
       skipped: true,
       isCorrect: null,
@@ -1958,6 +2294,7 @@ export function createSecureExamRouter(
       }),
       selectedIndex: null,
       textAnswer: null,
+      structuredAnswer: null,
       isUnknown: true,
       skipped: false,
       isCorrect: null,
@@ -2113,6 +2450,9 @@ export function createSecureExamRouter(
 
     const nowIso = new Date().toISOString();
 
+    const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
+    const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
+
     db.prepare(`
       UPDATE secure_exam_sessions
       SET attempts_json = ?, current_index = ?, elapsed_sec = ?, is_paused = ?, integrity_json = ?, updated_at = ?
@@ -2122,7 +2462,7 @@ export function createSecureExamRouter(
       currentIndex,
       elapsedSec,
       isPaused,
-      JSON.stringify(integrity),
+      serializeIntegrityWithMeta(integrity, preservedShortfall, preservedRegradeHistory),
       nowIso,
       sessionId
     );
@@ -2239,12 +2579,21 @@ export function createSecureExamRouter(
                 ? Math.max(cur.timeSpentSec, Math.min(7200, Math.floor(raw.timeSpentSec)))
                 : cur.timeSpentSec;
 
+            const incomingStructured = sanitizeStructuredAnswerPayload(
+              raw.structuredAnswer,
+              cur.structuredAnswer ?? null
+            );
+            const hasIncomingStructured = hasStructuredAnswerValue(incomingStructured);
+            const hasServerStructured = hasStructuredAnswerValue(cur.structuredAnswer);
+
             // Multi-tab safety: if a stale tab sends a completely blank attempt while the server
             // already holds a persisted answer for this question, preserve the server's saved answer.
-            const incomingBlank = sel === null && !txt && !rawIsUnknown && !rawSkipped;
+            const incomingBlank =
+              sel === null && !txt && !hasIncomingStructured && !rawIsUnknown && !rawSkipped;
             const serverHasAnswer =
               cur.selectedIndex !== null ||
               (typeof cur.textAnswer === 'string' && cur.textAnswer.trim().length > 0) ||
+              hasServerStructured ||
               Boolean(cur.isUnknown);
 
             if (incomingBlank && serverHasAnswer) {
@@ -2263,21 +2612,18 @@ export function createSecureExamRouter(
                 ...cur,
                 selectedIndex: sel,
                 textAnswer: txt,
-                structuredAnswer:
-                  raw.structuredAnswer && typeof raw.structuredAnswer === 'object' && !Array.isArray(raw.structuredAnswer)
-                    ? (raw.structuredAnswer as Record<string, unknown>)
-                    : cur.structuredAnswer ?? null,
+                structuredAnswer: incomingStructured,
                 confidence: raw.confidence !== undefined ? sanitizeConfidence(raw.confidence) : (cur.confidence ?? null),
                 assistanceTracked: true,
                 hintsUsedCount: Boolean(row.is_secure_mode)
                   ? 0
                   : sanitizeHintsUsedCount(raw.hintsUsedCount, cur.hintsUsedCount ?? 0),
-                isUnknown: rawIsUnknown && sel === null && !txt,
-                skipped: rawSkipped && sel === null && !txt && !rawIsUnknown,
+                isUnknown: rawIsUnknown && sel === null && !txt && !hasIncomingStructured,
+                skipped: rawSkipped && sel === null && !txt && !hasIncomingStructured && !rawIsUnknown,
                 flagged: Boolean(raw.flagged),
                 timeSpentSec: timeSec,
                 answeredAt:
-                  sel !== null || (txt && txt.length > 0) || rawIsUnknown
+                  sel !== null || (txt && txt.length > 0) || hasIncomingStructured || rawIsUnknown
                     ? cur.answeredAt || new Date().toISOString()
                     : null,
               };
@@ -2311,12 +2657,19 @@ export function createSecureExamRouter(
             assistanceTracked: true,
             hintsUsedCount: 0,
           };
-          const isCorrect = q ? evaluateSingleAttempt(q, att, perm) : false;
-          if (isCorrect) score += 1;
+          const rawIsCorrect = q ? evaluateSingleAttempt(q, att, perm) : false;
+          const isWithdrawnExcluded = att.withdrawn?.effectiveRule === 'exclude_from_total';
+          const isWithdrawnCredited = Boolean(att.withdrawn) && !isWithdrawnExcluded;
+          const isCorrect: boolean | null = isWithdrawnExcluded
+            ? null
+            : isWithdrawnCredited
+              ? true
+              : rawIsCorrect;
+          if (isCorrect === true) score += 1;
           totalTime += att.timeSpentSec;
           const evClass = classifyAttemptEvidence(
             { ...att, assistanceTracked: att.assistanceTracked ?? true },
-            { isCorrectOverride: isCorrect, isTextInput: q ? (q.questionType ?? 'mcq') !== 'mcq' : false }
+            { isCorrectOverride: rawIsCorrect, isTextInput: q ? (q.questionType ?? 'mcq') !== 'mcq' : false }
           );
           gradedAttempts[qId] = {
             ...att,
@@ -2324,12 +2677,26 @@ export function createSecureExamRouter(
             isCorrect,
             evidenceStatus: evClass.evidenceStatus,
             needsVerification: evClass.needsVerification,
+            ...(att.withdrawn
+              ? {
+                  originalGradeSnapshot: att.originalGradeSnapshot ?? {
+                    isCorrect: rawIsCorrect,
+                    evidenceStatus: evClass.evidenceStatus,
+                    selectedIndex: att.selectedIndex ?? null,
+                    textAnswer: att.textAnswer ?? null,
+                    structuredAnswer: att.structuredAnswer ?? null,
+                    isUnknown: Boolean(att.isUnknown),
+                    skipped: Boolean(att.skipped),
+                    recordedAt: att.answeredAt || new Date().toISOString(),
+                  },
+                }
+              : {}),
           };
 
           if (q) {
             revealedAnswers[qId] = {
               questionId: q.id,
-              isCorrect,
+              isCorrect: isCorrect === true,
               correctIndex: getDisplayedCorrectIndex(q.correctIndex, perm),
               acceptedAnswers: q.acceptedAnswers,
               explanation: q.explanation,
@@ -2373,28 +2740,35 @@ export function createSecureExamRouter(
           gradedAttempts
         );
 
-        const totalQuestions = questionIds.length;
+        const excludedWithdrawnCount = questionIds.filter(
+          (qId) => gradedAttempts[qId]?.withdrawn?.effectiveRule === 'exclude_from_total'
+        ).length;
+        const totalQuestions = Math.max(0, questionIds.length - excludedWithdrawnCount);
         const accuracy =
           totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 0;
         const avgTimePerQuestionSec =
-          totalQuestions > 0
-            ? Math.round((Math.max(totalTime, elapsedSec) / totalQuestions) * 10) / 10
+          questionIds.length > 0
+            ? Math.round((Math.max(totalTime, elapsedSec) / questionIds.length) * 10) / 10
             : 0;
         const nowIso = new Date().toISOString();
+
+        const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
+        const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
 
         db.prepare(`
           UPDATE secure_exam_sessions
           SET attempts_json = ?, elapsed_sec = ?, is_paused = 0, status = 'completed',
-              score = ?, accuracy = ?, avg_time_per_question_sec = ?,
+              score = ?, total_questions = ?, accuracy = ?, avg_time_per_question_sec = ?,
               integrity_json = ?, updated_at = ?, completed_at = ?
           WHERE id = ?
         `).run(
           JSON.stringify(gradedAttempts),
           elapsedSec,
           score,
+          totalQuestions,
           accuracy,
           avgTimePerQuestionSec,
-          JSON.stringify(finalIntegrity),
+          serializeIntegrityWithMeta(finalIntegrity, preservedShortfall, preservedRegradeHistory),
           nowIso,
           nowIso,
           sessionId

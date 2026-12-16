@@ -24,6 +24,7 @@ import {
   signInWithGooglePersistent,
 } from '../lib/authClient';
 import { DEPLOYMENT_OWNER_EMAIL } from '../lib/firebaseClient';
+import { APP_BRAND_NAME } from '../lib/appVersion';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 
 interface AuthViewProps {
@@ -371,7 +372,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <ShieldCheck className="h-6 w-6" />
           </div>
           <h1 className="mt-3 text-xl font-bold tracking-tight text-slate-900">
-            SMART M.1 EXAM MASTER V3.0.5
+            {APP_BRAND_NAME}
           </h1>
           <p className="mt-1 text-xs text-slate-600">
             ระบบยืนยันตัวตนและฐานข้อมูล Cloud Firestore ถาวร แยกข้อมูลนักเรียนรายบุคคล และจัดการสิทธิ์ผู้ปกครอง/ผู้ดูแลระบบ
