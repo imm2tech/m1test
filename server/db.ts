@@ -249,6 +249,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       topic TEXT NOT NULL,
       subtopic TEXT NOT NULL,
       difficulty TEXT NOT NULL,
+      grade_level TEXT NOT NULL DEFAULT 'P6',
       pool TEXT NOT NULL DEFAULT 'SECURE_EXAM',
       question_type TEXT NOT NULL DEFAULT 'mcq',
       question_text TEXT NOT NULL,
@@ -318,6 +319,18 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   if (!colNames.has('integrity_json')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN integrity_json TEXT;');
   }
+
+  // Idempotent non-destructive migration for grade_level (P4 / P5 / P6) on existing protected_questions tables
+  const pqCols = db
+    .prepare('PRAGMA table_info(protected_questions)')
+    .all() as Array<{ name: string }>;
+  const pqColNames = new Set(pqCols.map((c) => c.name));
+  if (!pqColNames.has('grade_level')) {
+    db.exec("ALTER TABLE protected_questions ADD COLUMN grade_level TEXT NOT NULL DEFAULT 'P6';");
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_pq_grade_level ON protected_questions(grade_level, subject, active);'
+  );
 
   if (!customPath) {
     singletonDb = db;

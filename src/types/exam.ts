@@ -1,5 +1,7 @@
 export type SubjectKey = 'math' | 'science' | 'english' | 'thai' | 'social' | 'aptitude';
 
+export type GradeLevel = 'P4' | 'P5' | 'P6';
+
 export type Difficulty = 'BASIC' | 'NORMAL' | 'ADVANCED' | 'HARD' | 'EXPERT';
 
 export type LegacyDifficulty = Difficulty | 'easy' | 'medium' | 'hard';
@@ -297,6 +299,36 @@ export const SUBJECT_MAP: Record<SubjectKey, SubjectMeta> = {
 
 export const CHOICE_LABELS = ['ก', 'ข', 'ค', 'ง'] as const;
 
+export const GRADE_LEVEL_ORDER: GradeLevel[] = ['P4', 'P5', 'P6'];
+
+export const GRADE_LEVEL_LABELS: Record<GradeLevel, string> = {
+  P4: 'ป.4',
+  P5: 'ป.5',
+  P6: 'ป.6',
+};
+
+export const GRADE_LEVEL_FULL_LABELS: Record<GradeLevel, string> = {
+  P4: 'ประถมศึกษาปีที่ 4 (ป.4)',
+  P5: 'ประถมศึกษาปีที่ 5 (ป.5)',
+  P6: 'ประถมศึกษาปีที่ 6 (ป.6 / เตรียมสอบเข้า ม.1)',
+};
+
+export function normalizeGradeLevel(raw?: string | null): GradeLevel {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (s === 'P4' || s.includes('ป.4') || s.includes('ป4') || s.includes('ปีที่ 4')) return 'P4';
+  if (s === 'P5' || s.includes('ป.5') || s.includes('ป5') || s.includes('ปีที่ 5')) return 'P5';
+  return 'P6';
+}
+
+export function normalizeGradeLevelFilter(raw?: string | null): GradeLevel | 'all' {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (!s || s === 'ALL') return 'all';
+  if (s === 'P4' || s.includes('ป.4') || s.includes('ป4') || s.includes('ปีที่ 4')) return 'P4';
+  if (s === 'P5' || s.includes('ป.5') || s.includes('ป5') || s.includes('ปีที่ 5')) return 'P5';
+  if (s === 'P6' || s.includes('ป.6') || s.includes('ป6') || s.includes('ปีที่ 6')) return 'P6';
+  return 'all';
+}
+
 export const DIFFICULTY_ORDER: Difficulty[] = ['BASIC', 'NORMAL', 'ADVANCED', 'HARD', 'EXPERT'];
 
 export const DIFFICULTY_QUOTA_PER_SUBJECT: Record<Difficulty, number> = {
@@ -428,6 +460,8 @@ export interface Question {
   topic: string;
   subtopic: string;
   difficulty: Difficulty;
+  /** Primary grade level: P4 (ป.4), P5 (ป.5), P6 (ป.6 / M.1 entrance; default for legacy questions). */
+  gradeLevel?: GradeLevel;
   /** P2-LEVEL: Optional explicit 6-level difficulty (legacy `difficulty` is preserved intact). */
   level6?: DifficultyLevel6;
   questionType?: QuestionInputType;

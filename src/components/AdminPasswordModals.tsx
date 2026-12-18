@@ -6,13 +6,16 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Mail,
   RefreshCw,
+  ShieldAlert,
   UserPlus,
   X,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
   adminCreateUserWithPassword,
+  adminSendUserPasswordReset,
   generateSecurePassword,
   getMyPasswordStatus,
   setOrChangeMyPassword,
@@ -572,6 +575,229 @@ export const ManageMyPasswordModal: React.FC<ManageMyPasswordModalProps> = ({
           onClose={onClose}
           onSuccess={onSuccess}
         />
+      </div>
+    </div>
+  );
+};
+
+interface AdminUserPasswordActionModalProps {
+  targetUser: AuthUser | null;
+  currentUserId: string;
+  onClose: () => void;
+  onSuccess: (message: string) => void;
+  onOpenCreateUser: () => void;
+}
+
+export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModalProps> = ({
+  targetUser,
+  currentUserId,
+  onClose,
+  onSuccess,
+  onOpenCreateUser,
+}) => {
+  const isSelf = Boolean(targetUser && targetUser.id === currentUserId);
+  const [mode, setMode] = useState<'email' | 'direct'>(isSelf ? 'direct' : 'email');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (targetUser) {
+      setMode(targetUser.id === currentUserId ? 'direct' : 'email');
+      setBusy(false);
+      setError(null);
+      setSuccessMsg(null);
+    }
+  }, [targetUser, currentUserId]);
+
+  if (!targetUser) return null;
+
+  const handleSendEmail = async () => {
+    setBusy(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await adminSendUserPasswordReset(targetUser.id);
+      setSuccessMsg(res.message);
+      onSuccess(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ส่งอีเมลรีเซ็ตรหัสผ่านไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-3 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#0F4C81]">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">จัดการรหัสผ่านผู้ใช้</h3>
+              <p className="text-xs text-slate-600">
+                {targetUser.displayName} (@{targetUser.username}) · {targetUser.email}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่างจัดการรหัสผ่าน"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Mode Selector: Send Reset Email vs Set New Password Directly */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="เลือกวิธีจัดการรหัสผ่าน">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === 'email'}
+            onClick={() => {
+              setMode('email');
+              setError(null);
+            }}
+            className={`flex min-h-[56px] items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+              mode === 'email'
+                ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
+                : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <Mail className={`mt-0.5 h-4 w-4 shrink-0 ${mode === 'email' ? 'text-[#0F4C81]' : 'text-slate-500'}`} />
+            <div>
+              <p className="text-xs font-bold text-slate-900">ส่งอีเมลรีเซ็ตรหัสผ่าน</p>
+              <p className="mt-0.5 text-[11px] text-slate-600">ส่งลิงก์ปลอดภัยให้ผู้ใช้ตั้งรหัสใหม่เอง</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === 'direct'}
+            onClick={() => {
+              setMode('direct');
+              setError(null);
+            }}
+            className={`flex min-h-[56px] items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+              mode === 'direct'
+                ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
+                : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <KeyRound className={`mt-0.5 h-4 w-4 shrink-0 ${mode === 'direct' ? 'text-[#0F4C81]' : 'text-slate-500'}`} />
+            <div>
+              <p className="text-xs font-bold text-slate-900">ตั้งรหัสผ่านใหม่โดยตรง</p>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                {isSelf ? 'กำหนดหรือเปลี่ยนรหัสผ่านบัญชีคุณทันที' : 'ตั้งรหัสผ่านแทนผู้ใช้ / สร้างบัญชีใหม่'}
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {error && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+        {successMsg && (
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        {mode === 'email' ? (
+          <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+            <div className="space-y-1 text-slate-700">
+              <p className="font-semibold text-slate-900">ส่งลิงก์ตั้งรหัสผ่านใหม่ผ่าน Firebase Authentication</p>
+              <p>
+                ระบบจะส่งอีเมลรีเซ็ตรหัสผ่านไปยัง <span className="font-mono font-semibold text-slate-900">{targetUser.email}</span>{' '}
+                โดยตรง เพื่อให้ผู้ใช้กดลิงก์ตั้งรหัสผ่านใหม่ได้อย่างปลอดภัย พร้อมบันทึก Audit Log อัตโนมัติ
+              </p>
+              <p className="text-[11px] text-slate-500">
+                หมายเหตุ: หากผู้ใช้ไม่พบอีเมลในกล่องจดหมาย แนะนำให้ตรวจสอบในโฟลเดอร์ Spam / Junk
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onClose}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                ปิด
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSendEmail()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+              >
+                <Mail className="h-4 w-4" />
+                {busy ? 'กำลังส่งอีเมล...' : 'ส่งอีเมลรีเซ็ตรหัสผ่านทันที'}
+              </button>
+            </div>
+          </div>
+        ) : isSelf ? (
+          <SelfPasswordPanel
+            title="ตั้ง / เปลี่ยนรหัสผ่านบัญชีของฉัน"
+            compactModal
+            onSuccess={(msg) => {
+              setSuccessMsg(msg);
+              onSuccess(msg);
+            }}
+          />
+        ) : (
+          <div className="space-y-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div className="space-y-1.5">
+                <p className="font-bold text-amber-950">
+                  การตั้งทับรหัสผ่านเดิมของบัญชีผู้ใช้อื่นบน Firebase (Starter Tier)
+                </p>
+                <p className="text-amber-900">
+                  โปรเจกต์ Firebase ปัจจุบันทำงานผ่าน Client SDK (Starter Tier ฟรี) ซึ่งไม่อนุญาตให้แก้ไขรหัสผ่านของบัญชีผู้ใช้อื่นโดยตรงเพื่อความปลอดภัยของบัญชี
+                </p>
+                <p className="text-amber-900">
+                  คุณสามารถเลือกดำเนินการที่ใช้งานได้ทันทีจากปุ่มด้านล่าง:
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenCreateUser();
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <UserPlus className="h-4 w-4 text-[#0F4C81]" />
+                สร้างบัญชีใหม่พร้อมกำหนดรหัสผ่าน
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('email')}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                <Mail className="h-4 w-4" />
+                สลับไปส่งอีเมลรีเซ็ตรหัสผ่าน
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

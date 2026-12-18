@@ -20,9 +20,14 @@ import {
   Difficulty,
   ExamModeType,
   ExamSession,
+  GRADE_LEVEL_FULL_LABELS,
+  GRADE_LEVEL_LABELS,
+  GRADE_LEVEL_ORDER,
+  GradeLevel,
   SUBJECTS,
   SubjectKey,
   isSecureExamMode,
+  normalizeGradeLevel,
 } from '../types/exam';
 import {
   computePerformanceAnalytics,
@@ -40,6 +45,7 @@ interface ExamCenterViewProps {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
     count: number;
     timeLimitSec: number | null;
@@ -79,6 +85,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       : 'exam';
 
   const [mode, setMode] = useState<PrimaryCenterMode>(initialMode);
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel | 'all'>(() =>
+    normalizeGradeLevel(db.profile.grade)
+  );
   const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
   const [difficulty, setDifficulty] = useState<Difficulty | 'all'>('all');
   const [count, setCount] = useState<number>(
@@ -94,15 +103,26 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const [examMinutes, setExamMinutes] = useState<number>(initialMode === 'full_mock' ? 120 : 30);
   const [sessionToDelete, setSessionToDelete] = useState<ExamSession | null>(null);
 
-  const availableQuestions = db.questions.filter(
+  const gradeCounts = useMemo(() => {
+    const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
+    for (const q of db.questions) {
+      if (!q.active) continue;
+      counts[normalizeGradeLevel(q.gradeLevel)] += 1;
+    }
+    return counts;
+  }, [db.questions]);
+
+  const gradeMatchedQuestions = db.questions.filter(
+    (q) => q.active && (gradeLevel === 'all' || normalizeGradeLevel(q.gradeLevel) === gradeLevel)
+  );
+  const availableQuestions = gradeMatchedQuestions.filter(
     (q) =>
-      q.active &&
       (subject === 'all' || q.subject === subject) &&
       (difficulty === 'all' || q.difficulty === difficulty)
   );
   const effectiveCount =
     mode === 'full_mock'
-      ? Math.min(100, db.questions.filter((q) => q.active).length)
+      ? Math.min(100, gradeMatchedQuestions.length)
       : Math.min(count, availableQuestions.length);
 
   const remedialIds = useMemo(() => {
@@ -128,24 +148,26 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         ? 'รวม 6 วิชา'
         : SUBJECTS.find((s) => s.key === subject)?.nameTh ?? '';
 
+    const gradeTag = gradeLevel === 'all' ? ' [ป.4–ป.6]' : ` [${GRADE_LEVEL_LABELS[gradeLevel]}]`;
     const diffTag = difficulty === 'all' ? '' : ` [${DIFFICULTY_LABELS[difficulty]}]`;
     const modeTitle =
       mode === 'full_mock'
-        ? `จำลองสอบใหญ่เข้า ม.1 ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
+        ? `จำลองสอบใหญ่${gradeTag} ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
         : mode === 'exam'
-          ? `จำลองสอบจริง Secure Exam (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+          ? `จำลองสอบจริง Secure Exam${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
           : mode === 'daily_pretest'
-            ? `Daily Pretest ประจำวัน (${effectiveCount} ข้อ · ครบ 6 วิชา)`
+            ? `Daily Pretest ประจำวัน${gradeTag} (${effectiveCount} ข้อ · ครบ 6 วิชา)`
             : mode === 'learning'
-              ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+              ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
               : mode === 'practice'
-                ? `ฝึกทำพร้อมเฉลย (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
-                : `ฝึกความเร็ว ${speedSec} วิ/ข้อ (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`;
+                ? `ฝึกทำพร้อมเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+                : `ฝึกความเร็ว ${speedSec} วิ/ข้อ${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`;
 
     onStartConfiguredExam({
       mode,
       subject: mode === 'full_mock' || mode === 'daily_pretest' ? 'all' : subject,
       difficulty: mode === 'full_mock' ? 'all' : difficulty,
+      gradeLevel,
       count: effectiveCount,
       timeLimitSec:
         mode === 'full_mock'
@@ -244,12 +266,145 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         )}
       </div>
 
+      {/* Grade-Level Primary Foundation Sets (ป.4 & ป.5) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              ชุดข้อสอบปูพื้นฐานระดับประถมศึกษาตอนปลาย (ป.4 · ป.5)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              ข้อสอบแต่งใหม่ตามหลักสูตรแกนกลางครบทั้ง 6 วิชา เพื่อปูพื้นฐานให้แน่นก่อนก้าวสู่ ป.6 และสนามสอบเข้า ม.1
+            </p>
+          </div>
+          <span className="rounded-md bg-teal-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-800">
+            ป.4 ({gradeCounts.P4} ข้อ) · ป.5 ({gradeCounts.P5} ข้อ) · ป.6 ({gradeCounts.P6} ข้อ)
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* Grade 4 Set */}
+          <div className="flex flex-col justify-between rounded-xl border border-teal-200 bg-teal-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-teal-950">
+                  ระดับชั้นประถมศึกษาปีที่ 4 (ป.4)
+                </span>
+                <span className="rounded bg-teal-100 px-2 py-0.5 font-mono text-[10px] font-bold text-teal-800">
+                  ครบ 6 วิชา · {gradeCounts.P4} ข้อ
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                ครอบคลุมการคูณหารหลายหลัก เศษส่วน มุม-รูปสี่เหลี่ยม แรงโน้มถ่วง-สถานะของสาร ไวยากรณ์อังกฤษพื้นฐาน หลักภาษาไทย และตรรกะเบื้องต้น
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'practice',
+                    subject: 'all',
+                    difficulty: 'all',
+                    gradeLevel: 'P4',
+                    count: Math.min(12, Math.max(6, gradeCounts.P4)),
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    title: 'ฝึกทำพร้อมเฉลย ป.4 (12 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                ฝึกพร้อมเฉลย 12 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    gradeLevel: 'P4',
+                    count: Math.min(36, Math.max(6, gradeCounts.P4)),
+                    timeLimitSec: 45 * 60,
+                    perQuestionTargetSec: null,
+                    title: `จำลองสอบ ป.4 ครบชุด (${Math.min(36, gradeCounts.P4)} ข้อ · ครบ 6 วิชา)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-50 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                สอบจับเวลา {Math.min(36, gradeCounts.P4)} ข้อ
+              </button>
+            </div>
+          </div>
+
+          {/* Grade 5 Set */}
+          <div className="flex flex-col justify-between rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-amber-950">
+                  ระดับชั้นประถมศึกษาปีที่ 5 (ป.5)
+                </span>
+                <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                  ครบ 6 วิชา · {gradeCounts.P5} ข้อ
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                ครอบคลุมร้อยละ บัญญัติไตรยางศ์ ปริมาตรทรงสี่เหลี่ยม แรงเสียดทาน-เสียง-เมฆ Past Simple คำราชาศัพท์ สหกรณ์ และอนุกรมตัวเลข
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'practice',
+                    subject: 'all',
+                    difficulty: 'all',
+                    gradeLevel: 'P5',
+                    count: Math.min(12, Math.max(6, gradeCounts.P5)),
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    title: 'ฝึกทำพร้อมเฉลย ป.5 (12 ข้อ · ครบ 6 วิชา)',
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                ฝึกพร้อมเฉลย 12 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    gradeLevel: 'P5',
+                    count: Math.min(36, Math.max(6, gradeCounts.P5)),
+                    timeLimitSec: 45 * 60,
+                    perQuestionTargetSec: null,
+                    title: `จำลองสอบ ป.5 ครบชุด (${Math.min(36, gradeCounts.P5)} ข้อ · ครบ 6 วิชา)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                สอบจับเวลา {Math.min(36, gradeCounts.P5)} ข้อ
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Categorized Mock Exam Tracks (Pre-Test / General / Gifted — Original Questions) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              ชุดข้อสอบจำลองแยกสนามสอบ (Pre-Test · รอบทั่วไป · ห้องเรียนพิเศษ Gifted)
+              ชุดข้อสอบจำลองแยกสนามสอบ ป.6 เข้า ม.1 (Pre-Test · รอบทั่วไป · ห้องเรียนพิเศษ Gifted)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
               คลังโจทย์แต่งใหม่ 100% ครบทั้ง 6 วิชา เทียบเท่าระดับสนามสอบเข้า ม.1 จริง (ไม่คัดลอกข้อสอบลิขสิทธิ์และป้องกันการค้นเฉลยจากอินเทอร์เน็ต)
@@ -499,39 +654,77 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">เลือกวิชา</label>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setSubject('all')}
-                className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  subject === 'all' || mode === 'full_mock' || mode === 'daily_pretest'
-                    ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                รวม 6 วิชา ({db.questions.filter((q) => q.active).length} ข้อ)
-              </button>
-              {mode !== 'full_mock' &&
-                mode !== 'daily_pretest' &&
-                SUBJECTS.map((s) => {
-                  const subjCount = db.questions.filter((q) => q.active && q.subject === s.key).length;
-                  return (
-                    <button
-                      key={s.key}
-                      type="button"
-                      onClick={() => setSubject(s.key)}
-                      className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        subject === s.key
-                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {s.nameTh} ({subjCount})
-                    </button>
-                  );
-                })}
+          <div className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">เลือกระดับชั้น</label>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGradeLevel('all')}
+                  className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    gradeLevel === 'all'
+                      ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  ทุกระดับ ป.4–ป.6 ({gradeCounts.P4 + gradeCounts.P5 + gradeCounts.P6})
+                </button>
+                {GRADE_LEVEL_ORDER.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGradeLevel(g)}
+                    className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      gradeLevel === g
+                        ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {GRADE_LEVEL_LABELS[g]} ({gradeCounts[g]})
+                  </button>
+                ))}
+              </div>
+              {gradeLevel !== 'all' && (
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  กำลังเลือกคลังข้อสอบระดับ {GRADE_LEVEL_FULL_LABELS[gradeLevel]}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">เลือกวิชา</label>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSubject('all')}
+                  className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    subject === 'all' || mode === 'full_mock' || mode === 'daily_pretest'
+                      ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  รวม 6 วิชา ({gradeMatchedQuestions.length} ข้อ)
+                </button>
+                {mode !== 'full_mock' &&
+                  mode !== 'daily_pretest' &&
+                  SUBJECTS.map((s) => {
+                    const subjCount = gradeMatchedQuestions.filter((q) => q.subject === s.key).length;
+                    return (
+                      <button
+                        key={s.key}
+                        type="button"
+                        onClick={() => setSubject(s.key)}
+                        className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                          subject === s.key
+                            ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {s.nameTh} ({subjCount})
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           </div>
 

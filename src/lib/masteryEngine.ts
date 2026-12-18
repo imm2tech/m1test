@@ -1,4 +1,5 @@
-import {
+import { SUBJECTS, SUBJECT_MAP } from '../types/exam.ts';
+import type {
   AppDatabase,
   ErrorCauseKey,
   ExamSession,
@@ -9,15 +10,13 @@ import {
   MasteryPolicyValidationResult,
   Question,
   QuestionAttempt,
-  SUBJECTS,
-  SUBJECT_MAP,
   SubjectKey,
   TopicMasteryTier,
   WrongAnswerEntry,
-} from '../types/exam';
-import { getBangkokDateKey, daysBetweenYmd } from './dateUtils';
-import { classifyAttemptEvidence } from './ruleAnswerGrader';
-import { inferSubjectFromQuestionId, summarizeSessionAttempts } from './reportMetrics';
+} from '../types/exam.ts';
+import { getBangkokDateKey, daysBetweenYmd } from './dateUtils.ts';
+import { classifyAttemptEvidence } from './ruleAnswerGrader.ts';
+import { inferSubjectFromQuestionId, summarizeSessionAttempts } from './reportMetrics.ts';
 
 /**
  * P3-METRICS & P3-LEARNING Deterministic Mastery, Evidence & Guidance Engine

@@ -13,6 +13,7 @@ import { createApiRouter, SESSION_COOKIE_NAME } from '../server/routes.ts';
 import { hashPassword, sha256Hex } from '../server/authCrypto.ts';
 import { generateStrongPassword } from '../src/lib/firestoreAuthStore.ts';
 import {
+  AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
   ManageMyPasswordModal,
   SelfPasswordPanel,
@@ -424,6 +425,47 @@ async function run() {
         })
       );
       assert(htmlModal.includes('กำหนด / สร้าง / แก้ไขรหัสผ่านบัญชี Admin'));
+
+      const sampleUser = {
+        id: 'usr_target_1',
+        username: 'student_x',
+        email: 'student_x@example.com',
+        displayName: 'นักเรียนทดสอบ',
+        role: 'STUDENT' as const,
+        status: 'ACTIVE' as const,
+        authProvider: 'password',
+        emailVerified: true,
+        parentalConsentAccepted: true,
+        parentalConsentAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        lastLoginAt: null,
+      };
+      const htmlActionOther = renderToStaticMarkup(
+        React.createElement(AdminUserPasswordActionModal, {
+          targetUser: sampleUser,
+          currentUserId: 'usr_admin_1',
+          onClose: () => {},
+          onSuccess: () => {},
+          onOpenCreateUser: () => {},
+        })
+      );
+      assert(htmlActionOther.includes('ส่งอีเมลรีเซ็ตรหัสผ่าน'));
+      assert(htmlActionOther.includes('ตั้งรหัสผ่านใหม่โดยตรง'));
+      assert(htmlActionOther.includes('ส่งอีเมลรีเซ็ตรหัสผ่านทันที'));
+
+      const htmlActionSelf = renderToStaticMarkup(
+        React.createElement(AdminUserPasswordActionModal, {
+          targetUser: { ...sampleUser, id: 'usr_admin_1', role: 'ADMIN' as const },
+          currentUserId: 'usr_admin_1',
+          onClose: () => {},
+          onSuccess: () => {},
+          onOpenCreateUser: () => {},
+        })
+      );
+      assert(htmlActionSelf.includes('ส่งอีเมลรีเซ็ตรหัสผ่าน'));
+      assert(htmlActionSelf.includes('ตั้งรหัสผ่านใหม่โดยตรง'));
+      assert(htmlActionSelf.includes('สุ่มรหัสผ่านปลอดภัย'));
     });
 
     console.log(`\nALL ${passed} ADMIN PASSWORD VERIFICATION CHECKS PASSED.`);

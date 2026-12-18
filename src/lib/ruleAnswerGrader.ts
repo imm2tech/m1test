@@ -4,7 +4,7 @@ import type {
   Question,
   QuestionAttempt,
   StructuredQuestionPrompt,
-} from '../types/exam';
+} from '../types/exam.ts';
 
 /**
  * P2-ANSWER & P2-EVIDENCE Deterministic Rule-Based Grading Engine

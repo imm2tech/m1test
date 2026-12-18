@@ -37,11 +37,16 @@ import {
   Difficulty,
   ExamModeType,
   ExamSession,
+  GRADE_LEVEL_FULL_LABELS,
+  GRADE_LEVEL_LABELS,
+  GRADE_LEVEL_ORDER,
+  GradeLevel,
   ModuleKey,
   SUBJECTS,
   SUBJECT_MAP,
   StudentProfile,
   SubjectKey,
+  normalizeGradeLevel,
 } from '../types/exam';
 import {
   computePerformanceAnalytics,
@@ -71,6 +76,7 @@ interface DashboardViewProps {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     count: number;
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
@@ -125,11 +131,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const unmasteredWrongCount = Object.values(db.wrongBook).filter((w) => !w.mastered).length;
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
 
-  // Quick Subject & Difficulty Filter state
+  const currentGrade = normalizeGradeLevel(db.profile.grade);
+
+  // Quick Subject, Grade & Difficulty Filter state
+  const [filterGrade, setFilterGrade] = useState<GradeLevel | 'all'>(currentGrade);
   const [filterSubject, setFilterSubject] = useState<SubjectKey | 'all'>('all');
   const [filterDifficulty, setFilterDifficulty] = useState<Difficulty | 'all'>('all');
   const [filterMode, setFilterMode] = useState<'practice' | 'exam' | 'speed'>('practice');
   const [filterCount, setFilterCount] = useState<number>(10);
+
+  useEffect(() => {
+    setFilterGrade(currentGrade);
+  }, [currentGrade]);
 
   // Weekly Exam Goal editing state
   const dailyGoalTarget = Math.max(5, Number(db.profile.dailyGoalQuestions) || 15);
@@ -243,15 +256,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ? ringCircumference - (dailyGoalPct / 100) * ringCircumference
     : ringCircumference;
 
-  // Count matching questions in the active bank for the selected subject + difficulty filter
+  // Count matching questions in the active bank for the selected grade + subject + difficulty filter
   const matchingQuestionCount = useMemo(() => {
     return db.questions.filter((q) => {
       if (!q.active) return false;
+      if (filterGrade !== 'all' && normalizeGradeLevel(q.gradeLevel) !== filterGrade) return false;
       if (filterSubject !== 'all' && q.subject !== filterSubject) return false;
       if (filterDifficulty !== 'all' && q.difficulty !== filterDifficulty) return false;
       return true;
     }).length;
-  }, [db.questions, filterSubject, filterDifficulty]);
+  }, [db.questions, filterGrade, filterSubject, filterDifficulty]);
+
+  const gradeBankCounts = useMemo(() => {
+    const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
+    for (const q of db.questions) {
+      if (!q.active) continue;
+      counts[normalizeGradeLevel(q.gradeLevel)] += 1;
+    }
+    return counts;
+  }, [db.questions]);
+
+  const handleRequestGradeSwitch = (nextGrade: GradeLevel) => {
+    if (!onUpdateProfile || nextGrade === currentGrade) return;
+    const prevLabel = GRADE_LEVEL_LABELS[currentGrade];
+    const nextLabel = GRADE_LEVEL_LABELS[nextGrade];
+    setPendingConfirm({
+      title: `ยืนยันการเปลี่ยนระดับชั้นเป็น ${GRADE_LEVEL_FULL_LABELS[nextGrade]}`,
+      description: `ระบบจะปรับระดับชั้นเริ่มต้นของคลังข้อสอบและปุ่มเริ่มทำด่วนจาก ${prevLabel} เป็น ${nextLabel} (ประวัติการสอบเดิมทั้งหมดยังอยู่ครบถ้วน)`,
+      details: [
+        `ระดับชั้นเดิม: ${GRADE_LEVEL_FULL_LABELS[currentGrade]}`,
+        `ระดับชั้นใหม่: ${GRADE_LEVEL_FULL_LABELS[nextGrade]} (${gradeBankCounts[nextGrade]} ข้อพร้อมใช้งาน)`,
+      ],
+      confirmLabel: `ยืนยันเปลี่ยนเป็น ${nextLabel}`,
+      action: () => {
+        onUpdateProfile({
+          ...db.profile,
+          grade: nextLabel,
+        });
+      },
+    });
+  };
 
   const effectiveLaunchCount = Math.min(filterCount, Math.max(1, matchingQuestionCount));
 
@@ -314,6 +358,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleLaunchFiltered = () => {
     if (matchingQuestionCount === 0) return;
+    const gradeLabel = filterGrade === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[filterGrade];
     const subjLabel =
       filterSubject === 'all' ? 'รวม 6 วิชา' : SUBJECT_MAP[filterSubject].nameTh;
     const diffLabel =
@@ -330,6 +375,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         mode: filterMode,
         subject: filterSubject,
         difficulty: filterDifficulty,
+        gradeLevel: filterGrade,
         count: effectiveLaunchCount,
         timeLimitSec:
           filterMode === 'exam'
@@ -338,7 +384,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ? effectiveLaunchCount * 30
               : null,
         perQuestionTargetSec: filterMode === 'speed' ? 30 : null,
-        title: `${modeLabel} · ${subjLabel} (${diffLabel} · ${effectiveLaunchCount} ข้อ)`,
+        title: `${modeLabel} [${gradeLabel}] · ${subjLabel} (${diffLabel} · ${effectiveLaunchCount} ข้อ)`,
       });
       return;
     }
@@ -485,28 +531,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/80 via-white to-emerald-50/40 p-6">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
           <div className="lg:col-span-8">
-            <div className="text-xs font-medium text-sky-800">
-              {db.profile.name} · {db.profile.grade} · เป้าหมาย: {db.profile.targetSchool}
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-800">
+              <span>
+                {db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย: {db.profile.targetSchool}
+              </span>
+              {onUpdateProfile && (
+                <div
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white/90 p-0.5"
+                  role="group"
+                  aria-label="เลือกระดับชั้นของนักเรียน"
+                >
+                  {GRADE_LEVEL_ORDER.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => handleRequestGradeSwitch(g)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        currentGrade === g
+                          ? 'bg-[#0F4C81] text-white'
+                          : 'text-slate-600 hover:bg-sky-50 hover:text-slate-900'
+                      }`}
+                    >
+                      {GRADE_LEVEL_LABELS[g]}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              สวัสดี {db.profile.name}! พร้อมลุยเตรียมสอบเข้า ม.1 กันไหม?
+              {currentGrade === 'P6'
+                ? `สวัสดี ${db.profile.name}! พร้อมลุยเตรียมสอบเข้า ม.1 กันไหม?`
+                : `สวัสดี ${db.profile.name}! พร้อมปูพื้นฐาน ${GRADE_LEVEL_FULL_LABELS[currentGrade]} กันไหม?`}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
-              ฝึกฝนครบ 6 วิชาหลักแบบสนุกและเห็นผลจริง เหลือเวลาเตรียมตัวอีก{' '}
-              <span className="font-mono font-bold text-[#0F4C81] tabular-nums">
-                {planOverview.daysRemaining}
-              </span>{' '}
-              วัน เก็บทีละนิดทุกวันก็พร้อมสอบแน่นอน
+              {currentGrade === 'P6' ? (
+                <>
+                  ฝึกฝนครบ 6 วิชาหลักแบบสนุกและเห็นผลจริง เหลือเวลาเตรียมตัวอีก{' '}
+                  <span className="font-mono font-bold text-[#0F4C81] tabular-nums">
+                    {planOverview.daysRemaining}
+                  </span>{' '}
+                  วัน เก็บทีละนิดทุกวันก็พร้อมสอบแน่นอน
+                </>
+              ) : (
+                <>
+                  ปูพื้นฐานครบ 6 วิชาหลักระดับ {GRADE_LEVEL_LABELS[currentGrade]} ({gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทเพื่อเตรียมความพร้อมล่วงหน้าสู่ระดับ ป.6 และสนามสอบเข้า ม.1
+                </>
+              )}
             </p>
 
             <div className="mt-5 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => onStartQuickExam('exam', 'all', 25)}
+                onClick={() =>
+                  onStartQuickExam('exam', 'all', currentGrade === 'P6' ? 25 : Math.min(18, Math.max(6, gradeBankCounts[currentGrade])))
+                }
                 className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#0B3A63] active:scale-[0.99] whitespace-nowrap"
               >
                 <Play className="h-4 w-4" />
-                จำลองสอบ 25 ข้อ
+                {currentGrade === 'P6'
+                  ? 'จำลองสอบ 25 ข้อ'
+                  : `จำลองสอบ ${GRADE_LEVEL_LABELS[currentGrade]} (${Math.min(18, Math.max(6, gradeBankCounts[currentGrade]))} ข้อ)`}
               </button>
               <button
                 type="button"
@@ -514,7 +598,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-sky-200 bg-white px-4 py-2.5 text-sm font-semibold text-sky-900 transition-all duration-150 hover:border-sky-300 hover:bg-sky-50/70 active:scale-[0.99] whitespace-nowrap"
               >
                 <BookOpen className="h-4 w-4 text-sky-600" />
-                ฝึกทำพร้อมเฉลย 10 ข้อ
+                ฝึกทำพร้อมเฉลย {GRADE_LEVEL_LABELS[currentGrade]} 10 ข้อ
               </button>
               <button
                 type="button"
@@ -1126,6 +1210,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="mt-5 space-y-4">
+          {/* Grade Level Filter Row */}
+          <div>
+            <div className="mb-2 text-xs font-semibold text-slate-700">ระดับชั้น</div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setFilterGrade('all')}
+                className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                  filterGrade === 'all'
+                    ? 'bg-[#0F4C81] text-white'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
+                }`}
+              >
+                ทุกระดับชั้น ป.4–ป.6 ({gradeBankCounts.P4 + gradeBankCounts.P5 + gradeBankCounts.P6})
+              </button>
+              {GRADE_LEVEL_ORDER.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setFilterGrade(g)}
+                  className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                    filterGrade === g
+                      ? 'bg-[#0F4C81] text-white'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
+                  }`}
+                >
+                  {GRADE_LEVEL_LABELS[g]} ({gradeBankCounts[g]})
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Subject Filter Row */}
           <div>
             <div className="mb-2 text-xs font-semibold text-slate-700">1. เลือกวิชา</div>

@@ -5,12 +5,15 @@ import {
   SUBJECTS,
   isSecureExamMode,
   mapDifficultyToLevel6,
+  normalizeGradeLevel,
+  normalizeGradeLevelFilter,
 } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
   AnswerCheckRule,
   Difficulty,
   ExamModeType,
+  GradeLevel,
   IllustrationType,
   ProtectedQuestion,
   Question,
@@ -23,6 +26,7 @@ import type {
 } from '../src/types/exam.ts';
 import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
 import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
+import { PRIMARY_P4_P5_QUESTIONS_72 } from './questionBank/primaryP4P5Set72.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -42,6 +46,7 @@ interface ProtectedQuestionRow {
   topic: string;
   subtopic: string;
   difficulty: Difficulty;
+  grade_level?: GradeLevel;
   pool: QuestionPoolType;
   question_type: QuestionInputType;
   question_text: string;
@@ -69,6 +74,7 @@ export interface QuestionMetadataSummary {
   topic: string;
   subtopic: string;
   difficulty: Difficulty;
+  gradeLevel: GradeLevel;
   questionType: QuestionInputType;
   pool: QuestionPoolType;
   recommendedSeconds: number;
@@ -84,6 +90,7 @@ export interface QuestionBankAggregateStats {
   maxCapacity: number;
   bySubject: Record<SubjectKey, number>;
   byDifficulty: Record<Difficulty, number>;
+  byGradeLevel: Record<GradeLevel, number>;
   byQcStatus: Record<AcademicQcStatus, number>;
 }
 
@@ -147,6 +154,7 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
     topic: row.topic,
     subtopic: row.subtopic,
     difficulty: row.difficulty,
+    gradeLevel: normalizeGradeLevel(row.grade_level),
     pool: row.pool,
     questionType: row.question_type || 'mcq',
     question: row.question_text,
@@ -190,6 +198,7 @@ export function toSanitizedPublicQuestion(
     topic: q.topic,
     subtopic: q.subtopic,
     difficulty: q.difficulty,
+    gradeLevel: normalizeGradeLevel(q.gradeLevel),
     level6,
     questionType: q.questionType ?? 'mcq',
     pool: q.pool ?? 'SECURE_EXAM',
@@ -418,6 +427,70 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent V3.1.1 seeding of 72 original Primary Grade 4 (ป.4) & Grade 5 (ป.5) questions
+  const v311GradeApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_1_1_PRIMARY_P4_P5_SET_72') as { key: string } | undefined;
+
+  if (!v311GradeApplied) {
+    const nowIso = new Date().toISOString();
+    const insertGradeStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of PRIMARY_P4_P5_QUESTIONS_72) {
+        insertGradeStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 60,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored primary curriculum item (verified answer key)']),
+          q.sourceTag ?? `GRADE_${normalizeGradeLevel(q.gradeLevel)}_BASELINE`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_1_1_PRIMARY_P4_P5_SET_72',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -511,6 +584,19 @@ export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAgg
     if (r.qc_status in byQcStatus) byQcStatus[r.qc_status] = r.cnt;
   }
 
+  const byGradeLevel: Record<GradeLevel, number> = {
+    P4: 0,
+    P5: 0,
+    P6: 0,
+  };
+  const gradeRows = db
+    .prepare('SELECT grade_level, COUNT(*) as cnt FROM protected_questions WHERE active = 1 GROUP BY grade_level')
+    .all() as Array<{ grade_level: string | null; cnt: number }>;
+  for (const r of gradeRows) {
+    const normalized = normalizeGradeLevel(r.grade_level);
+    byGradeLevel[normalized] = (byGradeLevel[normalized] ?? 0) + r.cnt;
+  }
+
   return {
     total: totals.total || 0,
     activeCount: totals.activeCount || 0,
@@ -518,6 +604,7 @@ export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAgg
     maxCapacity: MAX_QUESTION_BANK_CAPACITY,
     bySubject,
     byDifficulty,
+    byGradeLevel,
     byQcStatus,
   };
 }
@@ -536,7 +623,7 @@ export function listQuestionMetadataIndex(
 
   const rows = db
     .prepare(`
-      SELECT id, code, subject, topic, subtopic, difficulty, question_type, pool,
+      SELECT id, code, subject, topic, subtopic, difficulty, grade_level, question_type, pool,
              recommended_seconds, active, illustration_type, qc_status
       FROM protected_questions
       ORDER BY code ASC
@@ -549,6 +636,7 @@ export function listQuestionMetadataIndex(
     topic: string;
     subtopic: string;
     difficulty: Difficulty;
+    grade_level: GradeLevel | null;
     question_type: QuestionInputType;
     pool: QuestionPoolType;
     recommended_seconds: number;
@@ -564,6 +652,7 @@ export function listQuestionMetadataIndex(
     topic: r.topic,
     subtopic: r.subtopic,
     difficulty: r.difficulty,
+    gradeLevel: normalizeGradeLevel(r.grade_level),
     questionType: r.question_type || 'mcq',
     pool: r.pool || 'SECURE_EXAM',
     recommendedSeconds: r.recommended_seconds,
@@ -584,6 +673,7 @@ export function queryProtectedQuestionsPaginated(
     limit?: number;
     subject?: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     qcStatus?: AcademicQcStatus | 'all';
     search?: string;
     includeAnswerKeys: boolean;
@@ -610,6 +700,11 @@ export function queryProtectedQuestionsPaginated(
   if (params.difficulty && params.difficulty !== 'all' && DIFFICULTY_ORDER.includes(params.difficulty)) {
     whereParts.push('difficulty = ?');
     bindParams.push(params.difficulty);
+  }
+  const normalizedGrade = normalizeGradeLevelFilter(params.gradeLevel);
+  if (normalizedGrade !== 'all') {
+    whereParts.push('grade_level = ?');
+    bindParams.push(normalizedGrade);
   }
   if (params.qcStatus && params.qcStatus !== 'all') {
     whereParts.push('qc_status = ?');
@@ -776,10 +871,11 @@ function fetchEligibleQuestions(
   params: {
     subject: SubjectKey | 'all';
     difficulty: Difficulty | null;
+    gradeLevel: GradeLevel | null;
     examTrack: ExamTrackCategory | null;
   }
 ): ProtectedQuestion[] {
-  const { subject, difficulty, examTrack } = params;
+  const { subject, difficulty, gradeLevel, examTrack } = params;
 
   if (examTrack) {
     const trackSourceTag =
@@ -809,6 +905,10 @@ function fetchEligibleQuestions(
       conditions.push('difficulty = ?');
       binds.push(difficulty);
     }
+    if (gradeLevel) {
+      conditions.push('grade_level = ?');
+      binds.push(gradeLevel);
+    }
     const rows = db
       .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
       .all(...binds) as unknown as ProtectedQuestionRow[];
@@ -824,6 +924,10 @@ function fetchEligibleQuestions(
   if (difficulty) {
     conditions.push('difficulty = ?');
     binds.push(difficulty);
+  }
+  if (gradeLevel) {
+    conditions.push('grade_level = ?');
+    binds.push(gradeLevel);
   }
   const rows = db
     .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
@@ -891,6 +995,7 @@ export function selectQuestionsWithShortfallAnalysis(
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     examTrack?: ExamTrackCategory;
     count: number;
     requestedQuestionIds?: string[];
@@ -902,6 +1007,8 @@ export function selectQuestionsWithShortfallAnalysis(
 
   const safeCount = Math.max(1, Math.min(120, Math.floor(params.count)));
   const diffFilter = params.difficulty && params.difficulty !== 'all' ? params.difficulty : null;
+  const normalizedGradeFilter = normalizeGradeLevelFilter(params.gradeLevel);
+  const gradeFilter: GradeLevel | null = normalizedGradeFilter === 'all' ? null : normalizedGradeFilter;
   const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
   const secureMode = isSecureExamMode(params.mode);
   const resolution: UnseenShortfallResolution = params.shortfallResolution ?? 'require_confirm';
@@ -931,6 +1038,7 @@ export function selectQuestionsWithShortfallAnalysis(
   const eligible = fetchEligibleQuestions(db, {
     subject: params.subject,
     difficulty: diffFilter,
+    gradeLevel: gradeFilter,
     examTrack: track,
   });
 
@@ -1062,6 +1170,7 @@ export function selectQuestionsForExam(
   params: {
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     examTrack?: ExamTrackCategory;
     count: number;
     requestedQuestionIds?: string[];
@@ -1071,6 +1180,7 @@ export function selectQuestionsForExam(
     mode: 'exam',
     subject: params.subject,
     difficulty: params.difficulty,
+    gradeLevel: params.gradeLevel,
     examTrack: params.examTrack,
     count: params.count,
     requestedQuestionIds: params.requestedQuestionIds,
@@ -1115,6 +1225,7 @@ export function upsertProtectedQuestionAdmin(
     .prepare('SELECT id FROM protected_questions WHERE id = ?')
     .get(question.id);
 
+  const gradeLevel = normalizeGradeLevel(question.gradeLevel);
   if (!existing) {
     const totalRow = db
       .prepare('SELECT COUNT(*) as cnt FROM protected_questions')
@@ -1124,12 +1235,12 @@ export function upsertProtectedQuestionAdmin(
     }
     db.prepare(`
       INSERT INTO protected_questions (
-        id, code, subject, topic, subtopic, difficulty, pool, question_type,
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
         question_text, choices_json, correct_index, accepted_answers_json,
         explanation, hint, recommended_seconds, active,
         illustration_type, illustration_data_json, explanation_illustration_data_json,
         qc_status, qc_notes_json, source_tag, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       question.id,
       question.code,
@@ -1137,6 +1248,7 @@ export function upsertProtectedQuestionAdmin(
       question.topic,
       question.subtopic || question.topic,
       question.difficulty,
+      gradeLevel,
       question.pool || 'SECURE_EXAM',
       question.questionType || 'mcq',
       question.question,
@@ -1161,7 +1273,7 @@ export function upsertProtectedQuestionAdmin(
   } else {
     db.prepare(`
       UPDATE protected_questions
-      SET code = ?, subject = ?, topic = ?, subtopic = ?, difficulty = ?,
+      SET code = ?, subject = ?, topic = ?, subtopic = ?, difficulty = ?, grade_level = ?,
           pool = ?, question_type = ?, question_text = ?, choices_json = ?,
           correct_index = ?, accepted_answers_json = ?, explanation = ?, hint = ?,
           recommended_seconds = ?, active = ?, illustration_type = ?,
@@ -1174,6 +1286,7 @@ export function upsertProtectedQuestionAdmin(
       question.topic,
       question.subtopic || question.topic,
       question.difficulty,
+      gradeLevel,
       question.pool || 'SECURE_EXAM',
       question.questionType || 'mcq',
       question.question,

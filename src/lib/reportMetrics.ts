@@ -1,6 +1,6 @@
-import { ExamSession, QuestionAttempt, SubjectKey } from '../types/exam';
-import { getBangkokDateKey, getBangkokWindowDateRange } from './dateUtils';
-import { hasStructuredAnswerValue } from './ruleAnswerGrader';
+import type { ExamSession, QuestionAttempt, SubjectKey } from '../types/exam.ts';
+import { getBangkokDateKey, getBangkokWindowDateRange } from './dateUtils.ts';
+import { hasStructuredAnswerValue } from './ruleAnswerGrader.ts';
 
 export type ReportTimeframeKey = 'daily' | 'weekly' | 'monthly';
 

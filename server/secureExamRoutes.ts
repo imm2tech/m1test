@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
-import { isSecureExamMode } from '../src/types/exam.ts';
+import {
+  isSecureExamMode,
+  normalizeGradeLevel,
+  normalizeGradeLevelFilter,
+} from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
   AttemptConfidence,
@@ -820,6 +824,9 @@ export function createSecureExamRouter(
     const difficulty = (typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all') as
       | Difficulty
       | 'all';
+    const gradeLevel = normalizeGradeLevelFilter(
+      typeof req.query.gradeLevel === 'string' ? req.query.gradeLevel : undefined
+    );
     const qcStatus = (typeof req.query.qcStatus === 'string' ? req.query.qcStatus : 'all') as
       | AcademicQcStatus
       | 'all';
@@ -830,6 +837,7 @@ export function createSecureExamRouter(
       limit,
       subject,
       difficulty,
+      gradeLevel,
       qcStatus: isAdmin ? qcStatus : 'all',
       search,
       includeAnswerKeys: isAdmin,
@@ -914,6 +922,9 @@ export function createSecureExamRouter(
       const difficulty = (typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all') as
         | Difficulty
         | 'all';
+      const gradeLevel = normalizeGradeLevelFilter(
+        typeof req.query.gradeLevel === 'string' ? req.query.gradeLevel : undefined
+      );
       const qcStatus = (typeof req.query.qcStatus === 'string' ? req.query.qcStatus : 'all') as
         | AcademicQcStatus
         | 'all';
@@ -924,6 +935,7 @@ export function createSecureExamRouter(
         limit,
         subject,
         difficulty,
+        gradeLevel,
         qcStatus,
         search,
         includeAnswerKeys: true,
@@ -1217,6 +1229,7 @@ export function createSecureExamRouter(
           id: q.id || `q-custom-${Date.now()}`,
           subtopic: q.subtopic || q.topic || '',
           difficulty: q.difficulty || 'NORMAL',
+          gradeLevel: normalizeGradeLevel(q.gradeLevel),
           hint: q.hint || '',
           recommendedSeconds: Number(q.recommendedSeconds) || 60,
           active: q.active !== false,
@@ -1327,6 +1340,7 @@ export function createSecureExamRouter(
             topic,
             subtopic,
             difficulty,
+            gradeLevel: normalizeGradeLevel(item.gradeLevel ?? req.body?.defaultGradeLevel),
             pool: 'SECURE_EXAM',
             questionType: 'mcq',
             question: questionText.slice(0, 2000),
@@ -1490,6 +1504,7 @@ export function createSecureExamRouter(
       const difficulty = (typeof req.body?.difficulty === 'string' ? req.body.difficulty : 'all') as
         | Difficulty
         | 'all';
+      const gradeLevel = normalizeGradeLevelFilter(req.body?.gradeLevel);
       const rawTrack = typeof req.body?.examTrack === 'string' ? req.body.examTrack : 'all';
       const examTrack: 'all' | 'pretest' | 'general' | 'gifted' =
         rawTrack === 'pretest' || rawTrack === 'general' || rawTrack === 'gifted'
@@ -1514,6 +1529,7 @@ export function createSecureExamRouter(
         mode,
         subject,
         difficulty,
+        gradeLevel,
         examTrack,
         count,
         requestedQuestionIds,
@@ -1637,7 +1653,7 @@ export function createSecureExamRouter(
         targetId: sessionId,
         status: 'SUCCESS',
         ipAddress: getClientIp(req),
-        detail: `Started ${mode} session (${selected.length} questions, secure=${secureMode})`,
+        detail: `Started ${mode} session (${selected.length} questions, grade=${gradeLevel}, secure=${secureMode})`,
       });
 
       return res.status(201).json({

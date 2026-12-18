@@ -71,7 +71,6 @@ import {
   adminGetStudentInsight,
   adminListParentLinks,
   adminListUsers,
-  adminSendUserPasswordReset,
   adminSetParentLinkStatus,
   adminSetUserRole,
   adminSetUserStatus,
@@ -91,6 +90,7 @@ import { AcademicQualityControlPanel } from '../components/AcademicQualityContro
 import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import {
+  AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
   ManageMyPasswordModal,
 } from '../components/AdminPasswordModals';
@@ -190,6 +190,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [qcRefreshKey, setQcRefreshKey] = useState(0);
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
   const [myPasswordModalOpen, setMyPasswordModalOpen] = useState(false);
+  const [passwordActionUser, setPasswordActionUser] = useState<AuthUser | null>(null);
 
   React.useEffect(() => {
     const unsub = subscribeFirestoreUsage(() => {
@@ -292,20 +293,6 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       setEditDisplayName('');
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'แก้ไขชื่อแสดงผลไม่สำเร็จ');
-    } finally {
-      setAdminBusy(false);
-    }
-  };
-
-  const handleSendPasswordReset = async (target: AuthUser) => {
-    setAdminBusy(true);
-    setAdminErr(null);
-    setAdminMsg(null);
-    try {
-      const res = await adminSendUserPasswordReset(target.id);
-      setAdminMsg(res.message);
-    } catch (err) {
-      setAdminErr(err instanceof Error ? err.message : 'ส่งลิงก์รีเซ็ตรหัสผ่านไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -1205,37 +1192,21 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                 </button>
                               )}
 
-                              {u.id === authUser.id ? (
+                              {(u.id === authUser.id || canManageProfile) && (
                                 <button
                                   type="button"
                                   disabled={adminBusy}
-                                  onClick={() => setMyPasswordModalOpen(true)}
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-[#0F4C81] hover:bg-sky-100"
+                                  onClick={() => setPasswordActionUser(u)}
+                                  className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 py-1 font-medium ${
+                                    u.id === authUser.id
+                                      ? 'border-sky-200 bg-sky-50 font-semibold text-[#0F4C81] hover:bg-sky-100'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
                                 >
                                   <KeyRound className="h-3.5 w-3.5" />
-                                  ตั้ง/แก้รหัสผ่าน
+                                  {u.id === authUser.id ? 'จัดการรหัสผ่าน' : 'รีเซ็ต/รหัสผ่าน'}
                                 </button>
-                              ) : canManageProfile ? (
-                                <button
-                                  type="button"
-                                  disabled={adminBusy}
-                                  onClick={() =>
-                                    setConfirmAction({
-                                      title: `ส่งลิงก์ตั้งรหัสผ่านใหม่ให้ ${u.displayName}`,
-                                      description:
-                                        'ระบบจะส่งอีเมลรีเซ็ตรหัสผ่านจาก Firebase Authentication ไปยังอีเมลของผู้ใช้โดยตรงเพื่อให้ตั้งรหัสผ่านใหม่ได้อย่างปลอดภัย (ไม่มีการเก็บรหัสผ่านแบบข้อความธรรมดา)',
-                                      details: [`อีเมลปลายทาง: ${u.email}`, `ผู้ใช้: @${u.username}`],
-                                      danger: false,
-                                      confirmLabel: 'ส่งอีเมลตั้งรหัสผ่านใหม่',
-                                      action: () => handleSendPasswordReset(u),
-                                    })
-                                  }
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-                                >
-                                  <Mail className="h-3.5 w-3.5" />
-                                  รีเซ็ตรหัส
-                                </button>
-                              ) : null}
+                              )}
 
                               {canSuspend && (
                                 <button
@@ -2625,6 +2596,17 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           setAdminMsg(msg);
           onAddLog('SUCCESS', 'AdminSecurity', 'ADMIN_PASSWORD_UPDATED', msg);
         }}
+      />
+
+      <AdminUserPasswordActionModal
+        targetUser={passwordActionUser}
+        currentUserId={authUser.id}
+        onClose={() => setPasswordActionUser(null)}
+        onSuccess={(msg) => {
+          setAdminMsg(msg);
+          onAddLog('SUCCESS', 'AdminSecurity', 'ADMIN_USER_PASSWORD_ACTION', msg);
+        }}
+        onOpenCreateUser={() => setCreateUserModalOpen(true)}
       />
 
       <ConfirmDialog

@@ -3,6 +3,7 @@ import {
   Difficulty,
   ExamModeType,
   ExamSession,
+  GradeLevel,
   MasteryPolicyConfig,
   MasteryPolicyEditableFields,
   MasteryPolicyMutationResult,
@@ -28,6 +29,7 @@ export interface QuestionMetadataIndexItem {
   topic: string;
   subtopic: string;
   difficulty: Difficulty;
+  gradeLevel?: GradeLevel;
   recommendedSeconds: number;
   active: boolean;
   illustration_type: Question['illustration_type'];
@@ -42,6 +44,7 @@ export interface QuestionBankAggregateStats {
   illustratedCount: number;
   bySubject: Record<SubjectKey, number>;
   byDifficulty: Record<Difficulty, number>;
+  byGradeLevel?: Record<GradeLevel, number>;
   byQcStatus: Record<AcademicQcStatus, number>;
 }
 
@@ -192,6 +195,7 @@ export async function fetchQuestionCatalog(params: {
   limit?: number;
   subject?: SubjectKey | 'all';
   difficulty?: Difficulty | 'all';
+  gradeLevel?: GradeLevel | 'all';
   qcStatus?: AcademicQcStatus | 'all';
   search?: string;
 }): Promise<PaginatedQuestionsResponse> {
@@ -200,6 +204,7 @@ export async function fetchQuestionCatalog(params: {
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.subject && params.subject !== 'all') qs.set('subject', params.subject);
   if (params.difficulty && params.difficulty !== 'all') qs.set('difficulty', params.difficulty);
+  if (params.gradeLevel && params.gradeLevel !== 'all') qs.set('gradeLevel', params.gradeLevel);
   if (params.qcStatus && params.qcStatus !== 'all') qs.set('qcStatus', params.qcStatus);
   if (params.search && params.search.trim()) qs.set('search', params.search.trim());
   return apiJson(`/api/questions/catalog?${qs.toString()}`);
@@ -225,6 +230,7 @@ export async function fetchAdminQuestionList(params: {
   limit?: number;
   subject?: SubjectKey | 'all';
   difficulty?: Difficulty | 'all';
+  gradeLevel?: GradeLevel | 'all';
   qcStatus?: AcademicQcStatus | 'all';
   search?: string;
 }): Promise<PaginatedQuestionsResponse> {
@@ -233,6 +239,7 @@ export async function fetchAdminQuestionList(params: {
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.subject && params.subject !== 'all') qs.set('subject', params.subject);
   if (params.difficulty && params.difficulty !== 'all') qs.set('difficulty', params.difficulty);
+  if (params.gradeLevel && params.gradeLevel !== 'all') qs.set('gradeLevel', params.gradeLevel);
   if (params.qcStatus && params.qcStatus !== 'all') qs.set('qcStatus', params.qcStatus);
   if (params.search && params.search.trim()) qs.set('search', params.search.trim());
   return apiJson(`/api/questions/admin/list?${qs.toString()}`);
@@ -294,6 +301,7 @@ export interface BulkImportQuestionPayload {
   topic: string;
   subtopic?: string;
   difficulty: Difficulty;
+  gradeLevel?: GradeLevel;
   question: string;
   choices: [string, string, string, string];
   correctIndex: 0 | 1 | 2 | 3;
@@ -306,6 +314,7 @@ export interface BulkImportQuestionPayload {
 export async function bulkImportAdminQuestions(payload: {
   questions: BulkImportQuestionPayload[];
   sourceTag?: string;
+  defaultGradeLevel?: GradeLevel;
   defaultQcStatus?: 'REVIEW_REQUIRED' | 'APPROVED' | 'DRAFT';
 }): Promise<{
   ok: boolean;
@@ -361,6 +370,7 @@ export async function createSecureExamSession(payload: {
   title: string;
   subject?: SubjectKey | 'all';
   difficulty?: Difficulty | 'all';
+  gradeLevel?: GradeLevel | 'all';
   examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
   count?: number;
   questionIds?: string[];

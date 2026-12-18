@@ -33,6 +33,8 @@ import {
   ErrorCauseKey,
   ExamModeType,
   ExamSession,
+  GRADE_LEVEL_LABELS,
+  GradeLevel,
   LearningResourceItem,
   ModuleKey,
   Question,
@@ -43,6 +45,7 @@ import {
   TargetSchool,
   UnseenShortfallProposal,
   UnseenShortfallResolution,
+  normalizeGradeLevel,
 } from './types/exam';
 import { AuthUser, UserRole } from './types/auth';
 import {
@@ -270,6 +273,7 @@ export default function App() {
       title: string;
       subject?: SubjectKey | 'all';
       difficulty?: Difficulty | 'all';
+      gradeLevel?: GradeLevel | 'all';
       examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
       count?: number;
       questionIds?: string[];
@@ -361,6 +365,7 @@ export default function App() {
           topic: m.topic,
           subtopic: m.subtopic,
           difficulty: m.difficulty,
+          gradeLevel: normalizeGradeLevel(m.gradeLevel),
           question: '',
           choices: ['', '', '', ''] as [string, string, string, string],
           hint: '',
@@ -701,6 +706,7 @@ export default function App() {
             topic: m.topic,
             subtopic: m.subtopic,
             difficulty: m.difficulty,
+            gradeLevel: normalizeGradeLevel(m.gradeLevel),
             question: '',
             choices: ['', '', '', ''] as [string, string, string, string],
             hint: '',
@@ -904,6 +910,7 @@ export default function App() {
         title: string;
         subject?: SubjectKey | 'all';
         difficulty?: Difficulty | 'all';
+        gradeLevel?: GradeLevel | 'all';
         examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
         count?: number;
         questionIds?: string[];
@@ -1009,6 +1016,7 @@ export default function App() {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
     difficulty?: Difficulty | 'all';
+    gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
     count: number;
     timeLimitSec: number | null;
@@ -1020,6 +1028,7 @@ export default function App() {
       title: config.title,
       subject: config.subject,
       difficulty: config.difficulty ?? 'all',
+      gradeLevel: config.gradeLevel ?? 'all',
       examTrack: config.examTrack ?? 'all',
       count: config.count,
       timeLimitSec: config.timeLimitSec,
@@ -1032,15 +1041,19 @@ export default function App() {
     subject: SubjectKey | 'all',
     count: number
   ) => {
+    const activeGrade = normalizeGradeLevel(db.profile.grade);
+    const gradeLabel = GRADE_LEVEL_LABELS[activeGrade];
+    const gradeTag = ` [${gradeLabel}]`;
     const title =
       mode === 'exam'
-        ? `จำลองสอบด่วน (${count} ข้อ)`
+        ? `จำลองสอบด่วน${gradeTag} (${count} ข้อ)`
         : mode === 'practice'
-          ? `ฝึกทำพร้อมเฉลย (${count} ข้อ)`
-          : `ฝึกความเร็ว 30 วิ/ข้อ (${count} ข้อ)`;
+          ? `ฝึกทำพร้อมเฉลย${gradeTag} (${count} ข้อ)`
+          : `ฝึกความเร็ว 30 วิ/ข้อ${gradeTag} (${count} ข้อ)`;
     handleStartConfiguredExam({
       mode,
       subject,
+      gradeLevel: activeGrade,
       count,
       timeLimitSec: mode === 'exam' ? count * 72 : mode === 'speed' ? count * 30 : null,
       perQuestionTargetSec: mode === 'speed' ? 30 : null,

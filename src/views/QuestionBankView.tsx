@@ -23,10 +23,14 @@ import {
   DIFFICULTY_LABELS,
   DIFFICULTY_ORDER,
   Difficulty,
+  GRADE_LEVEL_LABELS,
+  GRADE_LEVEL_ORDER,
+  GradeLevel,
   Question,
   SUBJECTS,
   SUBJECT_MAP,
   SubjectKey,
+  normalizeGradeLevel,
 } from '../types/exam';
 import { QuestionIllustration } from '../components/QuestionIllustration';
 import { QuestionExpansionPanel } from '../components/QuestionExpansionPanel';
@@ -80,6 +84,7 @@ const EMPTY_FORM: Omit<Question, 'id'> = {
   topic: '',
   subtopic: '',
   difficulty: 'NORMAL',
+  gradeLevel: 'P6',
   question: '',
   choices: ['', '', '', ''],
   correctIndex: 0,
@@ -105,6 +110,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'bank' | 'qc' | 'expansion'>('bank');
   const [search, setSearch] = useState('');
+  const [gradeFilter, setGradeFilter] = useState<GradeLevel | 'all'>('all');
   const [subjectFilter, setSubjectFilter] = useState<SubjectKey | 'all'>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<Difficulty | 'all'>('all');
   const [qcFilter, setQcFilter] = useState<AcademicQcStatus | 'all'>('all');
@@ -147,6 +153,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
         ? await fetchAdminQuestionList({
             page,
             limit: pageSize,
+            gradeLevel: gradeFilter,
             subject: subjectFilter,
             difficulty: difficultyFilter,
             qcStatus: qcFilter,
@@ -155,6 +162,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
         : await fetchQuestionCatalog({
             page,
             limit: pageSize,
+            gradeLevel: gradeFilter,
             subject: subjectFilter,
             difficulty: difficultyFilter,
             search,
@@ -168,7 +176,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     } finally {
       setLoadingPage(false);
     }
-  }, [canManageQuestions, page, pageSize, subjectFilter, difficultyFilter, qcFilter, search]);
+  }, [canManageQuestions, page, pageSize, gradeFilter, subjectFilter, difficultyFilter, qcFilter, search]);
 
   useEffect(() => {
     if (activeTab === 'bank') {
@@ -564,6 +572,23 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               </div>
 
               <select
+                value={gradeFilter}
+                onChange={(e) => {
+                  setGradeFilter(e.target.value as GradeLevel | 'all');
+                  setPage(1);
+                }}
+                aria-label="กรองตามระดับชั้น"
+                className="min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-[#0F4C81]"
+              >
+                <option value="all">ทุกระดับชั้น (ป.4–ป.6)</option>
+                {GRADE_LEVEL_ORDER.map((g) => (
+                  <option key={g} value={g}>
+                    {GRADE_LEVEL_LABELS[g]} ({stats?.byGradeLevel?.[g] ?? 0})
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={subjectFilter}
                 onChange={(e) => {
                   setSubjectFilter(e.target.value as SubjectKey | 'all');
@@ -626,7 +651,8 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 </strong>{' '}
                 ข้อ (หน้า {page}/{totalPages})
               </span>
-              {(subjectFilter !== 'all' ||
+              {(gradeFilter !== 'all' ||
+                subjectFilter !== 'all' ||
                 difficultyFilter !== 'all' ||
                 qcFilter !== 'all' ||
                 search.trim().length > 0) && (
@@ -634,6 +660,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   type="button"
                   onClick={() => {
                     setSearch('');
+                    setGradeFilter('all');
                     setSubjectFilter('all');
                     setDifficultyFilter('all');
                     setQcFilter('all');
@@ -691,6 +718,17 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                           </td>
                           <td className="px-4 py-3.5 align-top">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  normalizeGradeLevel(q.gradeLevel) === 'P4'
+                                    ? 'bg-teal-50 text-teal-800'
+                                    : normalizeGradeLevel(q.gradeLevel) === 'P5'
+                                      ? 'bg-amber-50 text-amber-800'
+                                      : 'bg-sky-50 text-[#0F4C81]'
+                                }`}
+                              >
+                                {GRADE_LEVEL_LABELS[normalizeGradeLevel(q.gradeLevel)]}
+                              </span>
                               <span className="font-medium text-slate-700">
                                 {SUBJECT_MAP[q.subject].nameTh}
                               </span>
@@ -916,7 +954,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="text-xs font-semibold text-slate-700">รหัสข้อสอบ</label>
                 <input
@@ -927,6 +965,25 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   }
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
                 />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700">ระดับชั้น</label>
+                <select
+                  value={normalizeGradeLevel(editing.data.gradeLevel)}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      data: { ...editing.data, gradeLevel: e.target.value as GradeLevel },
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                >
+                  {GRADE_LEVEL_ORDER.map((g) => (
+                    <option key={g} value={g}>
+                      {GRADE_LEVEL_LABELS[g]}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">วิชา</label>
