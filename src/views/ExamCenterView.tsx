@@ -112,6 +112,15 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     return counts;
   }, [db.questions]);
 
+  const englishGradeCounts = useMemo(() => {
+    const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
+    for (const q of db.questions) {
+      if (!q.active || q.subject !== 'english') continue;
+      counts[normalizeGradeLevel(q.gradeLevel)] += 1;
+    }
+    return counts;
+  }, [db.questions]);
+
   const gradeMatchedQuestions = db.questions.filter(
     (q) => q.active && (gradeLevel === 'all' || normalizeGradeLevel(q.gradeLevel) === gradeLevel)
   );
@@ -396,6 +405,121 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Dedicated English Practice & Exam Studio (ป.4–ป.6) */}
+      <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/40 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              ศูนย์แบบฝึกและข้อสอบภาษาอังกฤษ ป.4–ป.6 (English Practice Studio)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              ครบทั้ง 5 ทักษะสำคัญ: Grammar (ไวยากรณ์) · Vocabulary (คำศัพท์) · Conversation (บทสนทนา) · Reading Comprehension (การอ่านจับใจความ) · Error Check (หาจุดผิด)
+            </p>
+          </div>
+          <span className="rounded-md bg-indigo-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-900">
+            อังกฤษทั้งหมด {englishGradeCounts.P4 + englishGradeCounts.P5 + englishGradeCounts.P6} ข้อ (ป.4: {englishGradeCounts.P4} · ป.5: {englishGradeCounts.P5} · ป.6: {englishGradeCounts.P6})
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {(
+            [
+              {
+                grade: 'P4' as GradeLevel,
+                title: 'แบบฝึกอังกฤษ ป.4 (Foundation)',
+                focus: 'Verb to be, Present Simple/Continuous, in/on/at, some/any, บทสนทนาในห้องเรียน และการอ่านป้ายประกาศ',
+                border: 'border-teal-200 bg-white',
+                badge: 'bg-teal-50 text-teal-800',
+                primaryBtn: 'bg-teal-700 hover:bg-teal-800 text-white',
+                secondaryBtn: 'border-teal-300 text-teal-900 hover:bg-teal-50',
+                examCount: Math.min(20, Math.max(6, englishGradeCounts.P4)),
+              },
+              {
+                grade: 'P5' as GradeLevel,
+                title: 'แบบฝึกอังกฤษ ป.5 (Intermediate)',
+                focus: 'Past Simple, Future (going to), เปรียบเทียบขั้นกว่า/สูงสุด, should/must, ถามทาง-อาการป่วย และอ่านเนื้อเรื่องสั้น',
+                border: 'border-amber-200 bg-white',
+                badge: 'bg-amber-50 text-amber-900',
+                primaryBtn: 'bg-amber-600 hover:bg-amber-700 text-white',
+                secondaryBtn: 'border-amber-300 text-amber-950 hover:bg-amber-50',
+                examCount: Math.min(20, Math.max(6, englishGradeCounts.P5)),
+              },
+              {
+                grade: 'P6' as GradeLevel,
+                title: 'แบบฝึกอังกฤษ ป.6 (M.1 & EP Ready)',
+                focus: 'Present Perfect, Past Cont., If-Clause, Passive Voice, Question Tags, Phrasal Verbs, Reading ตีความ และ Error Check',
+                border: 'border-indigo-200 bg-white',
+                badge: 'bg-indigo-50 text-indigo-800',
+                primaryBtn: 'bg-indigo-700 hover:bg-indigo-800 text-white',
+                secondaryBtn: 'border-indigo-300 text-indigo-900 hover:bg-indigo-50',
+                examCount: Math.min(20, Math.max(6, englishGradeCounts.P6)),
+              },
+            ] as const
+          ).map((card) => {
+            const avail = englishGradeCounts[card.grade];
+            const practiceCount = Math.min(10, Math.max(5, avail));
+            return (
+              <div
+                key={card.grade}
+                className={`flex flex-col justify-between rounded-xl border p-4 space-y-3 ${card.border}`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900">{card.title}</span>
+                    <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${card.badge}`}>
+                      {avail} ข้อ
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{card.focus}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={avail === 0}
+                    onClick={() =>
+                      onStartConfiguredExam({
+                        mode: 'learning',
+                        subject: 'english',
+                        difficulty: 'all',
+                        gradeLevel: card.grade,
+                        count: practiceCount,
+                        timeLimitSec: null,
+                        perQuestionTargetSec: null,
+                        title: `แบบฝึกอังกฤษ ${GRADE_LEVEL_LABELS[card.grade]} พร้อมคำใบ้และเฉลย (${practiceCount} ข้อ)`,
+                      })
+                    }
+                    className={`inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${card.primaryBtn}`}
+                  >
+                    <GraduationCap className="h-3.5 w-3.5" />
+                    ฝึก+คำใบ้ {practiceCount} ข้อ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={avail === 0}
+                    onClick={() =>
+                      onStartConfiguredExam({
+                        mode: 'exam',
+                        subject: 'english',
+                        difficulty: 'all',
+                        gradeLevel: card.grade,
+                        count: card.examCount,
+                        timeLimitSec: card.examCount * 60,
+                        perQuestionTargetSec: null,
+                        title: `สอบจำลองภาษาอังกฤษ ${GRADE_LEVEL_LABELS[card.grade]} (${card.examCount} ข้อ)`,
+                      })
+                    }
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border bg-white px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${card.secondaryBtn}`}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    สอบ {card.examCount} ข้อ
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 

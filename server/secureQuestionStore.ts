@@ -27,6 +27,7 @@ import type {
 import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
 import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
 import { PRIMARY_P4_P5_QUESTIONS_72 } from './questionBank/primaryP4P5Set72.ts';
+import { ENGLISH_MASTERY_P4_P6_60 } from './questionBank/englishMasterySet60.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -477,6 +478,70 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_1_1_PRIMARY_P4_P5_SET_72',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent V3.1.2 seeding of 60 original English Mastery questions & exercises (ป.4 / ป.5 / ป.6)
+  const v312EnglishApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_1_2_ENGLISH_MASTERY_P4_P6_60') as { key: string } | undefined;
+
+  if (!v312EnglishApplied) {
+    const nowIso = new Date().toISOString();
+    const insertEngStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of ENGLISH_MASTERY_P4_P6_60) {
+        insertEngStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored English Mastery P4-P6 item (verified answer key)']),
+          q.sourceTag ?? `ENGLISH_MASTERY_${normalizeGradeLevel(q.gradeLevel)}`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_1_2_ENGLISH_MASTERY_P4_P6_60',
         nowIso
       );
       db.exec('COMMIT');
