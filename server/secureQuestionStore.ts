@@ -47,6 +47,10 @@ import { balanceQuestionChoices } from './questionBank/choiceLengthBalancer.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from './questionBank/englishEpGiftedUpgrade90.ts';
 import { STEM_GIFTED_UPGRADE_90 } from './questionBank/stemGiftedUpgrade90.ts';
 import { ONET_P6_BANK_80 } from './questionBank/onetP6Bank80.ts';
+import { ONET_P6_MATH_80 } from './questionBank/onetP6Math80.ts';
+import { ONET_P6_THAI_80 } from './questionBank/onetP6Thai80.ts';
+import { ONET_P6_SCIENCE_80 } from './questionBank/onetP6Science80.ts';
+import { ONET_P6_ENGLISH_80 } from './questionBank/onetP6English80.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1114,6 +1118,80 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
 
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_3_2_ONET_P6_BANK_80',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.3 migration: expand O-NET P.6 bank by 320 original questions
+  // (+80 Math, +80 Thai, +80 Science, +80 English -> 100 per subject = 400 O-NET P.6 items)
+  // Total verified bank: 2,760 + 320 = 3,080 items.
+  const onetP6Expansion320Migrated = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_3_ONET_P6_EXPANSION_320'")
+    .get() as { key: string } | undefined;
+
+  if (!onetP6Expansion320Migrated) {
+    const nowIso = new Date().toISOString();
+    const insertOnetExpStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const onetExpansion320 = [
+      ...ONET_P6_MATH_80,
+      ...ONET_P6_THAI_80,
+      ...ONET_P6_SCIENCE_80,
+      ...ONET_P6_ENGLISH_80,
+    ];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of onetExpansion320) {
+        insertOnetExpStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['O-NET P.6 NIETS Blueprint v3.3.3 100-per-subject expansion']),
+          q.sourceTag ?? 'ONET_P6_BLUEPRINT_80',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_3_ONET_P6_EXPANSION_320',
         nowIso
       );
       db.exec('COMMIT');

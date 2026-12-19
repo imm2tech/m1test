@@ -30,6 +30,10 @@ import { APTITUDE_DIFFICULTY_TIER_92 } from '../server/questionBank/aptitudeDiff
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from '../server/questionBank/englishEpGiftedUpgrade90.ts';
 import { STEM_GIFTED_UPGRADE_90 } from '../server/questionBank/stemGiftedUpgrade90.ts';
 import { ONET_P6_BANK_80 } from '../server/questionBank/onetP6Bank80.ts';
+import { ONET_P6_MATH_80 } from '../server/questionBank/onetP6Math80.ts';
+import { ONET_P6_THAI_80 } from '../server/questionBank/onetP6Thai80.ts';
+import { ONET_P6_SCIENCE_80 } from '../server/questionBank/onetP6Science80.ts';
+import { ONET_P6_ENGLISH_80 } from '../server/questionBank/onetP6English80.ts';
 import {
   formatDetailedExplanation,
   formatGrade1Explanation,
@@ -86,21 +90,58 @@ async function main(): Promise<void> {
     ...ENGLISH_EP_GIFTED_UPGRADE_90,
     ...STEM_GIFTED_UPGRADE_90,
     ...ONET_P6_BANK_80,
+    ...ONET_P6_MATH_80,
+    ...ONET_P6_THAI_80,
+    ...ONET_P6_SCIENCE_80,
+    ...ONET_P6_ENGLISH_80,
+  ];
+  const allOnetP6400 = [
+    ...ONET_P6_BANK_80,
+    ...ONET_P6_MATH_80,
+    ...ONET_P6_THAI_80,
+    ...ONET_P6_SCIENCE_80,
+    ...ONET_P6_ENGLISH_80,
   ];
   assert.equal(ENGLISH_EP_GIFTED_UPGRADE_90.length, 90, 'Expected 90 EP/Gifted English items');
   assert.equal(STEM_GIFTED_UPGRADE_90.length, 90, 'Expected 90 STEM Gifted/IPST items');
-  assert.equal(ONET_P6_BANK_80.length, 80, 'Expected 80 O-NET P.6 blueprint items');
-  assert.equal(allNewExpansion1972.length, 2052, 'Expected 2,052 total authored expansion items');
+  assert.equal(allOnetP6400.length, 400, 'Expected 400 total O-NET P.6 blueprint items (100 per subject)');
+  for (const subj of ['math', 'thai', 'science', 'english'] as const) {
+    const cnt = allOnetP6400.filter((q) => q.subject === subj).length;
+    assert.equal(cnt, 100, `Expected 100 O-NET P.6 items for ${subj}, got ${cnt}`);
+  }
+  assert.equal(allNewExpansion1972.length, 2372, 'Expected 2,372 total authored expansion items');
 
-  // Dedicated QC check on the 80 O-NET P.6 questions (zero bias, zero dupes, zero blocked)
-  const onetQc = runAcademicQualityControlAudit(ONET_P6_BANK_80);
-  assert.equal(onetQc.report.blockedFromExamCount, 0, 'O-NET P.6 bank must have 0 blocked items');
-  assert.equal(onetQc.report.duplicateQuestions, 0, 'O-NET P.6 bank must have 0 exact duplicates');
-  assert.equal(onetQc.report.nearDuplicateQuestions, 0, 'O-NET P.6 bank must have 0 near duplicates');
+  // Dedicated QC check on all 400 O-NET P.6 questions (zero bias, zero dupes, zero blocked)
+  const onetQc = runAcademicQualityControlAudit(allOnetP6400);
+  if (
+    onetQc.report.blockedFromExamCount > 0 ||
+    onetQc.report.duplicateQuestions > 0 ||
+    onetQc.report.nearDuplicateQuestions > 0 ||
+    onetQc.report.choiceLengthBiasWarnings > 0
+  ) {
+    console.error(
+      'O-NET P.6 400-question QC issues:',
+      JSON.stringify(
+        {
+          blocked: onetQc.report.blockedFromExamCount,
+          exactDup: onetQc.report.duplicateQuestions,
+          nearDup: onetQc.report.nearDuplicateQuestions,
+          bias: onetQc.report.choiceLengthBiasWarnings,
+          flagged: onetQc.report.flaggedItems.slice(0, 20),
+          nearDupPairs: onetQc.report.nearDuplicatePairs.slice(0, 20),
+        },
+        null,
+        2
+      )
+    );
+  }
+  assert.equal(onetQc.report.blockedFromExamCount, 0, 'O-NET P.6 400 bank must have 0 blocked items');
+  assert.equal(onetQc.report.duplicateQuestions, 0, 'O-NET P.6 400 bank must have 0 exact duplicates');
+  assert.equal(onetQc.report.nearDuplicateQuestions, 0, 'O-NET P.6 400 bank must have 0 near duplicates');
   assert.equal(
     onetQc.report.choiceLengthBiasWarnings,
     0,
-    `O-NET P.6 bank must have 0 choice-length bias warnings, got ${onetQc.report.choiceLengthBiasWarnings}`
+    `O-NET P.6 400 bank must have 0 choice-length bias warnings, got ${onetQc.report.choiceLengthBiasWarnings}`
   );
 
   const seenIds = new Set<string>();
@@ -171,16 +212,16 @@ async function main(): Promise<void> {
   const db = getAuthDatabase(':memory:');
   ensureProtectedQuestionBankSeeded(db);
 
-  // 1. Verify aggregate stats & P4/P5/P6 counts (2,760 total: P4=942, P5=906, P6=912)
+  // 1. Verify aggregate stats & P4/P5/P6 counts (3,080 total: P4=942, P5=906, P6=1,232)
   const stats = getQuestionBankAggregateStats(db);
-  assert.equal(stats.total, 2760, `Expected 2760 total seeded questions, got ${stats.total}`);
+  assert.equal(stats.total, 3080, `Expected 3080 total seeded questions, got ${stats.total}`);
   assert.equal(stats.byGradeLevel.P4, 942, `Expected 942 active P4 questions, got ${stats.byGradeLevel.P4}`);
   assert.equal(stats.byGradeLevel.P5, 906, `Expected 906 active P5 questions, got ${stats.byGradeLevel.P5}`);
-  assert.equal(stats.byGradeLevel.P6, 912, `Expected 912 active P6 questions, got ${stats.byGradeLevel.P6}`);
-  assert.equal(stats.bySubject.math, 448, `Expected 448 active Math questions, got ${stats.bySubject.math}`);
-  assert.equal(stats.bySubject.science, 448, `Expected 448 active Science questions, got ${stats.bySubject.science}`);
-  assert.equal(stats.bySubject.english, 620, `Expected 620 active English questions, got ${stats.bySubject.english}`);
-  assert.equal(stats.bySubject.thai, 418, `Expected 418 active Thai questions, got ${stats.bySubject.thai}`);
+  assert.equal(stats.byGradeLevel.P6, 1232, `Expected 1232 active P6 questions, got ${stats.byGradeLevel.P6}`);
+  assert.equal(stats.bySubject.math, 528, `Expected 528 active Math questions, got ${stats.bySubject.math}`);
+  assert.equal(stats.bySubject.science, 528, `Expected 528 active Science questions, got ${stats.bySubject.science}`);
+  assert.equal(stats.bySubject.english, 700, `Expected 700 active English questions, got ${stats.bySubject.english}`);
+  assert.equal(stats.bySubject.thai, 498, `Expected 498 active Thai questions, got ${stats.bySubject.thai}`);
   assert.equal(stats.bySubject.social, 398, `Expected 398 active Social questions, got ${stats.bySubject.social}`);
   assert.equal(stats.bySubject.aptitude, 428, `Expected 428 active Aptitude questions, got ${stats.bySubject.aptitude}`);
 
@@ -278,7 +319,7 @@ async function main(): Promise<void> {
   assert.equal(edited.gradeLevel, 'P4');
   ensureProtectedQuestionBankSeeded(db);
   const afterReseed = getQuestionBankAggregateStats(db);
-  assert.equal(afterReseed.total, 2760, 'Re-seeding must remain idempotent');
+  assert.equal(afterReseed.total, 3080, 'Re-seeding must remain idempotent');
   console.log('PASS 4: Idempotent seeding & admin edit preservation verified');
 
   // 5. Spin up ephemeral Express HTTP server to verify routes end-to-end
@@ -309,16 +350,16 @@ async function main(): Promise<void> {
     const cookie = (reg.setCookie || '').split(';')[0];
     assert.ok(cookie.length > 0, 'Expected auth cookie on register');
 
-    // 6. GET /api/questions/metadata?limit=5000 exposes all 2,760 items & updated counts
+    // 6. GET /api/questions/metadata?limit=5000 exposes all 3,080 items & updated counts
     const meta = await apiRequest(baseUrl, '/api/questions/metadata?limit=5000', { cookie });
     assert.equal(meta.status, 200);
     const metaItems = meta.data.items as Array<Record<string, unknown>>;
-    assert.equal(metaItems.length, 2760, `Expected 2760 metadata items, got ${metaItems.length}`);
+    assert.equal(metaItems.length, 3080, `Expected 3080 metadata items, got ${metaItems.length}`);
     const metaStats = meta.data.stats as { byGradeLevel: Record<string, number> };
     assert.equal(metaStats.byGradeLevel.P4, 942);
     assert.equal(metaStats.byGradeLevel.P5, 906);
-    assert.equal(metaStats.byGradeLevel.P6, 912);
-    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 2,760 items cleanly');
+    assert.equal(metaStats.byGradeLevel.P6, 1232);
+    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 3,080 items cleanly');
 
     // 7. POST /api/exam/sessions — Full 100-question unseen Secure Exams across ALL 15 (grade × difficulty) combinations!
     for (const grade of GRADE_LEVEL_ORDER) {
@@ -609,6 +650,38 @@ async function main(): Promise<void> {
     const onetSubjects = new Set(onetQs.map((q) => q.subject));
     assert.equal(onetSubjects.size, 4, 'O-NET P.6 40-question mock must cover all 4 core subjects');
 
+    // Verify full 100-question single-subject O-NET P.6 session for ALL 4 subjects (fresh user)
+    const reg4 = await apiRequest(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        username: 'student_onet_400_full',
+        email: 'onet400@example.com',
+        password: 'StrongPassword#2026',
+        displayName: 'น้องลุย O-NET 400 ข้อ',
+        parentalConsentAccepted: true,
+      },
+    });
+    assert.equal(reg4.status, 201);
+    const cookie4 = (reg4.setCookie || '').split(';')[0];
+    for (const subj of ['math', 'thai', 'science', 'english'] as const) {
+      const full100 = await apiRequest(baseUrl, '/api/exam/sessions', {
+        method: 'POST',
+        cookie: cookie4,
+        body: {
+          mode: 'practice',
+          title: `ตะลุย O-NET ป.6 ${subj} ครบ 100 ข้อ`,
+          subject: subj,
+          gradeLevel: 'P6',
+          sourceTag: 'ONET_P6_BLUEPRINT_80',
+          count: 100,
+        },
+      });
+      assert.equal(full100.status, 201, `O-NET 100q ${subj} failed: ${JSON.stringify(full100.data)}`);
+      const qs100 = full100.data.questions as Array<{ id: string; subject: string }>;
+      assert.equal(qs100.length, 100, `Expected 100 unseen O-NET questions for ${subj}, got ${qs100.length}`);
+      assert.ok(qs100.every((q) => q.id.startsWith('q-onet-p6-') && q.subject === subj));
+    }
+
     // 10c. Verify Per-Step Thai Translation Engine across all 3 explanation modes
     const sampleEngOnet = ONET_P6_BANK_80.find((q) => q.id === 'q-onet-p6-eng-003');
     const sampleMathOnet = ONET_P6_BANK_80.find((q) => q.id === 'q-onet-p6-mat-016');
@@ -671,17 +744,17 @@ async function main(): Promise<void> {
     assert.equal(sysVer.data.appVersion, '3.3.0');
     assert.equal(sysVer.data.appRevision, 'rev.08');
     assert.equal(sysVer.data.versionTag, 'v.3.3.0 rev.08');
-    assert.equal(sysVer.data.lastMigrationKey, 'V3_3_2_ONET_P6_BANK_80');
+    assert.equal(sysVer.data.lastMigrationKey, 'V3_3_3_ONET_P6_EXPANSION_320');
     assert.ok(typeof sysVer.data.lastUpdatedAt === 'string' && sysVer.data.lastUpdatedAt.length > 10);
     console.log(
-      `PASS 7: Adaptive, Target Schools, O-NET P.6 Simulator (40q), Per-Step Thai Translations & version timestamps (${sysVer.data.versionTag}) verified`
+      `PASS 7: Adaptive, Target Schools, O-NET P.6 Simulator (4×100q = 400q), Per-Step Thai Translations & version timestamps (${sysVer.data.versionTag}) verified`
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
   }
 
-  console.log('ALL 2,760-QUESTION BANK (O-NET P.6 80 + PER-STEP TRANSLATIONS + ADMIN TIMESTAMPS) TESTS PASSED (10/10)');
+  console.log('ALL 3,080-QUESTION BANK (O-NET P.6 400 = 100/SUBJECT + PER-STEP TRANSLATIONS) TESTS PASSED (10/10)');
 }
 
 main().catch((err) => {
