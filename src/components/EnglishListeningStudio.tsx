@@ -877,6 +877,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
               </div>
               <ExplanationModeBox
                 questionKey={`listening-${currentListening.id}`}
+                question={`${currentListening.audioScript}\n${currentListening.question}`}
                 explanation={currentListening.explanationTh}
                 subject="english"
                 topic={currentListening.title}

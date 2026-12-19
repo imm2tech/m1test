@@ -565,6 +565,7 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                   <div className="mt-3">
                     <ExplanationModeBox
                       questionKey={`mistake-exp-${question.id}`}
+                      question={question.question}
                       explanation={explanation}
                       subject={question.subject}
                       topic={question.topic}
@@ -1268,6 +1269,7 @@ export const SmartLearningView: React.FC<SmartLearningViewProps> = ({
                   <div className="mt-2.5">
                     <ExplanationModeBox
                       questionKey={`flashcard-${currentCard.id}`}
+                      question={currentCard.question}
                       explanation={currentCard.explanation ?? ''}
                       subject={currentCard.subject}
                       topic={currentCard.topic}

@@ -369,6 +369,7 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                               <div className="pt-2">
                                 <ExplanationModeBox
                                   questionKey={`result-${question.id}`}
+                                  question={question.question}
                                   explanation={explanation || 'ไม่พบคำอธิบายสำหรับชุดข้อสอบนี้'}
                                   subject={question.subject}
                                   topic={question.topic}

@@ -402,6 +402,23 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
           ? 'AI Studio'
           : 'Local / Preview';
 
+    const bankLatestRow = db
+      .prepare('SELECT MAX(updated_at) AS latest_updated_at FROM protected_questions')
+      .get() as { latest_updated_at: string | null } | undefined;
+    const latestMigrationRow = db
+      .prepare('SELECT key, applied_at FROM app_migrations ORDER BY applied_at DESC LIMIT 1')
+      .get() as { key: string; applied_at: string } | undefined;
+
+    const lastBankUpdatedAt = bankLatestRow?.latest_updated_at ?? null;
+    const lastMigrationAppliedAt = latestMigrationRow?.applied_at ?? null;
+    const lastMigrationKey = latestMigrationRow?.key ?? null;
+
+    const timestampCandidates = [lastBankUpdatedAt, lastMigrationAppliedAt, serverStartedAt].filter(
+      (v): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v))
+    );
+    const lastUpdatedAt =
+      timestampCandidates.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? serverStartedAt;
+
     res.json({
       appVersion: serverAppVersion,
       appRevision: serverAppRevision,
@@ -410,6 +427,10 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       runtimeEnv,
       commitSha,
       startedAt: serverStartedAt,
+      lastUpdatedAt,
+      lastBankUpdatedAt,
+      lastMigrationKey,
+      lastMigrationAppliedAt,
       questionBank: {
         total: stats.total,
         activeCount: stats.activeCount,

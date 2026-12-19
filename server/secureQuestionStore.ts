@@ -46,6 +46,7 @@ import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTi
 import { balanceQuestionChoices } from './questionBank/choiceLengthBalancer.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from './questionBank/englishEpGiftedUpgrade90.ts';
 import { STEM_GIFTED_UPGRADE_90 } from './questionBank/stemGiftedUpgrade90.ts';
+import { ONET_P6_BANK_80 } from './questionBank/onetP6Bank80.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1060,6 +1061,73 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent v3.3.2 migration: seed 80 original O-NET P.6 blueprint questions
+  // (20 Math + 20 Thai + 20 Science + 20 English; gradeLevel = 'P6', sourceTag = 'ONET_P6_BLUEPRINT_80')
+  // Total verified bank: 2,680 + 80 = 2,760 items.
+  const onetP6Migrated = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_2_ONET_P6_BANK_80'")
+    .get() as { key: string } | undefined;
+
+  if (!onetP6Migrated) {
+    const nowIso = new Date().toISOString();
+    const insertOnetStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of ONET_P6_BANK_80) {
+        insertOnetStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 65,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['O-NET P.6 NIETS Blueprint v3.3.2 bank']),
+          q.sourceTag ?? 'ONET_P6_BLUEPRINT_80',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_2_ONET_P6_BANK_80',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -1461,13 +1529,15 @@ function fetchEligibleQuestions(
     difficulty: Difficulty | null;
     gradeLevel: GradeLevel | null;
     examTrack: ExamTrackCategory | null;
+    sourceTag?: string | null;
   }
 ): ProtectedQuestion[] {
-  const { subject, subjects, difficulty, gradeLevel, examTrack } = params;
+  const { subject, subjects, difficulty, gradeLevel, examTrack, sourceTag } = params;
   const activeSubjectSubset =
     Array.isArray(subjects) && subjects.length > 0 ? Array.from(new Set(subjects)) : null;
+  const cleanSourceTag = typeof sourceTag === 'string' && sourceTag.trim() ? sourceTag.trim() : null;
 
-  if (examTrack) {
+  if (examTrack && !cleanSourceTag) {
     const trackSourceTag =
       examTrack === 'pretest'
         ? 'TRACK_PRETEST'
@@ -1510,6 +1580,10 @@ function fetchEligibleQuestions(
 
   const conditions = ['active = 1', "qc_status != 'REJECTED'"];
   const binds: Array<string | number> = [];
+  if (cleanSourceTag) {
+    conditions.push('source_tag = ?');
+    binds.push(cleanSourceTag);
+  }
   if (activeSubjectSubset) {
     conditions.push(`subject IN (${activeSubjectSubset.map(() => '?').join(',')})`);
     binds.push(...activeSubjectSubset);
@@ -1594,6 +1668,7 @@ export function selectQuestionsWithShortfallAnalysis(
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: ExamTrackCategory;
+    sourceTag?: string;
     count: number;
     requestedQuestionIds?: string[];
     seenQuestionIds?: ReadonlySet<string>;
@@ -1607,6 +1682,8 @@ export function selectQuestionsWithShortfallAnalysis(
   const normalizedGradeFilter = normalizeGradeLevelFilter(params.gradeLevel);
   const gradeFilter: GradeLevel | null = normalizedGradeFilter === 'all' ? null : normalizedGradeFilter;
   const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
+  const sourceTagFilter =
+    typeof params.sourceTag === 'string' && params.sourceTag.trim() ? params.sourceTag.trim() : null;
   const secureMode = isSecureExamMode(params.mode);
   const resolution: UnseenShortfallResolution = params.shortfallResolution ?? 'require_confirm';
   const activeSubjects =
@@ -1615,13 +1692,17 @@ export function selectQuestionsWithShortfallAnalysis(
       : undefined;
 
   const distributionRule =
-    activeSubjects && activeSubjects.length > 1
-      ? `กระจายสมดุลเฉพาะ ${activeSubjects.length} วิชาเป้าหมายตามสายการสอบ`
-      : params.subject === 'all' && !activeSubjects
-        ? safeCount % SUBJECTS.length === 0
-          ? `กระจายเท่ากันครบ 6 วิชา (วิชาละ ${safeCount / SUBJECTS.length} ข้อ)`
-          : `กระจายครบ 6 วิชา (ขั้นต่ำวิชาละ ${Math.floor(safeCount / SUBJECTS.length)} ข้อ + เพิ่มอีก 1 ข้อให้ ${safeCount % SUBJECTS.length} วิชาตามลำดับ)`
-        : `คัดเลือกเฉพาะวิชาที่เลือกแบบกระจายหัวข้อ`;
+    sourceTagFilter === 'ONET_P6_BLUEPRINT_80'
+      ? activeSubjects && activeSubjects.length > 1
+        ? `จำลองสอบ O-NET ป.6 ตามผัง สทศ. กระจายสมดุลครบ ${activeSubjects.length} วิชาหลัก`
+        : 'จำลองสอบ O-NET ป.6 ตามผัง สทศ. เฉพาะวิชาที่เลือก'
+      : activeSubjects && activeSubjects.length > 1
+        ? `กระจายสมดุลเฉพาะ ${activeSubjects.length} วิชาเป้าหมายตามสายการสอบ`
+        : params.subject === 'all' && !activeSubjects
+          ? safeCount % SUBJECTS.length === 0
+            ? `กระจายเท่ากันครบ 6 วิชา (วิชาละ ${safeCount / SUBJECTS.length} ข้อ)`
+            : `กระจายครบ 6 วิชา (ขั้นต่ำวิชาละ ${Math.floor(safeCount / SUBJECTS.length)} ข้อ + เพิ่มอีก 1 ข้อให้ ${safeCount % SUBJECTS.length} วิชาตามลำดับ)`
+          : `คัดเลือกเฉพาะวิชาที่เลือกแบบกระจายหัวข้อ`;
 
   // Explicit targeted questionIds (e.g. Wrong Book / Weak Point drill): serve exact valid active non-REJECTED items
   if (Array.isArray(params.requestedQuestionIds) && params.requestedQuestionIds.length > 0) {
@@ -1644,6 +1725,7 @@ export function selectQuestionsWithShortfallAnalysis(
     difficulty: diffFilter,
     gradeLevel: gradeFilter,
     examTrack: track,
+    sourceTag: sourceTagFilter,
   });
 
   if (eligible.length === 0) {

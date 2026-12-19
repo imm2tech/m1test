@@ -51,6 +51,7 @@ interface ExamCenterViewProps {
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+    sourceTag?: string;
     count: number;
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
@@ -1177,6 +1178,150 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 ฝึก Adaptive ครบ 6 วิชา (20 ข้อ)
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Dedicated O-NET P.6 Simulator Card (NIETS 4-Subject Blueprint, 80 Dedicated Questions) */}
+        <div className="rounded-xl border border-amber-300/90 bg-amber-50/50 p-4 space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-amber-950">
+                  จำลองสอบ O-NET ป.6 ตามผังข้อสอบ สทศ. (4 วิชาหลัก · คลังเฉพาะ 80 ข้อ)
+                </span>
+                <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                  สอบจริง 30 ม.ค. 2570 · เกณฑ์เป้าหมาย 70%+
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                ข้อสอบต้นฉบับตามผัง สทศ. ครบ 4 วิชา (คณิตศาสตร์ 20 ข้อ · ภาษาไทย 20 ข้อ · วิทยาศาสตร์ 20 ข้อ · ภาษาอังกฤษ 20 ข้อ) เลือกสอบรวม 4 วิชา หรือจับเวลาแยกทีละวิชาตามตารางสอบจริง
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onStartConfiguredExam({
+                  mode: 'exam',
+                  subject: 'all',
+                  subjects: ['math', 'thai', 'science', 'english'],
+                  difficulty: 'all',
+                  gradeLevel: 'P6',
+                  sourceTag: 'ONET_P6_BLUEPRINT_80',
+                  count: 40,
+                  timeLimitSec: 90 * 60,
+                  perQuestionTargetSec: null,
+                  targetPassPct: 70,
+                  targetBlueprintLabel: 'จำลองสอบ O-NET ป.6 รวม 4 วิชา (ผัง สทศ.)',
+                  title: 'จำลองสอบ O-NET ป.6 รวม 4 วิชา (40 ข้อ · 90 นาที)',
+                })
+              }
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+            >
+              <Play className="h-3.5 w-3.5" />
+              สอบรวม 4 วิชา 40 ข้อ (90 นาที)
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onStartConfiguredExam({
+                  mode: 'exam',
+                  subject: 'all',
+                  subjects: ['math', 'thai', 'science', 'english'],
+                  difficulty: 'all',
+                  gradeLevel: 'P6',
+                  sourceTag: 'ONET_P6_BLUEPRINT_80',
+                  count: 80,
+                  timeLimitSec: 180 * 60,
+                  perQuestionTargetSec: null,
+                  targetPassPct: 70,
+                  targetBlueprintLabel: 'จำลองสอบ O-NET ป.6 เต็มชุด 4 วิชา (80 ข้อ)',
+                  title: 'จำลองสอบ O-NET ป.6 เต็มชุด 4 วิชา (80 ข้อ · 180 นาที)',
+                })
+              }
+              className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 whitespace-nowrap"
+            >
+              สอบเต็มชุด 80 ข้อ
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onStartConfiguredExam({
+                  mode: 'practice',
+                  subject: 'all',
+                  subjects: ['math', 'thai', 'science', 'english'],
+                  difficulty: 'all',
+                  gradeLevel: 'P6',
+                  sourceTag: 'ONET_P6_BLUEPRINT_80',
+                  count: 20,
+                  timeLimitSec: null,
+                  perQuestionTargetSec: null,
+                  targetPassPct: 70,
+                  targetBlueprintLabel: 'ฝึกทำ O-NET ป.6 พร้อมเฉลยและคำแปลทีละขั้น',
+                  title: 'ฝึกทำ O-NET ป.6 รวม 4 วิชา พร้อมเฉลยทันที (20 ข้อ)',
+                })
+              }
+              className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-amber-300 bg-amber-100/70 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+            >
+              ฝึกทำพร้อมเฉลยทันที (20 ข้อ)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
+            {(
+              [
+                {
+                  subject: 'math' as SubjectKey,
+                  label: 'คณิต O-NET',
+                  sub: '20 ข้อ · 60 นาที (09.00–10.00)',
+                  minutes: 60,
+                },
+                {
+                  subject: 'thai' as SubjectKey,
+                  label: 'ไทย O-NET',
+                  sub: '20 ข้อ · 90 นาที (10.30–12.00)',
+                  minutes: 90,
+                },
+                {
+                  subject: 'science' as SubjectKey,
+                  label: 'วิทย์ O-NET',
+                  sub: '20 ข้อ · 60 นาที (13.30–14.30)',
+                  minutes: 60,
+                },
+                {
+                  subject: 'english' as SubjectKey,
+                  label: 'อังกฤษ O-NET',
+                  sub: '20 ข้อ · 60 นาที (15.00–16.00)',
+                  minutes: 60,
+                },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.subject}
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: item.subject,
+                    difficulty: 'all',
+                    gradeLevel: 'P6',
+                    sourceTag: 'ONET_P6_BLUEPRINT_80',
+                    count: 20,
+                    timeLimitSec: item.minutes * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 70,
+                    targetBlueprintLabel: `จำลองสอบ ${item.label} ป.6 (ผัง สทศ.)`,
+                    title: `จำลองสอบ ${item.label} ป.6 (20 ข้อ · ${item.minutes} นาที)`,
+                  })
+                }
+                className="flex flex-col items-start rounded-lg border border-amber-200 bg-white px-3 py-2 text-left transition-colors hover:border-amber-400 hover:bg-amber-50/70"
+              >
+                <span className="text-xs font-bold text-slate-900">{item.label}</span>
+                <span className="mt-0.5 text-[10px] text-slate-600">{item.sub}</span>
+              </button>
+            ))}
           </div>
         </div>
       </div>

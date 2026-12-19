@@ -32,6 +32,7 @@ import {
   FileUp,
   Sparkles,
   UserPlus,
+  Clock,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -94,7 +95,12 @@ import {
   CreateUserWithPasswordModal,
   ManageMyPasswordModal,
 } from '../components/AdminPasswordModals';
-import { APP_VERSION_TAG } from '../lib/appVersion';
+import {
+  APP_VERSION_TAG,
+  CLIENT_BUILD_INFO,
+  ServerSystemVersionInfo,
+  fetchServerSystemVersion,
+} from '../lib/appVersion';
 
 interface AuthActionResult {
   authorized: boolean;
@@ -191,6 +197,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
   const [myPasswordModalOpen, setMyPasswordModalOpen] = useState(false);
   const [passwordActionUser, setPasswordActionUser] = useState<AuthUser | null>(null);
+  const [systemVersionInfo, setSystemVersionInfo] = useState<ServerSystemVersionInfo | null>(null);
 
   React.useEffect(() => {
     const unsub = subscribeFirestoreUsage(() => {
@@ -213,16 +220,18 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminBusy(true);
     setAdminErr(null);
     try {
-      const [usersRes, secRes, logsRes, linksRes] = await Promise.all([
+      const [usersRes, secRes, logsRes, linksRes, versionRes] = await Promise.all([
         adminListUsers(),
         adminGetSecuritySummary(),
         adminGetAuditLogs(),
         adminListParentLinks(),
+        fetchServerSystemVersion(),
       ]);
       setManagedUsers(usersRes.users);
       setSecurityData(secRes);
       setAuditLogs(logsRes.logs);
       setParentLinks(linksRes.links);
+      if (versionRes) setSystemVersionInfo(versionRes);
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'โหลดข้อมูลความปลอดภัยไม่สำเร็จ');
     } finally {
@@ -762,6 +771,38 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           <p className="mt-1 text-sm text-slate-600">
             ติดตั้งและซิงก์ Google Drive / Google Sheets อัตโนมัติ, ดาวน์โหลด Source Code ZIP, ทดสอบ QA จริง, สำรองข้อมูล และกู้คืนระบบ
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+              <Clock className="h-3.5 w-3.5 text-[#0F4C81]" />
+              ปรับปรุงระบบล่าสุด:{' '}
+              <span className="font-mono font-semibold text-[#0F4C81] tabular-nums">
+                {formatDateTimeTh(
+                  systemVersionInfo?.lastUpdatedAt ||
+                    CLIENT_BUILD_INFO.buildTime ||
+                    systemVersionInfo?.startedAt ||
+                    null
+                )}{' '}
+                น.
+              </span>
+            </span>
+            {systemVersionInfo?.lastBankUpdatedAt && (
+              <span>
+                อัปเดตคลังข้อสอบล่าสุด:{' '}
+                <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                  {formatDateTimeTh(systemVersionInfo.lastBankUpdatedAt)} น.
+                </span>
+                {' '}({systemVersionInfo.questionBank.total.toLocaleString('th-TH')} ข้อ)
+              </span>
+            )}
+            {CLIENT_BUILD_INFO.buildTime && (
+              <span>
+                บิลด์แอป:{' '}
+                <span className="font-mono text-slate-700 tabular-nums">
+                  {formatDateTimeTh(CLIENT_BUILD_INFO.buildTime)} น.
+                </span>
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

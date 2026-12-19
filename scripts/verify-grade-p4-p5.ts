@@ -29,6 +29,12 @@ import { SOCIAL_DIFFICULTY_TIER_92 } from '../server/questionBank/socialDifficul
 import { APTITUDE_DIFFICULTY_TIER_92 } from '../server/questionBank/aptitudeDifficultyTier92.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from '../server/questionBank/englishEpGiftedUpgrade90.ts';
 import { STEM_GIFTED_UPGRADE_90 } from '../server/questionBank/stemGiftedUpgrade90.ts';
+import { ONET_P6_BANK_80 } from '../server/questionBank/onetP6Bank80.ts';
+import {
+  formatDetailedExplanation,
+  formatGrade1Explanation,
+  formatStepByStepExplanation,
+} from '../src/lib/explanationFormatter.ts';
 import { DIFFICULTY_ORDER, GRADE_LEVEL_ORDER, SUBJECTS } from '../src/types/exam.ts';
 
 async function apiRequest(
@@ -79,10 +85,23 @@ async function main(): Promise<void> {
     ...APTITUDE_DIFFICULTY_TIER_92,
     ...ENGLISH_EP_GIFTED_UPGRADE_90,
     ...STEM_GIFTED_UPGRADE_90,
+    ...ONET_P6_BANK_80,
   ];
   assert.equal(ENGLISH_EP_GIFTED_UPGRADE_90.length, 90, 'Expected 90 EP/Gifted English items');
   assert.equal(STEM_GIFTED_UPGRADE_90.length, 90, 'Expected 90 STEM Gifted/IPST items');
-  assert.equal(allNewExpansion1972.length, 1972, 'Expected 1,972 total authored expansion items');
+  assert.equal(ONET_P6_BANK_80.length, 80, 'Expected 80 O-NET P.6 blueprint items');
+  assert.equal(allNewExpansion1972.length, 2052, 'Expected 2,052 total authored expansion items');
+
+  // Dedicated QC check on the 80 O-NET P.6 questions (zero bias, zero dupes, zero blocked)
+  const onetQc = runAcademicQualityControlAudit(ONET_P6_BANK_80);
+  assert.equal(onetQc.report.blockedFromExamCount, 0, 'O-NET P.6 bank must have 0 blocked items');
+  assert.equal(onetQc.report.duplicateQuestions, 0, 'O-NET P.6 bank must have 0 exact duplicates');
+  assert.equal(onetQc.report.nearDuplicateQuestions, 0, 'O-NET P.6 bank must have 0 near duplicates');
+  assert.equal(
+    onetQc.report.choiceLengthBiasWarnings,
+    0,
+    `O-NET P.6 bank must have 0 choice-length bias warnings, got ${onetQc.report.choiceLengthBiasWarnings}`
+  );
 
   const seenIds = new Set<string>();
   const seenCodes = new Set<string>();
@@ -152,16 +171,16 @@ async function main(): Promise<void> {
   const db = getAuthDatabase(':memory:');
   ensureProtectedQuestionBankSeeded(db);
 
-  // 1. Verify aggregate stats & P4/P5/P6 counts (2,680 total: P4=942, P5=906, P6=832)
+  // 1. Verify aggregate stats & P4/P5/P6 counts (2,760 total: P4=942, P5=906, P6=912)
   const stats = getQuestionBankAggregateStats(db);
-  assert.equal(stats.total, 2680, `Expected 2680 total seeded questions, got ${stats.total}`);
+  assert.equal(stats.total, 2760, `Expected 2760 total seeded questions, got ${stats.total}`);
   assert.equal(stats.byGradeLevel.P4, 942, `Expected 942 active P4 questions, got ${stats.byGradeLevel.P4}`);
   assert.equal(stats.byGradeLevel.P5, 906, `Expected 906 active P5 questions, got ${stats.byGradeLevel.P5}`);
-  assert.equal(stats.byGradeLevel.P6, 832, `Expected 832 active P6 questions, got ${stats.byGradeLevel.P6}`);
-  assert.equal(stats.bySubject.math, 428, `Expected 428 active Math questions, got ${stats.bySubject.math}`);
-  assert.equal(stats.bySubject.science, 428, `Expected 428 active Science questions, got ${stats.bySubject.science}`);
-  assert.equal(stats.bySubject.english, 600, `Expected 600 active English questions, got ${stats.bySubject.english}`);
-  assert.equal(stats.bySubject.thai, 398, `Expected 398 active Thai questions, got ${stats.bySubject.thai}`);
+  assert.equal(stats.byGradeLevel.P6, 912, `Expected 912 active P6 questions, got ${stats.byGradeLevel.P6}`);
+  assert.equal(stats.bySubject.math, 448, `Expected 448 active Math questions, got ${stats.bySubject.math}`);
+  assert.equal(stats.bySubject.science, 448, `Expected 448 active Science questions, got ${stats.bySubject.science}`);
+  assert.equal(stats.bySubject.english, 620, `Expected 620 active English questions, got ${stats.bySubject.english}`);
+  assert.equal(stats.bySubject.thai, 418, `Expected 418 active Thai questions, got ${stats.bySubject.thai}`);
   assert.equal(stats.bySubject.social, 398, `Expected 398 active Social questions, got ${stats.bySubject.social}`);
   assert.equal(stats.bySubject.aptitude, 428, `Expected 428 active Aptitude questions, got ${stats.bySubject.aptitude}`);
 
@@ -259,7 +278,7 @@ async function main(): Promise<void> {
   assert.equal(edited.gradeLevel, 'P4');
   ensureProtectedQuestionBankSeeded(db);
   const afterReseed = getQuestionBankAggregateStats(db);
-  assert.equal(afterReseed.total, 2680, 'Re-seeding must remain idempotent');
+  assert.equal(afterReseed.total, 2760, 'Re-seeding must remain idempotent');
   console.log('PASS 4: Idempotent seeding & admin edit preservation verified');
 
   // 5. Spin up ephemeral Express HTTP server to verify routes end-to-end
@@ -290,16 +309,16 @@ async function main(): Promise<void> {
     const cookie = (reg.setCookie || '').split(';')[0];
     assert.ok(cookie.length > 0, 'Expected auth cookie on register');
 
-    // 6. GET /api/questions/metadata?limit=5000 exposes all 2,680 items & updated counts
+    // 6. GET /api/questions/metadata?limit=5000 exposes all 2,760 items & updated counts
     const meta = await apiRequest(baseUrl, '/api/questions/metadata?limit=5000', { cookie });
     assert.equal(meta.status, 200);
     const metaItems = meta.data.items as Array<Record<string, unknown>>;
-    assert.equal(metaItems.length, 2680, `Expected 2680 metadata items, got ${metaItems.length}`);
+    assert.equal(metaItems.length, 2760, `Expected 2760 metadata items, got ${metaItems.length}`);
     const metaStats = meta.data.stats as { byGradeLevel: Record<string, number> };
     assert.equal(metaStats.byGradeLevel.P4, 942);
     assert.equal(metaStats.byGradeLevel.P5, 906);
-    assert.equal(metaStats.byGradeLevel.P6, 832);
-    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 2,680 items cleanly');
+    assert.equal(metaStats.byGradeLevel.P6, 912);
+    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 2,760 items cleanly');
 
     // 7. POST /api/exam/sessions — Full 100-question unseen Secure Exams across ALL 15 (grade × difficulty) combinations!
     for (const grade of GRADE_LEVEL_ORDER) {
@@ -563,7 +582,77 @@ async function main(): Promise<void> {
       'EP/MEP blueprint must strictly draw HARD/EXPERT english/math/science for P5'
     );
 
-    // 11. Verify visual diagrams & /api/system/version v.3.3.0 rev.08
+    // 10b. Verify O-NET P.6 Simulator API via sourceTag = 'ONET_P6_BLUEPRINT_80'
+    const onet40Res = await apiRequest(baseUrl, '/api/exam/sessions', {
+      method: 'POST',
+      cookie: cookie3,
+      body: {
+        mode: 'exam',
+        title: 'จำลองสอบ O-NET ป.6 รวม 4 วิชา (40 ข้อ)',
+        subject: 'all',
+        subjects: ['math', 'thai', 'science', 'english'],
+        gradeLevel: 'P6',
+        sourceTag: 'ONET_P6_BLUEPRINT_80',
+        count: 40,
+        timeLimitSec: 5400,
+        targetPassPct: 70,
+        targetBlueprintLabel: 'จำลองสอบ O-NET ป.6 รวม 4 วิชา (ผัง สทศ.)',
+      },
+    });
+    assert.equal(onet40Res.status, 201, `O-NET P.6 40-question session failed: ${JSON.stringify(onet40Res.data)}`);
+    const onetQs = onet40Res.data.questions as Array<{ id: string; subject: string; gradeLevel: string }>;
+    assert.equal(onetQs.length, 40);
+    assert.ok(
+      onetQs.every((q) => q.id.startsWith('q-onet-p6-') && q.gradeLevel === 'P6'),
+      'Every question in O-NET P.6 session must come strictly from ONET_P6_BLUEPRINT_80'
+    );
+    const onetSubjects = new Set(onetQs.map((q) => q.subject));
+    assert.equal(onetSubjects.size, 4, 'O-NET P.6 40-question mock must cover all 4 core subjects');
+
+    // 10c. Verify Per-Step Thai Translation Engine across all 3 explanation modes
+    const sampleEngOnet = ONET_P6_BANK_80.find((q) => q.id === 'q-onet-p6-eng-003');
+    const sampleMathOnet = ONET_P6_BANK_80.find((q) => q.id === 'q-onet-p6-mat-016');
+    assert.ok(sampleEngOnet && sampleMathOnet);
+    const engStep = formatStepByStepExplanation({
+      question: sampleEngOnet.question,
+      explanation: sampleEngOnet.explanation,
+      hint: sampleEngOnet.hint,
+      subject: sampleEngOnet.subject,
+      choices: sampleEngOnet.choices,
+      correctIndex: sampleEngOnet.correctIndex,
+    });
+    assert.ok(engStep.questionTranslation.questionTranslationTh, 'English question must have Thai translation');
+    assert.equal(engStep.questionTranslation.choiceTranslations.length, 4, 'All 4 English choices must be translated');
+    assert.ok(engStep.steps.every((s) => s.translation.plainThai.trim().length > 10), 'Every step must include a Thai translation');
+    const mathDetailed = formatDetailedExplanation({
+      question: sampleMathOnet.question,
+      explanation: sampleMathOnet.explanation,
+      hint: sampleMathOnet.hint,
+      subject: sampleMathOnet.subject,
+      choices: sampleMathOnet.choices,
+      correctIndex: sampleMathOnet.correctIndex,
+    });
+    assert.ok(
+      mathDetailed.detailedSteps.every((s) => s.translation.plainThai.trim().length > 10),
+      'Every math step must have a plain-Thai translation'
+    );
+    assert.ok(
+      mathDetailed.detailedSteps.some(
+        (s) => s.translation.plainThai.includes('คูณ') || s.translation.plainThai.includes('เท่ากับ')
+      ),
+      'Math calculation step must verbalize symbols into spoken Thai'
+    );
+    const engGrade1 = formatGrade1Explanation({
+      question: sampleEngOnet.question,
+      explanation: sampleEngOnet.explanation,
+      hint: sampleEngOnet.hint,
+      subject: sampleEngOnet.subject,
+      choices: sampleEngOnet.choices,
+      correctIndex: sampleEngOnet.correctIndex,
+    });
+    assert.ok(engGrade1.easySteps.every((s) => s.translation.plainThai.trim().length > 10));
+
+    // 11. Verify visual diagrams & /api/system/version timestamps + v.3.3.0 rev.08
     const p4VisualCount = (
       db
         .prepare("SELECT COUNT(*) as cnt FROM protected_questions WHERE grade_level = 'P4' AND illustration_type != 'none'")
@@ -582,15 +671,17 @@ async function main(): Promise<void> {
     assert.equal(sysVer.data.appVersion, '3.3.0');
     assert.equal(sysVer.data.appRevision, 'rev.08');
     assert.equal(sysVer.data.versionTag, 'v.3.3.0 rev.08');
+    assert.equal(sysVer.data.lastMigrationKey, 'V3_3_2_ONET_P6_BANK_80');
+    assert.ok(typeof sysVer.data.lastUpdatedAt === 'string' && sysVer.data.lastUpdatedAt.length > 10);
     console.log(
-      `PASS 7: Adaptive step-up/down, Target School Blueprints (Gifted STEM & EP/MEP), Visual diagrams & version tag (${sysVer.data.versionTag}) verified`
+      `PASS 7: Adaptive, Target Schools, O-NET P.6 Simulator (40q), Per-Step Thai Translations & version timestamps (${sysVer.data.versionTag}) verified`
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
   }
 
-  console.log('ALL 2,680-QUESTION BANK (STEM GIFTED 90 + ADAPTIVE + TARGET SCHOOL SIMULATOR) & V3.3.0 REV.08 TESTS PASSED (10/10)');
+  console.log('ALL 2,760-QUESTION BANK (O-NET P.6 80 + PER-STEP TRANSLATIONS + ADMIN TIMESTAMPS) TESTS PASSED (10/10)');
 }
 
 main().catch((err) => {

@@ -1,4 +1,12 @@
 import { CHOICE_LABELS, SUBJECT_MAP, SubjectKey } from '../types/exam';
+import {
+  buildQuestionTranslationPack,
+  translateStepToThai,
+} from './stepTranslator';
+import type {
+  QuestionTranslationPack,
+  StepTranslation,
+} from './stepTranslator';
 
 export type ExplanationDisplayMode = 'step_by_step' | 'detailed' | 'grade1';
 
@@ -32,6 +40,8 @@ export const EXPLANATION_MODE_OPTIONS: readonly ExplanationModeOption[] = [
 
 const STORAGE_KEY = 'smartm1_explanation_mode_v1';
 const SYNC_EVENT = 'smartm1:explanation-mode-change';
+const TRANSLATION_STORAGE_KEY = 'smartm1_explanation_translation_v1';
+const TRANSLATION_SYNC_EVENT = 'smartm1:explanation-translation-change';
 const VALID_MODES: ReadonlySet<string> = new Set(['step_by_step', 'detailed', 'grade1']);
 
 export function loadExplanationMode(): ExplanationDisplayMode {
@@ -71,8 +81,42 @@ export function subscribeExplanationMode(
   return () => window.removeEventListener(SYNC_EVENT, handler);
 }
 
+export function loadShowStepTranslations(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(TRANSLATION_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function saveShowStepTranslations(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TRANSLATION_STORAGE_KEY, enabled ? '1' : '0');
+    window.dispatchEvent(new CustomEvent<boolean>(TRANSLATION_SYNC_EVENT, { detail: enabled }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function subscribeShowStepTranslations(listener: (enabled: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (event: Event) => {
+    const custom = event as CustomEvent<boolean>;
+    if (typeof custom.detail === 'boolean') {
+      listener(custom.detail);
+    }
+  };
+  window.addEventListener(TRANSLATION_SYNC_EVENT, handler);
+  return () => window.removeEventListener(TRANSLATION_SYNC_EVENT, handler);
+}
+
 export interface ExplanationFormatInput {
   explanation: string;
+  question?: string;
   subject?: SubjectKey;
   topic?: string;
   subtopic?: string;
@@ -87,27 +131,42 @@ export interface FormattedStepItem {
   stepNumber: number;
   title: string;
   body: string;
+  translation: StepTranslation;
 }
 
 export interface FormattedStepByStep {
   steps: FormattedStepItem[];
   answerSummary: string | null;
+  answerTranslationTh: string | null;
+  questionTranslation: QuestionTranslationPack;
 }
 
 export interface FormattedDetailed {
   topicLine: string | null;
   fullExplanation: string;
+  detailedSteps: FormattedStepItem[];
   coreConcept: string | null;
   correctAnswerText: string | null;
+  correctAnswerTranslationTh: string | null;
   distractorNotes: string[];
   examCautionTip: string;
+  questionTranslation: QuestionTranslationPack;
+}
+
+export interface FormattedGrade1Step {
+  stepNumber: number;
+  text: string;
+  translation: StepTranslation;
 }
 
 export interface FormattedGrade1 {
   storyIntro: string;
   easyBullets: string[];
+  easySteps: FormattedGrade1Step[];
   answerBox: string | null;
+  answerTranslationTh: string | null;
   memoryTip: string;
+  questionTranslation: QuestionTranslationPack;
 }
 
 /**
@@ -185,6 +244,17 @@ const STEP_TITLE_BY_INDEX = [
 
 export function formatStepByStepExplanation(input: ExplanationFormatInput): FormattedStepByStep {
   const answerSummary = resolveCorrectAnswerText(input);
+  const questionTranslation = buildQuestionTranslationPack({
+    question: input.question,
+    choices: input.choices,
+    correctIndex: input.correctIndex,
+    subject: input.subject,
+  });
+  const correctChoiceTranslated = questionTranslation.choiceTranslations.find((c) => c.isCorrect);
+  const answerTranslationTh = correctChoiceTranslated
+    ? `${correctChoiceTranslated.label}. ${correctChoiceTranslated.translationTh}`
+    : null;
+
   const rawExplanation = input.explanation.trim();
   const clauses = splitExplanationIntoClauses(rawExplanation);
   const steps: FormattedStepItem[] = [];
@@ -197,6 +267,12 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
         stepNumber: 1,
         title: 'จุดเริ่มต้นที่ต้องสังเกต',
         body: hintTrimmed,
+        translation: translateStepToThai({
+          stepText: hintTrimmed,
+          stepIndex: 0,
+          subject: input.subject,
+          isFinalStep: false,
+        }),
       });
     }
   }
@@ -212,24 +288,40 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
 
     // Strip redundant leading numbering like "1) " or "ขั้นที่ 1: "
     const cleanBody = clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim();
+    const finalBody = cleanBody || clause;
     steps.push({
       stepNumber: stepNo,
       title,
-      body: cleanBody || clause,
+      body: finalBody,
+      translation: translateStepToThai({
+        stepText: finalBody,
+        stepIndex: stepNo - 1,
+        subject: input.subject,
+        isFinalStep: isFinalConclusion || idx === clauses.length - 1,
+      }),
     });
   });
 
   if (steps.length === 0) {
+    const fallbackBody = 'ไม่พบคำอธิบายเพิ่มเติมสำหรับข้อสอบนี้';
     steps.push({
       stepNumber: 1,
       title: 'คำอธิบายเฉลย',
-      body: 'ไม่พบคำอธิบายเพิ่มเติมสำหรับข้อสอบนี้',
+      body: fallbackBody,
+      translation: translateStepToThai({
+        stepText: fallbackBody,
+        stepIndex: 0,
+        subject: input.subject,
+        isFinalStep: true,
+      }),
     });
   }
 
   return {
     steps,
     answerSummary,
+    answerTranslationTh,
+    questionTranslation,
   };
 }
 
@@ -247,6 +339,7 @@ export function formatDetailedExplanation(input: ExplanationFormatInput): Format
   const topicParts = [subjectName, input.topic, input.subtopic].filter(Boolean);
   const topicLine = topicParts.length > 0 ? topicParts.join(' · ') : null;
   const correctAnswerText = resolveCorrectAnswerText(input);
+  const stepPack = formatStepByStepExplanation(input);
 
   const distractorNotes: string[] = [];
   if (
@@ -257,7 +350,14 @@ export function formatDetailedExplanation(input: ExplanationFormatInput): Format
     input.choices.forEach((choiceText, idx) => {
       if (idx !== input.correctIndex && choiceText.trim().length > 0) {
         const label = CHOICE_LABELS[idx] ?? String(idx + 1);
-        distractorNotes.push(`ข้อ ${label}. ${choiceText}`);
+        const translatedChoice = stepPack.questionTranslation.choiceTranslations.find(
+          (c) => c.label === label
+        );
+        const suffix =
+          translatedChoice && translatedChoice.translationTh !== translatedChoice.original
+            ? ` — แปลว่า: ${translatedChoice.translationTh}`
+            : '';
+        distractorNotes.push(`ข้อ ${label}. ${choiceText}${suffix}`);
       }
     });
   }
@@ -273,10 +373,13 @@ export function formatDetailedExplanation(input: ExplanationFormatInput): Format
   return {
     topicLine,
     fullExplanation: input.explanation.trim() || 'ไม่พบคำอธิบายละเอียดสำหรับข้อสอบนี้',
+    detailedSteps: stepPack.steps,
     coreConcept,
     correctAnswerText,
+    correctAnswerTranslationTh: stepPack.answerTranslationTh,
     distractorNotes,
     examCautionTip,
+    questionTranslation: stepPack.questionTranslation,
   };
 }
 
@@ -358,30 +461,72 @@ export function formatGrade1Explanation(input: ExplanationFormatInput): Formatte
     ? GRADE1_STORY_INTRO[input.subject]
     : 'มาค่อยๆ ดูข้อนี้ไปด้วยกันแบบง่ายๆ นะ ไม่ยากเลย!';
 
+  const questionTranslation = buildQuestionTranslationPack({
+    question: input.question,
+    choices: input.choices,
+    correctIndex: input.correctIndex,
+    subject: input.subject,
+  });
+  const correctChoiceTranslated = questionTranslation.choiceTranslations.find((c) => c.isCorrect);
+  const answerTranslationTh = correctChoiceTranslated
+    ? `${correctChoiceTranslated.label}. ${correctChoiceTranslated.translationTh}`
+    : null;
+
   const rawClauses = splitExplanationIntoClauses(input.explanation.trim());
   const easyBullets: string[] = [];
+  const easySteps: FormattedGrade1Step[] = [];
 
   if (input.hint && input.hint.trim().length > 0) {
-    easyBullets.push(`ดูตรงนี้ก่อนนะ: ${simplifyForGrade1(input.hint.trim())}`);
+    const hintText = `ดูตรงนี้ก่อนนะ: ${simplifyForGrade1(input.hint.trim())}`;
+    easyBullets.push(hintText);
+    easySteps.push({
+      stepNumber: easySteps.length + 1,
+      text: hintText,
+      translation: translateStepToThai({
+        stepText: input.hint.trim(),
+        stepIndex: 0,
+        subject: input.subject,
+        isFinalStep: false,
+      }),
+    });
   }
 
   const starters = ['1) เริ่มจากดูว่า ', '2) ต่อไปคือ ', '3) แล้วเราก็จะเห็นว่า ', '4) สรุปง่ายๆ คือ '];
   rawClauses.slice(0, 4).forEach((clause, idx) => {
-    const clean = simplifyForGrade1(
-      clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim()
-    );
+    const stripped = clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim();
+    const clean = simplifyForGrade1(stripped);
     if (!clean) return;
     const prefix = starters[Math.min(idx, starters.length - 1)];
     // Avoid double-leading connectors if the clause already starts with "ก็เลย..."
-    if (/^(ก็เลย|เริ่มจาก|สรุป)/.test(clean)) {
-      easyBullets.push(`${idx + 1}) ${clean}`);
-    } else {
-      easyBullets.push(`${prefix}${clean}`);
-    }
+    const bulletText = /^(ก็เลย|เริ่มจาก|สรุป)/.test(clean)
+      ? `${idx + 1}) ${clean}`
+      : `${prefix}${clean}`;
+    easyBullets.push(bulletText);
+    easySteps.push({
+      stepNumber: easySteps.length + 1,
+      text: bulletText,
+      translation: translateStepToThai({
+        stepText: stripped || clean,
+        stepIndex: easySteps.length,
+        subject: input.subject,
+        isFinalStep: idx === rawClauses.slice(0, 4).length - 1,
+      }),
+    });
   });
 
-  if (easyBullets.length === 0) {
-    easyBullets.push('ค่อยๆ อ่านโจทย์อีกรอบแล้วเทียบกับคำตอบด้านล่างได้เลยนะ!');
+  if (easySteps.length === 0) {
+    const fallback = 'ค่อยๆ อ่านโจทย์อีกรอบแล้วเทียบกับคำตอบด้านล่างได้เลยนะ!';
+    easyBullets.push(fallback);
+    easySteps.push({
+      stepNumber: 1,
+      text: fallback,
+      translation: translateStepToThai({
+        stepText: fallback,
+        stepIndex: 0,
+        subject: input.subject,
+        isFinalStep: true,
+      }),
+    });
   }
 
   const answerText = resolveCorrectAnswerText(input);
@@ -393,7 +538,10 @@ export function formatGrade1Explanation(input: ExplanationFormatInput): Formatte
   return {
     storyIntro,
     easyBullets,
+    easySteps,
     answerBox,
+    answerTranslationTh,
     memoryTip,
+    questionTranslation,
   };
 }

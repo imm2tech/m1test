@@ -25,6 +25,10 @@ export interface ServerSystemVersionInfo {
   runtimeEnv: string;
   commitSha: string;
   startedAt: string;
+  lastUpdatedAt?: string;
+  lastBankUpdatedAt?: string | null;
+  lastMigrationKey?: string | null;
+  lastMigrationAppliedAt?: string | null;
   questionBank: {
     total: number;
     activeCount: number;

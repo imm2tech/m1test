@@ -2325,6 +2325,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   <div className="mt-2.5">
                     <ExplanationModeBox
                       questionKey={`runner-${currentQuestion.id}`}
+                      question={currentQuestion.question}
                       explanation={revealedForCurrent.explanation}
                       subject={currentQuestion.subject}
                       topic={currentQuestion.topic}

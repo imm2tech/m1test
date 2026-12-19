@@ -913,6 +913,7 @@ export default function App() {
         difficulty?: Difficulty | 'all';
         gradeLevel?: GradeLevel | 'all';
         examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+        sourceTag?: string;
         count?: number;
         questionIds?: string[];
         timeLimitSec?: number | null;
@@ -1022,6 +1023,7 @@ export default function App() {
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+    sourceTag?: string;
     count: number;
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
@@ -1037,6 +1039,7 @@ export default function App() {
       difficulty: config.difficulty ?? 'all',
       gradeLevel: config.gradeLevel ?? 'all',
       examTrack: config.examTrack ?? 'all',
+      ...(config.sourceTag ? { sourceTag: config.sourceTag } : {}),
       count: config.count,
       timeLimitSec: config.timeLimitSec,
       perQuestionTargetSec: config.perQuestionTargetSec,

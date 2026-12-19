@@ -1621,6 +1621,12 @@ export function createSecureExamRouter(
           ? rawResolution
           : 'require_confirm';
 
+      const rawSourceTag = typeof req.body?.sourceTag === 'string' ? req.body.sourceTag.trim() : '';
+      const sourceTag =
+        rawSourceTag.length > 0 && /^[A-Za-z0-9_-]{1,64}$/.test(rawSourceTag)
+          ? rawSourceTag
+          : undefined;
+
       const targetMeta: TargetBlueprintMeta | undefined =
         typeof req.body?.targetPassPct === 'number' || typeof req.body?.targetBlueprintLabel === 'string'
           ? {
@@ -1683,6 +1689,7 @@ export function createSecureExamRouter(
           difficulty,
           gradeLevel,
           examTrack,
+          sourceTag,
           count,
           requestedQuestionIds,
           seenQuestionIds,
