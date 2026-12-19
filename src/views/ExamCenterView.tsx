@@ -91,6 +91,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   );
   const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
   const [difficulty, setDifficulty] = useState<Difficulty | 'all'>('all');
+  const [examTrack, setExamTrack] = useState<'all' | 'gifted'>('all');
   const [count, setCount] = useState<number>(
     initialMode === 'full_mock'
       ? 100
@@ -122,17 +123,31 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     return counts;
   }, [db.questions]);
 
+  const englishHardExpertCounts = useMemo(() => {
+    const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
+    for (const q of db.questions) {
+      if (!q.active || q.subject !== 'english') continue;
+      if (q.difficulty !== 'HARD' && q.difficulty !== 'EXPERT') continue;
+      counts[normalizeGradeLevel(q.gradeLevel)] += 1;
+    }
+    return counts;
+  }, [db.questions]);
+
   const gradeMatchedQuestions = db.questions.filter(
     (q) => q.active && (gradeLevel === 'all' || normalizeGradeLevel(q.gradeLevel) === gradeLevel)
   );
-  const availableQuestions = gradeMatchedQuestions.filter(
-    (q) =>
-      (subject === 'all' || q.subject === subject) &&
-      (difficulty === 'all' || q.difficulty === difficulty)
+  const subjectMatchedQuestions = gradeMatchedQuestions.filter(
+    (q) => mode === 'full_mock' || mode === 'daily_pretest' || subject === 'all' || q.subject === subject
   );
+  const availableQuestions = subjectMatchedQuestions.filter((q) => {
+    if (examTrack === 'gifted') {
+      return q.difficulty === 'HARD' || q.difficulty === 'EXPERT';
+    }
+    return difficulty === 'all' || q.difficulty === difficulty;
+  });
   const effectiveCount =
     mode === 'full_mock'
-      ? Math.min(100, gradeMatchedQuestions.length)
+      ? Math.min(100, availableQuestions.length)
       : Math.min(count, availableQuestions.length);
 
   const remedialIds = useMemo(() => {
@@ -159,14 +174,19 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         : SUBJECTS.find((s) => s.key === subject)?.nameTh ?? '';
 
     const gradeTag = gradeLevel === 'all' ? ' [ป.4–ป.6]' : ` [${GRADE_LEVEL_LABELS[gradeLevel]}]`;
-    const diffTag = difficulty === 'all' ? '' : ` [${DIFFICULTY_LABELS[difficulty]}]`;
+    const diffTag =
+      examTrack === 'gifted'
+        ? ' [สายแข็ง EP/Gifted]'
+        : difficulty === 'all'
+          ? ''
+          : ` [${DIFFICULTY_LABELS[difficulty]}]`;
     const modeTitle =
       mode === 'full_mock'
-        ? `จำลองสอบใหญ่${gradeTag} ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
+        ? `จำลองสอบใหญ่${gradeTag}${diffTag} ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
         : mode === 'exam'
           ? `จำลองสอบจริง Secure Exam${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
           : mode === 'daily_pretest'
-            ? `Daily Pretest ประจำวัน${gradeTag} (${effectiveCount} ข้อ · ครบ 6 วิชา)`
+            ? `Daily Pretest ประจำวัน${gradeTag}${diffTag} (${effectiveCount} ข้อ · ครบ 6 วิชา)`
             : mode === 'learning'
               ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
               : mode === 'practice'
@@ -176,7 +196,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     onStartConfiguredExam({
       mode,
       subject: mode === 'full_mock' || mode === 'daily_pretest' ? 'all' : subject,
-      difficulty: mode === 'full_mock' ? 'all' : difficulty,
+      difficulty: examTrack === 'gifted' ? 'all' : difficulty,
+      examTrack,
       gradeLevel,
       count: effectiveCount,
       timeLimitSec:
@@ -503,6 +524,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             ] as const
           ).map((card) => {
             const avail = englishGradeCounts[card.grade];
+            const epHardAvail = englishHardExpertCounts[card.grade];
+            const epChallengeCount = Math.min(30, epHardAvail);
             const practiceCount = Math.min(10, Math.max(5, avail));
             const fullExamCount = Math.min(100, avail);
             return (
@@ -520,6 +543,27 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{card.focus}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={epHardAvail === 0}
+                    onClick={() =>
+                      onStartConfiguredExam({
+                        mode: 'exam',
+                        subject: 'english',
+                        difficulty: 'all',
+                        examTrack: 'gifted',
+                        gradeLevel: card.grade,
+                        count: epChallengeCount,
+                        timeLimitSec: epChallengeCount * 90,
+                        perQuestionTargetSec: null,
+                        title: `สายแข็ง EP/Gifted อังกฤษ ${GRADE_LEVEL_LABELS[card.grade]} (ยาก+โอลิมปิก ${epChallengeCount} ข้อ)`,
+                      })
+                    }
+                    className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Award className="h-3.5 w-3.5 text-amber-300" />
+                    สายแข็ง EP/Gifted {epChallengeCount} ข้อ (เฉพาะ ยาก+โอลิมปิก · คลัง {epHardAvail} ข้อ)
+                  </button>
                   <button
                     type="button"
                     disabled={avail === 0}
@@ -802,6 +846,26 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               >
                 25 ข้อ
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'full_mock',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 100,
+                    timeLimitSec: 120 * 60,
+                    perQuestionTargetSec: null,
+                    title: `สอบใหญ่สายแข็ง Gifted/EP ${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]} (100 ข้อ · ยาก+โอลิมปิก)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-400 bg-indigo-100/70 px-3 py-1.5 text-xs font-semibold text-indigo-950 hover:bg-indigo-100 whitespace-nowrap"
+              >
+                <Award className="h-3.5 w-3.5" />
+                สอบใหญ่สายแข็ง 100 ข้อ (เฉพาะ ยาก+โอลิมปิก)
+              </button>
             </div>
           </div>
         </div>
@@ -981,47 +1045,67 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               </div>
             )}
 
-            {mode !== 'full_mock' && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  ระดับความยาก (5 ระดับมาตรฐานสอบเข้า ม.1)
-                </label>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setDifficulty('all')}
-                    className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                      difficulty === 'all'
-                        ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    ทุกระดับ
-                  </button>
-                  {DIFFICULTY_ORDER.map((d) => {
-                    const diffCount = gradeMatchedQuestions.filter(
-                      (q) =>
-                        (mode === 'daily_pretest' || subject === 'all' || q.subject === subject) &&
-                        q.difficulty === d
-                    ).length;
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setDifficulty(d)}
-                        className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                          difficulty === d
-                            ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {DIFFICULTY_LABELS[d]} ({diffCount})
-                      </button>
-                    );
-                  })}
-                </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                ระดับความยาก (5 ระดับมาตรฐานสอบเข้า ม.1 · เลือกสายแข็ง EP/Gifted ได้แม้โหมดสอบใหญ่ 100 ข้อ)
+              </label>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamTrack('all');
+                    setDifficulty('all');
+                  }}
+                  className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    examTrack === 'all' && difficulty === 'all'
+                      ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  ทุกระดับ ({subjectMatchedQuestions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamTrack('gifted');
+                    setDifficulty('all');
+                  }}
+                  className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    examTrack === 'gifted'
+                      ? 'border-indigo-700 bg-indigo-700 text-white'
+                      : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                  }`}
+                >
+                  สายแข็ง EP/Gifted (ยาก+โอลิมปิก ·{' '}
+                  {
+                    subjectMatchedQuestions.filter(
+                      (q) => q.difficulty === 'HARD' || q.difficulty === 'EXPERT'
+                    ).length
+                  }
+                  )
+                </button>
+                {DIFFICULTY_ORDER.map((d) => {
+                  const diffCount = subjectMatchedQuestions.filter((q) => q.difficulty === d).length;
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        setExamTrack('all');
+                        setDifficulty(d);
+                      }}
+                      className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        examTrack === 'all' && difficulty === d
+                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {DIFFICULTY_LABELS[d]} ({diffCount})
+                    </button>
+                  );
+                })}
               </div>
-            )}
+            </div>
 
             {mode === 'exam' && (
               <div>

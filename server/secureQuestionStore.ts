@@ -43,6 +43,7 @@ import { ENGLISH_DIFFICULTY_TIER_92 } from './questionBank/englishDifficultyTier
 import { THAI_DIFFICULTY_TIER_92 } from './questionBank/thaiDifficultyTier92.ts';
 import { SOCIAL_DIFFICULTY_TIER_92 } from './questionBank/socialDifficultyTier92.ts';
 import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTier92.ts';
+import { ENGLISH_EP_GIFTED_UPGRADE_90 } from './questionBank/englishEpGiftedUpgrade90.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -814,6 +815,105 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_2_0_ALL_GRADES_ALL_DIFFICULTIES_552',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent V3.2.1 seeding of 90 competitive EP/Gifted English items (30 P4 + 30 P5 + 30 P6 HARD/EXPERT)
+  // AND in-place rigor upgrade for the 9 tightened P4 EXPERT English items in existing SQLite databases.
+  const v321EpEnglishApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_2_1_ENGLISH_EP_GIFTED_UPGRADE_90') as { key: string } | undefined;
+
+  if (!v321EpEnglishApplied) {
+    const nowIso = new Date().toISOString();
+    const insertEpStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const updateUpgradedEngStmt = db.prepare(`
+      UPDATE protected_questions
+      SET subtopic = ?, question_text = ?, choices_json = ?, correct_index = ?,
+          explanation = ?, hint = ?, updated_at = ?
+      WHERE id = ?
+    `);
+
+    const upgradedIds = new Set([
+      'q-dt-eng-031',
+      'q-dt-eng-033',
+      'q-dt-eng-034',
+      'q-dt-eng-035',
+      'q-dt-eng-036',
+      'q-dt-eng-037',
+      'q-dt-eng-038',
+      'q-dt-eng-040',
+      'q-dt-eng-043',
+    ]);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of ENGLISH_EP_GIFTED_UPGRADE_90) {
+        insertEpStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 95,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Competitive EP/Gifted English M.1 Entrance item (B1-B2 verified answer key)']),
+          q.sourceTag ?? `EP_GIFTED_CHALLENGE_${normalizeGradeLevel(q.gradeLevel)}`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      for (const q of ENGLISH_DIFFICULTY_TIER_92) {
+        if (!upgradedIds.has(q.id)) continue;
+        updateUpgradedEngStmt.run(
+          q.subtopic || q.topic,
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.explanation,
+          q.hint || '',
+          nowIso,
+          q.id
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_2_1_ENGLISH_EP_GIFTED_UPGRADE_90',
         nowIso
       );
       db.exec('COMMIT');

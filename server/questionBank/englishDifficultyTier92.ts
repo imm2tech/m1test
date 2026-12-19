@@ -242,11 +242,11 @@ const SEEDS: EngSeed[] = [
     'Unless มีความหมายปฏิเสธในตัวอยู่แล้ว ห้ามใช้ don’t ซ้ำ'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Present Perfect (for / since)',
-    'Our neighbor has lived in Chiang Rai ____ 2018, so he has known this mountain trail ____ eight years.',
-    'since / for', ['for / since', 'from / during', 'since / ago'],
-    'since ใช้กับจุดเริ่มต้นของเวลา (2018) ส่วน for ใช้กับระยะเวลาทั้งหมด (eight years)',
-    'จำหลัก: since + จุดเริ่มเวลา, for + ช่วงระยะเวลา'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Present Perfect Continuous vs Past Simple',
+    'Our neighbor ____ antique wooden clocks ever since he retired in 2018, and last month he ____ his fiftieth restoration project.',
+    'has been restoring / completed', ['was restoring / has completed', 'restored / has completed', 'has restored / was completing'],
+    'เหตุการณ์ที่เริ่มตั้งแต่ปี 2018 และยังทำต่อเนื่องมาจนปัจจุบัน (ever since he retired in 2018) ใช้ Present Perfect Continuous (has been restoring) ส่วน last month ระบุอดีตชัดเจนใช้ Past Simple (completed)',
+    'แยกเวลาต่อเนื่องจากอดีตถึงปัจจุบัน (ever since...) ออกจากอดีตที่จบแล้ว (last month)'
   ],
   [
     'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Passive Voice Introduction',
@@ -258,49 +258,49 @@ const SEEDS: EngSeed[] = [
   [
     'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Reading Inference & Vocabulary in Context',
     'Read: "Unlike frogs, which lay soft eggs in ponds, sea turtles crawl onto sandy beaches at night to bury their eggs. Weeks later, the tiny hatchlings dig upward and dash toward the brightest horizon—the moonlit ocean." What does the word "dash" most likely mean?',
-    'Run or move very quickly', ['Sleep deeply', 'Swim backward', 'Hide under rocks'],
-    'ลูกเต่าต้องรีบวิ่งลงทะเลให้เร็วที่สุดเพื่อหนีผู้ล่า dash จึงหมายถึงวิ่งหรือเคลื่อนที่อย่างรวดเร็ว',
-    'เดาความหมายจากสถานการณ์ที่ลูกเต่าเพิ่งฟักต้องรีบลงทะเล'
+    'sprint urgently', ['drift passively', 'wade cautiously', 'pause briefly'],
+    'ลูกเต่าต้องรีบวิ่งลงทะเลให้เร็วที่สุดเพื่อหนีผู้ล่า dash จึงหมายถึงวิ่งหรือพุ่งตัวไปอย่างรวดเร็วเร่งด่วน (sprint urgently)',
+    'เดาความหมายจากสถานการณ์ที่ลูกเต่าเพิ่งฟักต้องรีบลงทะเลให้พ้นอันตราย'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Cloze Logic & Connectors',
-    '____ the robotics team practiced for only two weeks, they won first prize at the regional fair.',
-    'Although', ['Because', 'Therefore', 'During'],
-    'ซ้อมเพียง 2 สัปดาห์แต่ชนะรางวัลที่ 1 เป็นความสัมพันธ์แบบขัดแย้ง จึงใช้ Although (ถึงแม้ว่า) นำหน้าอนุประโยค',
-    'ข้อความสองส่วนมีความหมายขัดแย้งกัน และมีประธาน+กริยาตามหลัง'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Prepositional Contrast (Despite vs Although)',
+    '____ the robotics team’s limited two-week preparation, their autonomous rover outperformed veteran squads from twelve provinces.',
+    'Despite', ['Although', 'Even though', 'Whereas'],
+    'หลังช่องว่างเป็นนามวลี ("the robotics team’s limited two-week preparation") ไม่มีกริยาแท้ จึงต้องใช้บุพบท "Despite" (ส่วน Although/Even though/Whereas ต้องตามด้วยประธาน+กริยา)',
+    'ตรวจสอบว่าหลังช่องว่างเป็น "นามวลี" หรือ "อนุประโยคที่มีประธาน+กริยา"'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Error Spotting (Advanced)',
-    'Identify the grammatically INCORRECT part: "Each of the (A) young musicians (B) have practiced (C) their pieces (D) for the concert."',
-    '(B) have practiced → should be "has practiced"',
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Error Spotting (Zero-Hint Advanced)',
+    'Identify the grammatically INCORRECT part: "Each of the (A) young musicians (B) have practiced (C) their concert pieces (D) since early morning."',
+    '(B) have practiced',
     [
-      '(A) young musicians → should be "young musician"',
-      '(C) their pieces → should be "they pieces"',
-      '(D) for the concert → should be "at concert"',
+      '(A) young musicians',
+      '(C) their concert pieces',
+      '(D) since early morning',
     ],
-    'Each of + นามพหูพจน์ ใช้กริยาเอกพจน์เสมอ ดังนั้นต้องแก้ have practiced เป็น has practiced',
+    'Each of + นามพหูพจน์ ใช้กริยาเอกพจน์เสมอ ดังนั้น (B) have practiced ผิด ต้องแก้เป็น has practiced',
     'ประธานแท้จริงของประโยคคือคำว่า Each (เอกพจน์)'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Idioms in Context',
-    'After reviewing the formula ten times, the final math question was "a piece of cake" for Tonkla. What does the idiom mean?',
-    'Very easy to solve', ['Impossible to finish', 'Sweet and delicious', 'Broken into small pieces'],
-    'สำนวน "a piece of cake" หมายถึง เรื่องง่ายมาก/หมูมาก',
-    'เดาจากบริบทที่ต้นกล้าทบทวนสูตรมาถึง 10 รอบแล้ว'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Idioms in Context (EP Rigor)',
+    'Before the regional math finals, Tonkla "burned the midnight oil" every evening to master combinatorics and number theory. What does the idiom mean?',
+    'Studied or worked diligently late into the night', ['Wasted electricity by leaving lamps switched on', 'Felt nervous and gave up before the exam', 'Memorized formulas quickly in five minutes'],
+    'สำนวน "burn the midnight oil" หมายถึง อ่านหนังสือหรือทำงานอย่างขยันขันแข็งจนดึกดื่น',
+    'จินตนาการถึงการจุดตะเกียงน้ำมันทำงานตอนเที่ยงคืน'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Comparison with as...as',
-    'This electric bus is ____ quiet ____ a library, yet it carries twice as many passengers as a van.',
-    'as / as', ['so / than', 'more / as', 'as / than'],
-    'การเปรียบเทียบเท่าเทียมใช้โครงสร้าง as + adjective + as (เงียบพอ ๆ กับห้องสมุด)',
-    'โครงสร้างเปรียบเทียบเท่ากันคือ as ... as'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Double Comparative (The more..., the more...)',
+    '____ thoroughly marine biologists monitor coral reefs, ____ accurately they can forecast seasonal bleaching events.',
+    'The more / the more', ['More / more', 'The most / the most', 'As much / as much'],
+    'โครงสร้างเปรียบเทียบแปรผันตรง "ยิ่ง...ก็ยิ่ง..." ใช้ "The more + adv ..., the more + adv ..." ทั้งสองฝั่ง',
+    'ต้องมี The นำหน้าขั้นกว่าทั้งสองส่วนของประโยค'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Word Choice (borrow vs lend)',
-    'Could you ____ me your compass for math class? I promise I’ll return what I ____ before lunch.',
-    'lend / borrow', ['borrow / lend', 'lend / lending', 'borrowing / lend'],
-    'lend = ให้ยืม (lend someone something), borrow = ขอยืม (borrow from someone)',
-    'คนพูดขอให้เพื่อน "ให้ยืม" (lend me) และสัญญาจะคืนสิ่งที่ "ยืมไป" (borrow)'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Causative Verbs (have something done)',
+    'Because the school telescope’s mirror was slightly misaligned, the astronomy teacher had it ____ by a specialist before the eclipse.',
+    'recalibrated', ['recalibrate', 'recalibrating', 'to recalibrate'],
+    'โครงสร้าง Causative Passive: "have + สิ่งของ (it) + V3 (recalibrated)" แปลว่าให้ผู้เชี่ยวชาญช่วยปรับเทียบให้',
+    'กระจกกล้องโทรทรรศน์เป็นสิ่งของที่ "ถูกปรับเทียบ" หลัง have + object ใช้กริยาช่อง 3'
   ],
   [
     'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Sentence Ordering / Coherence',
@@ -314,9 +314,9 @@ const SEEDS: EngSeed[] = [
     'Read: "When city streetlights shine brightly near nesting beaches, baby sea turtles often get confused and crawl inland instead of heading to the sea. Therefore, coastal towns now install low amber lamps during nesting season." Why do coastal towns use low amber lamps?',
     'To prevent baby sea turtles from crawling the wrong way inland',
     [
-      'To help tourists take brighter photos at midnight',
-      'To warm up the ocean water for adult turtles',
-      'To attract more insects to the beach',
+      'To reduce nighttime electricity bills across beachfront resorts',
+      'To warn fishing trawlers away from protected coastal reefs',
+      'To keep sand temperatures warmer while eggs are incubating',
     ],
     'ไฟถนนสว่างทำให้ลูกเต่าสับสนคลานเข้าหาฝั่งแทนที่จะลงทะเล เมืองชายฝั่งจึงเปลี่ยนมาใช้ไฟสีอำพันระดับต่ำเพื่อป้องกันลูกเต่าหลงทิศ',
     'ดูความสัมพันธ์เหตุ–ผลตรงคำว่า Therefore'
@@ -336,11 +336,11 @@ const SEEDS: EngSeed[] = [
     'หลัง Do you know what time ... ห้ามใช้ does มาวางหน้าประธาน'
   ],
   [
-    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Prefix & Meaning Analysis',
-    'Which word means "to write something again in a better way"?',
-    'rewrite', ['unwrite', 'prewrite', 'miswrite'],
-    'อุปสรรค re- แปลว่า "อีกครั้ง/ทำซ้ำ" ดังนั้น rewrite จึงแปลว่า เขียนใหม่ให้ดีขึ้น',
-    'ดูความหมายของ prefix: re- (อีกครั้ง), un- (ไม่), pre- (ก่อน), mis- (ผิด)'
+    'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Academic Prefix & Meaning Analysis',
+    'Because the student ____ the lab instructions, she added twice as much vinegar as the experiment required.',
+    'misinterpreted', ['overestimated', 'reconstructed', 'disapproved'],
+    'อุปสรรค mis- แปลว่า "ผิดพลาด" ดังนั้น misinterpreted = ตีความคำสั่งผิด จึงเติมน้ำส้มสายชูมากเกินไปเป็นสองเท่า',
+    'ดูความหมายของ prefix: mis- (ผิดพลาด) + interpret (ตีความ)'
   ],
   [
     'P4', 'EXPERT', 'English Olympiad P4 (EP/Gifted)', 'Modal Deduction (must / can’t)',
