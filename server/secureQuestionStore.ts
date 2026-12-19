@@ -43,7 +43,9 @@ import { ENGLISH_DIFFICULTY_TIER_92 } from './questionBank/englishDifficultyTier
 import { THAI_DIFFICULTY_TIER_92 } from './questionBank/thaiDifficultyTier92.ts';
 import { SOCIAL_DIFFICULTY_TIER_92 } from './questionBank/socialDifficultyTier92.ts';
 import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTier92.ts';
+import { balanceQuestionChoices } from './questionBank/choiceLengthBalancer.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from './questionBank/englishEpGiftedUpgrade90.ts';
+import { STEM_GIFTED_UPGRADE_90 } from './questionBank/stemGiftedUpgrade90.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -928,6 +930,136 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent v3.3.0 migration: seed 90 Gifted/IPST STEM challenge items
+  // (30 Math + 30 Science + 30 Aptitude; 10 P4 + 10 P5 + 10 P6 per subject, HARD/EXPERT)
+  // Total verified bank: 2,590 + 90 = 2,680 items.
+  const stemGiftedMigrated = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_0_STEM_GIFTED_UPGRADE_90'")
+    .get() as { key: string } | undefined;
+
+  if (!stemGiftedMigrated) {
+    const nowIso = new Date().toISOString();
+    const insertStemStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN');
+    try {
+      for (const q of STEM_GIFTED_UPGRADE_90) {
+        insertStemStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 95,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['STEM Gifted/IPST v3.3.0 challenge bank']),
+          q.sourceTag ?? 'STEM_GIFTED_UPGRADE_90',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_0_STEM_GIFTED_UPGRADE_90',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.1 psychometric migration: strip exclusive parenthetical hints on correct choices
+  // and balance severe choice-length-bias outliers while preserving 100% academic accuracy.
+  const choiceBalanceMigrated = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_1_CHOICE_LENGTH_BALANCE'")
+    .get() as { key: string } | undefined;
+
+  if (!choiceBalanceMigrated) {
+    const nowIso = new Date().toISOString();
+    const allRows = db
+      .prepare(
+        'SELECT id, subject, question_text, choices_json, correct_index FROM protected_questions WHERE active = 1'
+      )
+      .all() as unknown as Array<{
+      id: string;
+      subject: SubjectKey;
+      question_text: string;
+      choices_json: string;
+      correct_index: number;
+    }>;
+
+    const updateChoicesStmt = db.prepare(
+      'UPDATE protected_questions SET choices_json = ?, updated_at = ? WHERE id = ?'
+    );
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of allRows) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(row.choices_json);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed) || parsed.length !== 4) continue;
+        const choices = parsed.map((x) => String(x)) as [string, string, string, string];
+        const res = balanceQuestionChoices({
+          id: row.id,
+          subject: row.subject,
+          question: row.question_text,
+          choices,
+          correctIndex: row.correct_index,
+        });
+        if (res.changed) {
+          updateChoicesStmt.run(JSON.stringify(res.choices), nowIso, row.id);
+        }
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_1_CHOICE_LENGTH_BALANCE',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -1235,13 +1367,17 @@ function pickBalancedFromPool(
   pool: ProtectedQuestion[],
   params: {
     subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
     examTrack: ExamTrackCategory | null;
     targetCount: number;
     excludeIds: Set<string>;
   }
 ): ProtectedQuestion[] {
-  const { subject, examTrack, targetCount, excludeIds } = params;
+  const { subject, subjects, examTrack, targetCount, excludeIds } = params;
   if (targetCount <= 0 || pool.length === 0) return [];
+
+  const activeSubjectSubset =
+    Array.isArray(subjects) && subjects.length > 0 ? Array.from(new Set(subjects)) : null;
 
   // Track mode prioritizes authored track sourceTag items first, then matching difficulty backfill
   if (examTrack) {
@@ -1255,6 +1391,7 @@ function pickBalancedFromPool(
     const secondary = pool.filter((q) => q.sourceTag !== trackSourceTag && !excludeIds.has(q.id));
     const pickedPrimary = pickBalancedFromPool(primary, {
       subject,
+      subjects: activeSubjectSubset ?? undefined,
       examTrack: null,
       targetCount,
       excludeIds,
@@ -1264,6 +1401,7 @@ function pickBalancedFromPool(
     }
     const pickedSecondary = pickBalancedFromPool(secondary, {
       subject,
+      subjects: activeSubjectSubset ?? undefined,
       examTrack: null,
       targetCount: targetCount - pickedPrimary.length,
       excludeIds,
@@ -1271,28 +1409,40 @@ function pickBalancedFromPool(
     return shuffleArrayInPlace([...pickedPrimary, ...pickedSecondary]).slice(0, targetCount);
   }
 
-  if (subject !== 'all') {
+  if (activeSubjectSubset && activeSubjectSubset.length === 1) {
+    const onlySubj = activeSubjectSubset[0];
+    const filtered = pool.filter((q) => q.subject === onlySubj && !excludeIds.has(q.id));
+    return shuffleArrayInPlace(pickTopicDiversified(filtered, targetCount, excludeIds));
+  }
+
+  if (!activeSubjectSubset && subject !== 'all') {
     const filtered = pool.filter((q) => q.subject === subject && !excludeIds.has(q.id));
     return shuffleArrayInPlace(pickTopicDiversified(filtered, targetCount, excludeIds));
   }
 
-  // Balanced 6-subject quota with explicit deterministic remainder rule (SPEC.md:100)
-  const basePerSubject = Math.floor(targetCount / SUBJECTS.length);
-  const remainder = targetCount % SUBJECTS.length;
+  const targetSubjectKeys: SubjectKey[] =
+    activeSubjectSubset && activeSubjectSubset.length > 1
+      ? activeSubjectSubset
+      : SUBJECTS.map((s) => s.key);
+
+  // Balanced multi-subject quota with explicit deterministic remainder rule (SPEC.md:100)
+  const basePerSubject = Math.floor(targetCount / targetSubjectKeys.length);
+  const remainder = targetCount % targetSubjectKeys.length;
   const picked: ProtectedQuestion[] = [];
 
-  for (let i = 0; i < SUBJECTS.length; i += 1) {
-    const subj = SUBJECTS[i];
+  for (let i = 0; i < targetSubjectKeys.length; i += 1) {
+    const subjKey = targetSubjectKeys[i];
     const quota = basePerSubject + (i < remainder ? 1 : 0);
     if (quota <= 0) continue;
-    const subjPool = pool.filter((q) => q.subject === subj.key && !excludeIds.has(q.id));
+    const subjPool = pool.filter((q) => q.subject === subjKey && !excludeIds.has(q.id));
     picked.push(...pickTopicDiversified(subjPool, quota, excludeIds));
   }
 
   // If any subject had fewer eligible items than its quota, top up from remaining eligible subjects
   // without ever lowering QC or breaking difficulty/track constraints
   if (picked.length < targetCount) {
-    const remainingPool = pool.filter((q) => !excludeIds.has(q.id));
+    const allowedSet = new Set(targetSubjectKeys);
+    const remainingPool = pool.filter((q) => allowedSet.has(q.subject) && !excludeIds.has(q.id));
     picked.push(...pickTopicDiversified(remainingPool, targetCount - picked.length, excludeIds));
   }
 
@@ -1307,12 +1457,15 @@ function fetchEligibleQuestions(
   db: DatabaseSync,
   params: {
     subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
     difficulty: Difficulty | null;
     gradeLevel: GradeLevel | null;
     examTrack: ExamTrackCategory | null;
   }
 ): ProtectedQuestion[] {
-  const { subject, difficulty, gradeLevel, examTrack } = params;
+  const { subject, subjects, difficulty, gradeLevel, examTrack } = params;
+  const activeSubjectSubset =
+    Array.isArray(subjects) && subjects.length > 0 ? Array.from(new Set(subjects)) : null;
 
   if (examTrack) {
     const trackSourceTag =
@@ -1334,7 +1487,10 @@ function fetchEligibleQuestions(
       '(source_tag = ? OR difficulty IN (?, ?))',
     ];
     const binds: Array<string | number> = [trackSourceTag, trackDiffs[0], trackDiffs[1]];
-    if (subject !== 'all') {
+    if (activeSubjectSubset) {
+      conditions.push(`subject IN (${activeSubjectSubset.map(() => '?').join(',')})`);
+      binds.push(...activeSubjectSubset);
+    } else if (subject !== 'all') {
       conditions.push('subject = ?');
       binds.push(subject);
     }
@@ -1354,7 +1510,10 @@ function fetchEligibleQuestions(
 
   const conditions = ['active = 1', "qc_status != 'REJECTED'"];
   const binds: Array<string | number> = [];
-  if (subject !== 'all') {
+  if (activeSubjectSubset) {
+    conditions.push(`subject IN (${activeSubjectSubset.map(() => '?').join(',')})`);
+    binds.push(...activeSubjectSubset);
+  } else if (subject !== 'all') {
     conditions.push('subject = ?');
     binds.push(subject);
   }
@@ -1431,6 +1590,7 @@ export function selectQuestionsWithShortfallAnalysis(
   params: {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: ExamTrackCategory;
@@ -1449,13 +1609,19 @@ export function selectQuestionsWithShortfallAnalysis(
   const track = params.examTrack && params.examTrack !== 'all' ? params.examTrack : null;
   const secureMode = isSecureExamMode(params.mode);
   const resolution: UnseenShortfallResolution = params.shortfallResolution ?? 'require_confirm';
+  const activeSubjects =
+    Array.isArray(params.subjects) && params.subjects.length > 0
+      ? Array.from(new Set(params.subjects))
+      : undefined;
 
   const distributionRule =
-    params.subject === 'all'
-      ? safeCount % SUBJECTS.length === 0
-        ? `กระจายเท่ากันครบ 6 วิชา (วิชาละ ${safeCount / SUBJECTS.length} ข้อ)`
-        : `กระจายครบ 6 วิชา (ขั้นต่ำวิชาละ ${Math.floor(safeCount / SUBJECTS.length)} ข้อ + เพิ่มอีก 1 ข้อให้ ${safeCount % SUBJECTS.length} วิชาตามลำดับ)`
-      : `คัดเลือกเฉพาะวิชาที่เลือกแบบกระจายหัวข้อ`;
+    activeSubjects && activeSubjects.length > 1
+      ? `กระจายสมดุลเฉพาะ ${activeSubjects.length} วิชาเป้าหมายตามสายการสอบ`
+      : params.subject === 'all' && !activeSubjects
+        ? safeCount % SUBJECTS.length === 0
+          ? `กระจายเท่ากันครบ 6 วิชา (วิชาละ ${safeCount / SUBJECTS.length} ข้อ)`
+          : `กระจายครบ 6 วิชา (ขั้นต่ำวิชาละ ${Math.floor(safeCount / SUBJECTS.length)} ข้อ + เพิ่มอีก 1 ข้อให้ ${safeCount % SUBJECTS.length} วิชาตามลำดับ)`
+        : `คัดเลือกเฉพาะวิชาที่เลือกแบบกระจายหัวข้อ`;
 
   // Explicit targeted questionIds (e.g. Wrong Book / Weak Point drill): serve exact valid active non-REJECTED items
   if (Array.isArray(params.requestedQuestionIds) && params.requestedQuestionIds.length > 0) {
@@ -1474,6 +1640,7 @@ export function selectQuestionsWithShortfallAnalysis(
 
   const eligible = fetchEligibleQuestions(db, {
     subject: params.subject,
+    subjects: activeSubjects,
     difficulty: diffFilter,
     gradeLevel: gradeFilter,
     examTrack: track,
@@ -1491,6 +1658,7 @@ export function selectQuestionsWithShortfallAnalysis(
   if (unseenPool.length >= safeCount) {
     const picked = pickBalancedFromPool(unseenPool, {
       subject: params.subject,
+      subjects: activeSubjects,
       examTrack: track,
       targetCount: safeCount,
       excludeIds: new Set<string>(),
@@ -1547,6 +1715,7 @@ export function selectQuestionsWithShortfallAnalysis(
     }
     const picked = pickBalancedFromPool(unseenPool, {
       subject: params.subject,
+      subjects: activeSubjects,
       examTrack: track,
       targetCount: unseenAvailable,
       excludeIds: new Set<string>(),
@@ -1571,6 +1740,7 @@ export function selectQuestionsWithShortfallAnalysis(
   const excludeIds = new Set<string>();
   const pickedUnseen = pickBalancedFromPool(unseenPool, {
     subject: params.subject,
+    subjects: activeSubjects,
     examTrack: track,
     targetCount: Math.min(safeCount, unseenAvailable),
     excludeIds,
@@ -1578,6 +1748,7 @@ export function selectQuestionsWithShortfallAnalysis(
   const remainingNeeded = Math.max(0, maxPossibleWithRepeats - pickedUnseen.length);
   const pickedRepeats = pickBalancedFromPool(seenPool, {
     subject: params.subject,
+    subjects: activeSubjects,
     examTrack: track,
     targetCount: remainingNeeded,
     excludeIds,
@@ -1597,6 +1768,61 @@ export function selectQuestionsWithShortfallAnalysis(
     },
     distributionRule,
   };
+}
+
+/**
+ * V3.3.0 Adaptive Exam Engine: picks the next active, non-REJECTED question at `targetDifficulty`,
+ * preferring unseen items first and falling back gracefully to adjacent difficulty tiers only when needed.
+ */
+export function pickNextAdaptiveQuestion(
+  db: DatabaseSync,
+  params: {
+    targetDifficulty: Difficulty;
+    subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
+    gradeLevel?: GradeLevel | 'all';
+    excludeIds: ReadonlySet<string>;
+    seenQuestionIds?: ReadonlySet<string>;
+  }
+): ProtectedQuestion | null {
+  ensureProtectedQuestionBankSeeded(db);
+
+  const normalizedGrade = normalizeGradeLevelFilter(params.gradeLevel);
+  const gradeFilter: GradeLevel | null = normalizedGrade === 'all' ? null : normalizedGrade;
+  const activeSubjects =
+    Array.isArray(params.subjects) && params.subjects.length > 0
+      ? Array.from(new Set(params.subjects))
+      : undefined;
+  const seenSet = params.seenQuestionIds ?? new Set<string>();
+
+  const targetIdx = Math.max(0, DIFFICULTY_ORDER.indexOf(params.targetDifficulty));
+  const tierSearchOrder: Difficulty[] = [params.targetDifficulty];
+  for (let delta = 1; delta < DIFFICULTY_ORDER.length; delta += 1) {
+    if (targetIdx + delta < DIFFICULTY_ORDER.length) {
+      tierSearchOrder.push(DIFFICULTY_ORDER[targetIdx + delta]);
+    }
+    if (targetIdx - delta >= 0) {
+      tierSearchOrder.push(DIFFICULTY_ORDER[targetIdx - delta]);
+    }
+  }
+
+  for (const diff of tierSearchOrder) {
+    const pool = fetchEligibleQuestions(db, {
+      subject: params.subject,
+      subjects: activeSubjects,
+      difficulty: diff,
+      gradeLevel: gradeFilter,
+      examTrack: null,
+    }).filter((q) => !params.excludeIds.has(q.id));
+
+    if (pool.length === 0) continue;
+    const unseen = pool.filter((q) => !seenSet.has(q.id));
+    const candidates = unseen.length > 0 ? unseen : pool;
+    const picked = shuffleArrayInPlace([...candidates])[0];
+    if (picked) return picked;
+  }
+
+  return null;
 }
 
 /**

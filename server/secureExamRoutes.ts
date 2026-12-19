@@ -3,12 +3,16 @@ import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  DIFFICULTY_ORDER,
   isSecureExamMode,
   normalizeGradeLevel,
   normalizeGradeLevelFilter,
 } from '../src/types/exam.ts';
 import type {
   AcademicQcStatus,
+  AdaptiveAnswerUpdate,
+  AdaptiveSessionState,
+  AdaptiveStepDirection,
   AttemptConfidence,
   Difficulty,
   ExamIntegritySummary,
@@ -43,6 +47,7 @@ import {
   getQuestionBankAggregateStats,
   getStudentSeenQuestionIds,
   listQuestionMetadataIndex,
+  pickNextAdaptiveQuestion,
   queryProtectedQuestionsPaginated,
   revalidateProtectedQuestionsAdmin,
   selectQuestionsForExam,
@@ -96,6 +101,7 @@ interface SecureExamSessionRow {
   completed_at: string | null;
   choice_orders_json?: string | null;
   integrity_json?: string | null;
+  adaptive_meta_json?: string | null;
 }
 
 const VALID_MODES = new Set<ExamModeType>([
@@ -355,19 +361,85 @@ function parseShortfallMetaFromIntegrityJson(
   return undefined;
 }
 
+interface TargetBlueprintMeta {
+  targetPassPct?: number;
+  targetBlueprintLabel?: string;
+}
+
+function parseTargetMetaFromIntegrityJson(
+  raw: string | null | undefined
+): TargetBlueprintMeta | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { __targetMeta?: unknown };
+    const tm = parsed?.__targetMeta as TargetBlueprintMeta | undefined;
+    if (tm && typeof tm === 'object') {
+      const out: TargetBlueprintMeta = {};
+      if (typeof tm.targetPassPct === 'number' && Number.isFinite(tm.targetPassPct)) {
+        out.targetPassPct = Math.max(1, Math.min(100, Math.round(tm.targetPassPct)));
+      }
+      if (typeof tm.targetBlueprintLabel === 'string' && tm.targetBlueprintLabel.trim()) {
+        out.targetBlueprintLabel = tm.targetBlueprintLabel.trim().slice(0, 120);
+      }
+      if (out.targetPassPct !== undefined || out.targetBlueprintLabel !== undefined) {
+        return out;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function parseAdaptiveState(raw: string | null | undefined): AdaptiveSessionState | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AdaptiveSessionState>;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.targetCount === 'number' &&
+      typeof parsed.currentDifficulty === 'string'
+    ) {
+      return {
+        targetCount: Math.max(1, Math.min(120, Math.floor(parsed.targetCount))),
+        currentDifficulty: parsed.currentDifficulty as Difficulty,
+        startingDifficulty: (parsed.startingDifficulty as Difficulty) || 'NORMAL',
+        correctStreak: Math.max(0, Number(parsed.correctStreak) || 0),
+        wrongStreak: Math.max(0, Number(parsed.wrongStreak) || 0),
+        answeredCount: Math.max(0, Number(parsed.answeredCount) || 0),
+        gradeLevel: parsed.gradeLevel,
+        subject: parsed.subject,
+        subjects: Array.isArray(parsed.subjects) ? parsed.subjects : undefined,
+        examTrack: parsed.examTrack,
+        lastDirection: parsed.lastDirection ?? 'stay',
+        history: Array.isArray(parsed.history) ? parsed.history : [],
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
 function serializeIntegrityWithMeta(
   integrity: ExamIntegritySummary,
   unseenShortfall?: UnseenShortfallNotice,
-  regradeHistory?: SessionRegradeRecord[]
+  regradeHistory?: SessionRegradeRecord[],
+  targetMeta?: TargetBlueprintMeta
 ): string {
   const hasRegrade = Array.isArray(regradeHistory) && regradeHistory.length > 0;
-  if (!unseenShortfall && !hasRegrade) {
+  const hasTarget = Boolean(
+    targetMeta && (targetMeta.targetPassPct !== undefined || targetMeta.targetBlueprintLabel)
+  );
+  if (!unseenShortfall && !hasRegrade && !hasTarget) {
     return JSON.stringify(integrity);
   }
   return JSON.stringify({
     ...integrity,
     ...(unseenShortfall ? { __unseenShortfall: unseenShortfall } : {}),
     ...(hasRegrade ? { __regradeHistory: regradeHistory } : {}),
+    ...(hasTarget ? { __targetMeta: targetMeta } : {}),
   });
 }
 
@@ -595,6 +667,8 @@ function rowToExamSession(
     : undefined;
   const unseenShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
   const regradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
+  const targetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+  const adaptiveState = parseAdaptiveState(row.adaptive_meta_json);
   const deadlineAt = computeServerDeadlineIso(row);
   return {
     id: row.id,
@@ -625,6 +699,9 @@ function rowToExamSession(
     ...(integrity ? { integrity } : {}),
     ...(unseenShortfall ? { unseenShortfall } : {}),
     ...(regradeHistory.length > 0 ? { regradeHistory } : {}),
+    ...(adaptiveState ? { adaptiveState } : {}),
+    ...(targetMeta?.targetPassPct !== undefined ? { targetPassPct: targetMeta.targetPassPct } : {}),
+    ...(targetMeta?.targetBlueprintLabel ? { targetBlueprintLabel: targetMeta.targetBlueprintLabel } : {}),
   };
 }
 
@@ -1498,9 +1575,27 @@ export function createSecureExamRouter(
         return res.status(400).json({ error: 'Invalid examination mode' });
       }
 
+      const VALID_SUBJECT_KEYS = new Set<SubjectKey>([
+        'math',
+        'science',
+        'english',
+        'thai',
+        'social',
+        'aptitude',
+      ]);
       const subject = (typeof req.body?.subject === 'string' ? req.body.subject : 'all') as
         | SubjectKey
         | 'all';
+      const subjects: SubjectKey[] | undefined = Array.isArray(req.body?.subjects)
+        ? Array.from(
+            new Set(
+              (req.body.subjects as unknown[])
+                .filter((s): s is SubjectKey => typeof s === 'string' && VALID_SUBJECT_KEYS.has(s as SubjectKey))
+            )
+          )
+        : undefined;
+      const effectiveSubjects = subjects && subjects.length > 0 ? subjects : undefined;
+
       const difficulty = (typeof req.body?.difficulty === 'string' ? req.body.difficulty : 'all') as
         | Difficulty
         | 'all';
@@ -1510,7 +1605,9 @@ export function createSecureExamRouter(
         rawTrack === 'pretest' || rawTrack === 'general' || rawTrack === 'gifted'
           ? rawTrack
           : 'all';
-      const requestedCount = Number(req.body?.count ?? (mode === 'full_mock' ? 100 : 10));
+      const requestedCount = Number(
+        req.body?.count ?? (mode === 'full_mock' ? 100 : mode === 'adaptive' ? 15 : 10)
+      );
       const count = Math.max(1, Math.min(120, Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 10));
       const requestedQuestionIds = Array.isArray(req.body?.questionIds)
         ? (req.body.questionIds.filter((x: unknown): x is string => typeof x === 'string'))
@@ -1524,43 +1621,101 @@ export function createSecureExamRouter(
           ? rawResolution
           : 'require_confirm';
 
+      const targetMeta: TargetBlueprintMeta | undefined =
+        typeof req.body?.targetPassPct === 'number' || typeof req.body?.targetBlueprintLabel === 'string'
+          ? {
+              ...(typeof req.body?.targetPassPct === 'number' && Number.isFinite(req.body.targetPassPct)
+                ? { targetPassPct: Math.max(1, Math.min(100, Math.round(req.body.targetPassPct))) }
+                : {}),
+              ...(typeof req.body?.targetBlueprintLabel === 'string' && req.body.targetBlueprintLabel.trim()
+                ? { targetBlueprintLabel: sanitizeText(req.body.targetBlueprintLabel, 120) }
+                : {}),
+            }
+          : undefined;
+
       const seenQuestionIds = getStudentSeenQuestionIds(db, principal.id, clientSeenQuestionIds);
-      const selection = selectQuestionsWithShortfallAnalysis(db, {
-        mode,
-        subject,
-        difficulty,
-        gradeLevel,
-        examTrack,
-        count,
-        requestedQuestionIds,
-        seenQuestionIds,
-        shortfallResolution,
-      });
 
-      if (selection.status === 'shortfall_confirmation_required' && selection.proposal) {
-        const sf = selection.proposal;
-        const msg =
-          sf.unseenAvailable === 0
-            ? `คุณทำข้อสอบใหม่ที่ผ่านเกณฑ์ในเงื่อนไขนี้ครบหมดแล้ว (ข้อใหม่คงเหลือ 0 ข้อ จากคลังที่เปิดใช้ ${sf.totalEligible} ข้อ) กรุณาเลือกทางเลือกก่อนเริ่ม`
-            : `ข้อสอบใหม่ที่ผ่านเกณฑ์มีไม่พอตามจำนวนที่ขอ (ขอ ${sf.requested} ข้อ · มีข้อใหม่ ${sf.unseenAvailable} ข้อ) กรุณายืนยันทางเลือกก่อนเริ่ม`;
-        return res.status(409).json({
-          error: msg,
-          code: 'UNSEEN_SHORTFALL_CONFIRMATION_REQUIRED',
-          shortfall: sf,
+      let selected: ProtectedQuestion[] = [];
+      let unseenShortfall: UnseenShortfallNotice | undefined;
+      let adaptiveMetaJson: string | null = null;
+      let sessionTotalQuestions = count;
+
+      if (mode === 'adaptive') {
+        const startingDifficulty: Difficulty =
+          difficulty !== 'all' && DIFFICULTY_ORDER.includes(difficulty)
+            ? difficulty
+            : examTrack === 'gifted'
+              ? 'HARD'
+              : 'NORMAL';
+        const firstQ = pickNextAdaptiveQuestion(db, {
+          targetDifficulty: startingDifficulty,
+          subject,
+          subjects: effectiveSubjects,
+          gradeLevel,
+          excludeIds: new Set<string>(),
+          seenQuestionIds,
         });
-      }
-
-      if (selection.status === 'no_unseen_available' && selection.proposal) {
-        return res.status(409).json({
-          error: 'ไม่มีข้อสอบใหม่คงเหลือในเงื่อนไขนี้ กรุณาเลือกทบทวนข้อเดิมหรือเปลี่ยนวิชา/ระดับความยาก',
-          code: 'NO_UNSEEN_QUESTIONS_AVAILABLE',
-          shortfall: selection.proposal,
+        if (!firstQ) {
+          return res.status(400).json({ error: 'No active questions matched the requested adaptive criteria' });
+        }
+        selected = [firstQ];
+        const initialAdaptiveState: AdaptiveSessionState = {
+          targetCount: count,
+          currentDifficulty: firstQ.difficulty,
+          startingDifficulty: firstQ.difficulty,
+          correctStreak: 0,
+          wrongStreak: 0,
+          answeredCount: 0,
+          gradeLevel,
+          subject,
+          subjects: effectiveSubjects,
+          examTrack,
+          lastDirection: 'stay',
+          history: [],
+        };
+        adaptiveMetaJson = JSON.stringify(initialAdaptiveState);
+        sessionTotalQuestions = count;
+      } else {
+        const selection = selectQuestionsWithShortfallAnalysis(db, {
+          mode,
+          subject,
+          subjects: effectiveSubjects,
+          difficulty,
+          gradeLevel,
+          examTrack,
+          count,
+          requestedQuestionIds,
+          seenQuestionIds,
+          shortfallResolution,
         });
-      }
 
-      const selected = selection.selected;
-      if (selection.status === 'no_eligible_questions' || selected.length === 0) {
-        return res.status(400).json({ error: 'No active questions matched the requested criteria' });
+        if (selection.status === 'shortfall_confirmation_required' && selection.proposal) {
+          const sf = selection.proposal;
+          const msg =
+            sf.unseenAvailable === 0
+              ? `คุณทำข้อสอบใหม่ที่ผ่านเกณฑ์ในเงื่อนไขนี้ครบหมดแล้ว (ข้อใหม่คงเหลือ 0 ข้อ จากคลังที่เปิดใช้ ${sf.totalEligible} ข้อ) กรุณาเลือกทางเลือกก่อนเริ่ม`
+              : `ข้อสอบใหม่ที่ผ่านเกณฑ์มีไม่พอตามจำนวนที่ขอ (ขอ ${sf.requested} ข้อ · มีข้อใหม่ ${sf.unseenAvailable} ข้อ) กรุณายืนยันทางเลือกก่อนเริ่ม`;
+          return res.status(409).json({
+            error: msg,
+            code: 'UNSEEN_SHORTFALL_CONFIRMATION_REQUIRED',
+            shortfall: sf,
+          });
+        }
+
+        if (selection.status === 'no_unseen_available' && selection.proposal) {
+          return res.status(409).json({
+            error: 'ไม่มีข้อสอบใหม่คงเหลือในเงื่อนไขนี้ กรุณาเลือกทบทวนข้อเดิมหรือเปลี่ยนวิชา/ระดับความยาก',
+            code: 'NO_UNSEEN_QUESTIONS_AVAILABLE',
+            shortfall: selection.proposal,
+          });
+        }
+
+        selected = selection.selected;
+        unseenShortfall = selection.unseenShortfall;
+        sessionTotalQuestions = selected.length;
+        if (selection.status === 'no_eligible_questions' || selected.length === 0) {
+          return res.status(400).json({ error: 'No active questions matched the requested criteria' });
+        }
       }
 
       const secureMode = isSecureExamMode(mode);
@@ -1576,7 +1731,7 @@ export function createSecureExamRouter(
       // Scale time proportionally when user confirms fewer unseen-only questions
       const timeLimitSec =
         baseTimeLimitSec !== null &&
-        selection.unseenShortfall?.resolution === 'use_unseen_only' &&
+        unseenShortfall?.resolution === 'use_unseen_only' &&
         selected.length < count
           ? Math.max(60, Math.round((baseTimeLimitSec * selected.length) / count))
           : baseTimeLimitSec;
@@ -1606,7 +1761,12 @@ export function createSecureExamRouter(
         choiceOrders[q.id] = generateChoicePermutation(q, secureMode);
       }
       const initialIntegrity = createInitialIntegrity(secureMode);
-      const integrityJson = serializeIntegrityWithMeta(initialIntegrity, selection.unseenShortfall);
+      const integrityJson = serializeIntegrityWithMeta(
+        initialIntegrity,
+        unseenShortfall,
+        undefined,
+        targetMeta
+      );
 
       db.prepare(`
         INSERT INTO secure_exam_sessions (
@@ -1614,8 +1774,8 @@ export function createSecureExamRouter(
           question_ids_json, attempts_json, current_index, elapsed_sec,
           time_limit_sec, per_question_target_sec, is_paused, status,
           score, total_questions, accuracy, avg_time_per_question_sec,
-          started_at, updated_at, completed_at, choice_orders_json, integrity_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?)
+          started_at, updated_at, completed_at, choice_orders_json, integrity_json, adaptive_meta_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?, ?)
       `).run(
         sessionId,
         principal.id,
@@ -1627,11 +1787,12 @@ export function createSecureExamRouter(
         JSON.stringify(attempts),
         timeLimitSec,
         perQuestionTargetSec,
-        selected.length,
+        sessionTotalQuestions,
         nowIso,
         nowIso,
         JSON.stringify(choiceOrders),
-        integrityJson
+        integrityJson,
+        adaptiveMetaJson
       );
 
       const row = db
@@ -1653,7 +1814,7 @@ export function createSecureExamRouter(
         targetId: sessionId,
         status: 'SUCCESS',
         ipAddress: getClientIp(req),
-        detail: `Started ${mode} session (${selected.length} questions, grade=${gradeLevel}, secure=${secureMode})`,
+        detail: `Started ${mode} session (${sessionTotalQuestions} questions, grade=${gradeLevel}, secure=${secureMode})`,
       });
 
       return res.status(201).json({
@@ -2182,17 +2343,137 @@ export function createSecureExamRouter(
     }
 
     attempts[questionId] = nextAttempt;
+
+    // V3.3.0 Adaptive Exam Engine: step difficulty up/down on first reveal & append next unseen question
+    let nextQuestionPayload: Question | undefined;
+    let adaptiveStateOut: AdaptiveSessionState | undefined;
+    let adaptiveUpdateOut: AdaptiveAnswerUpdate | undefined;
+    let nextAdaptiveMetaJson: string | null = row.adaptive_meta_json ?? null;
+
+    if (row.mode === 'adaptive' && revealed && !prevHadReveal) {
+      const existingAdaptive = parseAdaptiveState(row.adaptive_meta_json);
+      if (existingAdaptive && !existingAdaptive.history.some((h) => h.questionId === questionId)) {
+        const previousDifficulty = existingAdaptive.currentDifficulty;
+        const prevIdx = Math.max(0, DIFFICULTY_ORDER.indexOf(previousDifficulty));
+        let nextDifficulty: Difficulty = previousDifficulty;
+        let direction: AdaptiveStepDirection = 'stay';
+        let correctStreak = existingAdaptive.correctStreak;
+        let wrongStreak = existingAdaptive.wrongStreak;
+
+        if (revealed.isCorrect) {
+          correctStreak += 1;
+          wrongStreak = 0;
+          if (correctStreak >= 2) {
+            if (prevIdx < DIFFICULTY_ORDER.length - 1) {
+              nextDifficulty = DIFFICULTY_ORDER[prevIdx + 1];
+              direction = 'up';
+            }
+            correctStreak = 0;
+          }
+        } else {
+          wrongStreak += 1;
+          correctStreak = 0;
+          if (wrongStreak >= 2) {
+            if (prevIdx > 0) {
+              nextDifficulty = DIFFICULTY_ORDER[prevIdx - 1];
+              direction = 'down';
+            }
+            wrongStreak = 0;
+          }
+        }
+
+        const answeredCount = existingAdaptive.answeredCount + 1;
+        const nextHistory = [
+          ...existingAdaptive.history,
+          {
+            questionId,
+            difficulty: question.difficulty,
+            isCorrect: revealed.isCorrect,
+            nextDifficulty,
+            direction,
+          },
+        ];
+
+        // Dynamically pick and append the next unseen adaptive question if target not yet reached
+        if (questionIds.length < existingAdaptive.targetCount) {
+          const seenIds = getStudentSeenQuestionIds(db, principal.id);
+          const excludeIds = new Set(questionIds);
+          const nextQ = pickNextAdaptiveQuestion(db, {
+            targetDifficulty: nextDifficulty,
+            subject: existingAdaptive.subject ?? 'all',
+            subjects: existingAdaptive.subjects,
+            gradeLevel: existingAdaptive.gradeLevel ?? 'all',
+            excludeIds,
+            seenQuestionIds: seenIds,
+          });
+          if (nextQ) {
+            questionIds.push(nextQ.id);
+            attempts[nextQ.id] = {
+              questionId: nextQ.id,
+              selectedIndex: null,
+              textAnswer: null,
+              isUnknown: false,
+              skipped: false,
+              isCorrect: null,
+              timeSpentSec: 0,
+              flagged: false,
+              answeredAt: null,
+            };
+            const nextPerm = generateChoicePermutation(nextQ, false);
+            choiceOrders[nextQ.id] = nextPerm;
+            nextQuestionPayload = applyChoicePermutation(
+              toSanitizedPublicQuestion(nextQ, { includeHint: true }),
+              nextPerm
+            );
+          }
+        }
+
+        adaptiveStateOut = {
+          ...existingAdaptive,
+          currentDifficulty: nextDifficulty,
+          correctStreak,
+          wrongStreak,
+          answeredCount,
+          lastDirection: direction,
+          history: nextHistory,
+        };
+        nextAdaptiveMetaJson = JSON.stringify(adaptiveStateOut);
+        adaptiveUpdateOut = {
+          previousDifficulty,
+          currentDifficulty: nextDifficulty,
+          direction,
+          correctStreak,
+          wrongStreak,
+          answeredCount,
+          targetCount: existingAdaptive.targetCount,
+          completedTarget: answeredCount >= existingAdaptive.targetCount,
+        };
+      }
+    }
+
     db.prepare(`
       UPDATE secure_exam_sessions
-      SET attempts_json = ?, current_index = ?, elapsed_sec = ?, updated_at = ?
+      SET question_ids_json = ?, attempts_json = ?, choice_orders_json = ?, current_index = ?, elapsed_sec = ?, adaptive_meta_json = ?, updated_at = ?
       WHERE id = ?
-    `).run(JSON.stringify(attempts), currentIndex, elapsedSec, nowIso, sessionId);
+    `).run(
+      JSON.stringify(questionIds),
+      JSON.stringify(attempts),
+      JSON.stringify(choiceOrders),
+      currentIndex,
+      elapsedSec,
+      nextAdaptiveMetaJson,
+      nowIso,
+      sessionId
+    );
 
     return res.json({
       ok: true,
       attempt: nextAttempt,
       updatedAt: nowIso,
       ...(revealed ? { revealed } : {}),
+      ...(nextQuestionPayload ? { nextQuestion: nextQuestionPayload } : {}),
+      ...(adaptiveStateOut ? { adaptiveState: adaptiveStateOut } : {}),
+      ...(adaptiveUpdateOut ? { adaptiveUpdate: adaptiveUpdateOut } : {}),
     });
   });
 
@@ -2468,6 +2749,7 @@ export function createSecureExamRouter(
 
     const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
     const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
+    const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
 
     db.prepare(`
       UPDATE secure_exam_sessions
@@ -2478,7 +2760,7 @@ export function createSecureExamRouter(
       currentIndex,
       elapsedSec,
       isPaused,
-      serializeIntegrityWithMeta(integrity, preservedShortfall, preservedRegradeHistory),
+      serializeIntegrityWithMeta(integrity, preservedShortfall, preservedRegradeHistory, preservedTargetMeta),
       nowIso,
       sessionId
     );
@@ -2770,6 +3052,7 @@ export function createSecureExamRouter(
 
         const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
         const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
+        const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
 
         db.prepare(`
           UPDATE secure_exam_sessions
@@ -2784,7 +3067,7 @@ export function createSecureExamRouter(
           totalQuestions,
           accuracy,
           avgTimePerQuestionSec,
-          serializeIntegrityWithMeta(finalIntegrity, preservedShortfall, preservedRegradeHistory),
+          serializeIntegrityWithMeta(finalIntegrity, preservedShortfall, preservedRegradeHistory, preservedTargetMeta),
           nowIso,
           nowIso,
           sessionId

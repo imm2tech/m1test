@@ -22,12 +22,17 @@ import {
   Minimize2,
   AlertTriangle,
   Lock,
+  Activity,
+  TrendingUp,
+  TrendingDown,
+  Target,
 } from 'lucide-react';
 import {
   AttemptConfidence,
   CHOICE_LABELS,
   DIFFICULTY_6_LABELS,
   DIFFICULTY_LABELS,
+  DIFFICULTY_ORDER,
   ExamIntegritySummary,
   ExamSession,
   Question,
@@ -47,6 +52,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { QuestionIllustration } from './QuestionIllustration';
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
+import { ExplanationModeBox } from './ExplanationModeBox';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -1073,7 +1079,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   ]);
 
   if (session.status === 'completed') {
-    const passThreshold = session.accuracy >= 70;
+    const targetThreshold = session.targetPassPct ?? 70;
+    const passThreshold = session.accuracy >= targetThreshold;
+    const targetGapPct = Math.max(0, Math.round((targetThreshold - session.accuracy) * 10) / 10);
+    const adaptivePeakDifficulty = session.adaptiveState?.history?.length
+      ? session.adaptiveState.history.reduce((best, entry) => {
+          const bestIdx = DIFFICULTY_ORDER.indexOf(best);
+          const curIdx = DIFFICULTY_ORDER.indexOf(entry.difficulty);
+          return curIdx > bestIdx ? entry.difficulty : best;
+        }, session.adaptiveState.startingDifficulty)
+      : session.adaptiveState?.currentDifficulty;
     const grayCount = session.questionIds.filter((id) => {
       const a = session.attempts[id];
       return (
@@ -1108,8 +1123,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </h2>
               <p className="mt-1 text-sm text-slate-600">
                 {passThreshold
-                  ? 'ผ่านเกณฑ์เป้าหมาย 70% — ผลการทำข้อสอบถูกบันทึกลงประวัติและระบบวิเคราะห์จุดอ่อนแล้ว'
-                  : 'ยังไม่ถึงเกณฑ์เป้าหมาย 70% — ข้อที่ตอบผิดถูกเพิ่มเข้าสมุดข้อผิดอัตโนมัติเพื่อทบทวน'}
+                  ? `ผ่านเกณฑ์เป้าหมาย ${targetThreshold}% — ผลการทำข้อสอบถูกบันทึกลงประวัติและระบบวิเคราะห์จุดอ่อนแล้ว`
+                  : `ยังไม่ถึงเกณฑ์เป้าหมาย ${targetThreshold}% (ขาดอีก ${targetGapPct}%) — ข้อที่ตอบผิดถูกเพิ่มเข้าสมุดข้อผิดอัตโนมัติเพื่อทบทวน`}
               </p>
             </div>
             <button
@@ -1157,6 +1172,53 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
           </div>
+
+          {(session.targetBlueprintLabel || session.targetPassPct !== undefined) && (
+            <div
+              className={`mt-5 rounded-xl border p-4 ${
+                passThreshold
+                  ? 'border-emerald-200 bg-emerald-50/70'
+                  : 'border-amber-200 bg-amber-50/70'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                  <Target className="h-4 w-4 text-[#0F4C81]" />
+                  ผลประเมินเทียบเกณฑ์สายโรงเรียนเป้าหมาย:{' '}
+                  {session.targetBlueprintLabel || 'ชุดจำลองสอบแข่งขัน'}
+                </div>
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    passThreshold
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {passThreshold
+                    ? `ผ่านเกณฑ์ ${targetThreshold}% (+${Math.round((session.accuracy - targetThreshold) * 10) / 10}%)`
+                    : `ต่ำกว่าเกณฑ์ ${targetThreshold}% (-${targetGapPct}%)`}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {session.adaptiveState && (
+            <div className="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                  <Activity className="h-4 w-4 text-indigo-700" />
+                  สรุประดับความยาก Adaptive Mode
+                </div>
+                <span className="rounded bg-indigo-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-900">
+                  เริ่มต้น: {DIFFICULTY_LABELS[session.adaptiveState.startingDifficulty]} → จบที่:{' '}
+                  {DIFFICULTY_LABELS[session.adaptiveState.currentDifficulty]}
+                  {adaptivePeakDifficulty
+                    ? ` · สูงสุด: ${DIFFICULTY_LABELS[adaptivePeakDifficulty]}`
+                    : ''}
+                </span>
+              </div>
+            </div>
+          )}
 
           {session.integrity && (
             <div
@@ -1692,6 +1754,70 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </div>
         )}
 
+        {session.mode === 'adaptive' && session.adaptiveState && (
+          <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-indigo-950">
+                <Activity className="h-4 w-4 text-indigo-700" />
+                <span>Adaptive Mode · ระดับปัจจุบัน: {DIFFICULTY_LABELS[session.adaptiveState.currentDifficulty]}</span>
+                {session.adaptiveState.lastDirection === 'up' && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <TrendingUp className="h-3 w-3" />
+                    เลื่อนระดับความยากขึ้น!
+                  </span>
+                )}
+                {session.adaptiveState.lastDirection === 'down' && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                    <TrendingDown className="h-3 w-3" />
+                    ปรับระดับลงเพื่อเสริมพื้นฐาน
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-indigo-800 tabular-nums">
+                {session.adaptiveState.correctStreak > 0
+                  ? `ตอบถูกติดกัน ${session.adaptiveState.correctStreak}/2 (ถูกอีก 1 ข้ออัปเลเวล)`
+                  : session.adaptiveState.wrongStreak > 0
+                    ? `ตอบผิดติดกัน ${session.adaptiveState.wrongStreak}/2`
+                    : 'ตอบถูกติดกัน 2 ข้อเพื่อเลื่อนระดับความยากอัตโนมัติ'}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-5 gap-1.5">
+              {DIFFICULTY_ORDER.map((tier) => {
+                const tierIdx = DIFFICULTY_ORDER.indexOf(tier);
+                const curIdx = DIFFICULTY_ORDER.indexOf(session.adaptiveState!.currentDifficulty);
+                const isCurrentTier = tier === session.adaptiveState!.currentDifficulty;
+                const isPassedTier = tierIdx < curIdx;
+                return (
+                  <div
+                    key={tier}
+                    className={`rounded px-2 py-1 text-center text-[10px] font-semibold transition-colors ${
+                      isCurrentTier
+                        ? 'bg-indigo-700 text-white'
+                        : isPassedTier
+                          ? 'bg-indigo-200/80 text-indigo-900'
+                          : 'bg-white/80 text-slate-500 border border-indigo-100'
+                    }`}
+                  >
+                    {DIFFICULTY_LABELS[tier]}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {session.targetBlueprintLabel && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-[#0F4C81]">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <Target className="h-3.5 w-3.5" />
+              {session.targetBlueprintLabel}
+            </span>
+            <span className="font-mono font-semibold">
+              เกณฑ์ผ่านเป้าหมาย {session.targetPassPct ?? 70}%+
+            </span>
+          </div>
+        )}
+
         <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
           <div
             className={`h-full transition-all duration-300 ${
@@ -1699,7 +1825,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 ? overTargetTime
                   ? 'bg-red-500'
                   : 'bg-sky-600'
-                : 'bg-[#0F4C81]'
+                : session.mode === 'adaptive'
+                  ? 'bg-indigo-600'
+                  : 'bg-[#0F4C81]'
             }`}
             style={{
               width: `${
@@ -2194,9 +2322,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-800 sm:text-sm">
-                    {revealedForCurrent.explanation}
-                  </p>
+                  <div className="mt-2.5">
+                    <ExplanationModeBox
+                      questionKey={`runner-${currentQuestion.id}`}
+                      explanation={revealedForCurrent.explanation}
+                      subject={currentQuestion.subject}
+                      topic={currentQuestion.topic}
+                      subtopic={currentQuestion.subtopic}
+                      hint={currentQuestion.hint}
+                      choices={currentQuestion.choices}
+                      correctIndex={
+                        isTextInputQuestion || isStructuredQuestion
+                          ? null
+                          : revealedForCurrent.correctIndex
+                      }
+                      acceptedAnswers={revealedForCurrent.acceptedAnswers}
+                    />
+                  </div>
                   {revealedForCurrent.explanation_illustration_data &&
                     currentQuestion.illustration_type &&
                     currentQuestion.illustration_type !== 'none' && (
@@ -2233,6 +2375,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     ข้อถัดไป
                     <ChevronRight className="h-4 w-4" />
                   </button>
+                ) : session.mode === 'adaptive' &&
+                  session.questionIds.length < session.totalQuestions ? (
+                  <span className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-800">
+                    <Activity className="h-4 w-4" />
+                    เลือกคำตอบข้อนี้เพื่อสุ่มข้อถัดไปอัตโนมัติ ({session.questionIds.length}/{session.totalQuestions})
+                  </span>
                 ) : (
                   <button
                     type="button"

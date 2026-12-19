@@ -11,19 +11,28 @@ import {
   XCircle,
   RotateCcw,
   ChevronRight,
+  Turtle,
 } from 'lucide-react';
 import type { GradeLevel } from '../types/exam';
 import {
+  ENGLISH_ACCENT_OPTIONS,
   EnglishAccent,
   PronunciationCheckResult,
+  SLOW_PACED_RATE,
+  SPEECH_RATE_OPTIONS,
   SpeechRateOption,
   evaluatePronunciationMatch,
+  getEnglishAccentShortLabel,
+  getSpeechRateCaption,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
+  loadEnglishSpeechPrefs,
+  saveEnglishSpeechPrefs,
   speakEnglishText,
   startEnglishPronunciationCapture,
   stopEnglishSpeech,
 } from '../lib/englishSpeech';
+import { ExplanationModeBox } from './ExplanationModeBox';
 
 interface ListeningItem {
   id: string;
@@ -416,9 +425,9 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
   gradeLevel,
 }) => {
   const [mode, setMode] = useState<'listening' | 'pronunciation'>('listening');
-  const [accent, setAccent] = useState<EnglishAccent>('en-US');
-  const [rate, setRate] = useState<SpeechRateOption>(1.0);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [accent, setAccent] = useState<EnglishAccent>(() => loadEnglishSpeechPrefs().accent);
+  const [rate, setRate] = useState<SpeechRateOption>(() => loadEnglishSpeechPrefs().rate);
+  const [speakingKind, setSpeakingKind] = useState<'none' | 'normal' | 'slow'>('none');
   const [speechError, setSpeechError] = useState<string | null>(null);
 
   // Listening state
@@ -450,7 +459,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
   useEffect(() => {
     stopEnglishSpeech();
     stopCaptureRef.current?.();
-    setIsSpeaking(false);
+    setSpeakingKind('none');
     setIsRecording(false);
     setListeningIndex(0);
     setShowTranscript(false);
@@ -476,20 +485,39 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
     [listeningItems, listeningSolvedMap]
   );
 
-  const handleSpeak = (text: string) => {
-    if (isSpeaking) {
+  const handleChangeAccent = (nextAccent: EnglishAccent) => {
+    stopEnglishSpeech();
+    setSpeakingKind('none');
+    setAccent(nextAccent);
+    saveEnglishSpeechPrefs({ accent: nextAccent, rate });
+  };
+
+  const handleChangeRate = (nextRate: SpeechRateOption) => {
+    stopEnglishSpeech();
+    setSpeakingKind('none');
+    setRate(nextRate);
+    saveEnglishSpeechPrefs({ accent, rate: nextRate });
+  };
+
+  const handleSpeak = (text: string, opts?: { slowMode?: boolean }) => {
+    const targetKind: 'normal' | 'slow' = opts?.slowMode ? 'slow' : 'normal';
+    if (speakingKind === targetKind) {
       stopEnglishSpeech();
-      setIsSpeaking(false);
+      setSpeakingKind('none');
       return;
     }
     setSpeechError(null);
+    const slowMode = Boolean(opts?.slowMode);
+    const effectiveRate = slowMode ? Math.min(rate, SLOW_PACED_RATE) : rate;
     speakEnglishText(text, {
       accent,
-      rate,
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
+      rate: effectiveRate,
+      slowPaced: slowMode || rate <= 0.7,
+      pauseBetweenPhrasesMs: slowMode ? 440 : 340,
+      onStart: () => setSpeakingKind(targetKind),
+      onEnd: () => setSpeakingKind('none'),
       onError: (msg) => {
-        setIsSpeaking(false);
+        setSpeakingKind('none');
         setSpeechError(msg);
       },
     });
@@ -507,7 +535,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
 
   const handleNextListening = () => {
     stopEnglishSpeech();
-    setIsSpeaking(false);
+    setSpeakingKind('none');
     setShowTranscript(false);
     setSelectedChoice(null);
     setListeningIndex((prev) => (prev + 1) % listeningItems.length);
@@ -522,7 +550,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
     }
     if (!currentPron) return;
     stopEnglishSpeech();
-    setIsSpeaking(false);
+    setSpeakingKind('none');
     setMicError(null);
     setPronResult(null);
 
@@ -559,7 +587,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
             ห้องฝึกฟังและออกเสียงภาษาอังกฤษ (Listening &amp; Pronunciation · {gradeLabel})
           </h3>
           <p className="mt-0.5 text-xs text-slate-600">
-            ฟังเสียงเจ้าของภาษาแบบ US / UK ปรับความเร็ว 0.75x–1.15x พร้อมแบบฝึกฟังจับใจความและฝึกพูดตาม
+            ฟังเสียงเจ้าของภาษาแบบ US / UK / AU ปรับความเร็ว 0.55x–1.15x พร้อมปุ่มอ่านช้าๆ ชัดๆ ทีละช่วงและฝึกพูดตาม
           </p>
         </div>
 
@@ -570,7 +598,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
               type="button"
               onClick={() => {
                 stopEnglishSpeech();
-                setIsSpeaking(false);
+                setSpeakingKind('none');
                 setMode('listening');
               }}
               className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -585,7 +613,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
               type="button"
               onClick={() => {
                 stopEnglishSpeech();
-                setIsSpeaking(false);
+                setSpeakingKind('none');
                 setMode('pronunciation');
               }}
               className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -599,42 +627,47 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
           </div>
 
           {/* Accent + Speed */}
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-            {(['en-US', 'en-GB'] as const).map((acc) => (
+          <div
+            className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5"
+            role="group"
+            aria-label="เลือกสำเนียงภาษาอังกฤษ"
+          >
+            {ENGLISH_ACCENT_OPTIONS.map((acc) => (
               <button
-                key={acc}
+                key={acc.value}
                 type="button"
-                onClick={() => {
-                  stopEnglishSpeech();
-                  setIsSpeaking(false);
-                  setAccent(acc);
-                }}
-                className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  accent === acc ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                title={acc.descriptionTh}
+                onClick={() => handleChangeAccent(acc.value)}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  accent === acc.value ? 'bg-[#0F4C81] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {acc === 'en-US' ? 'US' : 'UK'}
+                {acc.labelTh}
               </button>
             ))}
           </div>
 
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-            {([0.75, 1.0, 1.15] as SpeechRateOption[]).map((spd) => (
+          <div
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5"
+            role="group"
+            aria-label="ความเร็วเสียงอ่าน"
+          >
+            {SPEECH_RATE_OPTIONS.map((spd) => (
               <button
-                key={spd}
+                key={spd.value}
                 type="button"
-                onClick={() => {
-                  stopEnglishSpeech();
-                  setIsSpeaking(false);
-                  setRate(spd);
-                }}
+                title={`${spd.label} (${spd.captionTh})`}
+                onClick={() => handleChangeRate(spd.value)}
                 className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors tabular-nums whitespace-nowrap ${
-                  rate === spd ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  rate === spd.value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {spd}x
+                {spd.label}
               </button>
             ))}
+            <span className="hidden px-2 text-[11px] font-medium text-slate-500 sm:inline whitespace-nowrap">
+              {getSpeechRateCaption(rate)}
+            </span>
           </div>
         </div>
       </div>
@@ -666,7 +699,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                   type="button"
                   onClick={() => {
                     stopEnglishSpeech();
-                    setIsSpeaking(false);
+                    setSpeakingKind('none');
                     setListeningIndex(idx);
                     setSelectedChoice(null);
                     setShowTranscript(false);
@@ -692,12 +725,12 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                 disabled={!ttsSupported}
                 onClick={() => handleSpeak(currentListening.audioScript)}
                 className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                  isSpeaking
+                  speakingKind === 'normal'
                     ? 'bg-rose-600 text-white hover:bg-rose-700'
                     : 'bg-[#0F4C81] text-white hover:bg-[#0B3A63]'
                 }`}
               >
-                {isSpeaking ? (
+                {speakingKind === 'normal' ? (
                   <>
                     <Square className="h-3.5 w-3.5 fill-current" />
                     หยุดฟังเสียง
@@ -705,7 +738,31 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                 ) : (
                   <>
                     <Volume2 className="h-4 w-4" />
-                    ฟังบทสนทนา / ประกาศ ({accent === 'en-US' ? 'US' : 'UK'} · {rate}x)
+                    ฟังบทสนทนา / ประกาศ ({getEnglishAccentShortLabel(accent)} · {rate}x)
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={!ttsSupported}
+                onClick={() => handleSpeak(currentListening.audioScript, { slowMode: true })}
+                title="อ่านช้าๆ ชัดๆ ทีละประโยคพร้อมเว้นจังหวะเพื่อให้เด็กฟังตามทัน"
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  speakingKind === 'slow'
+                    ? 'border-rose-300 bg-rose-600 text-white hover:bg-rose-700'
+                    : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                }`}
+              >
+                {speakingKind === 'slow' ? (
+                  <>
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    หยุดอ่านช้า
+                  </>
+                ) : (
+                  <>
+                    <Turtle className="h-4 w-4" />
+                    อ่านช้าๆ ชัดๆ ({getEnglishAccentShortLabel(accent)} · 0.6x)
                   </>
                 )}
               </button>
@@ -818,12 +875,17 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                   </button>
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-slate-700">
-                {currentListening.explanationTh}
-              </p>
-              <div className="font-mono text-[11px] text-slate-600">
-                คำศัพท์สำคัญ: {currentListening.keyVocab}
-              </div>
+              <ExplanationModeBox
+                questionKey={`listening-${currentListening.id}`}
+                explanation={currentListening.explanationTh}
+                subject="english"
+                topic={currentListening.title}
+                subtopic={currentListening.situation}
+                choices={currentListening.choices}
+                correctIndex={currentListening.correctIndex}
+                keyVocab={currentListening.keyVocab}
+                compact
+              />
             </div>
           )}
         </div>
@@ -844,7 +906,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                   onClick={() => {
                     stopEnglishSpeech();
                     stopCaptureRef.current?.();
-                    setIsSpeaking(false);
+                    setSpeakingKind('none');
                     setIsRecording(false);
                     setPronIndex(idx);
                     setPronResult(null);
@@ -899,7 +961,21 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap disabled:opacity-50"
               >
                 <Volume2 className="h-3.5 w-3.5" />
-                ฟังทั้งประโยค ({rate}x)
+                ฟังทั้งประโยค ({getEnglishAccentShortLabel(accent)} · {rate}x)
+              </button>
+
+              <button
+                type="button"
+                disabled={!ttsSupported}
+                onClick={() => handleSpeak(currentPron.sentence, { slowMode: true })}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  speakingKind === 'slow'
+                    ? 'border-rose-300 bg-rose-600 text-white hover:bg-rose-700'
+                    : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                }`}
+              >
+                <Turtle className="h-3.5 w-3.5" />
+                {speakingKind === 'slow' ? 'หยุดอ่านช้า' : `อ่านช้าๆ ชัดๆ (${getEnglishAccentShortLabel(accent)})`}
               </button>
 
               {micSupported && (
@@ -931,7 +1007,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                 onClick={() => {
                   stopEnglishSpeech();
                   stopCaptureRef.current?.();
-                  setIsSpeaking(false);
+                  setSpeakingKind('none');
                   setIsRecording(false);
                   setPronResult(null);
                   setMicError(null);
@@ -946,7 +1022,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
 
             {!micSupported && (
               <div className="text-[11px] text-slate-500">
-                เคล็ดลับ: กดฟังเสียงที่ความเร็ว 0.75x แล้วออกเสียงตาม (Shadowing) 3 รอบ จากนั้นเพิ่มเป็น 1.0x
+                เคล็ดลับ: กด “อ่านช้าๆ ชัดๆ” หรือเลือกความเร็ว 0.55x–0.7x แล้วออกเสียงตาม (Shadowing) 3 รอบ จากนั้นเพิ่มเป็น 1.0x
               </div>
             )}
 

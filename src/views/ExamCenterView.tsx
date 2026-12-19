@@ -12,6 +12,8 @@ import {
   ShieldCheck,
   WifiOff,
   Award,
+  Activity,
+  Compass,
 } from 'lucide-react';
 import {
   AppDatabase,
@@ -45,6 +47,7 @@ interface ExamCenterViewProps {
   onStartConfiguredExam: (config: {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
@@ -52,6 +55,8 @@ interface ExamCenterViewProps {
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
     title: string;
+    targetPassPct?: number;
+    targetBlueprintLabel?: string;
   }) => void;
   onStartOfflinePractice?: () => void;
   onStartRemedialExam?: (title: string, questionIds: string[]) => void;
@@ -65,7 +70,8 @@ type PrimaryCenterMode =
   | 'speed'
   | 'daily_pretest'
   | 'exam'
-  | 'full_mock';
+  | 'full_mock'
+  | 'adaptive';
 
 export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   db,
@@ -81,7 +87,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     defaultMode === 'learning' ||
     defaultMode === 'speed' ||
     defaultMode === 'daily_pretest' ||
-    defaultMode === 'full_mock'
+    defaultMode === 'full_mock' ||
+    defaultMode === 'adaptive'
       ? defaultMode
       : 'exam';
 
@@ -183,15 +190,17 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     const modeTitle =
       mode === 'full_mock'
         ? `จำลองสอบใหญ่${gradeTag}${diffTag} ครบชุด (${effectiveCount} ข้อ / 120 นาที)`
-        : mode === 'exam'
-          ? `จำลองสอบจริง Secure Exam${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
-          : mode === 'daily_pretest'
-            ? `Daily Pretest ประจำวัน${gradeTag}${diffTag} (${effectiveCount} ข้อ · ครบ 6 วิชา)`
-            : mode === 'learning'
-              ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
-              : mode === 'practice'
-                ? `ฝึกทำพร้อมเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
-                : `ฝึกความเร็ว ${speedSec} วิ/ข้อ${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`;
+        : mode === 'adaptive'
+          ? `Adaptive Exam ปรับความยากอัตโนมัติ${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+          : mode === 'exam'
+            ? `จำลองสอบจริง Secure Exam${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+            : mode === 'daily_pretest'
+              ? `Daily Pretest ประจำวัน${gradeTag}${diffTag} (${effectiveCount} ข้อ · ครบ 6 วิชา)`
+              : mode === 'learning'
+                ? `โหมดเรียนรู้พร้อมคำใบ้และเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+                : mode === 'practice'
+                  ? `ฝึกทำพร้อมเฉลย${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`
+                  : `ฝึกความเร็ว ${speedSec} วิ/ข้อ${gradeTag} (${subjLabel}${diffTag} ${effectiveCount} ข้อ)`;
 
     onStartConfiguredExam({
       mode,
@@ -271,6 +280,14 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       secure: true,
       icon: Award,
     },
+    {
+      key: 'adaptive',
+      title: '7. Adaptive Exam (ปรับความยากอัตโนมัติ)',
+      desc: 'ตอบถูกติดกัน 2 ข้อเลื่อนระดับความยากขึ้น (สู่ยาก/โอลิมปิก) ตอบผิดติดกัน 2 ข้อปรับลงเพื่อเสริมฐาน',
+      badge: 'ปรับระดับอัตโนมัติ',
+      secure: false,
+      icon: Activity,
+    },
   ];
 
   return (
@@ -278,7 +295,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            ศูนย์สอบมาตรฐาน 6 โหมด (Secure Exam Center {APP_VERSION_TAG})
+            ศูนย์สอบมาตรฐาน 7 โหมด (Secure Exam Center {APP_VERSION_TAG})
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             ข้อสอบและเฉลยทั้งหมดจัดเก็บบนเซิร์ฟเวอร์เท่านั้น · โหมดสอบปลอดภัยจะไม่เปิดเผยเฉลยก่อนส่งข้อสอบเด็ดขาด
@@ -871,7 +888,300 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         </div>
       </div>
 
-      {/* 6 Examination Modes Selector */}
+      {/* Target School Admission Track Simulator (v3.3.0) */}
+      <div className="rounded-xl border border-indigo-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Compass className="h-4 w-4 text-indigo-700" />
+              <h2 className="text-base font-bold text-slate-900">
+                จำลองสอบตามสายโรงเรียนเป้าหมาย (Target School Admission Simulator)
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              คัดเฉพาะกลุ่มวิชาและระดับความยากตรงตามโครงสร้างสนามสอบจริง พร้อมประเมินผลเทียบเกณฑ์ผ่านเป้าหมายหลังส่งข้อสอบ
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['P4', 'P5', 'P6', 'all'] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => setGradeLevel(g)}
+                className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  gradeLevel === g
+                    ? 'border-indigo-700 bg-indigo-700 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {g === 'all' ? 'รวม ป.4–ป.6' : GRADE_LEVEL_LABELS[g]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Blueprint 1: Gifted STEM */}
+          <div className="flex flex-col justify-between rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-indigo-950">
+                  สาย Gifted คณิต–วิทย์–เชาวน์ (สสวท.)
+                </span>
+                <span className="rounded bg-indigo-100 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                  เกณฑ์ 75%+
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                คัดเฉพาะ 3 วิชาหลัก (คณิตศาสตร์ · วิทยาศาสตร์ · ความถนัด) ระดับยาก–โอลิมปิก รวมโจทย์สสวท. และการทดลองเชิงวิเคราะห์
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    subjects: ['math', 'science', 'aptitude'],
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 30,
+                    timeLimitSec: 45 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'สาย Gifted คณิต–วิทย์–เชาวน์ (สสวท.)',
+                    title: `จำลองสอบสาย Gifted คณิต-วิทย์-เชาวน์ [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (30 ข้อ · ยาก+โอลิมปิก)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                30 ข้อ (45 นาที)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    subjects: ['math', 'science', 'aptitude'],
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 60,
+                    timeLimitSec: 90 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'สาย Gifted คณิต–วิทย์–เชาวน์ (สสวท.)',
+                    title: `จำลองสอบสาย Gifted เต็มชุด [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (60 ข้อ · ยาก+โอลิมปิก)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-50 whitespace-nowrap"
+              >
+                60 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'adaptive',
+                    subject: 'all',
+                    subjects: ['math', 'science', 'aptitude'],
+                    difficulty: 'HARD',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 15,
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'Adaptive สาย Gifted คณิต–วิทย์–เชาวน์',
+                    title: `Adaptive สาย Gifted คณิต-วิทย์-เชาวน์ [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (15 ข้อ)`,
+                  })
+                }
+                className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-100/70 px-3 py-1.5 text-xs font-semibold text-indigo-950 hover:bg-indigo-100 whitespace-nowrap"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                ฝึก Adaptive ปรับความยากอัตโนมัติ (15 ข้อ)
+              </button>
+            </div>
+          </div>
+
+          {/* Blueprint 2: EP / MEP */}
+          <div className="flex flex-col justify-between rounded-xl border border-sky-200 bg-sky-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-slate-900">
+                  สาย EP / MEP อังกฤษ–คณิต–วิทย์
+                </span>
+                <span className="rounded bg-sky-100 px-2 py-0.5 font-mono text-[10px] font-bold text-[#0F4C81]">
+                  เกณฑ์ 75%+
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                คัดเฉพาะ 3 วิชาหลักสาย English Program (อังกฤษระดับ B1–B2 Reading/Cloze/Error ID · คณิต · วิทย์) ระดับยาก–โอลิมปิก
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    subjects: ['english', 'math', 'science'],
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 30,
+                    timeLimitSec: 45 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'สาย EP / MEP อังกฤษ–คณิต–วิทย์',
+                    title: `จำลองสอบสาย EP/MEP อังกฤษ-คณิต-วิทย์ [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (30 ข้อ · ยาก+โอลิมปิก)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                30 ข้อ (45 นาที)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    subjects: ['english', 'math', 'science'],
+                    difficulty: 'all',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 60,
+                    timeLimitSec: 90 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'สาย EP / MEP อังกฤษ–คณิต–วิทย์',
+                    title: `จำลองสอบสาย EP/MEP เต็มชุด [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (60 ข้อ · ยาก+โอลิมปิก)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50 whitespace-nowrap"
+              >
+                60 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'adaptive',
+                    subject: 'all',
+                    subjects: ['english', 'math', 'science'],
+                    difficulty: 'HARD',
+                    examTrack: 'gifted',
+                    gradeLevel,
+                    count: 15,
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 75,
+                    targetBlueprintLabel: 'Adaptive สาย EP / MEP อังกฤษ–คณิต–วิทย์',
+                    title: `Adaptive สาย EP/MEP อังกฤษ-คณิต-วิทย์ [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (15 ข้อ)`,
+                  })
+                }
+                className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-100/70 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                ฝึก Adaptive สาย EP ปรับระดับอัตโนมัติ (15 ข้อ)
+              </button>
+            </div>
+          </div>
+
+          {/* Blueprint 3: General Competitive 6 Subjects */}
+          <div className="flex flex-col justify-between rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-emerald-950">
+                  สายห้องเรียนทั่วไปแข่งขันสูง (6 วิชา)
+                </span>
+                <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                  เกณฑ์ 70%+
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                จำลองสนามสอบรอบทั่วไปโรงเรียนดังครบทั้ง 6 วิชาอย่างสมดุล เน้นความแม่นยำและบริหารเวลาให้ทันทุกพาร์ต
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'exam',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'general',
+                    gradeLevel,
+                    count: 60,
+                    timeLimitSec: 75 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 70,
+                    targetBlueprintLabel: 'สายห้องเรียนทั่วไปโรงเรียนแข่งขันสูง (6 วิชา)',
+                    title: `จำลองสอบรอบทั่วไปแข่งขันสูง [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (60 ข้อ · ครบ 6 วิชา)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                60 ข้อ (75 นาที)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'full_mock',
+                    subject: 'all',
+                    difficulty: 'all',
+                    examTrack: 'general',
+                    gradeLevel,
+                    count: 100,
+                    timeLimitSec: 120 * 60,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 70,
+                    targetBlueprintLabel: 'สายห้องเรียนทั่วไปโรงเรียนแข่งขันสูง (สอบใหญ่ 100 ข้อ)',
+                    title: `สอบใหญ่รอบทั่วไปแข่งขันสูง [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (100 ข้อ · 120 นาที)`,
+                  })
+                }
+                className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 whitespace-nowrap"
+              >
+                100 ข้อ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartConfiguredExam({
+                    mode: 'adaptive',
+                    subject: 'all',
+                    difficulty: 'NORMAL',
+                    examTrack: 'all',
+                    gradeLevel,
+                    count: 20,
+                    timeLimitSec: null,
+                    perQuestionTargetSec: null,
+                    targetPassPct: 70,
+                    targetBlueprintLabel: 'Adaptive ครบ 6 วิชา (ปรับระดับอัตโนมัติ)',
+                    title: `Adaptive ครบ 6 วิชา [${gradeLevel === 'all' ? 'ป.4–ป.6' : GRADE_LEVEL_LABELS[gradeLevel]}] (20 ข้อ)`,
+                  })
+                }
+                className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-100/70 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                ฝึก Adaptive ครบ 6 วิชา (20 ข้อ)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 7 Examination Modes Selector */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
         {modeCards.map((card) => {
           const Icon = card.icon;
@@ -890,6 +1200,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 } else if (card.key === 'daily_pretest') {
                   setSubject('all');
                   setCount(db.dailyPretest.defaultCount || 6);
+                } else if (card.key === 'adaptive') {
+                  setCount(15);
                 } else if (card.key === 'exam') {
                   setCount(25);
                   setExamMinutes(30);

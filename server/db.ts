@@ -293,7 +293,8 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL,
       completed_at TEXT,
       choice_orders_json TEXT,
-      integrity_json TEXT
+      integrity_json TEXT,
+      adaptive_meta_json TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -318,6 +319,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!colNames.has('integrity_json')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN integrity_json TEXT;');
+  }
+  if (!colNames.has('adaptive_meta_json')) {
+    db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN adaptive_meta_json TEXT;');
   }
 
   // Idempotent non-destructive migration for grade_level (P4 / P5 / P6) on existing protected_questions tables

@@ -6,6 +6,7 @@ import type {
   ProtectedQuestion,
   SubjectKey,
 } from '../src/types/exam.ts';
+import { assessChoiceLengthBias } from './questionBank/choiceLengthBalancer.ts';
 
 export type QcIssueCategory =
   | 'INCORRECT_ANSWER'
@@ -17,7 +18,8 @@ export type QcIssueCategory =
   | 'NEAR_DUPLICATE'
   | 'INVALID_DIFFICULTY'
   | 'STRUCTURAL_ERROR'
-  | 'AMBIGUITY';
+  | 'AMBIGUITY'
+  | 'CHOICE_LENGTH_BIAS';
 
 export interface QuestionQcResult {
   questionId: string;
@@ -77,6 +79,7 @@ export interface AcademicQcSummaryReport {
   diagramMismatchFlags: number;
   nearDuplicatePairs: Array<{ idA: string; idB: string; similarity: number; exact?: boolean }>;
   multipleEquivalentChoiceFlags: number;
+  choiceLengthBiasWarnings: number;
   flaggedItems: QuestionQcResult[];
   allItems: QuestionQcResult[];
   honestDisclosure: string;
@@ -1227,6 +1230,7 @@ export function runAcademicQualityControlAudit(
   let deterministicScienceVerified = 0;
   let deterministicSpatialVerified = 0;
   let multipleEquivalentChoiceFlags = 0;
+  let choiceLengthBiasWarnings = 0;
 
   // Cross-subject exact + near-duplicate detection across the full set (bounded to 1,500 for fast synchronous O(n²))
   const normalizedMap = new Map<string, string>();
@@ -1353,6 +1357,19 @@ export function runAcademicQualityControlAudit(
         multipleEquivalentChoiceFlags += 1;
         issueCategories.add('AMBIGUITY');
         flags.push('Multiple choices evaluate to the same numerical value');
+      }
+    }
+
+    // 2b. Psychometric Choice Length Bias check (non-blocking warning so SMEs & bank audits catch length giveaways)
+    if (structuralPassed) {
+      const lengthBias = assessChoiceLengthBias({
+        choices: q.choices,
+        correctIndex: q.correctIndex,
+      });
+      if (lengthBias.hasBias && lengthBias.reason) {
+        choiceLengthBiasWarnings += 1;
+        issueCategories.add('CHOICE_LENGTH_BIAS');
+        flags.push(lengthBias.reason);
       }
     }
 
@@ -1570,6 +1587,7 @@ export function runAcademicQualityControlAudit(
       diagramMismatchFlags: illustrationMismatches,
       nearDuplicatePairs,
       multipleEquivalentChoiceFlags,
+      choiceLengthBiasWarnings,
       flaggedItems,
       allItems: results,
       honestDisclosure:

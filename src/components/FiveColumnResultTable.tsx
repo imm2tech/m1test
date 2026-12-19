@@ -15,6 +15,8 @@ import {
 } from '../lib/ruleAnswerGrader';
 import { formatSeconds } from '../lib/storageEngine';
 import { QuestionIllustration } from './QuestionIllustration';
+import { EnglishAudioBar } from './EnglishAudioBar';
+import { ExplanationModeBox } from './ExplanationModeBox';
 
 interface FiveColumnResultTableProps {
   session: ExamSession;
@@ -324,6 +326,17 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                               <p className="whitespace-pre-line font-medium text-slate-900">
                                 {question.question}
                               </p>
+                              {question.subject === 'english' && question.question && (
+                                <div className="pt-1" onClick={(e) => e.stopPropagation()}>
+                                  <EnglishAudioBar
+                                    questionId={`review-${question.id}`}
+                                    promptText={question.question}
+                                    choices={question.choices}
+                                    allowChoiceAudio
+                                    compact
+                                  />
+                                </div>
+                              )}
                               {question.illustration_type &&
                                 question.illustration_type !== 'none' &&
                                 question.illustration_data && (
@@ -353,9 +366,19 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                                   ))}
                                 </div>
                               )}
-                              <div className="pt-2 text-xs leading-relaxed text-slate-700">
-                                <span className="font-semibold text-slate-900">เฉลยละเอียด: </span>
-                                {explanation || 'ไม่พบคำอธิบายสำหรับชุดข้อสอบนี้'}
+                              <div className="pt-2">
+                                <ExplanationModeBox
+                                  questionKey={`result-${question.id}`}
+                                  explanation={explanation || 'ไม่พบคำอธิบายสำหรับชุดข้อสอบนี้'}
+                                  subject={question.subject}
+                                  topic={question.topic}
+                                  subtopic={question.subtopic}
+                                  hint={question.hint}
+                                  choices={question.choices}
+                                  correctIndex={correctIndex}
+                                  acceptedAnswers={acceptedAnswers}
+                                  compact
+                                />
                               </div>
                               {explanationDiagram &&
                                 question.illustration_type &&

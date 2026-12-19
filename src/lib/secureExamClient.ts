@@ -1,5 +1,7 @@
 import {
   AcademicQcStatus,
+  AdaptiveAnswerUpdate,
+  AdaptiveSessionState,
   Difficulty,
   ExamModeType,
   ExamSession,
@@ -115,6 +117,7 @@ export interface AcademicQcSummaryReport {
   deterministicSpatialVerified: number;
   diagramMismatchFlags: number;
   multipleEquivalentChoiceFlags: number;
+  choiceLengthBiasWarnings?: number;
   nearDuplicatePairs: Array<{ idA: string; idB: string; similarity: number; exact?: boolean }>;
   flaggedItems: AcademicQcFlaggedItem[];
   allItems: AcademicQcFlaggedItem[];
@@ -369,6 +372,7 @@ export async function createSecureExamSession(payload: {
   mode: ExamModeType;
   title: string;
   subject?: SubjectKey | 'all';
+  subjects?: SubjectKey[];
   difficulty?: Difficulty | 'all';
   gradeLevel?: GradeLevel | 'all';
   examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
@@ -378,6 +382,8 @@ export async function createSecureExamSession(payload: {
   shortfallResolution?: UnseenShortfallResolution;
   timeLimitSec?: number | null;
   perQuestionTargetSec?: number | null;
+  targetPassPct?: number;
+  targetBlueprintLabel?: string;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
   return apiJson('/api/exam/sessions', {
     method: 'POST',
@@ -467,7 +473,15 @@ export async function saveSecureExamAnswer(
     currentIndex?: number;
     reveal?: boolean;
   }
-): Promise<{ ok: boolean; attempt: QuestionAttempt; updatedAt?: string; revealed?: RevealedAnswerDetail }> {
+): Promise<{
+  ok: boolean;
+  attempt: QuestionAttempt;
+  updatedAt?: string;
+  revealed?: RevealedAnswerDetail;
+  nextQuestion?: Question;
+  adaptiveState?: AdaptiveSessionState;
+  adaptiveUpdate?: AdaptiveAnswerUpdate;
+}> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/answer`, {
     method: 'POST',
     body: payload,

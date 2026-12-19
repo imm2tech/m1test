@@ -59,6 +59,7 @@ import {
   sendBrowserNotification,
 } from '../lib/reminderEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { OfficialExamCalendar2570Card } from '../components/OfficialExamCalendar2570Card';
 
 /* ==================== 1. DAILY PRETEST VIEW ==================== */
 interface DailyPretestViewProps {
@@ -693,6 +694,20 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
         </div>
       </div>
 
+      {/* Official 2570 M.1 Entrance & O-NET P.6 Exam Calendar with 1-Click Countdown Presets */}
+      <OfficialExamCalendar2570Card
+        currentTargetExamDate={examDateDraft}
+        onSelectExamDate={(isoDate) => {
+          setExamDateDraft(isoDate);
+          onUpdateStudyPlan({
+            ...db.studyPlan,
+            examDate: isoDate,
+            baseDailyQuestions: baseDailyDraft,
+            autoAdjustWorkload: autoAdjustDraft,
+          });
+        }}
+      />
+
       {/* WP-06: P3 Personalized Topic Priority Section (Strictly Separating Weak vs Insufficient Evidence) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1316,6 +1331,8 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
           <strong>นโยบายข้อมูลจริง (Zero Fabricated Admission Data):</strong> รายการตั้งต้นเชื่อมโยงไปยังโดเมนทางการของโรงเรียนเท่านั้น ผู้ปกครองหรือนักเรียนสามารถกด "แก้ไข/ยืนยันเกณฑ์" เพื่อกรอกวันรับสมัคร วันสอบ และค่าน้ำหนักรายวิชาจากประกาศรับสมัครฉบับจริงของปีการศึกษานั้นได้ทันที
         </span>
       </div>
+
+      <OfficialExamCalendar2570Card defaultCollapsedDetails />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {db.targetSchools.map((school) => {

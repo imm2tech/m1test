@@ -720,6 +720,42 @@ export interface ExamIntegritySummary {
   notes?: string[];
 }
 
+export type AdaptiveStepDirection = 'up' | 'down' | 'stay';
+
+export interface AdaptiveHistoryEntry {
+  questionId: string;
+  difficulty: Difficulty;
+  isCorrect: boolean;
+  nextDifficulty: Difficulty;
+  direction: AdaptiveStepDirection;
+}
+
+export interface AdaptiveSessionState {
+  targetCount: number;
+  currentDifficulty: Difficulty;
+  startingDifficulty: Difficulty;
+  correctStreak: number;
+  wrongStreak: number;
+  answeredCount: number;
+  gradeLevel?: GradeLevel | 'all';
+  subject?: SubjectKey | 'all';
+  subjects?: SubjectKey[];
+  examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
+  lastDirection?: AdaptiveStepDirection;
+  history: AdaptiveHistoryEntry[];
+}
+
+export interface AdaptiveAnswerUpdate {
+  previousDifficulty: Difficulty;
+  currentDifficulty: Difficulty;
+  direction: AdaptiveStepDirection;
+  correctStreak: number;
+  wrongStreak: number;
+  answeredCount: number;
+  targetCount: number;
+  completedTarget: boolean;
+}
+
 export interface ExamSession {
   id: string;
   mode: ExamModeType;
@@ -758,6 +794,12 @@ export interface ExamSession {
   unseenShortfall?: UnseenShortfallNotice;
   /** WP-04: Audited retroactive regrade history when a defective question in this session was withdrawn. */
   regradeHistory?: SessionRegradeRecord[];
+  /** V3.3.0: Real server-managed Adaptive Exam progression state */
+  adaptiveState?: AdaptiveSessionState;
+  /** V3.3.0: Optional Target School Admission Simulator benchmark target (%) */
+  targetPassPct?: number;
+  /** V3.3.0: Optional Target School Admission Simulator blueprint label */
+  targetBlueprintLabel?: string;
 }
 
 export type UnseenShortfallResolution =

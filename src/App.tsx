@@ -909,6 +909,7 @@ export default function App() {
         mode: ExamModeType;
         title: string;
         subject?: SubjectKey | 'all';
+        subjects?: SubjectKey[];
         difficulty?: Difficulty | 'all';
         gradeLevel?: GradeLevel | 'all';
         examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
@@ -916,6 +917,8 @@ export default function App() {
         questionIds?: string[];
         timeLimitSec?: number | null;
         perQuestionTargetSec?: number | null;
+        targetPassPct?: number;
+        targetBlueprintLabel?: string;
       },
       shortfallResolution?: UnseenShortfallResolution
     ) => {
@@ -1015,6 +1018,7 @@ export default function App() {
   const handleStartConfiguredExam = (config: {
     mode: ExamModeType;
     subject: SubjectKey | 'all';
+    subjects?: SubjectKey[];
     difficulty?: Difficulty | 'all';
     gradeLevel?: GradeLevel | 'all';
     examTrack?: 'all' | 'pretest' | 'general' | 'gifted';
@@ -1022,17 +1026,22 @@ export default function App() {
     timeLimitSec: number | null;
     perQuestionTargetSec: number | null;
     title: string;
+    targetPassPct?: number;
+    targetBlueprintLabel?: string;
   }) => {
     void launchServerExam({
       mode: config.mode,
       title: config.title,
       subject: config.subject,
+      ...(config.subjects && config.subjects.length > 0 ? { subjects: config.subjects } : {}),
       difficulty: config.difficulty ?? 'all',
       gradeLevel: config.gradeLevel ?? 'all',
       examTrack: config.examTrack ?? 'all',
       count: config.count,
       timeLimitSec: config.timeLimitSec,
       perQuestionTargetSec: config.perQuestionTargetSec,
+      ...(config.targetPassPct !== undefined ? { targetPassPct: config.targetPassPct } : {}),
+      ...(config.targetBlueprintLabel ? { targetBlueprintLabel: config.targetBlueprintLabel } : {}),
     });
   };
 
@@ -1114,20 +1123,42 @@ export default function App() {
           elapsedSec: params.elapsedSec,
           currentIndex: params.currentIndex,
         });
+        if (res.nextQuestion) {
+          mergeSessionQuestionsIntoMemory([res.nextQuestion]);
+        }
         setDb((prev) => ({
           ...prev,
           activeSessions: prev.activeSessions.map((s) => {
             if (s.id !== params.session.id) return s;
+            const nextQ = res.nextQuestion;
+            const hasNextQ = nextQ && !s.questionIds.includes(nextQ.id);
+            const nextQuestionIds = hasNextQ ? [...s.questionIds, nextQ.id] : s.questionIds;
+            const nextAttempts: Record<string, typeof res.attempt> = {
+              ...s.attempts,
+              [params.questionId]: res.attempt,
+            };
+            if (hasNextQ && !nextAttempts[nextQ.id]) {
+              nextAttempts[nextQ.id] = {
+                questionId: nextQ.id,
+                selectedIndex: null,
+                textAnswer: null,
+                isUnknown: false,
+                skipped: false,
+                isCorrect: null,
+                timeSpentSec: 0,
+                flagged: false,
+                answeredAt: null,
+              };
+            }
             return {
               ...s,
+              questionIds: nextQuestionIds,
               updatedAt: res.updatedAt ?? s.updatedAt,
-              attempts: {
-                ...s.attempts,
-                [params.questionId]: res.attempt,
-              },
+              attempts: nextAttempts,
               revealedAnswers: res.revealed
                 ? { ...(s.revealedAnswers ?? {}), [params.questionId]: res.revealed }
                 : s.revealedAnswers,
+              adaptiveState: res.adaptiveState ?? s.adaptiveState,
             };
           }),
         }));
@@ -1146,7 +1177,7 @@ export default function App() {
         return false;
       }
     },
-    []
+    [mergeSessionQuestionsIntoMemory]
   );
 
   const handleSkipServerQuestion = useCallback(

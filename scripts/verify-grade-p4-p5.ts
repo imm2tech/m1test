@@ -6,6 +6,7 @@ import { createApiRouter } from '../server/routes.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getOrComputeAcademicQcReport,
+  getProtectedQuestionById,
   getQuestionBankAggregateStats,
   queryProtectedQuestionsPaginated,
   upsertProtectedQuestionAdmin,
@@ -27,6 +28,7 @@ import { THAI_DIFFICULTY_TIER_92 } from '../server/questionBank/thaiDifficultyTi
 import { SOCIAL_DIFFICULTY_TIER_92 } from '../server/questionBank/socialDifficultyTier92.ts';
 import { APTITUDE_DIFFICULTY_TIER_92 } from '../server/questionBank/aptitudeDifficultyTier92.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from '../server/questionBank/englishEpGiftedUpgrade90.ts';
+import { STEM_GIFTED_UPGRADE_90 } from '../server/questionBank/stemGiftedUpgrade90.ts';
 import { DIFFICULTY_ORDER, GRADE_LEVEL_ORDER, SUBJECTS } from '../src/types/exam.ts';
 
 async function apiRequest(
@@ -58,8 +60,8 @@ async function apiRequest(
 }
 
 async function main(): Promise<void> {
-  // 0. Static & Academic QC audit on all 1,882 authored expansion items (1,792 prior + 90 EP/Gifted English)
-  const allNewExpansion1882 = [
+  // 0. Static & Academic QC audit on all 1,972 authored expansion items (1,882 prior + 90 STEM Gifted/IPST)
+  const allNewExpansion1972 = [
     ...ENGLISH_MASTERY_P4_P6_60,
     ...ENGLISH_P4_EXPANSION_80,
     ...ENGLISH_P5_EXPANSION_80,
@@ -76,13 +78,15 @@ async function main(): Promise<void> {
     ...SOCIAL_DIFFICULTY_TIER_92,
     ...APTITUDE_DIFFICULTY_TIER_92,
     ...ENGLISH_EP_GIFTED_UPGRADE_90,
+    ...STEM_GIFTED_UPGRADE_90,
   ];
   assert.equal(ENGLISH_EP_GIFTED_UPGRADE_90.length, 90, 'Expected 90 EP/Gifted English items');
-  assert.equal(allNewExpansion1882.length, 1882, 'Expected 1,882 total authored expansion items');
+  assert.equal(STEM_GIFTED_UPGRADE_90.length, 90, 'Expected 90 STEM Gifted/IPST items');
+  assert.equal(allNewExpansion1972.length, 1972, 'Expected 1,972 total authored expansion items');
 
   const seenIds = new Set<string>();
   const seenCodes = new Set<string>();
-  for (const q of allNewExpansion1882) {
+  for (const q of allNewExpansion1972) {
     assert.ok(!seenIds.has(q.id), `Duplicate ID: ${q.id}`);
     assert.ok(!seenCodes.has(q.code), `Duplicate code: ${q.code}`);
     seenIds.add(q.id);
@@ -104,14 +108,14 @@ async function main(): Promise<void> {
     assert.ok(q.explanation.trim().length >= 12, `Short explanation in ${q.code}`);
     assert.ok((q.hint ?? '').trim().length >= 8, `Short hint in ${q.code}`);
   }
-  const expQc = runAcademicQualityControlAudit(allNewExpansion1882);
+  const expQc = runAcademicQualityControlAudit(allNewExpansion1972);
   if (
     expQc.report.blockedFromExamCount > 0 ||
     expQc.report.duplicateQuestions > 0 ||
     expQc.report.nearDuplicateQuestions > 0
   ) {
     console.error(
-      'QC issues in 1,882 authored expansion items:',
+      'QC issues in 1,972 authored expansion items:',
       JSON.stringify(
         {
           blocked: expQc.report.blockedFromExamCount,
@@ -141,25 +145,25 @@ async function main(): Promise<void> {
     `Zero near-duplicates allowed in expansion items, found ${expQc.report.nearDuplicateQuestions}`
   );
   console.log(
-    `PASS 0: Academic QC passed on all 1,882 authored expansion items (0 blocked, 0 exact duplicates, 0 near-duplicates, 0 Error-ID leaks)`
+    `PASS 0: Academic QC passed on all 1,972 authored expansion items (0 blocked, 0 exact duplicates, 0 near-duplicates, 0 Error-ID leaks)`
   );
 
   // Strictly use in-memory SQLite; NEVER touch data/auth.db
   const db = getAuthDatabase(':memory:');
   ensureProtectedQuestionBankSeeded(db);
 
-  // 1. Verify aggregate stats & P4/P5/P6 counts (2,590 total: P4=912, P5=876, P6=802; English=600)
+  // 1. Verify aggregate stats & P4/P5/P6 counts (2,680 total: P4=942, P5=906, P6=832)
   const stats = getQuestionBankAggregateStats(db);
-  assert.equal(stats.total, 2590, `Expected 2590 total seeded questions, got ${stats.total}`);
-  assert.equal(stats.byGradeLevel.P4, 912, `Expected 912 active P4 questions, got ${stats.byGradeLevel.P4}`);
-  assert.equal(stats.byGradeLevel.P5, 876, `Expected 876 active P5 questions, got ${stats.byGradeLevel.P5}`);
-  assert.equal(stats.byGradeLevel.P6, 802, `Expected 802 active P6 questions, got ${stats.byGradeLevel.P6}`);
-  assert.equal(stats.bySubject.math, 398, `Expected 398 active Math questions, got ${stats.bySubject.math}`);
-  assert.equal(stats.bySubject.science, 398, `Expected 398 active Science questions, got ${stats.bySubject.science}`);
+  assert.equal(stats.total, 2680, `Expected 2680 total seeded questions, got ${stats.total}`);
+  assert.equal(stats.byGradeLevel.P4, 942, `Expected 942 active P4 questions, got ${stats.byGradeLevel.P4}`);
+  assert.equal(stats.byGradeLevel.P5, 906, `Expected 906 active P5 questions, got ${stats.byGradeLevel.P5}`);
+  assert.equal(stats.byGradeLevel.P6, 832, `Expected 832 active P6 questions, got ${stats.byGradeLevel.P6}`);
+  assert.equal(stats.bySubject.math, 428, `Expected 428 active Math questions, got ${stats.bySubject.math}`);
+  assert.equal(stats.bySubject.science, 428, `Expected 428 active Science questions, got ${stats.bySubject.science}`);
   assert.equal(stats.bySubject.english, 600, `Expected 600 active English questions, got ${stats.bySubject.english}`);
   assert.equal(stats.bySubject.thai, 398, `Expected 398 active Thai questions, got ${stats.bySubject.thai}`);
   assert.equal(stats.bySubject.social, 398, `Expected 398 active Social questions, got ${stats.bySubject.social}`);
-  assert.equal(stats.bySubject.aptitude, 398, `Expected 398 active Aptitude questions, got ${stats.bySubject.aptitude}`);
+  assert.equal(stats.bySubject.aptitude, 428, `Expected 428 active Aptitude questions, got ${stats.bySubject.aptitude}`);
 
   const fullBankQc = getOrComputeAcademicQcReport(db, true);
   if (
@@ -198,7 +202,7 @@ async function main(): Promise<void> {
     `Expected 0 near-duplicates across entire 2,500-question bank, got ${fullBankQc.nearDuplicateQuestions}`
   );
   console.log(
-    `PASS 1: Seeded counts & full-bank QC verified (total=${stats.total}, P4=882, P5=846, P6=772, blocked=0, exactDup=0, nearDup=0)`
+    `PASS 1: Seeded counts & full-bank QC verified (total=${stats.total}, P4=942, P5=906, P6=832, blocked=0, exactDup=0, nearDup=0)`
   );
 
   // 2. Verify ALL 15 (gradeLevel × difficulty) cells have >= 100 verified active questions
@@ -255,7 +259,7 @@ async function main(): Promise<void> {
   assert.equal(edited.gradeLevel, 'P4');
   ensureProtectedQuestionBankSeeded(db);
   const afterReseed = getQuestionBankAggregateStats(db);
-  assert.equal(afterReseed.total, 2590, 'Re-seeding must remain idempotent');
+  assert.equal(afterReseed.total, 2680, 'Re-seeding must remain idempotent');
   console.log('PASS 4: Idempotent seeding & admin edit preservation verified');
 
   // 5. Spin up ephemeral Express HTTP server to verify routes end-to-end
@@ -286,16 +290,16 @@ async function main(): Promise<void> {
     const cookie = (reg.setCookie || '').split(';')[0];
     assert.ok(cookie.length > 0, 'Expected auth cookie on register');
 
-    // 6. GET /api/questions/metadata?limit=5000 exposes all 2,590 items & updated counts
+    // 6. GET /api/questions/metadata?limit=5000 exposes all 2,680 items & updated counts
     const meta = await apiRequest(baseUrl, '/api/questions/metadata?limit=5000', { cookie });
     assert.equal(meta.status, 200);
     const metaItems = meta.data.items as Array<Record<string, unknown>>;
-    assert.equal(metaItems.length, 2590, `Expected 2590 metadata items, got ${metaItems.length}`);
+    assert.equal(metaItems.length, 2680, `Expected 2680 metadata items, got ${metaItems.length}`);
     const metaStats = meta.data.stats as { byGradeLevel: Record<string, number> };
-    assert.equal(metaStats.byGradeLevel.P4, 912);
-    assert.equal(metaStats.byGradeLevel.P5, 876);
-    assert.equal(metaStats.byGradeLevel.P6, 802);
-    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 2,590 items cleanly');
+    assert.equal(metaStats.byGradeLevel.P4, 942);
+    assert.equal(metaStats.byGradeLevel.P5, 906);
+    assert.equal(metaStats.byGradeLevel.P6, 832);
+    console.log('PASS 5: GET /api/questions/metadata?limit=5000 returns all 2,680 items cleanly');
 
     // 7. POST /api/exam/sessions — Full 100-question unseen Secure Exams across ALL 15 (grade × difficulty) combinations!
     for (const grade of GRADE_LEVEL_ORDER) {
@@ -397,7 +401,169 @@ async function main(): Promise<void> {
       'Gifted 100-question Full Mock must contain strictly HARD/EXPERT questions'
     );
 
-    // 9. Verify V3.1.5 visual diagrams & /api/system/version v.3.2.1 rev.07
+    // 9. Verify Adaptive Exam Mode API (auto step-up after 2 correct, auto step-down after 2 wrong)
+    const adaptiveCreate = await apiRequest(baseUrl, '/api/exam/sessions', {
+      method: 'POST',
+      cookie: cookie2,
+      body: {
+        mode: 'adaptive',
+        title: 'Adaptive Test P5 (6 ข้อ)',
+        subject: 'all',
+        gradeLevel: 'P5',
+        difficulty: 'NORMAL',
+        count: 6,
+      },
+    });
+    assert.equal(adaptiveCreate.status, 201, `Adaptive session create failed: ${JSON.stringify(adaptiveCreate.data)}`);
+    const adaptiveSession = adaptiveCreate.data.session as {
+      id: string;
+      totalQuestions: number;
+      questionIds: string[];
+      adaptiveState: { currentDifficulty: string; targetCount: number };
+    };
+    const initialAdaptiveQs = adaptiveCreate.data.questions as Array<{ id: string; difficulty: string }>;
+    assert.equal(adaptiveSession.totalQuestions, 6);
+    assert.equal(adaptiveSession.questionIds.length, 1);
+    assert.equal(initialAdaptiveQs.length, 1);
+    assert.equal(adaptiveSession.adaptiveState.currentDifficulty, 'NORMAL');
+
+    // Answer Q1 & Q2 CORRECTLY -> expect step UP from NORMAL -> ADVANCED
+    let currentAdaptiveQId = initialAdaptiveQs[0].id;
+    for (let step = 0; step < 2; step += 1) {
+      const fullQ = getProtectedQuestionById(db, currentAdaptiveQId);
+      assert.ok(fullQ, `Expected protected question ${currentAdaptiveQId}`);
+      const ansRes = await apiRequest(baseUrl, `/api/exam/sessions/${adaptiveSession.id}/answer`, {
+        method: 'POST',
+        cookie: cookie2,
+        body: {
+          questionId: currentAdaptiveQId,
+          selectedIndex: fullQ.correctIndex,
+          timeSpentSec: 20,
+          elapsedSec: (step + 1) * 20,
+          currentIndex: step,
+        },
+      });
+      assert.equal(ansRes.status, 200);
+      const upd = ansRes.data.adaptiveUpdate as {
+        direction: string;
+        currentDifficulty: string;
+      };
+      const nextQ = ansRes.data.nextQuestion as { id: string; difficulty: string };
+      assert.ok(nextQ, `Expected nextQuestion on adaptive step ${step + 1}`);
+      if (step === 1) {
+        assert.equal(upd.direction, 'up', '2 consecutive correct answers MUST step difficulty UP');
+        assert.equal(upd.currentDifficulty, 'ADVANCED');
+        assert.equal(nextQ.difficulty, 'ADVANCED', 'Next adaptive question MUST match stepped-up tier ADVANCED');
+      }
+      currentAdaptiveQId = nextQ.id;
+    }
+
+    // Answer Q3 & Q4 WRONGLY -> expect step DOWN from ADVANCED -> NORMAL
+    for (let step = 2; step < 4; step += 1) {
+      const fullQ = getProtectedQuestionById(db, currentAdaptiveQId);
+      assert.ok(fullQ);
+      const wrongIdx = (fullQ.correctIndex + 1) % 4;
+      const ansRes = await apiRequest(baseUrl, `/api/exam/sessions/${adaptiveSession.id}/answer`, {
+        method: 'POST',
+        cookie: cookie2,
+        body: {
+          questionId: currentAdaptiveQId,
+          selectedIndex: wrongIdx,
+          timeSpentSec: 15,
+          elapsedSec: (step + 1) * 20,
+          currentIndex: step,
+        },
+      });
+      assert.equal(ansRes.status, 200);
+      const upd = ansRes.data.adaptiveUpdate as {
+        direction: string;
+        currentDifficulty: string;
+      };
+      const nextQ = ansRes.data.nextQuestion as { id: string; difficulty: string };
+      assert.ok(nextQ);
+      if (step === 3) {
+        assert.equal(upd.direction, 'down', '2 consecutive wrong answers MUST step difficulty DOWN');
+        assert.equal(upd.currentDifficulty, 'NORMAL');
+        assert.equal(nextQ.difficulty, 'NORMAL');
+      }
+      currentAdaptiveQId = nextQ.id;
+    }
+
+    // 10. Verify Target School Blueprints (Gifted STEM & EP/MEP multi-subject filtering + targetPassPct)
+    const reg3 = await apiRequest(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        username: 'student_target_school_2680',
+        email: 'target.school@example.com',
+        password: 'StrongPassword#2026',
+        displayName: 'น้องสายโรงเรียนเป้าหมาย',
+        parentalConsentAccepted: true,
+      },
+    });
+    assert.equal(reg3.status, 201);
+    const cookie3 = (reg3.setCookie || '').split(';')[0];
+
+    const giftedStemRes = await apiRequest(baseUrl, '/api/exam/sessions', {
+      method: 'POST',
+      cookie: cookie3,
+      body: {
+        mode: 'exam',
+        title: 'สาย Gifted คณิต-วิทย์-เชาวน์ ป.6 (30 ข้อ)',
+        subject: 'all',
+        subjects: ['math', 'science', 'aptitude'],
+        gradeLevel: 'P6',
+        examTrack: 'gifted',
+        count: 30,
+        timeLimitSec: 2700,
+        targetPassPct: 75,
+        targetBlueprintLabel: 'สาย Gifted คณิต–วิทย์–เชาวน์ (สสวท.)',
+      },
+    });
+    assert.equal(giftedStemRes.status, 201, `Gifted STEM create failed: ${JSON.stringify(giftedStemRes.data)}`);
+    const gsSession = giftedStemRes.data.session as { targetPassPct?: number; targetBlueprintLabel?: string };
+    const gsQs = giftedStemRes.data.questions as Array<{ subject: string; difficulty: string; gradeLevel: string }>;
+    assert.equal(gsSession.targetPassPct, 75);
+    assert.equal(gsQs.length, 30);
+    assert.ok(
+      gsQs.every(
+        (q) =>
+          ['math', 'science', 'aptitude'].includes(q.subject) &&
+          (q.difficulty === 'HARD' || q.difficulty === 'EXPERT') &&
+          q.gradeLevel === 'P6'
+      ),
+      'Gifted STEM blueprint must strictly draw HARD/EXPERT math/science/aptitude for P6'
+    );
+
+    const epMepRes = await apiRequest(baseUrl, '/api/exam/sessions', {
+      method: 'POST',
+      cookie: cookie3,
+      body: {
+        mode: 'exam',
+        title: 'สาย EP/MEP อังกฤษ-คณิต-วิทย์ ป.5 (30 ข้อ)',
+        subject: 'all',
+        subjects: ['english', 'math', 'science'],
+        gradeLevel: 'P5',
+        examTrack: 'gifted',
+        count: 30,
+        timeLimitSec: 2700,
+        targetPassPct: 75,
+        targetBlueprintLabel: 'สาย EP / MEP อังกฤษ–คณิต–วิทย์',
+      },
+    });
+    assert.equal(epMepRes.status, 201, `EP/MEP create failed: ${JSON.stringify(epMepRes.data)}`);
+    const epQs = epMepRes.data.questions as Array<{ subject: string; difficulty: string; gradeLevel: string }>;
+    assert.equal(epQs.length, 30);
+    assert.ok(
+      epQs.every(
+        (q) =>
+          ['english', 'math', 'science'].includes(q.subject) &&
+          (q.difficulty === 'HARD' || q.difficulty === 'EXPERT') &&
+          q.gradeLevel === 'P5'
+      ),
+      'EP/MEP blueprint must strictly draw HARD/EXPERT english/math/science for P5'
+    );
+
+    // 11. Verify visual diagrams & /api/system/version v.3.3.0 rev.08
     const p4VisualCount = (
       db
         .prepare("SELECT COUNT(*) as cnt FROM protected_questions WHERE grade_level = 'P4' AND illustration_type != 'none'")
@@ -413,18 +579,18 @@ async function main(): Promise<void> {
 
     const sysVer = await apiRequest(baseUrl, '/api/system/version');
     assert.equal(sysVer.status, 200);
-    assert.equal(sysVer.data.appVersion, '3.2.1');
-    assert.equal(sysVer.data.appRevision, 'rev.07');
-    assert.equal(sysVer.data.versionTag, 'v.3.2.1 rev.07');
+    assert.equal(sysVer.data.appVersion, '3.3.0');
+    assert.equal(sysVer.data.appRevision, 'rev.08');
+    assert.equal(sysVer.data.versionTag, 'v.3.3.0 rev.08');
     console.log(
-      `PASS 7: EP/Gifted English (P4/P5/P6 × 30), Gifted 100 Full Mock, Visual diagrams (P4=${p4VisualCount}, P5=${p5VisualCount}) & version tag (${sysVer.data.versionTag}) verified`
+      `PASS 7: Adaptive step-up/down, Target School Blueprints (Gifted STEM & EP/MEP), Visual diagrams & version tag (${sysVer.data.versionTag}) verified`
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
   }
 
-  console.log('ALL 2,590-QUESTION BANK (EP/GIFTED ENGLISH + 15×100+ TIERS) & V3.2.1 REV.07 TESTS PASSED (8/8)');
+  console.log('ALL 2,680-QUESTION BANK (STEM GIFTED 90 + ADAPTIVE + TARGET SCHOOL SIMULATOR) & V3.3.0 REV.08 TESTS PASSED (10/10)');
 }
 
 main().catch((err) => {

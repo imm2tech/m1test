@@ -1,10 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Volume2, Square, Headphones } from 'lucide-react';
+import { Volume2, Square, Headphones, Turtle } from 'lucide-react';
 import {
+  ENGLISH_ACCENT_OPTIONS,
   EnglishAccent,
+  SLOW_PACED_RATE,
+  SPEECH_RATE_OPTIONS,
   SpeechRateOption,
+  getEnglishAccentShortLabel,
+  getSpeechRateCaption,
   isSpeechSynthesisSupported,
+  loadEnglishSpeechPrefs,
   prepareEnglishTextForSpeech,
+  saveEnglishSpeechPrefs,
   speakEnglishText,
   stopEnglishSpeech,
 } from '../lib/englishSpeech';
@@ -14,20 +21,20 @@ interface EnglishAudioBarProps {
   promptText: string;
   choices?: [string, string, string, string];
   allowChoiceAudio?: boolean;
+  compact?: boolean;
 }
-
-const SPEED_OPTIONS: SpeechRateOption[] = [0.75, 1.0, 1.15];
 
 export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
   questionId,
   promptText,
   choices,
   allowChoiceAudio = false,
+  compact = false,
 }) => {
   const [supported] = useState(() => isSpeechSynthesisSupported());
-  const [accent, setAccent] = useState<EnglishAccent>('en-US');
-  const [rate, setRate] = useState<SpeechRateOption>(1.0);
-  const [playingMode, setPlayingMode] = useState<'none' | 'prompt' | 'choices'>('none');
+  const [accent, setAccent] = useState<EnglishAccent>(() => loadEnglishSpeechPrefs().accent);
+  const [rate, setRate] = useState<SpeechRateOption>(() => loadEnglishSpeechPrefs().rate);
+  const [playingMode, setPlayingMode] = useState<'none' | 'prompt' | 'slow' | 'choices'>('none');
   const [errorText, setErrorText] = useState<string | null>(null);
 
   useEffect(() => {
@@ -43,6 +50,20 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
     return null;
   }
 
+  const updateAccent = (nextAccent: EnglishAccent) => {
+    stopEnglishSpeech();
+    setPlayingMode('none');
+    setAccent(nextAccent);
+    saveEnglishSpeechPrefs({ accent: nextAccent, rate });
+  };
+
+  const updateRate = (nextRate: SpeechRateOption) => {
+    stopEnglishSpeech();
+    setPlayingMode('none');
+    setRate(nextRate);
+    saveEnglishSpeechPrefs({ accent, rate: nextRate });
+  };
+
   const handlePlayPrompt = () => {
     if (playingMode === 'prompt') {
       stopEnglishSpeech();
@@ -54,7 +75,31 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
     speakEnglishText(spoken, {
       accent,
       rate,
+      slowPaced: rate <= 0.7,
       onStart: () => setPlayingMode('prompt'),
+      onEnd: () => setPlayingMode('none'),
+      onError: (msg) => {
+        setPlayingMode('none');
+        setErrorText(msg);
+      },
+    });
+  };
+
+  const handlePlaySlowAccent = () => {
+    if (playingMode === 'slow') {
+      stopEnglishSpeech();
+      setPlayingMode('none');
+      return;
+    }
+    setErrorText(null);
+    const spoken = prepareEnglishTextForSpeech(promptText);
+    const slowRate = rate <= SLOW_PACED_RATE ? rate : SLOW_PACED_RATE;
+    speakEnglishText(spoken, {
+      accent,
+      rate: slowRate,
+      slowPaced: true,
+      pauseBetweenPhrasesMs: 420,
+      onStart: () => setPlayingMode('slow'),
       onEnd: () => setPlayingMode('none'),
       onError: (msg) => {
         setPlayingMode('none');
@@ -79,6 +124,8 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
     speakEnglishText(combined, {
       accent,
       rate,
+      slowPaced: rate <= 0.7,
+      pauseBetweenPhrasesMs: 420,
       onStart: () => setPlayingMode('choices'),
       onEnd: () => setPlayingMode('none'),
       onError: (msg) => {
@@ -88,19 +135,25 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
     });
   };
 
+  const accentShort = getEnglishAccentShortLabel(accent);
+
   return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+    <div
+      className={`rounded-lg border border-slate-200 bg-slate-50 ${
+        compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap">
             <Headphones className="h-3.5 w-3.5 text-[#0F4C81]" />
-            เสียงอ่านภาษาอังกฤษ
+            {compact ? 'ฟังเสียงอังกฤษ' : 'เสียงอ่านภาษาอังกฤษ'}
           </span>
 
           <button
             type="button"
             onClick={handlePlayPrompt}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
               playingMode === 'prompt'
                 ? 'bg-rose-600 text-white hover:bg-rose-700'
                 : 'bg-[#0F4C81] text-white hover:bg-[#0B3A63]'
@@ -114,7 +167,30 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
             ) : (
               <>
                 <Volume2 className="h-3.5 w-3.5" />
-                ฟังโจทย์
+                ฟังโจทย์ ({accentShort} · {rate}x)
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePlaySlowAccent}
+            title={`อ่านแบบสำเนียง ${accentShort} ช้าๆ ชัดๆ ทีละช่วงประโยค (0.6x)`}
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              playingMode === 'slow'
+                ? 'border-rose-300 bg-rose-600 text-white hover:bg-rose-700'
+                : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+            }`}
+          >
+            {playingMode === 'slow' ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" />
+                หยุดอ่านช้า
+              </>
+            ) : (
+              <>
+                <Turtle className="h-3.5 w-3.5" />
+                อ่านช้าๆ ชัดๆ ({accentShort})
               </>
             )}
           </button>
@@ -123,7 +199,7 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
             <button
               type="button"
               onClick={handlePlayChoices}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 playingMode === 'choices'
                   ? 'border-rose-300 bg-rose-50 text-rose-700'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
@@ -151,55 +227,49 @@ export const EnglishAudioBar: React.FC<EnglishAudioBarProps> = ({
             role="group"
             aria-label="เลือกสำเนียงภาษาอังกฤษ"
           >
-            {(
-              [
-                { value: 'en-US', label: 'US' },
-                { value: 'en-GB', label: 'UK' },
-              ] as const
-            ).map((opt) => (
+            {ENGLISH_ACCENT_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
-                onClick={() => {
-                  stopEnglishSpeech();
-                  setPlayingMode('none');
-                  setAccent(opt.value);
-                }}
-                className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                title={opt.descriptionTh}
+                onClick={() => updateAccent(opt.value)}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   accent === opt.value
                     ? 'bg-[#0F4C81] text-white'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {opt.label}
+                {compact ? opt.shortLabel : opt.labelTh}
               </button>
             ))}
           </div>
 
           {/* Speed segmented control */}
           <div
-            className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5"
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5"
             role="group"
             aria-label="ความเร็วเสียงอ่าน"
           >
-            {SPEED_OPTIONS.map((spd) => (
+            {SPEECH_RATE_OPTIONS.map((spd) => (
               <button
-                key={spd}
+                key={spd.value}
                 type="button"
-                onClick={() => {
-                  stopEnglishSpeech();
-                  setPlayingMode('none');
-                  setRate(spd);
-                }}
+                title={`${spd.label} (${spd.captionTh})`}
+                onClick={() => updateRate(spd.value)}
                 className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors tabular-nums whitespace-nowrap ${
-                  rate === spd
+                  rate === spd.value
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {spd}x
+                {spd.label}
               </button>
             ))}
+            {!compact && (
+              <span className="hidden px-2 text-[11px] font-medium text-slate-500 sm:inline whitespace-nowrap">
+                {getSpeechRateCaption(rate)}
+              </span>
+            )}
           </div>
         </div>
       </div>

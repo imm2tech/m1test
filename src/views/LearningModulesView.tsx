@@ -56,6 +56,8 @@ import {
 } from '../lib/secureExamClient';
 import { getBangkokDateKey } from '../lib/dateUtils';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { EnglishAudioBar } from '../components/EnglishAudioBar';
+import { ExplanationModeBox } from '../components/ExplanationModeBox';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
@@ -530,6 +532,18 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                   {stemText || `ข้อสอบรหัส ${question.code} (${question.topic})`}
                 </p>
 
+                {question.subject === 'english' && stemText && (
+                  <div className="mt-2.5">
+                    <EnglishAudioBar
+                      questionId={`mistake-${question.id}`}
+                      promptText={stemText}
+                      choices={choices}
+                      allowChoiceAudio
+                      compact
+                    />
+                  </div>
+                )}
+
                 <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                   <div className="rounded-lg border border-red-200 bg-red-50/60 px-3 py-2 text-red-900">
                     <span className="font-semibold">
@@ -548,10 +562,19 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                 </div>
 
                 {explanation && (
-                  <p className="mt-3 text-xs leading-relaxed text-slate-700">
-                    <span className="font-semibold text-slate-900">คำอธิบาย: </span>
-                    {explanation}
-                  </p>
+                  <div className="mt-3">
+                    <ExplanationModeBox
+                      questionKey={`mistake-exp-${question.id}`}
+                      explanation={explanation}
+                      subject={question.subject}
+                      topic={question.topic}
+                      subtopic={question.subtopic}
+                      hint={question.hint}
+                      choices={choices}
+                      correctIndex={typeof correctIdx === 'number' ? correctIdx : null}
+                      compact
+                    />
+                  </div>
                 )}
 
                 {/* P3-LEARNING: Student-selected error cause strictly separated from system-inferred hint */}
@@ -1242,9 +1265,19 @@ export const SmartLearningView: React.FC<SmartLearningViewProps> = ({
                     คำตอบที่ถูกต้อง: {CHOICE_LABELS[currentCard.correctIndex]}.{' '}
                     {currentCard.choices[currentCard.correctIndex]}
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-700 sm:text-sm">
-                    {currentCard.explanation}
-                  </p>
+                  <div className="mt-2.5">
+                    <ExplanationModeBox
+                      questionKey={`flashcard-${currentCard.id}`}
+                      explanation={currentCard.explanation ?? ''}
+                      subject={currentCard.subject}
+                      topic={currentCard.topic}
+                      subtopic={currentCard.subtopic}
+                      hint={currentCard.hint}
+                      choices={currentCard.choices}
+                      correctIndex={currentCard.correctIndex}
+                      compact
+                    />
+                  </div>
                 </div>
               )}
             </div>
