@@ -37,6 +37,7 @@ import {
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
@@ -584,6 +585,38 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               </div>
             );
           })}
+        </div>
+
+        {/* Interactive English Listening & Pronunciation Studio (ป.4–ป.6) */}
+        <div className="pt-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-700">
+              เลือกระดับชั้นสำหรับโหมดฝึกฟังและออกเสียง:
+            </span>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              {GRADE_LEVEL_ORDER.map((g) => {
+                const activeGrade: GradeLevel = gradeLevel === 'all' ? 'P6' : gradeLevel;
+                const isSelected = activeGrade === g;
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGradeLevel(g)}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-[#0F4C81] text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    {GRADE_LEVEL_LABELS[g]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <EnglishListeningStudio
+            gradeLevel={gradeLevel === 'all' ? 'P6' : gradeLevel}
+          />
         </div>
       </div>
 

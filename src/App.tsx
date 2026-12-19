@@ -1873,15 +1873,17 @@ export default function App() {
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-[256px] shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
-        <div className="flex h-14 items-center border-b border-slate-200 px-5">
-            <button
+      <aside className="hidden w-[256px] shrink-0 flex-col border-r border-slate-200 bg-white lg:flex print:hidden">
+        <div className="flex h-16 items-center border-b border-slate-200 px-5">
+          <button
             type="button"
             onClick={() => handleNavigate(getDefaultModuleForRole(authUser.role))}
-            className="flex items-center gap-1.5 text-left font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap"
+            className="flex flex-col items-start text-left"
           >
-            <span>SMART M.1 EXAM MASTER</span>
-            <span className="font-mono text-[10px] font-semibold text-[#0F4C81]">
+            <span className="font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              SMART M.1 EXAM MASTER
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-[#0F4C81] tabular-nums">
               {APP_VERSION_TAG}
             </span>
           </button>
@@ -1927,13 +1929,18 @@ export default function App() {
         <div className="border-t border-slate-100 p-4 text-xs text-slate-500 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="truncate font-semibold text-slate-900">{authUser.displayName}</div>
-            <span className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0F4C81]">
+            <span className="font-mono text-[10px] font-bold text-[#0F4C81]">
               {authUser.role}
             </span>
           </div>
-          <div className="truncate font-mono text-[11px] text-slate-500">
-            @{authUser.username}
-            {authUser.role !== 'PARENT' ? ` · ประวัติ ${db.history.length} ชุด` : ''}
+          <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-500">
+            <span className="truncate">
+              @{authUser.username}
+              {authUser.role !== 'PARENT' ? ` · ${db.history.length} ชุด` : ''}
+            </span>
+            <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">
+              {APP_VERSION_TAG}
+            </span>
           </div>
           <button
             type="button"
@@ -1954,10 +1961,12 @@ export default function App() {
             onClick={() => setMobileMenuOpen(false)}
           />
           <div className="relative z-10 flex w-[272px] max-w-[82vw] flex-col bg-white shadow-xl">
-            <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
-              <span className="flex items-center gap-1.5 font-display text-sm font-bold text-slate-900">
-                <span>SMART M.1 EXAM MASTER</span>
-                <span className="font-mono text-[10px] font-semibold text-[#0F4C81]">
+            <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4">
+              <span className="flex flex-col">
+                <span className="font-display text-sm font-bold text-slate-900">
+                  SMART M.1 EXAM MASTER
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-[#0F4C81] tabular-nums">
                   {APP_VERSION_TAG}
                 </span>
               </span>
@@ -2025,7 +2034,7 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Top Bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 print:hidden">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -2035,8 +2044,13 @@ export default function App() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="truncate text-sm font-semibold text-slate-900">
-              {runningSession ? runningSession.title : activeNavItem.label}
+            <div className="flex min-w-0 items-baseline gap-2">
+              <div className="truncate text-sm font-semibold text-slate-900">
+                {runningSession ? runningSession.title : activeNavItem.label}
+              </div>
+              <span className="shrink-0 font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                {APP_VERSION_TAG}
+              </span>
             </div>
           </div>
 

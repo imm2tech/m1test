@@ -46,6 +46,7 @@ import { FiveColumnResultTable } from './FiveColumnResultTable';
 import { ConfirmDialog } from './ConfirmDialog';
 import { QuestionIllustration } from './QuestionIllustration';
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
+import { EnglishAudioBar } from './EnglishAudioBar';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -1930,6 +1931,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   </span>
                   {currentQuestion.question}
                 </p>
+
+                {currentQuestion.subject === 'english' && (
+                  <div className="mt-3">
+                    <EnglishAudioBar
+                      questionId={currentQuestion.id}
+                      promptText={currentQuestion.question}
+                      choices={currentQuestion.choices}
+                      allowChoiceAudio={isPracticeInstant}
+                    />
+                  </div>
+                )}
 
                 {currentQuestion.illustration_type &&
                   currentQuestion.illustration_type !== 'none' &&

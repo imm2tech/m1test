@@ -612,20 +612,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           <h2 className="text-base font-semibold text-slate-900">
             ข้อมูลเวอร์ชันระบบและคลังข้อสอบ
           </h2>
-          <span className="font-mono text-xs text-slate-500">
-            v{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion} ·{' '}
+          <span className="font-mono text-xs text-slate-600 tabular-nums">
+            v.{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion}{' '}
+            {serverVersion?.appRevision ?? CLIENT_BUILD_INFO.appRevision} ·{' '}
             {serverVersion?.runtimeEnv ?? CLIENT_BUILD_INFO.deployEnv}
           </span>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5">
-            <div className="text-[11px] text-slate-500">เวอร์ชันแอป / สภาพแวดล้อม</div>
-            <div className="mt-0.5 font-mono font-semibold text-slate-900">
-              V{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion} (
+            <div className="text-[11px] text-slate-500">เวอร์ชันแอป / Rev / สภาพแวดล้อม</div>
+            <div className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+              v.{serverVersion?.appVersion ?? CLIENT_BUILD_INFO.appVersion}{' '}
+              {serverVersion?.appRevision ?? CLIENT_BUILD_INFO.appRevision} (
               {serverVersion?.runtimeEnv ?? CLIENT_BUILD_INFO.deployEnv})
             </div>
             <div className="mt-0.5 text-[11px] text-slate-500">
-              Schema: v{serverVersion?.schemaVersion ?? CLIENT_BUILD_INFO.schemaVersion} · Commit:{' '}
+              Schema: v.{serverVersion?.schemaVersion ?? CLIENT_BUILD_INFO.schemaVersion} · Commit:{' '}
               {(serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha)
                 ? (serverVersion?.commitSha || CLIENT_BUILD_INFO.commitSha).slice(0, 10)
                 : 'ไม่ระบุในสภาพแวดล้อมนี้'}

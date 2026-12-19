@@ -407,12 +407,35 @@ async function main(): Promise<void> {
     console.log(
       'PASS 6: All 12 × 100-question P4/P5 Secure Exams across all 6 subjects + Learning/Practice grading verified'
     );
+
+    // 9. Verify V3.1.5 visual diagram enrichment for ป.4 & ป.5 and /api/system/version v.+rev
+    const p4VisualCount = (
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM protected_questions WHERE grade_level = 'P4' AND illustration_type != 'none'")
+        .get() as { cnt: number }
+    ).cnt;
+    const p5VisualCount = (
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM protected_questions WHERE grade_level = 'P5' AND illustration_type != 'none'")
+        .get() as { cnt: number }
+    ).cnt;
+    assert.ok(p4VisualCount >= 22, `Expected >= 22 illustrated P4 questions, got ${p4VisualCount}`);
+    assert.ok(p5VisualCount >= 22, `Expected >= 22 illustrated P5 questions, got ${p5VisualCount}`);
+
+    const sysVer = await apiRequest(baseUrl, '/api/system/version');
+    assert.equal(sysVer.status, 200);
+    assert.equal(sysVer.data.appVersion, '3.2.0');
+    assert.equal(sysVer.data.appRevision, 'rev.05');
+    assert.equal(sysVer.data.versionTag, 'v.3.2.0 rev.05');
+    console.log(
+      `PASS 7: Visual diagrams (P4=${p4VisualCount}, P5=${p5VisualCount}) & version tag (${sysVer.data.versionTag}) verified`
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
   }
 
-  console.log('ALL 1,948-QUESTION BANK & 100-ITEM PER-SUBJECT P4-P6 TESTS PASSED (7/7)');
+  console.log('ALL 1,948-QUESTION BANK, VISUAL DIAGRAMS & V3.2.0 REV.05 TESTS PASSED (8/8)');
 }
 
 main().catch((err) => {

@@ -36,6 +36,7 @@ import { SCIENCE_P4_P5_EXPANSION_188 } from './questionBank/scienceP4P5Expansion
 import { THAI_P4_P5_EXPANSION_188 } from './questionBank/thaiP4P5Expansion188.ts';
 import { SOCIAL_P4_P5_EXPANSION_188 } from './questionBank/socialP4P5Expansion188.ts';
 import { APTITUDE_P4_P5_EXPANSION_188 } from './questionBank/aptitudeP4P5Expansion188.ts';
+import { P4_P5_VISUAL_DIAGRAMS } from './questionBank/p4P5VisualDiagrams.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -694,6 +695,45 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_1_4_PRIMARY_P4_P5_ALL_SUBJECTS_940',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent V3.1.5 visual diagram enrichment for 49 curated ป.4 & ป.5 questions
+  const v315VisualApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_1_5_P4_P5_VISUAL_DIAGRAMS') as { key: string } | undefined;
+
+  if (!v315VisualApplied) {
+    const nowIso = new Date().toISOString();
+    const updateDiagramStmt = db.prepare(`
+      UPDATE protected_questions
+      SET illustration_type = ?, illustration_data_json = ?, updated_at = ?
+      WHERE id = ? AND (illustration_type = 'none' OR illustration_data_json IS NULL)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const patch of P4_P5_VISUAL_DIAGRAMS) {
+        updateDiagramStmt.run(
+          patch.illustration_type,
+          JSON.stringify(patch.illustration_data),
+          nowIso,
+          patch.questionId
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_1_5_P4_P5_VISUAL_DIAGRAMS',
         nowIso
       );
       db.exec('COMMIT');

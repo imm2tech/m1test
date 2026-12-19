@@ -8,7 +8,8 @@ import {
 import { computeReadinessAssessment, getDueReviewEntries } from './adaptiveEngine';
 import { computeP3MasteryReport } from './masteryEngine';
 import { BANGKOK_TIMEZONE, getBangkokDateKey } from './dateUtils';
-import { APP_BRAND_NAME } from './appVersion';
+import { APP_BRAND_NAME, APP_VERSION_TAG } from './appVersion';
+import { computeParentWeeklySummary } from './parentWeeklySummary';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
@@ -593,15 +594,297 @@ export async function downloadParentProgressPdf(params: {
     truncateText(
       ctx,
       `หมายเหตุ: รายงานนี้สร้างจากผลการสอบจริงในระบบ ${APP_BRAND_NAME} เท่านั้น${scopeFooter}`,
-      CANVAS_W - 120
+      CANVAS_W - 220
     ),
     60,
     CANVAS_H - 42
   );
+  ctx.textAlign = 'right';
+  ctx.font = `600 14px ${monoStack}`;
+  ctx.fillText(`หน้า 1 / 2 · ${APP_VERSION_TAG}`, CANVAS_W - 60, CANVAS_H - 42);
+  ctx.textAlign = 'left';
 
-  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.94);
-  const jpegBytes = dataUrlToUint8Array(jpegDataUrl);
-  const pdfBlob = buildPdfFromJpegPages([{ bytes: jpegBytes, width: CANVAS_W, height: CANVAS_H }]);
+  const page1Bytes = dataUrlToUint8Array(canvas.toDataURL('image/jpeg', 0.94));
+
+  // ==================== PAGE 2: GRADE-LEVEL (ป.4–ป.6) & WEEKLY EXECUTIVE SUMMARY ====================
+  const weekly = computeParentWeeklySummary(
+    viewDb,
+    analytics,
+    viewDb.profile.name || authUser.displayName || 'นักเรียน'
+  );
+
+  const canvas2 = document.createElement('canvas');
+  canvas2.width = CANVAS_W;
+  canvas2.height = CANVAS_H;
+  const ctx2 = canvas2.getContext('2d');
+
+  const pages: Array<{ bytes: Uint8Array; width: number; height: number }> = [
+    { bytes: page1Bytes, width: CANVAS_W, height: CANVAS_H },
+  ];
+
+  if (ctx2) {
+    ctx2.fillStyle = '#FFFFFF';
+    ctx2.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    // Page 2 Header Banner
+    ctx2.fillStyle = '#0F4C81';
+    ctx2.fillRect(0, 0, CANVAS_W, 138);
+    ctx2.fillStyle = '#FFFFFF';
+    ctx2.font = `700 30px ${fontStack}`;
+    ctx2.fillText('สรุปรายสัปดาห์และพัฒนาการแยกระดับชั้น (ป.4 – ป.6)', 60, 62);
+    ctx2.fillStyle = '#BAE6FD';
+    ctx2.font = `500 19px ${fontStack}`;
+    ctx2.fillText(
+      `ช่วงวันที่ ${weekly.rangeLabel} · นักเรียน: ${viewDb.profile.name || authUser.displayName}`,
+      60,
+      102
+    );
+    ctx2.textAlign = 'right';
+    ctx2.fillStyle = '#E0F2FE';
+    ctx2.font = `600 17px ${monoStack}`;
+    ctx2.fillText(APP_BRAND_NAME, CANVAS_W - 60, 62);
+    ctx2.fillText(`หน้า 2 / 2`, CANVAS_W - 60, 102);
+    ctx2.textAlign = 'left';
+
+    // Weekly Executive KPI Strip (4 cards)
+    let y2 = 172;
+    const kpi2W = (CANVAS_W - 120 - 45) / 4;
+    const weeklyKpis = [
+      {
+        label: 'ข้อที่ทำใน 7 วันล่าสุด',
+        value: `${weekly.totalQuestionsLast7Days} ข้อ`,
+        sub: `${weekly.sessionsLast7Days} ชุดสอบ`,
+        accent: '#0F4C81',
+      },
+      {
+        label: 'ความแม่นยำรายสัปดาห์',
+        value: `${weekly.accuracyLast7Days}%`,
+        sub: 'เฉลี่ย 7 วันล่าสุด',
+        accent: weekly.accuracyLast7Days >= 75 ? '#047857' : '#B45309',
+      },
+      {
+        label: 'ความสม่ำเสมอ (Active Days)',
+        value: `${weekly.activeDaysCount}/7 วัน`,
+        sub: weekly.activeDaysCount >= 5 ? 'วินัยดีเยี่ยม' : 'ควรฝึกเพิ่มอีกนิด',
+        accent: '#0F4C81',
+      },
+      {
+        label: 'เวลาฝึกสะสม 7 วัน',
+        value: `${weekly.studyMinutesLast7Days} นาที`,
+        sub: `เฉลี่ย ${Math.round(weekly.studyMinutesLast7Days / 7)} นาที/วัน`,
+        accent: '#334155',
+      },
+    ];
+
+    weeklyKpis.forEach((k, idx) => {
+      const kx = 60 + idx * (kpi2W + 15);
+      drawRoundedRect(ctx2, kx, y2, kpi2W, 120, 14);
+      ctx2.fillStyle = '#F8FAFC';
+      ctx2.fill();
+      ctx2.strokeStyle = '#E2E8F0';
+      ctx2.lineWidth = 2;
+      ctx2.stroke();
+
+      ctx2.fillStyle = '#475569';
+      ctx2.font = `600 16px ${fontStack}`;
+      ctx2.fillText(k.label, kx + 20, y2 + 34);
+
+      ctx2.fillStyle = k.accent;
+      ctx2.font = `700 32px ${monoStack}`;
+      ctx2.fillText(k.value, kx + 20, y2 + 78);
+
+      ctx2.fillStyle = '#64748B';
+      ctx2.font = `500 15px ${fontStack}`;
+      ctx2.fillText(k.sub, kx + 20, y2 + 104);
+    });
+
+    // Section 1: Grade-Level Performance Table (ป.4 / ป.5 / ป.6)
+    y2 = 332;
+    ctx2.fillStyle = '#0F172A';
+    ctx2.font = `700 24px ${fontStack}`;
+    ctx2.fillText('1. สรุปความคืบหน้าแยกตามระดับชั้น (ป.4 · ป.5 · ป.6)', 60, y2);
+
+    y2 += 24;
+    drawRoundedRect(ctx2, 60, y2, CANVAS_W - 120, 275, 14);
+    ctx2.fillStyle = '#FFFFFF';
+    ctx2.fill();
+    ctx2.strokeStyle = '#E2E8F0';
+    ctx2.lineWidth = 2;
+    ctx2.stroke();
+
+    ctx2.fillStyle = '#F8FAFC';
+    ctx2.fillRect(62, y2 + 2, CANVAS_W - 124, 52);
+    ctx2.fillStyle = '#475569';
+    ctx2.font = `700 17px ${fontStack}`;
+    ctx2.fillText('ระดับชั้น', 84, y2 + 34);
+    ctx2.textAlign = 'right';
+    ctx2.fillText('คลังข้อสอบ', 520, y2 + 34);
+    ctx2.fillText('ทำแล้ว (ข้อ)', 690, y2 + 34);
+    ctx2.fillText('ชุดสอบ', 815, y2 + 34);
+    ctx2.fillText('ความแม่นยำ', 970, y2 + 34);
+    ctx2.fillText('ครอบคลุมคลัง', 1148, y2 + 34);
+    ctx2.textAlign = 'left';
+
+    weekly.gradeBreakdown.forEach((row, idx) => {
+      const ry = y2 + 96 + idx * 66;
+      if (idx > 0) {
+        ctx2.strokeStyle = '#F1F5F9';
+        ctx2.lineWidth = 1.5;
+        ctx2.beginPath();
+        ctx2.moveTo(80, ry - 36);
+        ctx2.lineTo(CANVAS_W - 80, ry - 36);
+        ctx2.stroke();
+      }
+      ctx2.fillStyle = '#0F172A';
+      ctx2.font = `700 19px ${fontStack}`;
+      ctx2.fillText(row.fullLabel, 84, ry);
+
+      ctx2.textAlign = 'right';
+      ctx2.fillStyle = '#475569';
+      ctx2.font = `600 18px ${monoStack}`;
+      ctx2.fillText(`${row.bankTotal} ข้อ`, 520, ry);
+      ctx2.fillText(`${row.attemptedQuestions} ข้อ`, 690, ry);
+      ctx2.fillText(`${row.sessionsCount} ชุด`, 815, ry);
+
+      ctx2.fillStyle =
+        row.attemptedQuestions === 0
+          ? '#94A3B8'
+          : row.accuracy >= 75
+            ? '#047857'
+            : row.accuracy >= 50
+              ? '#B45309'
+              : '#DC2626';
+      ctx2.font = `700 19px ${monoStack}`;
+      ctx2.fillText(row.attemptedQuestions > 0 ? `${row.accuracy}%` : 'ยังไม่เริ่ม', 970, ry);
+
+      ctx2.fillStyle = '#0F4C81';
+      ctx2.font = `700 18px ${monoStack}`;
+      ctx2.fillText(`${row.coveragePct}%`, 1148, ry);
+      ctx2.textAlign = 'left';
+    });
+
+    // Section 2: 7-Day Daily Practice Bar Chart
+    y2 += 318;
+    ctx2.fillStyle = '#0F172A';
+    ctx2.font = `700 24px ${fontStack}`;
+    ctx2.fillText('2. กราฟปริมาณการฝึกทำข้อสอบรายวัน (7 วันล่าสุด)', 60, y2);
+
+    y2 += 24;
+    drawRoundedRect(ctx2, 60, y2, CANVAS_W - 120, 340, 14);
+    ctx2.fillStyle = '#F8FAFC';
+    ctx2.fill();
+    ctx2.strokeStyle = '#E2E8F0';
+    ctx2.lineWidth = 2;
+    ctx2.stroke();
+
+    const maxQ = Math.max(10, ...weekly.dailyActivity.map((d) => d.questionsAttempted));
+    const chartLeft = 110;
+    const chartBottom = y2 + 268;
+    const chartHeight = 195;
+    const slotW = (CANVAS_W - 220) / 7;
+
+    // Horizontal grid lines
+    ctx2.strokeStyle = '#E2E8F0';
+    ctx2.lineWidth = 1.2;
+    [0, 0.5, 1].forEach((ratio) => {
+      const gy = chartBottom - ratio * chartHeight;
+      ctx2.beginPath();
+      ctx2.moveTo(chartLeft, gy);
+      ctx2.lineTo(CANVAS_W - 100, gy);
+      ctx2.stroke();
+    });
+
+    weekly.dailyActivity.forEach((day, idx) => {
+      const barW = 72;
+      const bx = chartLeft + idx * slotW + (slotW - barW) / 2;
+      const barH =
+        day.questionsAttempted > 0
+          ? Math.max(14, Math.round((day.questionsAttempted / maxQ) * chartHeight))
+          : 4;
+      const by = chartBottom - barH;
+
+      drawRoundedRect(ctx2, bx, by, barW, barH, 8);
+      ctx2.fillStyle =
+        day.questionsAttempted === 0
+          ? '#CBD5E1'
+          : day.accuracy >= 75
+            ? '#0F4C81'
+            : '#D97706';
+      ctx2.fill();
+
+      ctx2.textAlign = 'center';
+      ctx2.fillStyle = '#0F172A';
+      ctx2.font = `700 17px ${monoStack}`;
+      ctx2.fillText(`${day.questionsAttempted}`, bx + barW / 2, by - 10);
+
+      ctx2.fillStyle = '#334155';
+      ctx2.font = `600 16px ${fontStack}`;
+      ctx2.fillText(day.shortLabel, bx + barW / 2, chartBottom + 30);
+
+      ctx2.fillStyle = '#64748B';
+      ctx2.font = `500 14px ${monoStack}`;
+      ctx2.fillText(
+        day.questionsAttempted > 0 ? `${day.accuracy}% · ${day.studyMinutes}น.` : 'พักฝึก',
+        bx + barW / 2,
+        chartBottom + 52
+      );
+      ctx2.textAlign = 'left';
+    });
+
+    // Section 3: 3-Step Parent Weekly Action Plan
+    y2 += 384;
+    ctx2.fillStyle = '#0F172A';
+    ctx2.font = `700 24px ${fontStack}`;
+    ctx2.fillText('3. แผนคำแนะนำสำหรับผู้ปกครองประจำสัปดาห์ถัดไป (Action Plan)', 60, y2);
+
+    y2 += 24;
+    weekly.actionPlan.forEach((item, idx) => {
+      const cardY = y2 + idx * 145;
+      drawRoundedRect(ctx2, 60, cardY, CANVAS_W - 120, 128, 14);
+      ctx2.fillStyle = '#FFFFFF';
+      ctx2.fill();
+      ctx2.strokeStyle = idx === 0 ? '#93C5FD' : '#E2E8F0';
+      ctx2.lineWidth = 2;
+      ctx2.stroke();
+
+      const tagColor =
+        item.priority === 'เร่งด่วน'
+          ? '#B91C1C'
+          : item.priority === 'เสริมความแม่น'
+            ? '#0F4C81'
+            : '#047857';
+
+      ctx2.fillStyle = tagColor;
+      ctx2.font = `700 16px ${fontStack}`;
+      ctx2.fillText(`ขั้นที่ ${idx + 1} · ${item.priority}`, 88, cardY + 34);
+
+      ctx2.fillStyle = '#0F172A';
+      ctx2.font = `700 20px ${fontStack}`;
+      ctx2.fillText(truncateText(ctx2, item.title, CANVAS_W - 180), 88, cardY + 68);
+
+      ctx2.fillStyle = '#475569';
+      ctx2.font = `400 17px ${fontStack}`;
+      ctx2.fillText(truncateText(ctx2, item.detail, CANVAS_W - 180), 88, cardY + 102);
+    });
+
+    // Page 2 Footer
+    ctx2.fillStyle = '#64748B';
+    ctx2.font = `400 15px ${fontStack}`;
+    ctx2.fillText(
+      `รายงานสรุปผู้ปกครองรายสัปดาห์ · ${APP_BRAND_NAME} · สร้างเมื่อ ${formatDateTimeTh(new Date().toISOString())}`,
+      60,
+      CANVAS_H - 42
+    );
+    ctx2.textAlign = 'right';
+    ctx2.font = `600 14px ${monoStack}`;
+    ctx2.fillText(`หน้า 2 / 2 · ${APP_VERSION_TAG}`, CANVAS_W - 60, CANVAS_H - 42);
+    ctx2.textAlign = 'left';
+
+    const page2Bytes = dataUrlToUint8Array(canvas2.toDataURL('image/jpeg', 0.94));
+    pages.push({ bytes: page2Bytes, width: CANVAS_W, height: CANVAS_H });
+  }
+
+  const pdfBlob = buildPdfFromJpegPages(pages);
 
   const safeName = (viewDb.profile.name || 'Student').replace(/[^\u0E00-\u0E7Fa-zA-Z0-9_-]+/g, '_');
   const url = URL.createObjectURL(pdfBlob);

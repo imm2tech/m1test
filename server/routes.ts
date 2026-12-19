@@ -357,20 +357,34 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
   /* ==================== HEALTH & BOOTSTRAP ==================== */
   const serverStartedAt = new Date().toISOString();
-  let serverAppVersion = '3.1.0';
+  let serverAppVersion = '3.2.0';
+  let serverAppRevision = 'rev.05';
   try {
     const pkgPath = path.resolve(process.cwd(), 'package.json');
-    const pkgRaw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    const pkgRaw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      version?: string;
+      revision?: string;
+    };
     if (pkgRaw.version && pkgRaw.version.trim()) {
       serverAppVersion = pkgRaw.version.trim();
+    }
+    if (pkgRaw.revision && pkgRaw.revision.trim()) {
+      serverAppRevision = pkgRaw.revision.trim();
     }
   } catch {
     // fallback preserved
   }
+  const serverVersionTag = `v.${serverAppVersion} ${serverAppRevision}`;
   const LEGACY_SCHEMA_VERSION = '3.0.5';
 
   router.get('/health', (_req, res) => {
-    res.json({ ok: true, version: serverAppVersion, timestamp: new Date().toISOString() });
+    res.json({
+      ok: true,
+      version: serverAppVersion,
+      revision: serverAppRevision,
+      versionTag: serverVersionTag,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   router.get('/system/version', (_req, res) => {
@@ -390,6 +404,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
     res.json({
       appVersion: serverAppVersion,
+      appRevision: serverAppRevision,
+      versionTag: serverVersionTag,
       schemaVersion: LEGACY_SCHEMA_VERSION,
       runtimeEnv,
       commitSha,
@@ -404,7 +420,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         approvedCount: stats.byQcStatus.APPROVED ?? 0,
         rejectedCount: stats.byQcStatus.REJECTED ?? 0,
         byQcStatus: stats.byQcStatus,
-        bankVersion: `v${serverAppVersion}-live-${stats.total}q`,
+        bankVersion: `v.${serverAppVersion}-${serverAppRevision}-live-${stats.total}q`,
       },
     });
   });
