@@ -180,7 +180,7 @@ async function apiJson<T>(
 /* ==================== PROTECTED QUESTION BANK APIs ==================== */
 
 export async function fetchQuestionMetadata(
-  limit = 1000,
+  limit = 5000,
   offset = 0
 ): Promise<{
   stats: QuestionBankAggregateStats;

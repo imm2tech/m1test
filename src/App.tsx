@@ -346,7 +346,7 @@ export default function App() {
             err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลนักเรียนจากคลาวด์ได้';
           return null;
         }),
-        fetchQuestionMetadata(2000, 0).catch(() => null),
+        fetchQuestionMetadata(5000, 0).catch(() => null),
         listSecureExamSessions().catch(() => ({
           activeSessions: [] as ExamSession[],
           completedSessions: [] as ExamSession[],
@@ -695,7 +695,7 @@ export default function App() {
 
   const handleRefreshQuestionMetadata = useCallback(async () => {
     try {
-      const metaRes = await fetchQuestionMetadata(2000, 0);
+      const metaRes = await fetchQuestionMetadata(5000, 0);
       if (metaRes && Array.isArray(metaRes.items)) {
         setDb((prev) => ({
           ...prev,

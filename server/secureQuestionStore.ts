@@ -28,6 +28,14 @@ import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
 import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
 import { PRIMARY_P4_P5_QUESTIONS_72 } from './questionBank/primaryP4P5Set72.ts';
 import { ENGLISH_MASTERY_P4_P6_60 } from './questionBank/englishMasterySet60.ts';
+import { ENGLISH_P4_EXPANSION_80 } from './questionBank/englishP4Expansion80.ts';
+import { ENGLISH_P5_EXPANSION_80 } from './questionBank/englishP5Expansion80.ts';
+import { ENGLISH_P6_EXPANSION_80 } from './questionBank/englishP6Expansion80.ts';
+import { MATH_P4_P5_EXPANSION_188 } from './questionBank/mathP4P5Expansion188.ts';
+import { SCIENCE_P4_P5_EXPANSION_188 } from './questionBank/scienceP4P5Expansion188.ts';
+import { THAI_P4_P5_EXPANSION_188 } from './questionBank/thaiP4P5Expansion188.ts';
+import { SOCIAL_P4_P5_EXPANSION_188 } from './questionBank/socialP4P5Expansion188.ts';
+import { APTITUDE_P4_P5_EXPANSION_188 } from './questionBank/aptitudeP4P5Expansion188.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -556,6 +564,150 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent V3.1.3 seeding of 240 original English Expansion questions (80 P4 + 80 P5 + 80 P6)
+  // Brings each grade to 100+ verified English items and total question bank past 1,000 items.
+  const v313EnglishExpansionApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_1_3_ENGLISH_EXPANSION_P4_P6_240') as { key: string } | undefined;
+
+  if (!v313EnglishExpansionApplied) {
+    const nowIso = new Date().toISOString();
+    const insertEngExpStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const allEnglishExpansion240: ProtectedQuestion[] = [
+      ...ENGLISH_P4_EXPANSION_80,
+      ...ENGLISH_P5_EXPANSION_80,
+      ...ENGLISH_P6_EXPANSION_80,
+    ];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of allEnglishExpansion240) {
+        insertEngExpStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored English Mastery P4-P6 expansion item (verified answer key)']),
+          q.sourceTag ?? `ENGLISH_MASTERY_${normalizeGradeLevel(q.gradeLevel)}`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_1_3_ENGLISH_EXPANSION_P4_P6_240',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent V3.1.4 seeding of 940 original P4 & P5 questions across Math, Science, Thai, Social, and Aptitude
+  // (94 per subject per grade × 5 subjects × 2 grades = 940 items) so every subject has >= 100 items in P4, P5, and P6.
+  const v314AllSubjectsApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_1_4_PRIMARY_P4_P5_ALL_SUBJECTS_940') as { key: string } | undefined;
+
+  if (!v314AllSubjectsApplied) {
+    const nowIso = new Date().toISOString();
+    const insertAllSubjStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const allP4P5Expansion940: ProtectedQuestion[] = [
+      ...MATH_P4_P5_EXPANSION_188,
+      ...SCIENCE_P4_P5_EXPANSION_188,
+      ...THAI_P4_P5_EXPANSION_188,
+      ...SOCIAL_P4_P5_EXPANSION_188,
+      ...APTITUDE_P4_P5_EXPANSION_188,
+    ];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of allP4P5Expansion940) {
+        insertAllSubjStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored P4-P5 full-subject expansion item (verified answer key)']),
+          q.sourceTag ?? `CURRICULUM_${normalizeGradeLevel(q.gradeLevel)}_${q.subject.toUpperCase()}`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_1_4_PRIMARY_P4_P5_ALL_SUBJECTS_940',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -683,7 +835,7 @@ export function listQuestionMetadataIndex(
   options: { limit?: number; offset?: number } = {}
 ): QuestionMetadataSummary[] {
   ensureProtectedQuestionBankSeeded(db);
-  const safeLimit = Math.max(1, Math.min(2000, Math.floor(options.limit ?? 1000)));
+  const safeLimit = Math.max(1, Math.min(5000, Math.floor(options.limit ?? 2500)));
   const safeOffset = Math.max(0, Math.floor(options.offset ?? 0));
 
   const rows = db

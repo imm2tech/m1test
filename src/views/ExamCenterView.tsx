@@ -346,6 +346,27 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 <Play className="h-3.5 w-3.5" />
                 สอบจับเวลา {Math.min(36, gradeCounts.P4)} ข้อ
               </button>
+              {gradeCounts.P4 >= 100 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartConfiguredExam({
+                      mode: 'full_mock',
+                      subject: 'all',
+                      difficulty: 'all',
+                      gradeLevel: 'P4',
+                      count: 100,
+                      timeLimitSec: 120 * 60,
+                      perQuestionTargetSec: null,
+                      title: 'สอบใหญ่จำลองสนามจริง ป.4 (100 ข้อ · ครบ 6 วิชา)',
+                    })
+                  }
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-teal-400 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  สอบใหญ่ 100 ข้อ
+                </button>
+              )}
             </div>
           </div>
 
@@ -403,6 +424,27 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 <Play className="h-3.5 w-3.5" />
                 สอบจับเวลา {Math.min(36, gradeCounts.P5)} ข้อ
               </button>
+              {gradeCounts.P5 >= 100 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartConfiguredExam({
+                      mode: 'full_mock',
+                      subject: 'all',
+                      difficulty: 'all',
+                      gradeLevel: 'P5',
+                      count: 100,
+                      timeLimitSec: 120 * 60,
+                      perQuestionTargetSec: null,
+                      title: 'สอบใหญ่จำลองสนามจริง ป.5 (100 ข้อ · ครบ 6 วิชา)',
+                    })
+                  }
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  สอบใหญ่ 100 ข้อ
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -461,6 +503,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           ).map((card) => {
             const avail = englishGradeCounts[card.grade];
             const practiceCount = Math.min(10, Math.max(5, avail));
+            const fullExamCount = Math.min(100, avail);
             return (
               <div
                 key={card.grade}
@@ -516,6 +559,27 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                     <Play className="h-3.5 w-3.5" />
                     สอบ {card.examCount} ข้อ
                   </button>
+                  {avail >= 50 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onStartConfiguredExam({
+                          mode: 'exam',
+                          subject: 'english',
+                          difficulty: 'all',
+                          gradeLevel: card.grade,
+                          count: fullExamCount,
+                          timeLimitSec: fullExamCount * 60,
+                          perQuestionTargetSec: null,
+                          title: `สอบจำลองภาษาอังกฤษชุดใหญ่ ${GRADE_LEVEL_LABELS[card.grade]} (${fullExamCount} ข้อ)`,
+                        })
+                      }
+                      className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border bg-white px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${card.secondaryBtn}`}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      สอบเต็ม {fullExamCount} ข้อ (จับเวลา {fullExamCount} นาที)
+                    </button>
+                  )}
                 </div>
               </div>
             );
