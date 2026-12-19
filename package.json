@@ -2,7 +2,7 @@
   "name": "react-example",
   "private": true,
   "version": "3.2.0",
-  "revision": "rev.05",
+  "revision": "rev.06",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

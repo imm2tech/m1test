@@ -998,20 +998,27 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   >
                     ทุกระดับ
                   </button>
-                  {DIFFICULTY_ORDER.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setDifficulty(d)}
-                      className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                        difficulty === d
-                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {DIFFICULTY_LABELS[d]}
-                    </button>
-                  ))}
+                  {DIFFICULTY_ORDER.map((d) => {
+                    const diffCount = gradeMatchedQuestions.filter(
+                      (q) =>
+                        (mode === 'daily_pretest' || subject === 'all' || q.subject === subject) &&
+                        q.difficulty === d
+                    ).length;
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setDifficulty(d)}
+                        className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                          difficulty === d
+                            ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {DIFFICULTY_LABELS[d]} ({diffCount})
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

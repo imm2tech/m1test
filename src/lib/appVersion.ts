@@ -40,7 +40,7 @@ export interface ServerSystemVersionInfo {
 }
 
 const resolvedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.2.0';
-const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.05';
+const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.06';
 
 export const APP_VERSION = resolvedVersion;
 export const APP_REVISION = resolvedRevision;

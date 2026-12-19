@@ -358,7 +358,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   /* ==================== HEALTH & BOOTSTRAP ==================== */
   const serverStartedAt = new Date().toISOString();
   let serverAppVersion = '3.2.0';
-  let serverAppRevision = 'rev.05';
+  let serverAppRevision = 'rev.06';
   try {
     const pkgPath = path.resolve(process.cwd(), 'package.json');
     const pkgRaw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {

@@ -37,6 +37,12 @@ import { THAI_P4_P5_EXPANSION_188 } from './questionBank/thaiP4P5Expansion188.ts
 import { SOCIAL_P4_P5_EXPANSION_188 } from './questionBank/socialP4P5Expansion188.ts';
 import { APTITUDE_P4_P5_EXPANSION_188 } from './questionBank/aptitudeP4P5Expansion188.ts';
 import { P4_P5_VISUAL_DIAGRAMS } from './questionBank/p4P5VisualDiagrams.ts';
+import { MATH_DIFFICULTY_TIER_92 } from './questionBank/mathDifficultyTier92.ts';
+import { SCIENCE_DIFFICULTY_TIER_92 } from './questionBank/scienceDifficultyTier92.ts';
+import { ENGLISH_DIFFICULTY_TIER_92 } from './questionBank/englishDifficultyTier92.ts';
+import { THAI_DIFFICULTY_TIER_92 } from './questionBank/thaiDifficultyTier92.ts';
+import { SOCIAL_DIFFICULTY_TIER_92 } from './questionBank/socialDifficultyTier92.ts';
+import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTier92.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -734,6 +740,80 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_1_5_P4_P5_VISUAL_DIAGRAMS',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent V3.2.0 seeding of 552 difficulty-tier questions (92 per subject × 6 subjects)
+  // so every grade level (P4, P5, P6) has >= 100 verified items in EVERY difficulty tier (BASIC..EXPERT) -> 2,500 total.
+  const v320DiffTierApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_2_0_ALL_GRADES_ALL_DIFFICULTIES_552') as { key: string } | undefined;
+
+  if (!v320DiffTierApplied) {
+    const nowIso = new Date().toISOString();
+    const insertDiffTierStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const allDifficultyTier552: ProtectedQuestion[] = [
+      ...MATH_DIFFICULTY_TIER_92,
+      ...SCIENCE_DIFFICULTY_TIER_92,
+      ...ENGLISH_DIFFICULTY_TIER_92,
+      ...THAI_DIFFICULTY_TIER_92,
+      ...SOCIAL_DIFFICULTY_TIER_92,
+      ...APTITUDE_DIFFICULTY_TIER_92,
+    ];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of allDifficultyTier552) {
+        insertDiffTierStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool || 'SECURE_EXAM',
+          q.questionType || 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds || 65,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original authored grade × difficulty-tier 100+ expansion item (verified answer key)']),
+          q.sourceTag ?? `DIFFICULTY_TIER_${normalizeGradeLevel(q.gradeLevel)}_${q.subject.toUpperCase()}`,
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_2_0_ALL_GRADES_ALL_DIFFICULTIES_552',
         nowIso
       );
       db.exec('COMMIT');
