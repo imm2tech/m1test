@@ -64,6 +64,26 @@ export function formatSeconds(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatMinutesSecondsTh(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h} ชม. ${m} น. ${String(s).padStart(2, '0')} วิ`;
+  }
+  return `${m} น. ${String(s).padStart(2, '0')} วิ`;
+}
+
+export function formatCompactQuestionTime(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  if (safe === 0) return '—';
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  if (m === 0) return `${s}วิ`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 export function formatDateTimeTh(iso: string | null): string {
   if (!iso) return '-';
   try {

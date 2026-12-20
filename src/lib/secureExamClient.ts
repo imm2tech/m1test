@@ -523,6 +523,7 @@ export async function syncSecureExamProgress(
   sessionId: string,
   payload: {
     elapsedSec?: number;
+    pausedDurationSec?: number;
     currentIndex?: number;
     isPaused?: boolean;
     questionTimes?: Record<string, number>;
@@ -559,6 +560,7 @@ export async function submitSecureExamSession(
   sessionId: string,
   payload: {
     elapsedSec?: number;
+    pausedDurationSec?: number;
     integrityCounts?: {
       tabSwitchCount?: number;
       copyAttemptCount?: number;

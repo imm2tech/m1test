@@ -13,7 +13,7 @@ import {
   formatStructuredAnswerSummary,
   hasStructuredAnswerValue,
 } from '../lib/ruleAnswerGrader';
-import { formatSeconds } from '../lib/storageEngine';
+import { formatMinutesSecondsTh, formatSeconds } from '../lib/storageEngine';
 import { QuestionIllustration } from './QuestionIllustration';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
@@ -104,8 +104,16 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
             ตารางวิเคราะห์ผลสอบรายข้อ (5 คอลัมน์)
           </h3>
           <p className="text-xs text-slate-500">
-            คลิกที่แต่ละแถวเพื่อดูเฉลยละเอียดทีละขั้นตอน · เวลารวม{' '}
-            <span className="font-mono tabular-nums">{formatSeconds(session.elapsedSec)}</span>
+            คลิกที่แต่ละแถวเพื่อดูเฉลยละเอียดทีละขั้นตอน · เวลาทำจริง{' '}
+            <span className="font-mono tabular-nums">{formatMinutesSecondsTh(session.elapsedSec)}</span>
+            {(session.pausedDurationSec ?? 0) > 0 && (
+              <>
+                {' · '}
+                <span className="font-mono text-amber-800 tabular-nums">
+                  พัก {formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}
+                </span>
+              </>
+            )}
             {' · '}
             <span className="font-medium text-emerald-700">ถูก {correctCount}</span>
             {' · '}

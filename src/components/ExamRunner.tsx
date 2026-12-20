@@ -50,7 +50,11 @@ import {
   gradeRuleBasedAnswer,
   hasStructuredAnswerValue,
 } from '../lib/ruleAnswerGrader';
-import { formatSeconds } from '../lib/storageEngine';
+import {
+  formatCompactQuestionTime,
+  formatMinutesSecondsTh,
+  formatSeconds,
+} from '../lib/storageEngine';
 import { FiveColumnResultTable } from './FiveColumnResultTable';
 import { ConfirmDialog } from './ConfirmDialog';
 import { QuestionIllustration } from './QuestionIllustration';
@@ -727,6 +731,70 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     isLocked,
     onUpdateSession,
     onCompleteSession,
+  ]);
+
+  // Live wall-clock accurate Break/Pause timer (counts minutes/seconds spent resting while paused)
+  const lastPauseTickMsRef = useRef<number>(Date.now());
+  const pauseSyncCounterRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (
+      session.status !== 'in_progress' ||
+      !session.isPaused ||
+      secureMode ||
+      isSubmitting ||
+      isLocked
+    ) {
+      return;
+    }
+
+    lastPauseTickMsRef.current = Date.now();
+    pauseSyncCounterRef.current = 0;
+
+    const applyPauseTick = () => {
+      const nowMs = Date.now();
+      const deltaSec = Math.floor((nowMs - lastPauseTickMsRef.current) / 1000);
+      if (deltaSec <= 0) return;
+      lastPauseTickMsRef.current += deltaSec * 1000;
+
+      const latest = sessionRef.current;
+      if (latest.status !== 'in_progress' || !latest.isPaused) return;
+
+      const nextPaused = Math.min(86400, (latest.pausedDurationSec ?? 0) + deltaSec);
+      const updated: ExamSession = {
+        ...latest,
+        pausedDurationSec: nextPaused,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      onUpdateSession(updated);
+
+      pauseSyncCounterRef.current += deltaSec;
+      if (pauseSyncCounterRef.current >= 15 && updated.serverManaged && onSyncProgress) {
+        pauseSyncCounterRef.current = 0;
+        onSyncProgress(updated);
+      }
+    };
+
+    const timer = window.setInterval(applyPauseTick, 1000);
+    const onVisReturn = () => {
+      if (document.visibilityState === 'visible') {
+        applyPauseTick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisReturn);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisReturn);
+    };
+  }, [
+    session.status,
+    session.isPaused,
+    secureMode,
+    isSubmitting,
+    isLocked,
+    onUpdateSession,
+    onSyncProgress,
   ]);
 
   // Periodic server progress heartbeat every 15 seconds while in progress
@@ -1452,13 +1520,80 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">เวลารวม / เฉลี่ย</div>
-              <div className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
-                {formatSeconds(session.elapsedSec)}{' '}
+              <div className="text-xs text-slate-500">เวลาทำจริง / เวลาพัก</div>
+              <div className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                {formatMinutesSecondsTh(session.elapsedSec)}{' '}
                 <span className="text-xs font-normal text-slate-500">
-                  ({session.avgTimePerQuestionSec}s/ข้อ)
+                  ({session.avgTimePerQuestionSec}วิ/ข้อ)
                 </span>
               </div>
+              <div className="mt-0.5 font-mono text-[11px] text-amber-800 tabular-nums">
+                พักรวม: {formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}
+              </div>
+            </div>
+          </div>
+
+          {/* Completed Answer-Sheet Time Map */}
+          <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900">
+                แผนผังกระดาษคำตอบและเวลาที่ใช้แต่ละข้อ ({session.questionIds.length} ข้อ)
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
+                <span>ทำจริง {formatMinutesSecondsTh(session.elapsedSec)}</span>
+                <span>·</span>
+                <span>พักรวม {formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}</span>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+              {session.questionIds.map((qId, idx) => {
+                const att = session.attempts[qId];
+                const qObj = questionMap.get(qId);
+                const qTarget = session.perQuestionTargetSec ?? qObj?.recommendedSeconds ?? 60;
+                const spent = att?.timeSpentSec ?? 0;
+                const isSlow = spent > qTarget;
+                const isGrayTile =
+                  !att ||
+                  att.isUnknown ||
+                  att.skipped ||
+                  (att.selectedIndex === null &&
+                    !att.textAnswer &&
+                    !hasStructuredAnswerValue(att.structuredAnswer));
+                const tileClass = isGrayTile
+                  ? 'border-slate-200 bg-white text-slate-500'
+                  : att.isCorrect
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-red-200 bg-red-50 text-red-900';
+                const ansTag =
+                  att?.selectedIndex !== null && att?.selectedIndex !== undefined
+                    ? CHOICE_LABELS[att.selectedIndex]
+                    : att?.isUnknown
+                      ? '?'
+                      : att?.skipped
+                        ? 'ข้าม'
+                        : att?.textAnswer || hasStructuredAnswerValue(att?.structuredAnswer)
+                          ? '✓'
+                          : '';
+                return (
+                  <div
+                    key={qId}
+                    title={`ข้อ ${idx + 1} · ใช้เวลา ${formatMinutesSecondsTh(spent)} (แนะนำ ${formatMinutesSecondsTh(qTarget)})`}
+                    className={`flex flex-col items-center justify-center rounded-lg border px-1 py-1.5 font-mono tabular-nums ${tileClass}`}
+                  >
+                    <div className="flex items-center gap-0.5 text-[11px] font-bold leading-none">
+                      <span>{idx + 1}</span>
+                      {ansTag && <span className="text-[9px] font-medium opacity-75">{ansTag}</span>}
+                    </div>
+                    <div
+                      className={`mt-1 text-[10px] leading-none ${
+                        isSlow ? 'font-semibold text-amber-800' : 'opacity-75'
+                      }`}
+                    >
+                      {formatCompactQuestionTime(spent)}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -1850,23 +1985,44 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
 
             <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
-                remainingSec !== null && remainingSec < 120
-                  ? 'border-red-300 bg-red-50 text-red-700'
-                  : 'border-sky-200 bg-sky-50/70 text-[#0F4C81]'
-              }`}
-              title={
-                remainingSec !== null
-                  ? 'เวลาสอบคงเหลือทั้งหมด (Total Remaining Exam Time)'
-                  : 'เวลาสอบรวมทั้งหมด (Total Elapsed Exam Time)'
-              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 font-mono text-xs font-semibold text-[#0F4C81] tabular-nums"
+              title="เวลาทำข้อสอบจริงสะสมทั้งหมด (Active Working Time)"
             >
-              <span>
-                {remainingSec !== null
-                  ? `เวลาสอบคงเหลือ ${formatSeconds(remainingSec)}`
-                  : `เวลาสอบรวม ${formatSeconds(session.elapsedSec)}`}
-              </span>
+              <Clock className="h-3.5 w-3.5" />
+              <span>ทำไป {formatMinutesSecondsTh(session.elapsedSec)}</span>
             </div>
+
+            {(!secureMode || (session.pausedDurationSec ?? 0) > 0) && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                  session.isPaused
+                    ? 'border-amber-400 bg-amber-100 text-amber-950'
+                    : (session.pausedDurationSec ?? 0) > 0
+                      ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                      : 'border-slate-200 bg-white text-slate-600'
+                }`}
+                title="เวลาพัก/หยุดเวลาสะสมทั้งหมด (Total Break / Paused Time)"
+              >
+                <Pause className="h-3.5 w-3.5" />
+                <span>
+                  {session.isPaused ? 'กำลังพัก ' : 'พักไป '}
+                  {formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}
+                </span>
+              </div>
+            )}
+
+            {remainingSec !== null && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                  remainingSec < 120
+                    ? 'border-red-300 bg-red-50 text-red-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-800'
+                }`}
+                title="เวลาสอบคงเหลือทั้งหมด (Total Remaining Exam Time)"
+              >
+                <span>เหลือ {formatSeconds(remainingSec)}</span>
+              </div>
+            )}
 
             {/* 5-Minute Inactivity Countdown Badge */}
             <div
@@ -2166,11 +2322,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 <Pause className="h-6 w-6" />
               </div>
               <h3 className="mt-4 text-lg font-semibold text-slate-900">
-                หยุดเวลาการทำข้อสอบชั่วคราว
+                หยุดเวลาการทำข้อสอบชั่วคราว (กำลังจับเวลาพัก)
               </h3>
               <p className="mt-1 max-w-md text-sm text-slate-600">
-                ระบบบันทึกคำตอบและเวลารายข้อไว้ให้เรียบร้อยแล้ว คุณสามารถปิดหน้าจอแล้วกลับมาทำต่อจากศูนย์สอบได้ทุกเมื่อ
+                ระบบหยุดเวลาทำข้อสอบและบันทึกคำตอบรายข้อไว้เรียบร้อยแล้ว ขณะนี้กำลังนับเวลาพักสะสมให้อัตโนมัติ
               </p>
+              <div className="mt-5 grid w-full max-w-md grid-cols-2 gap-3 text-left">
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
+                  <div className="text-[11px] font-medium text-slate-600">เวลาทำข้อสอบไปแล้ว</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-[#0F4C81] tabular-nums">
+                    {formatMinutesSecondsTh(session.elapsedSec)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5">
+                  <div className="text-[11px] font-medium text-amber-900">เวลาพักรวม (กำลังนับ)</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-amber-950 tabular-nums">
+                    {formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}
+                  </div>
+                </div>
+              </div>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
@@ -2642,16 +2812,48 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         {/* Question Navigator Panel */}
         <div className="lg:col-span-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">แผนผังข้อสอบ</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">แผนผังข้อสอบ (กระดาษคำตอบ)</h3>
               <span className="font-mono text-xs text-slate-500 tabular-nums">
                 ปักธง {flaggedCount} ข้อ
               </span>
             </div>
 
-            <div className="mt-4 grid grid-cols-5 gap-2 sm:grid-cols-8 lg:grid-cols-5">
+            {/* Work Time vs Break Time Live Readout */}
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <div className="rounded-lg border border-sky-200/80 bg-sky-50/60 px-2.5 py-2">
+                <div className="text-[10px] font-medium text-slate-600">เวลาทำข้อสอบ</div>
+                <div className="mt-0.5 font-mono text-xs font-bold text-[#0F4C81] tabular-nums">
+                  {formatMinutesSecondsTh(session.elapsedSec)}
+                </div>
+              </div>
+              <div
+                className={`rounded-lg border px-2.5 py-2 ${
+                  session.isPaused
+                    ? 'border-amber-400 bg-amber-100/80'
+                    : (session.pausedDurationSec ?? 0) > 0
+                      ? 'border-amber-200 bg-amber-50/60'
+                      : 'border-slate-200 bg-slate-50/70'
+                }`}
+              >
+                <div className="text-[10px] font-medium text-slate-600">
+                  {session.isPaused ? 'กำลังพัก' : 'เวลาพักรวม'}
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                  {secureMode && (session.pausedDurationSec ?? 0) === 0
+                    ? '0 น. 00 วิ'
+                    : formatMinutesSecondsTh(session.pausedDurationSec ?? 0)}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-5 gap-1.5 sm:grid-cols-8 lg:grid-cols-5">
               {session.questionIds.map((qId, idx) => {
                 const att = session.attempts[qId];
+                const qObj = questionMap.get(qId);
+                const qTarget = session.perQuestionTargetSec ?? qObj?.recommendedSeconds ?? 60;
+                const spent = att?.timeSpentSec ?? 0;
+                const isOverTarget = spent > qTarget;
                 const isCurrent = idx === session.currentIndex;
                 const answered = Boolean(
                   att &&
@@ -2662,6 +2864,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 const isGray = Boolean(att && (att.isUnknown || att.skipped));
                 const flagged = att?.flagged;
                 const rev = !secureMode ? session.revealedAnswers?.[qId] : undefined;
+
+                const ansBadge =
+                  att?.selectedIndex !== null && att?.selectedIndex !== undefined
+                    ? CHOICE_LABELS[att.selectedIndex]
+                    : att?.isUnknown
+                      ? '?'
+                      : att?.skipped
+                        ? '—'
+                        : answered
+                          ? '✓'
+                          : '';
 
                 let cellClass = 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
                 if (isCurrent) {
@@ -2684,15 +2897,44 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     key={qId}
                     type="button"
                     onClick={() => handleGoTo(idx)}
-                    className={`flex h-10 items-center justify-center rounded-lg border font-mono text-xs tabular-nums transition-colors ${cellClass}`}
+                    title={`ข้อ ${idx + 1} · ใช้เวลา ${formatMinutesSecondsTh(spent)} (แนะนำ ${formatMinutesSecondsTh(qTarget)})`}
+                    className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-1 py-1 font-mono tabular-nums transition-colors ${cellClass}`}
                   >
-                    {idx + 1}
+                    <span className="flex items-center gap-0.5 text-xs leading-none">
+                      <span>{idx + 1}</span>
+                      {ansBadge && (
+                        <span
+                          className={`text-[9px] font-semibold ${
+                            isCurrent ? 'text-sky-100' : 'opacity-75'
+                          }`}
+                        >
+                          {ansBadge}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`mt-1 text-[10px] leading-none ${
+                        isCurrent
+                          ? 'text-sky-100'
+                          : isOverTarget
+                            ? 'font-semibold text-amber-700'
+                            : spent > 0
+                              ? 'text-slate-500'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      {formatCompactQuestionTime(spent)}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="mt-5 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
+            <div className="mt-2 text-[11px] text-slate-500">
+              ตัวเลขบรรทัดล่างในแต่ละข้อแสดงเวลาที่ใช้จริง (สีส้ม = เกินเวลาแนะนำ)
+            </div>
+
+            <div className="mt-4 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
               <div className="flex items-center justify-between">
                 <span>ตอบแล้ว</span>
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">

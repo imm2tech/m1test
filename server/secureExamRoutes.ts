@@ -665,17 +665,35 @@ function parseAdaptiveState(raw: string | null | undefined): AdaptiveSessionStat
   return undefined;
 }
 
+function parsePausedDurationFromIntegrityJson(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw) as { __pausedDurationSec?: unknown };
+    if (typeof parsed?.__pausedDurationSec === 'number' && Number.isFinite(parsed.__pausedDurationSec)) {
+      return Math.max(0, Math.min(86400, Math.floor(parsed.__pausedDurationSec)));
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
 function serializeIntegrityWithMeta(
   integrity: ExamIntegritySummary,
   unseenShortfall?: UnseenShortfallNotice,
   regradeHistory?: SessionRegradeRecord[],
-  targetMeta?: TargetBlueprintMeta
+  targetMeta?: TargetBlueprintMeta,
+  pausedDurationSec?: number
 ): string {
   const hasRegrade = Array.isArray(regradeHistory) && regradeHistory.length > 0;
   const hasTarget = Boolean(
     targetMeta && (targetMeta.targetPassPct !== undefined || targetMeta.targetBlueprintLabel)
   );
-  if (!unseenShortfall && !hasRegrade && !hasTarget) {
+  const safePaused =
+    typeof pausedDurationSec === 'number' && Number.isFinite(pausedDurationSec) && pausedDurationSec > 0
+      ? Math.max(0, Math.min(86400, Math.floor(pausedDurationSec)))
+      : 0;
+  if (!unseenShortfall && !hasRegrade && !hasTarget && safePaused === 0) {
     return JSON.stringify(integrity);
   }
   return JSON.stringify({
@@ -683,6 +701,7 @@ function serializeIntegrityWithMeta(
     ...(unseenShortfall ? { __unseenShortfall: unseenShortfall } : {}),
     ...(hasRegrade ? { __regradeHistory: regradeHistory } : {}),
     ...(hasTarget ? { __targetMeta: targetMeta } : {}),
+    ...(safePaused > 0 ? { __pausedDurationSec: safePaused } : {}),
   });
 }
 
@@ -947,6 +966,7 @@ function rowToExamSession(
   const unseenShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
   const regradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
   const targetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+  const pausedDurationSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
   const adaptiveState = parseAdaptiveState(row.adaptive_meta_json);
   const deadlineAt = computeServerDeadlineIso(row);
   return {
@@ -960,6 +980,7 @@ function rowToExamSession(
       : sanitizeAttemptsForInProgress(attempts, Boolean(row.is_secure_mode)),
     currentIndex: row.current_index,
     elapsedSec: row.elapsed_sec,
+    ...(pausedDurationSec > 0 ? { pausedDurationSec } : {}),
     timeLimitSec: row.time_limit_sec,
     deadlineAt,
     perQuestionTargetSec: row.per_question_target_sec,
@@ -2595,6 +2616,7 @@ export function createSecureExamRouter(
       const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
       const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
       const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+      const preservedPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
 
       db.prepare(`
         UPDATE secure_exam_sessions
@@ -2608,7 +2630,8 @@ export function createSecureExamRouter(
           lockedIntegrity,
           preservedShortfall,
           preservedRegradeHistory,
-          preservedTargetMeta
+          preservedTargetMeta,
+          preservedPausedSec
         ),
         nowIso,
         sessionId
@@ -3182,6 +3205,13 @@ export function createSecureExamRouter(
     const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
     const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
     const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+    const prevPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
+    const nextPausedSec =
+      row.is_secure_mode === 1
+        ? prevPausedSec
+        : typeof req.body?.pausedDurationSec === 'number' && Number.isFinite(req.body.pausedDurationSec)
+          ? Math.max(prevPausedSec, Math.min(86400, Math.floor(req.body.pausedDurationSec)))
+          : prevPausedSec;
 
     db.prepare(`
       UPDATE secure_exam_sessions
@@ -3192,12 +3222,25 @@ export function createSecureExamRouter(
       currentIndex,
       elapsedSec,
       isPaused,
-      serializeIntegrityWithMeta(integrity, preservedShortfall, preservedRegradeHistory, preservedTargetMeta),
+      serializeIntegrityWithMeta(
+        integrity,
+        preservedShortfall,
+        preservedRegradeHistory,
+        preservedTargetMeta,
+        nextPausedSec
+      ),
       nowIso,
       sessionId
     );
 
-    return res.json({ ok: true, elapsedSec, currentIndex, isPaused: Boolean(isPaused), updatedAt: nowIso });
+    return res.json({
+      ok: true,
+      elapsedSec,
+      pausedDurationSec: nextPausedSec,
+      currentIndex,
+      isPaused: Boolean(isPaused),
+      updatedAt: nowIso,
+    });
   });
 
   // 8. Authoritative Submit & Server-Side Grading (rejects duplicate submissions & client score tampering!)
@@ -3553,6 +3596,13 @@ export function createSecureExamRouter(
         const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
         const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
         const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+        const prevPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
+        const finalPausedSec =
+          row.is_secure_mode === 1
+            ? prevPausedSec
+            : typeof req.body?.pausedDurationSec === 'number' && Number.isFinite(req.body.pausedDurationSec)
+              ? Math.max(prevPausedSec, Math.min(86400, Math.floor(req.body.pausedDurationSec)))
+              : prevPausedSec;
 
         db.prepare(`
           UPDATE secure_exam_sessions
@@ -3567,7 +3617,13 @@ export function createSecureExamRouter(
           totalQuestions,
           accuracy,
           avgTimePerQuestionSec,
-          serializeIntegrityWithMeta(finalIntegrity, preservedShortfall, preservedRegradeHistory, preservedTargetMeta),
+          serializeIntegrityWithMeta(
+            finalIntegrity,
+            preservedShortfall,
+            preservedRegradeHistory,
+            preservedTargetMeta,
+            finalPausedSec
+          ),
           nowIso,
           nowIso,
           sessionId

@@ -1262,6 +1262,7 @@ export default function App() {
         : undefined;
       void syncSecureExamProgress(session.id, {
         elapsedSec: session.elapsedSec,
+        pausedDurationSec: session.pausedDurationSec ?? 0,
         currentIndex: session.currentIndex,
         isPaused: session.isPaused,
         questionTimes,
@@ -1337,6 +1338,7 @@ export default function App() {
           try {
             const res = await submitSecureExamSession(finalRaw.id, {
               elapsedSec: finalRaw.elapsedSec,
+              pausedDurationSec: finalRaw.pausedDurationSec ?? 0,
               ...(integrityCounts ? { integrityCounts } : {}),
               ...(evidenceEvents ? { evidenceEvents } : {}),
               finalAnswers,

@@ -37,6 +37,7 @@ import { AuthUser, LinkedChildSummary } from '../types/auth';
 import {
   computePerformanceAnalytics,
   formatDateTimeTh,
+  formatMinutesSecondsTh,
   formatSeconds,
 } from '../lib/storageEngine';
 import {
@@ -1325,8 +1326,13 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                                     </div>
                                   )}
                                 </td>
-                                <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums">
-                                  {formatSeconds(h.elapsedSec)}
+                                <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                                  <div>{formatMinutesSecondsTh(h.elapsedSec)}</div>
+                                  {(h.pausedDurationSec ?? 0) > 0 && (
+                                    <div className="text-[10px] font-medium text-amber-800">
+                                      พัก {formatMinutesSecondsTh(h.pausedDurationSec ?? 0)}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-2.5 text-right whitespace-nowrap">
                                   <div className="inline-flex items-center justify-end gap-1.5">
