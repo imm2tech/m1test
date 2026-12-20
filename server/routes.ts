@@ -28,6 +28,7 @@ import {
 } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
+import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import type { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
@@ -2495,6 +2496,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // V3.0.4 Server-Only Protected Question Bank & Secure Exam Engine API
   router.use(
     createSecureExamRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Full User Activity, Play/Pause History, Game Runs & Latest Screen Snapshot Monitor API
+  router.use(
+    createActivityMonitorRouter(db, {
       sessionCookieName: SESSION_COOKIE_NAME,
       googleTokenVerifier: options.googleTokenVerifier,
       firebasePrincipalResolver: options.firebasePrincipalResolver,

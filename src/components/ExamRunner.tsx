@@ -58,6 +58,10 @@ import {
 import { FiveColumnResultTable } from './FiveColumnResultTable';
 import { ConfirmDialog } from './ConfirmDialog';
 import { QuestionIllustration } from './QuestionIllustration';
+import {
+  captureAndUploadScreenSnapshot,
+  logUserActivityEvent,
+} from '../lib/activityMonitorClient';
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
@@ -168,6 +172,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     session.strictPolicy ?? selectedStrictPolicy;
   const isSupervisedStrict = effectiveStrictPolicy === 'supervised_strict';
   const isLocked = isIdleLocked || isViolationLocked;
+  const pauseStartedAtMsRef = useRef<number | null>(session.isPaused ? Date.now() : null);
   const strictViolationsCount =
     (session.integrity?.tabSwitchCount ?? 0) + (session.integrity?.fullscreenExitCount ?? 0);
 
@@ -328,6 +333,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             : (opts?.detail ?? alertText ?? undefined),
         at: nowIso,
       };
+
+      void logUserActivityEvent({
+        category: 'INTEGRITY',
+        eventType: `EXAM_INTEGRITY_${(reachedViolationLimit ? 'VIOLATION_LOCK' : type).toUpperCase()}`,
+        moduleKey: 'exam_runner',
+        screenLabel: latest.title,
+        activityState: 'IN_EXAM',
+        title: `หลักฐานความซื่อสัตย์ (${latest.title}) · ข้อ ${qIndex}`,
+        detail: eventPayload.detail ?? alertText ?? type,
+        pausedSec: awaySec ?? 0,
+        meta: {
+          sessionId: latest.id,
+          questionIndex: qIndex,
+          questionCode: qCode ?? null,
+          integrityLevel: nextLevel,
+        },
+      });
+      if (document.visibilityState === 'visible') {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'exam_runner',
+          screenLabel: latest.title,
+          activityState: 'IN_EXAM',
+          triggerReason: 'integrity_alert',
+          force: true,
+        });
+      }
 
       if (reachedViolationLimit) {
         idleLockedTriggeredRef.current = true;
@@ -1797,13 +1828,56 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const handleTogglePause = () => {
     if (secureMode || isLocked) return;
-    const updated: ExamSession = { ...session, isPaused: !session.isPaused };
+    const willPause = !session.isPaused;
+    const updated: ExamSession = { ...session, isPaused: willPause };
     triggerAutoSave(
       updated,
-      !session.isPaused ? 'หยุดเวลาและบันทึกแล้ว' : 'กลับมาจับเวลาต่อ'
+      willPause ? 'หยุดเวลาและบันทึกแล้ว' : 'กลับมาจับเวลาต่อ'
     );
     if (updated.serverManaged && onSyncProgress) {
       onSyncProgress(updated);
+    }
+    if (willPause) {
+      pauseStartedAtMsRef.current = Date.now();
+      void logUserActivityEvent({
+        category: 'PAUSE',
+        eventType: 'EXAM_PAUSED',
+        moduleKey: 'exam_runner',
+        screenLabel: session.title,
+        activityState: 'PAUSED',
+        title: `กดหยุดพักการทำข้อสอบ: ${session.title}`,
+        detail: `พักที่ข้อ ${session.currentIndex + 1}/${session.totalQuestions} (ทำไปแล้ว ${formatSeconds(session.elapsedSec)})`,
+        meta: { sessionId: session.id, currentIndex: session.currentIndex + 1 },
+      });
+      void captureAndUploadScreenSnapshot({
+        moduleKey: 'exam_runner',
+        screenLabel: session.title,
+        activityState: 'PAUSED',
+        triggerReason: 'exam_pause',
+        force: true,
+      });
+    } else {
+      const breakSec = pauseStartedAtMsRef.current
+        ? Math.max(1, Math.round((Date.now() - pauseStartedAtMsRef.current) / 1000))
+        : 0;
+      pauseStartedAtMsRef.current = null;
+      void logUserActivityEvent({
+        category: 'PAUSE',
+        eventType: 'EXAM_RESUMED',
+        moduleKey: 'exam_runner',
+        screenLabel: session.title,
+        activityState: 'IN_EXAM',
+        title: `กลับมาทำข้อสอบต่อ: ${session.title}`,
+        detail: breakSec > 0 ? `พักไปนาน ${formatMinutesSecondsTh(breakSec)}` : 'เริ่มจับเวลาต่อ',
+        pausedSec: breakSec,
+        meta: { sessionId: session.id, currentIndex: session.currentIndex + 1 },
+      });
+      void captureAndUploadScreenSnapshot({
+        moduleKey: 'exam_runner',
+        screenLabel: session.title,
+        activityState: 'IN_EXAM',
+        triggerReason: 'exam_resume',
+      });
     }
   };
 
@@ -1818,6 +1892,22 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     if (paused.serverManaged && onSyncProgress) {
       onSyncProgress(paused);
     }
+    void logUserActivityEvent({
+      category: 'PAUSE',
+      eventType: 'EXAM_SAVE_EXIT',
+      moduleKey: 'exam_runner',
+      screenLabel: session.title,
+      activityState: 'PAUSED',
+      title: `บันทึกและพักออกกลางคัน: ${session.title}`,
+      detail: `บันทึกไว้ที่ข้อ ${session.currentIndex + 1}/${session.totalQuestions} · เวลาทำ ${formatSeconds(session.elapsedSec)}`,
+      meta: { sessionId: session.id, elapsedSec: session.elapsedSec },
+    });
+    void captureAndUploadScreenSnapshot({
+      moduleKey: 'exam_runner',
+      screenLabel: session.title,
+      activityState: 'PAUSED',
+      triggerReason: 'exam_save_exit',
+    });
     onExitToHub();
   };
 

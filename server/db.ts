@@ -297,6 +297,73 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       adaptive_meta_json TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS user_presence (
+      user_id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'STUDENT',
+      current_module TEXT NOT NULL DEFAULT 'dashboard',
+      current_label TEXT NOT NULL DEFAULT 'หน้าหลัก',
+      activity_state TEXT NOT NULL DEFAULT 'ACTIVE',
+      total_active_sec INTEGER NOT NULL DEFAULT 0,
+      total_paused_sec INTEGER NOT NULL DEFAULT 0,
+      total_game_runs INTEGER NOT NULL DEFAULT 0,
+      total_pause_events INTEGER NOT NULL DEFAULT 0,
+      game_profile_json TEXT,
+      last_seen_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_activity_events (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      module_key TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      paused_sec INTEGER NOT NULL DEFAULT 0,
+      meta_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_game_runs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      game_mode TEXT NOT NULL,
+      title TEXT NOT NULL,
+      subject_filter TEXT NOT NULL DEFAULT 'all',
+      victory INTEGER NOT NULL DEFAULT 0,
+      score INTEGER NOT NULL DEFAULT 0,
+      total_items INTEGER NOT NULL DEFAULT 0,
+      accuracy REAL NOT NULL DEFAULT 0,
+      max_combo INTEGER NOT NULL DEFAULT 0,
+      floors_cleared INTEGER NOT NULL DEFAULT 0,
+      stars_earned INTEGER NOT NULL DEFAULT 0,
+      active_sec INTEGER NOT NULL DEFAULT 0,
+      paused_sec INTEGER NOT NULL DEFAULT 0,
+      coins_earned INTEGER NOT NULL DEFAULT 0,
+      xp_earned INTEGER NOT NULL DEFAULT 0,
+      meta_json TEXT,
+      completed_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_screen_snapshots (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      module_key TEXT NOT NULL DEFAULT '',
+      screen_label TEXT NOT NULL DEFAULT '',
+      activity_state TEXT NOT NULL DEFAULT 'ACTIVE',
+      trigger_reason TEXT NOT NULL DEFAULT 'periodic',
+      viewport_width INTEGER NOT NULL DEFAULT 0,
+      viewport_height INTEGER NOT NULL DEFAULT 0,
+      image_data_url TEXT NOT NULL,
+      captured_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);
@@ -307,6 +374,10 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_pq_topic ON protected_questions(subject, topic);
     CREATE INDEX IF NOT EXISTS idx_pq_code ON protected_questions(code);
     CREATE INDEX IF NOT EXISTS idx_secure_sessions_owner ON secure_exam_sessions(owner_user_id, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON user_activity_events(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_activity_events_ts ON user_activity_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_game_runs_user_ts ON user_game_runs(user_id, completed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_snapshots_user_ts ON user_screen_snapshots(user_id, captured_at DESC);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables

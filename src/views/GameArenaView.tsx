@@ -87,6 +87,11 @@ import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
 import { MatchBlitzGame, MatchBlitzResult } from '../components/game/MatchBlitzGame';
 import { TowerClimbMode, TowerRunSummary, TowerSubjectFilter } from '../components/game/TowerClimbMode';
+import {
+  captureAndUploadScreenSnapshot,
+  logUserActivityEvent,
+  logUserGameRun,
+} from '../lib/activityMonitorClient';
 
 type ArenaPhase = 'HUB' | 'BOSS_BATTLE' | 'SPEED_BLITZ' | 'TOWER_CLIMB' | 'MATCH_BLITZ' | 'SUMMARY';
 type HubTab = 'bosses' | 'tower' | 'match' | 'blitz' | 'quests' | 'pet_shop';
@@ -336,12 +341,30 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const blitzTimerRef = useRef<number | null>(null);
   const runStartMsRef = useRef<number>(Date.now());
+  const sideGameStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
   const runCoinsRef = useRef(0);
   const runXpRef = useRef(0);
   const correctRef = useRef(0);
   const answeredRef = useRef(0);
   const maxComboRef = useRef(0);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
+  const buildCompactProfileSnapshot = useCallback((p: GameArenaProfile) => ({
+    xp: p.xp,
+    level: getLevelInfo(p.xp).level,
+    coins: p.coins,
+    petName: p.petName,
+    petAffection: p.petAffection,
+    bestTowerFloor: p.bestTowerFloor,
+    bestMatchScore: p.bestMatchScore,
+    bestBlitzScore: p.bestBlitzScore,
+    bestCombo: p.bestCombo,
+    totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
+    totalCorrect: p.totalArenaCorrect,
+    totalAnswered: p.totalArenaAnswered,
+  }), []);
 
   runCoinsRef.current = runCoins;
   runXpRef.current = runXp;
@@ -416,18 +439,49 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       playCoinCollect();
     }
 
-    commitProfile((prev) =>
-      applyArenaRunCompletion(prev, {
+    const activeSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
+    const totalCoins = runCoinsRef.current + bonusCoins;
+    const totalXp = runXpRef.current + bonusXp;
+    const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
+
+    let updatedProfileSnap: GameArenaProfile | null = null;
+    commitProfile((prev) => {
+      const next = applyArenaRunCompletion(prev, {
         kind: 'blitz_finish',
         bonusCoins,
         bonusXp,
         blitzScore: finalCorrect,
-      })
-    );
+      });
+      updatedProfileSnap = next;
+      return next;
+    });
 
     if (sessionId && !isOfflineRun) {
-      submitSecureExamSession(sessionId, { elapsedSec: BLITZ_START_SECONDS }).catch(() => {});
+      submitSecureExamSession(sessionId, { elapsedSec: activeSec }).catch(() => {});
     }
+
+    void logUserGameRun({
+      gameMode: 'speed_blitz',
+      title: 'Speed Blitz 60 วินาที',
+      subjectFilter: blitzSubject,
+      victory: finalCorrect >= 5,
+      score: finalCorrect,
+      totalItems: Math.max(finalAnswered, finalCorrect),
+      accuracy,
+      maxCombo: finalCombo,
+      activeSec,
+      coinsEarned: totalCoins,
+      xpEarned: totalXp,
+      gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+    });
+    window.setTimeout(() => {
+      void captureAndUploadScreenSnapshot({
+        moduleKey: 'game_arena',
+        screenLabel: 'สรุปผล Speed Blitz 60 วินาที',
+        activityState: 'IN_GAME',
+        triggerReason: 'game_complete',
+      });
+    }, 600);
 
     setSummaryData({
       mode: 'blitz',
@@ -436,12 +490,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       correctCount: finalCorrect,
       totalAnswered: finalAnswered,
       maxCombo: finalCombo,
-      earnedCoins: runCoinsRef.current + bonusCoins,
-      earnedXp: runXpRef.current + bonusXp,
+      earnedCoins: totalCoins,
+      earnedXp: totalXp,
       blitzSubject,
     });
     setPhase('SUMMARY');
-  }, [blitzSubject, commitProfile, isOfflineRun, sessionId, stopBlitzTimer, triggerConfetti]);
+  }, [blitzSubject, buildCompactProfileSnapshot, commitProfile, isOfflineRun, sessionId, stopBlitzTimer, triggerConfetti]);
 
   // Speed Blitz countdown loop
   useEffect(() => {
@@ -530,6 +584,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setPhase('BOSS_BATTLE');
       } finally {
         setLoadingRun(false);
+        void logUserActivityEvent({
+          category: 'GAME',
+          eventType: 'GAME_STARTED',
+          moduleKey: 'game_arena',
+          screenLabel: `Boss Battle: ${boss.nameTh}`,
+          activityState: 'IN_GAME',
+          title: `เริ่มเล่นดวลบอส: ${boss.nameTh}`,
+          detail: `วิชา ${boss.subject} · เป้าหมาย ${boss.questionCount} ข้อ`,
+        });
+        window.setTimeout(() => {
+          void captureAndUploadScreenSnapshot({
+            moduleKey: 'game_arena',
+            screenLabel: `Boss Battle: ${boss.nameTh}`,
+            activityState: 'IN_GAME',
+            triggerReason: 'game_start',
+          });
+        }, 900);
       }
     },
     [buildOfflineFallbackQuestions, currentGrade]
@@ -587,6 +658,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setPhase('SPEED_BLITZ');
       } finally {
         setLoadingRun(false);
+        void logUserActivityEvent({
+          category: 'GAME',
+          eventType: 'GAME_STARTED',
+          moduleKey: 'game_arena',
+          screenLabel: `Speed Blitz (${target})`,
+          activityState: 'IN_GAME',
+          title: `เริ่มเล่น Speed Blitz 60 วิ (${target})`,
+          detail: 'เริ่มโหมดตอบไวจับเวลา 60 วินาที',
+        });
+        window.setTimeout(() => {
+          void captureAndUploadScreenSnapshot({
+            moduleKey: 'game_arena',
+            screenLabel: `Speed Blitz (${target})`,
+            activityState: 'IN_GAME',
+            triggerReason: 'game_start',
+          });
+        }, 900);
       }
     },
     [buildOfflineFallbackQuestions, currentGrade]
@@ -605,35 +693,69 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         playWrongBuzz();
       }
 
-      commitProfile((prev) =>
-        applyArenaRunCompletion(prev, {
+      const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
+      const totalCoins = runCoinsRef.current + bonusCoins;
+      const totalXp = runXpRef.current + bonusXp;
+      const finalCorrect = correctRef.current;
+      const finalAnswered = answeredRef.current;
+      const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
           kind: victory ? 'boss_victory' : 'boss_defeat',
           bossId: boss.id,
           bossStarsEarned: victory ? starsEarned : undefined,
           bonusCoins,
           bonusXp,
-        })
-      );
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
 
       if (sessionId && !isOfflineRun) {
-        const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
         submitSecureExamSession(sessionId, { elapsedSec: realElapsedSec }).catch(() => {});
       }
+
+      void logUserGameRun({
+        gameMode: 'boss_battle',
+        title: boss.nameTh,
+        subjectFilter: boss.subject,
+        victory,
+        score: finalCorrect,
+        totalItems: Math.max(finalAnswered, finalCorrect),
+        accuracy,
+        maxCombo: maxComboRef.current,
+        starsEarned: victory ? starsEarned : 0,
+        activeSec: realElapsedSec,
+        coinsEarned: totalCoins,
+        xpEarned: totalXp,
+        meta: { bossId: boss.id, heartsRemaining: hearts },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลดวลบอส: ${boss.nameTh}`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
 
       setSummaryData({
         mode: 'boss',
         titleTh: boss.nameTh,
         victory,
-        correctCount: correctRef.current,
-        totalAnswered: answeredRef.current,
+        correctCount: finalCorrect,
+        totalAnswered: finalAnswered,
         maxCombo: maxComboRef.current,
-        earnedCoins: runCoinsRef.current + bonusCoins,
-        earnedXp: runXpRef.current + bonusXp,
+        earnedCoins: totalCoins,
+        earnedXp: totalXp,
         bossConfig: boss,
       });
       setPhase('SUMMARY');
     },
-    [commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti]
+    [buildCompactProfileSnapshot, commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti]
   );
 
   const handleSelectChoice = useCallback(
@@ -953,6 +1075,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
     playPetHappy();
     commitProfile(() => res.nextProfile);
+    void logUserActivityEvent({
+      category: 'GAME',
+      eventType: action === 'feed' ? 'PET_FEED' : 'PET_PLAY',
+      moduleKey: 'game_arena',
+      screenLabel: 'ดูแลคู่หูสัตว์เลี้ยง',
+      activityState: 'IN_GAME',
+      title: action === 'feed' ? `ให้ขนมปลา ${profile.petName}` : `ลูบหัวเล่นกับ ${profile.petName}`,
+      detail: `ความผูกพัน ${res.nextProfile.petAffection}/100 · คงเหลือ ${res.nextProfile.coins} เหรียญ`,
+    });
     if (action === 'feed') {
       showToast(`ให้ขนมปลา ${profile.petName} แล้ว! รับบัฟ +25% XP รอบถัดไป +15 XP`);
     } else {
@@ -973,6 +1104,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     commitProfile(() => res.nextProfile);
     setLastChestReward(res.reward);
     showToast(res.reward.titleTh);
+    void logUserActivityEvent({
+      category: 'GAME',
+      eventType: 'TREASURE_CHEST_OPEN',
+      moduleKey: 'game_arena',
+      screenLabel: 'เปิดหีบสมบัติประจำวัน',
+      activityState: 'IN_GAME',
+      title: `เปิดหีบสมบัติได้: ${res.reward.titleTh}`,
+      detail: `ระดับ ${res.reward.rarity} · เหรียญคงเหลือ ${res.nextProfile.coins}`,
+    });
   };
 
   const handleConsumePowerUpForTower = useCallback(
@@ -1002,17 +1142,47 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (summary.cashedOut || summary.floorsCleared >= 5) {
         triggerConfetti();
       }
-      commitProfile((prev) =>
-        applyArenaRunCompletion(prev, {
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
           kind: 'tower_finish',
           bonusCoins: summary.coinsEarned,
           bonusXp: summary.xpEarned,
           towerFloor: summary.floorsCleared,
           maxComboInRun: summary.maxCombo,
-        })
-      );
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const activeSec = Math.max(5, Math.round((Date.now() - sideGameStartMsRef.current) / 1000));
+      const accuracy =
+        summary.totalAnswered > 0 ? Math.round((summary.floorsCleared / summary.totalAnswered) * 100) : 0;
+      void logUserGameRun({
+        gameMode: 'tower_climb',
+        title: `หอคอยเอาตัวรอด (${summary.subjectFilter})`,
+        subjectFilter: summary.subjectFilter,
+        victory: summary.cashedOut || summary.floorsCleared >= 5,
+        score: summary.floorsCleared,
+        totalItems: Math.max(summary.totalAnswered, summary.floorsCleared),
+        accuracy,
+        maxCombo: summary.maxCombo,
+        floorsCleared: summary.floorsCleared,
+        activeSec,
+        coinsEarned: summary.coinsEarned,
+        xpEarned: summary.xpEarned,
+        meta: { cashedOut: summary.cashedOut },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลหอคอยเอาตัวรอด ชั้น ${summary.floorsCleared}`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
     },
-    [commitProfile, triggerConfetti]
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti]
   );
 
   const handleMatchBlitzComplete = useCallback(
@@ -1020,18 +1190,45 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.pairsMatched >= 6) {
         triggerConfetti();
       }
-      commitProfile((prev) =>
-        applyArenaRunCompletion(prev, {
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
           kind: 'match_finish',
           bonusCoins: res.coinsEarned,
           bonusXp: res.xpEarned,
           matchScore: res.score,
           correctDelta: res.pairsMatched,
           maxComboInRun: res.maxCombo,
-        })
-      );
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const activeSec = Math.max(5, Math.round((Date.now() - sideGameStartMsRef.current) / 1000));
+      void logUserGameRun({
+        gameMode: 'match_blitz',
+        title: `จับคู่สายฟ้า: ${res.deckTitleTh}`,
+        subjectFilter: res.deckId,
+        victory: res.pairsMatched >= 6,
+        score: res.score,
+        totalItems: res.pairsMatched,
+        accuracy: res.pairsMatched > 0 ? 100 : 0,
+        maxCombo: res.maxCombo,
+        activeSec,
+        coinsEarned: res.coinsEarned,
+        xpEarned: res.xpEarned,
+        meta: { wavesCleared: res.wavesCleared },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลจับคู่สายฟ้า (${res.score} คะแนน)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
     },
-    [commitProfile, triggerConfetti]
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti]
   );
 
   const petReactionLine = useMemo(() => {
@@ -1828,8 +2025,26 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      sideGameStartMsRef.current = Date.now();
                       setTowerSubject(entry.key);
                       setPhase('TOWER_CLIMB');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `หอคอยเอาตัวรอด: ${entry.title}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มปีนหอคอยเอาตัวรอด (${entry.title})`,
+                        detail: entry.desc,
+                      });
+                      window.setTimeout(() => {
+                        void captureAndUploadScreenSnapshot({
+                          moduleKey: 'game_arena',
+                          screenLabel: `หอคอยเอาตัวรอด: ${entry.title}`,
+                          activityState: 'IN_GAME',
+                          triggerReason: 'game_start',
+                        });
+                      }, 900);
                     }}
                     className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
                   >
@@ -1878,8 +2093,26 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    sideGameStartMsRef.current = Date.now();
                     setMatchDeckId(deck.id);
                     setPhase('MATCH_BLITZ');
+                    void logUserActivityEvent({
+                      category: 'GAME',
+                      eventType: 'GAME_STARTED',
+                      moduleKey: 'game_arena',
+                      screenLabel: `จับคู่สายฟ้า: ${deck.titleTh}`,
+                      activityState: 'IN_GAME',
+                      title: `เริ่มจับคู่สายฟ้า (${deck.titleTh})`,
+                      detail: deck.subtitleTh,
+                    });
+                    window.setTimeout(() => {
+                      void captureAndUploadScreenSnapshot({
+                        moduleKey: 'game_arena',
+                        screenLabel: `จับคู่สายฟ้า: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        triggerReason: 'game_start',
+                      });
+                    }, 900);
                   }}
                   className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
                 >

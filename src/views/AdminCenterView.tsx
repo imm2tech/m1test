@@ -90,6 +90,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
 import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
 import { QuestionImportModal } from '../components/QuestionImportModal';
+import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -130,7 +131,15 @@ interface AdminCenterViewProps {
   onAddLog: (level: 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR', module: string, action: string, message: string) => void;
 }
 
-type AdminTab = 'users' | 'academic_qc' | 'mastery_policy' | 'security' | 'cloud' | 'qa' | 'maintenance';
+type AdminTab =
+  | 'monitor'
+  | 'users'
+  | 'academic_qc'
+  | 'mastery_policy'
+  | 'security'
+  | 'cloud'
+  | 'qa'
+  | 'maintenance';
 
 export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   db,
@@ -852,6 +861,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         {(
           [
             {
+              key: 'monitor',
+              label: 'ติดตามผู้ใช้งาน & ภาพหน้าจอ',
+            },
+            {
               key: 'users',
               label:
                 pendingApprovalUsers.length > 0
@@ -891,6 +904,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           {adminMsg}
         </div>
       )}
+
+      {/* ==================== TAB 0: LIVE MONITOR, ACTIVITY & SCREEN SNAPSHOTS ==================== */}
+      {tab === 'monitor' && <AdminActivityMonitorPanel managedUsers={managedUsers} />}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
       {tab === 'mastery_policy' && (

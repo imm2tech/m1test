@@ -107,6 +107,13 @@ import {
   submitSecureExamSession,
   syncSecureExamProgress,
 } from './lib/secureExamClient';
+import {
+  ActivityLiveState,
+  captureAndUploadScreenSnapshot,
+  logUserActivityEvent,
+  sendActivityHeartbeat,
+} from './lib/activityMonitorClient';
+import { getLevelInfo, loadArenaProfile } from './lib/gameArenaEngine';
 import { setActiveMasteryPolicy } from './lib/masteryEngine';
 import { normalizeCalendarDateYmd } from './lib/dateUtils';
 import { isAttemptCounted } from './lib/reportMetrics';
@@ -734,6 +741,15 @@ export default function App() {
       setCompletedPreviewSession(null);
       setActiveModule(getDefaultModuleForRole(user.role));
       void hydrateUserWorkspace(user);
+      void logUserActivityEvent({
+        category: 'AUTH',
+        eventType: 'USER_LOGIN',
+        moduleKey: getDefaultModuleForRole(user.role),
+        screenLabel: 'เข้าสู่ระบบ',
+        activityState: 'ACTIVE',
+        title: `${user.displayName} เข้าสู่ระบบ (${user.role})`,
+        detail: `เริ่มใช้งานระบบด้วยบัญชี ${user.email}`,
+      });
     },
     [hydrateUserWorkspace]
   );
@@ -741,6 +757,17 @@ export default function App() {
   const handleLogout = useCallback(async () => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
+    }
+    if (authUser) {
+      await logUserActivityEvent({
+        category: 'AUTH',
+        eventType: 'USER_LOGOUT',
+        moduleKey: activeModule,
+        screenLabel: 'ออกจากระบบ',
+        activityState: 'IDLE',
+        title: `${authUser.displayName} ออกจากระบบ`,
+        detail: 'ผู้ใช้งานกดออกจากระบบเรียบร้อย',
+      });
     }
     await logoutSession();
     clearCachedAccessToken();
@@ -754,7 +781,7 @@ export default function App() {
     setAccessToken(null);
     setApiVerification(null);
     setDb(createInitialDatabase());
-  }, []);
+  }, [activeModule, authUser]);
 
   const questionMap = useMemo(() => {
     const map = new Map<string, Question>();
@@ -772,6 +799,194 @@ export default function App() {
     if (!runningSessionId) return null;
     return db.activeSessions.find((s) => s.id === runningSessionId) ?? null;
   }, [db.activeSessions, runningSessionId, completedPreviewSession]);
+
+  // Global user activity, pause/play duration, and screen snapshot monitor (Admin Live Inspector)
+  const activityCtxRef = useRef<{
+    moduleKey: string;
+    screenLabel: string;
+    activityState: ActivityLiveState;
+    userId: string | null;
+  }>({
+    moduleKey: 'dashboard',
+    screenLabel: 'Dashboard',
+    activityState: 'ACTIVE',
+    userId: null,
+  });
+
+  const currentModuleLabel = useMemo(() => {
+    if (runningSession) {
+      return runningSession.status === 'completed'
+        ? `ผลสอบ: ${runningSession.title}`
+        : `กำลังสอบ: ${runningSession.title}`;
+    }
+    return NAV_ITEMS.find((item) => item.key === activeModule)?.label ?? activeModule;
+  }, [activeModule, runningSession]);
+
+  const currentActivityState: ActivityLiveState = useMemo(() => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return 'PAUSED';
+    }
+    if (runningSession) {
+      if (runningSession.status === 'completed') return 'ACTIVE';
+      return runningSession.isPaused ? 'PAUSED' : 'IN_EXAM';
+    }
+    if (activeModule === 'game_arena') return 'IN_GAME';
+    return 'ACTIVE';
+  }, [activeModule, runningSession]);
+
+  activityCtxRef.current = {
+    moduleKey: runningSession ? 'exam_runner' : activeModule,
+    screenLabel: currentModuleLabel,
+    activityState: currentActivityState,
+    userId: authUser?.id ?? null,
+  };
+
+  // Log navigation transitions and capture settled screen snapshot
+  useEffect(() => {
+    if (!authUser) return;
+    const modKey = runningSession ? 'exam_runner' : activeModule;
+    const label = currentModuleLabel;
+    const state = currentActivityState;
+
+    void logUserActivityEvent({
+      category: runningSession ? 'EXAM' : activeModule === 'game_arena' ? 'GAME' : 'NAV',
+      eventType: runningSession ? 'EXAM_SCREEN_VIEW' : 'PAGE_VIEW',
+      moduleKey: modKey,
+      screenLabel: label,
+      activityState: state,
+      title: `เปิดหน้า: ${label}`,
+      detail: runningSession
+        ? `โหมด ${runningSession.mode} · สถานะ ${runningSession.status}`
+        : `สลับมายังเมนู ${label}`,
+    });
+
+    const snapTimer = window.setTimeout(() => {
+      const ctx = activityCtxRef.current;
+      if (!ctx.userId) return;
+      void captureAndUploadScreenSnapshot({
+        moduleKey: ctx.moduleKey,
+        screenLabel: ctx.screenLabel,
+        activityState: ctx.activityState,
+        triggerReason: 'navigation',
+      });
+    }, 1200);
+
+    return () => window.clearTimeout(snapTimer);
+  }, [authUser?.id, activeModule, runningSession?.id, runningSession?.status]);
+
+  // 15s active/paused heartbeat, visibility pause/resume tracking, and periodic screen snapshot (~30s)
+  useEffect(() => {
+    if (!authUser) return;
+    const userId = authUser.id;
+    let hiddenSinceMs: number | null =
+      typeof document !== 'undefined' && document.visibilityState !== 'visible' ? Date.now() : null;
+    let tickCount = 0;
+
+    const getCompactGameProfile = () => {
+      try {
+        const gp = loadArenaProfile(userId);
+        const lv = getLevelInfo(gp.xp);
+        return {
+          xp: gp.xp,
+          level: lv.level,
+          coins: gp.coins,
+          petName: gp.petName,
+          petAffection: gp.petAffection,
+          bestTowerFloor: gp.bestTowerFloor,
+          bestMatchScore: gp.bestMatchScore,
+          bestBlitzScore: gp.bestBlitzScore,
+          bestCombo: gp.bestCombo,
+          totalBossDefeats: Object.values(gp.bossDefeats).reduce((sum, n) => sum + n, 0),
+          totalCorrect: gp.totalArenaCorrect,
+          totalAnswered: gp.totalArenaAnswered,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    // Immediate presence ping on login
+    void sendActivityHeartbeat({
+      currentModule: activityCtxRef.current.moduleKey,
+      currentLabel: activityCtxRef.current.screenLabel,
+      activityState: activityCtxRef.current.activityState,
+      deltaActiveSec: 0,
+      deltaPausedSec: 0,
+      gameProfile: getCompactGameProfile(),
+    });
+
+    const onVisibilityChange = () => {
+      const ctx = activityCtxRef.current;
+      if (document.visibilityState !== 'visible') {
+        hiddenSinceMs = Date.now();
+        void logUserActivityEvent({
+          category: 'PAUSE',
+          eventType: 'TAB_HIDDEN_BREAK',
+          moduleKey: ctx.moduleKey,
+          screenLabel: ctx.screenLabel,
+          activityState: 'PAUSED',
+          title: `พักหน้าจอ / สลับแท็บออกจาก ${ctx.screenLabel}`,
+          detail: 'ระบบเริ่มนับเวลาพักจากการสลับหน้าต่างหรือพักเบรก',
+        });
+      } else {
+        const pausedSec = hiddenSinceMs ? Math.max(1, Math.round((Date.now() - hiddenSinceMs) / 1000)) : 0;
+        hiddenSinceMs = null;
+        void logUserActivityEvent({
+          category: 'PAUSE',
+          eventType: 'TAB_RETURNED',
+          moduleKey: ctx.moduleKey,
+          screenLabel: ctx.screenLabel,
+          activityState: ctx.activityState === 'PAUSED' ? 'ACTIVE' : ctx.activityState,
+          title: `กลับเข้าหน้าจอ ${ctx.screenLabel}`,
+          detail: pausedSec > 0 ? `พักหรือสลับออกไปนาน ${pausedSec} วินาที` : 'กลับเข้าใช้งานต่อ',
+          pausedSec,
+        });
+        window.setTimeout(() => {
+          const latestCtx = activityCtxRef.current;
+          void captureAndUploadScreenSnapshot({
+            moduleKey: latestCtx.moduleKey,
+            screenLabel: latestCtx.screenLabel,
+            activityState: latestCtx.activityState,
+            triggerReason: 'tab_return',
+            force: true,
+          });
+        }, 700);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const intervalId = window.setInterval(() => {
+      tickCount += 1;
+      const ctx = activityCtxRef.current;
+      const isPausedNow =
+        document.visibilityState !== 'visible' || ctx.activityState === 'PAUSED';
+      const liveState: ActivityLiveState = isPausedNow ? 'PAUSED' : ctx.activityState;
+
+      void sendActivityHeartbeat({
+        currentModule: ctx.moduleKey,
+        currentLabel: ctx.screenLabel,
+        activityState: liveState,
+        deltaActiveSec: isPausedNow ? 0 : 15,
+        deltaPausedSec: isPausedNow ? 15 : 0,
+        gameProfile: getCompactGameProfile(),
+      });
+
+      if (!isPausedNow && tickCount % 2 === 0) {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: ctx.moduleKey,
+          screenLabel: ctx.screenLabel,
+          activityState: liveState,
+          triggerReason: 'periodic',
+        });
+      }
+    }, 15_000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [authUser?.id]);
 
   const appendLog = useCallback(
     (level: 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR', module: string, action: string, message: string) => {
