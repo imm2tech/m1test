@@ -273,31 +273,64 @@ export async function runLiveAutomatedQASuite(db: AppDatabase): Promise<QATestIt
     const set6 = buildDailyPretestQuestions(db, 6);
     const set24 = buildDailyPretestQuestions(db, 24);
     const uniqueSubj6 = new Set(set6.map((q) => q.subject)).size;
-    const mockSession = createExamSession({
+    const baseSession = createExamSession({
       mode: 'daily_pretest',
       title: 'QA Daily Pretest',
       subjectFilter: 'all',
       questions: set6,
       timeLimitSec: null,
     });
+    const buildAnsweredMock = (sessionId: string, correctCount: number) => {
+      const answeredAttempts = { ...baseSession.attempts };
+      set6.forEach((q, idx) => {
+        answeredAttempts[q.id] = {
+          ...answeredAttempts[q.id],
+          selectedIndex: 0,
+          isCorrect: idx < correctCount,
+          timeSpentSec: 15,
+        };
+      });
+      return {
+        ...baseSession,
+        id: sessionId,
+        status: 'completed' as const,
+        attempts: answeredAttempts,
+        score: correctCount,
+        accuracy: Math.round((correctCount / Math.max(1, set6.length)) * 1000) / 10,
+      };
+    };
+
+    const emptyBase = {
+      ...db.dailyPretest,
+      currentStreak: 0,
+      longestStreak: 0,
+      lastCompletedDate: null,
+      records: [],
+    };
+    const stZeroGuard = recordDailyPretestCompletion(emptyBase, baseSession, '2026-12-07');
     const st1 = recordDailyPretestCompletion(
-      { ...db.dailyPretest, currentStreak: 0, longestStreak: 0, lastCompletedDate: null, records: [] },
-      { ...mockSession, score: 5, accuracy: 83.3 },
+      emptyBase,
+      buildAnsweredMock('qa-dp-day1', 5),
       '2026-12-07'
     );
     const st2 = recordDailyPretestCompletion(
       st1,
-      { ...mockSession, score: 6, accuracy: 100 },
+      buildAnsweredMock('qa-dp-day2', 6),
       '2026-12-08'
     );
-    const pass = set6.length === 6 && uniqueSubj6 === 6 && set24.length === 24 && st2.currentStreak === 2;
+    const pass =
+      set6.length === 6 &&
+      uniqueSubj6 === 6 &&
+      set24.length === 24 &&
+      stZeroGuard.currentStreak === 0 &&
+      st2.currentStreak === 2;
     results.push({
       id: 'QA-09',
       phase: 'V3.0 Daily Pretest',
       name: 'Daily Pretest (6 ข้อ = ครบ 6 วิชา, ปรับได้ 6–100 ข้อ และนับ Streak ต่อเนื่อง)',
       status: pass ? 'PASS' : 'FAIL',
       durationMs: Math.round(performance.now() - t0),
-      evidence: `default6=${set6.length} (${uniqueSubj6}/6 วิชา), custom24=${set24.length}, streak2Days=${st2.currentStreak}`,
+      evidence: `default6=${set6.length} (${uniqueSubj6}/6 วิชา), custom24=${set24.length}, zeroAnswerGuard=${stZeroGuard.currentStreak === 0}, streak2Days=${st2.currentStreak}`,
     });
   }
 

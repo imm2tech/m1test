@@ -282,24 +282,64 @@ async function findOrCreateSpreadsheetInFolder(
   return { id: created.id, created: true };
 }
 
-async function ensureSpreadsheetTabs(token: string, spreadsheetId: string): Promise<void> {
+async function ensureSpreadsheetTabs(
+  token: string,
+  spreadsheetId: string,
+  minRowCounts: Partial<Record<string, number>> = {}
+): Promise<void> {
   const meta = await googleApiFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties`,
     token
   );
-  const existingTitles = new Set<string>(
-    (meta.sheets ?? []).map((s: { properties?: { title?: string } }) => s.properties?.title ?? '')
-  );
+  const existingSheets = new Map<
+    string,
+    { sheetId: number; rowCount: number; columnCount: number }
+  >();
+  for (const s of (meta.sheets ?? []) as Array<{
+    properties?: {
+      sheetId?: number;
+      title?: string;
+      gridProperties?: { rowCount?: number; columnCount?: number };
+    };
+  }>) {
+    const title = s.properties?.title ?? '';
+    if (title && typeof s.properties?.sheetId === 'number') {
+      existingSheets.set(title, {
+        sheetId: s.properties.sheetId,
+        rowCount: s.properties.gridProperties?.rowCount ?? 1000,
+        columnCount: s.properties.gridProperties?.columnCount ?? 26,
+      });
+    }
+  }
 
   const requests: Record<string, unknown>[] = [];
   for (const tab of REQUIRED_TABS) {
-    if (!existingTitles.has(tab)) {
+    const desiredRows = Math.max(1000, Math.ceil(minRowCounts[tab] ?? 1000));
+    const existing = existingSheets.get(tab);
+    if (!existing) {
       requests.push({
         addSheet: {
           properties: {
             title: tab,
-            gridProperties: { frozenRowCount: 1 },
+            gridProperties: {
+              frozenRowCount: 1,
+              rowCount: desiredRows,
+              columnCount: 26,
+            },
           },
+        },
+      });
+    } else if (existing.rowCount < desiredRows || existing.columnCount < 20) {
+      requests.push({
+        updateSheetProperties: {
+          properties: {
+            sheetId: existing.sheetId,
+            gridProperties: {
+              rowCount: Math.max(existing.rowCount, desiredRows),
+              columnCount: Math.max(existing.columnCount, 26),
+            },
+          },
+          fields: 'gridProperties.rowCount,gridProperties.columnCount',
         },
       });
     }
@@ -323,7 +363,6 @@ export async function syncDatabaseToSheets(
   spreadsheetId: string,
   db: AppDatabase
 ): Promise<void> {
-  await ensureSpreadsheetTabs(token, spreadsheetId);
 
   const questionRows = [
     [
@@ -353,10 +392,10 @@ export async function syncDatabaseToSheets(
       q.subtopic ?? q.topic,
       q.difficulty,
       q.question,
-      q.choices[0],
-      q.choices[1],
-      q.choices[2],
-      q.choices[3],
+      q.choices?.[0] ?? '',
+      q.choices?.[1] ?? '',
+      q.choices?.[2] ?? '',
+      q.choices?.[3] ?? '',
       q.correctIndex ?? '',
       q.explanation ?? '',
       q.recommendedSeconds,
@@ -463,7 +502,20 @@ export async function syncDatabaseToSheets(
     ]),
   ];
 
-  // Clear non-question tabs & Questions_100 idempotently
+  // Ensure every tab exists AND has enough grid rows for the full dataset (+ buffer)
+  await ensureSpreadsheetTabs(token, spreadsheetId, {
+    Questions_100: questionRows.length + 200,
+    Exam_History: historyRows.length + 100,
+    Wrong_Answers: wrongRows.length + 100,
+    Active_Sessions: sessionRows.length + 50,
+    System_Logs: logRows.length + 50,
+    Backups_Meta: backupRows.length + 50,
+    Daily_Pretest: dailyPretestRows.length + 50,
+    Study_Plan_90D: studyPlanRows.length + 20,
+    Target_Schools: targetSchoolRows.length + 20,
+  });
+
+  // Clear tabs idempotently using unbounded column ranges (never exceeds grid row limits)
   await googleApiFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
     token,
@@ -471,9 +523,7 @@ export async function syncDatabaseToSheets(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ranges: REQUIRED_TABS.map((t) =>
-          t === 'Questions_100' ? `${t}!A1:Z50050` : `${t}!A1:Z5000`
-        ),
+        ranges: REQUIRED_TABS.map((t) => `${t}!A:Z`),
       }),
     }
   );
@@ -586,8 +636,13 @@ export async function syncUserMetadataToSheets(
   spreadsheetId: string,
   meta: CloudUserMetadataPayload
 ): Promise<void> {
-  await ensureSpreadsheetTabs(token, spreadsheetId);
   const { usersRows, linksRows, studentIndexRows, auditRows } = buildSanitizedUserMetadataRows(meta);
+  await ensureSpreadsheetTabs(token, spreadsheetId, {
+    Users_Directory: usersRows.length + 100,
+    Parent_Student_Links: linksRows.length + 100,
+    Student_Records_Index: studentIndexRows.length + 100,
+    Auth_Audit_Log: auditRows.length + 100,
+  });
 
   await googleApiFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
@@ -597,10 +652,10 @@ export async function syncUserMetadataToSheets(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ranges: [
-          'Users_Directory!A1:Z5000',
-          'Parent_Student_Links!A1:Z5000',
-          'Auth_Audit_Log!A1:Z5000',
-          'Student_Records_Index!A1:Z5000',
+          'Users_Directory!A:Z',
+          'Parent_Student_Links!A:Z',
+          'Auth_Audit_Log!A:Z',
+          'Student_Records_Index!A:Z',
         ],
       }),
     }
@@ -635,7 +690,6 @@ export async function syncIncrementalQuestionsToSheets(
   spreadsheetId: string,
   db: AppDatabase
 ): Promise<{ appendedCount: number; syncedIds: string[] }> {
-  await ensureSpreadsheetTabs(token, spreadsheetId);
   const syncedSet = new Set(db.expansion?.syncedQuestionIds ?? []);
   const deltaQuestions = db.questions.filter(
     (q) => (q.reviewStatus ?? 'approved') === 'approved' && !syncedSet.has(q.id)
@@ -645,6 +699,10 @@ export async function syncIncrementalQuestionsToSheets(
     return { appendedCount: 0, syncedIds: Array.from(syncedSet) };
   }
 
+  await ensureSpreadsheetTabs(token, spreadsheetId, {
+    Questions_100: db.questions.length + 200,
+  });
+
   const rows = deltaQuestions.map((q) => [
     q.id,
     q.code,
@@ -653,10 +711,10 @@ export async function syncIncrementalQuestionsToSheets(
     q.subtopic ?? q.topic,
     q.difficulty,
     q.question,
-    q.choices[0],
-    q.choices[1],
-    q.choices[2],
-    q.choices[3],
+    q.choices?.[0] ?? '',
+    q.choices?.[1] ?? '',
+    q.choices?.[2] ?? '',
+    q.choices?.[3] ?? '',
     q.correctIndex ?? '',
     q.explanation ?? '',
     q.recommendedSeconds,
@@ -792,7 +850,7 @@ export async function runAutomatedCloudProvisioning(
     detail: sheet.id,
   });
 
-  onProgress({ step: 3, totalSteps, label: `ตั้งค่าโครงสร้าง 9 แท็บ V3.0 และซิงก์ข้อสอบ ${db.questions.length} ข้อแบบ Batch`, status: 'running' });
+  onProgress({ step: 3, totalSteps, label: `ตั้งค่าโครงสร้าง ${REQUIRED_TABS.length} แท็บ V3.0 และซิงก์ข้อสอบ ${db.questions.length} ข้อแบบ Batch`, status: 'running' });
   await syncDatabaseToSheets(token, sheet.id, db);
   onProgress({
     step: 3,
