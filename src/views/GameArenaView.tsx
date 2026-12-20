@@ -21,6 +21,12 @@ import {
   Edit3,
   Flame,
   Divide,
+  Castle,
+  Layers,
+  Star,
+  Smile,
+  Fish,
+  PackageOpen,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -41,23 +47,35 @@ import {
   ARENA_BADGES,
   ARENA_BOSSES,
   ArenaBossConfig,
+  CHEST_SPIN_COST,
+  ChestRewardResult,
   GameArenaProfile,
+  MATCH_DECKS,
+  MatchDeckId,
   PET_ACCESSORIES,
   PET_IMAGE_SRC,
   POWER_UP_SHOP,
   PetAccessoryId,
   PowerUpKey,
+  TOWER_FORTRESS_IMAGE_SRC,
+  TREASURE_CHEST_IMAGE_SRC,
   applyArenaAnswerProgress,
   applyArenaRunCompletion,
+  feedOrPlayWithPet,
   getLevelInfo,
+  getPetEvolution,
+  isDailyFreeChestAvailable,
   loadArenaProfile,
+  openArenaTreasureChest,
   saveArenaProfile,
 } from '../lib/gameArenaEngine';
 import {
   isGameSoundEnabled,
   playBossHit,
+  playChestOpen,
   playCoinCollect,
   playCorrectChime,
+  playPetHappy,
   playPowerUpSound,
   playTickUrgent,
   playVictoryFanfare,
@@ -67,9 +85,11 @@ import {
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
+import { MatchBlitzGame, MatchBlitzResult } from '../components/game/MatchBlitzGame';
+import { TowerClimbMode, TowerRunSummary, TowerSubjectFilter } from '../components/game/TowerClimbMode';
 
-type ArenaPhase = 'HUB' | 'BOSS_BATTLE' | 'SPEED_BLITZ' | 'SUMMARY';
-type HubTab = 'bosses' | 'blitz' | 'pet_shop' | 'quests';
+type ArenaPhase = 'HUB' | 'BOSS_BATTLE' | 'SPEED_BLITZ' | 'TOWER_CLIMB' | 'MATCH_BLITZ' | 'SUMMARY';
+type HubTab = 'bosses' | 'tower' | 'match' | 'blitz' | 'quests' | 'pet_shop';
 
 interface GameArenaViewProps {
   userId: string;
@@ -215,21 +235,35 @@ const BossArtwork: React.FC<{
 const PetPortrait: React.FC<{
   petName: string;
   accessory: PetAccessoryId | null;
+  imageSrc?: string;
+  stage?: 1 | 2 | 3;
   size?: 'sm' | 'md' | 'lg';
-}> = ({ petName, accessory, size = 'md' }) => {
+}> = ({ petName, accessory, imageSrc, stage = 1, size = 'md' }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const srcToUse = imageSrc || PET_IMAGE_SRC;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [srcToUse]);
+
   const dimClass =
     size === 'lg' ? 'h-28 w-28 sm:h-32 sm:w-32' : size === 'sm' ? 'h-14 w-14' : 'h-20 w-20';
   const equippedMeta = PET_ACCESSORIES.find((a) => a.id === accessory);
+  const borderClass =
+    stage === 3
+      ? 'border-indigo-400 ring-2 ring-amber-300/60'
+      : stage === 2
+      ? 'border-sky-400'
+      : 'border-amber-300';
 
   return (
     <div className="relative inline-flex shrink-0 flex-col items-center">
       <div
-        className={`relative overflow-hidden rounded-2xl border-2 border-amber-300 bg-amber-50 ${dimClass}`}
+        className={`relative overflow-hidden rounded-2xl border-2 bg-amber-50 ${borderClass} ${dimClass}`}
       >
         {!imgFailed ? (
           <img
-            src={PET_IMAGE_SRC}
+            src={srcToUse}
             alt={petName}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
@@ -293,7 +327,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
 
+  // New game modes & chest state
+  const [towerSubject, setTowerSubject] = useState<TowerSubjectFilter>('onet');
+  const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
+  const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
+  const [chestImgFailed, setChestImgFailed] = useState(false);
+  const [towerBannerFailed, setTowerBannerFailed] = useState(false);
+
   const blitzTimerRef = useRef<number | null>(null);
+  const runStartMsRef = useRef<number>(Date.now());
+  const questionStartMsRef = useRef<number>(Date.now());
   const runCoinsRef = useRef(0);
   const runXpRef = useRef(0);
   const correctRef = useRef(0);
@@ -342,6 +385,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   };
 
   const levelInfo = useMemo(() => getLevelInfo(profile.xp), [profile.xp]);
+  const petEvo = useMemo(() => getPetEvolution(profile.xp), [profile.xp]);
+  const freeDailyChestReady = useMemo(() => isDailyFreeChestAvailable(profile), [profile]);
   const unclaimedQuestCount = useMemo(
     () => profile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
     [profile.dailyQuests]
@@ -451,6 +496,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setRunCoins(0);
       setRunXp(0);
       setQIndex(0);
+      runStartMsRef.current = Date.now();
+      questionStartMsRef.current = Date.now();
 
       try {
         const res = await createSecureExamSession({
@@ -505,6 +552,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setRunCoins(0);
       setRunXp(0);
       setQIndex(0);
+      runStartMsRef.current = Date.now();
+      questionStartMsRef.current = Date.now();
 
       try {
         const isOnet = target === 'onet';
@@ -547,6 +596,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     (victory: boolean, boss: ArenaBossConfig) => {
       const bonusCoins = victory ? boss.rewardCoins : Math.round(boss.rewardCoins * 0.25);
       const bonusXp = victory ? boss.rewardXp : Math.round(boss.rewardXp * 0.35);
+      const starsEarned: 1 | 2 | 3 = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
 
       if (victory) {
         playVictoryFanfare();
@@ -559,13 +609,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         applyArenaRunCompletion(prev, {
           kind: victory ? 'boss_victory' : 'boss_defeat',
           bossId: boss.id,
+          bossStarsEarned: victory ? starsEarned : undefined,
           bonusCoins,
           bonusXp,
         })
       );
 
       if (sessionId && !isOfflineRun) {
-        submitSecureExamSession(sessionId, { elapsedSec: answeredRef.current * 15 }).catch(() => {});
+        const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
+        submitSecureExamSession(sessionId, { elapsedSec: realElapsedSec }).catch(() => {});
       }
 
       setSummaryData({
@@ -581,7 +633,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       setPhase('SUMMARY');
     },
-    [commitProfile, isOfflineRun, sessionId, triggerConfetti]
+    [commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti]
   );
 
   const handleSelectChoice = useCallback(
@@ -595,12 +647,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         let correctIndex = 0;
         let explanation = currentQuestion.explanation ?? '';
 
+        const qElapsedSec = Math.max(1, Math.round((Date.now() - questionStartMsRef.current) / 1000));
+        const totalElapsedSec = Math.max(1, Math.round((Date.now() - runStartMsRef.current) / 1000));
+
         if (sessionId && !isOfflineRun) {
           const resp = await saveSecureExamAnswer(sessionId, {
             questionId: currentQuestion.id,
             selectedIndex: choiceIdx,
-            timeSpentSec: 8,
-            elapsedSec: answeredCount * 8,
+            timeSpentSec: qElapsedSec,
+            elapsedSec: totalElapsedSec,
             currentIndex: qIndex,
             reveal: true,
           });
@@ -614,9 +669,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
         const nextCombo = isCorrect ? combo + 1 : 0;
         const nextMaxCombo = Math.max(maxCombo, nextCombo);
-        const isCrit = isCorrect && nextCombo >= 3;
-        const gainCoins = isCorrect ? (isCrit ? 12 : 8) : 0;
-        const gainXp = isCorrect ? (isCrit ? 18 : 12) : 2;
+        const speedCrit = isCorrect && qElapsedSec <= 10;
+        const isCrit = isCorrect && (nextCombo >= 3 || speedCrit);
+        const gainCoins = isCorrect ? (nextCombo >= 3 ? 12 : 8) + (speedCrit ? 4 : 0) : 0;
+        const gainXp = isCorrect ? (nextCombo >= 3 ? 18 : 12) + (speedCrit ? 4 : 0) : 2;
 
         setCombo(nextCombo);
         setMaxCombo(nextMaxCombo);
@@ -626,17 +682,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setRunXp((x) => x + gainXp);
 
         commitProfile((prev) =>
-          applyArenaAnswerProgress(prev, { isCorrect, currentCombo: nextCombo })
+          applyArenaAnswerProgress(prev, { isCorrect, currentCombo: nextCombo, speedCrit })
         );
 
         if (phase === 'BOSS_BATTLE' && activeBoss) {
-          const dmg = isCorrect ? (isCrit ? 28 : 16) : 0;
+          const dmg = isCorrect
+            ? (nextCombo >= 3 ? 28 : 16) + (speedCrit ? 6 : 0)
+            : 0;
           if (isCorrect) {
             playBossHit(isCrit);
             setBossShaking(true);
             window.setTimeout(() => setBossShaking(false), 260);
             setFloatingCallout(
-              isCrit ? `ท่าไม้ตาย COMBO x${nextCombo}! -${dmg} HP` : `โจมตีสำเร็จ! -${dmg} HP`
+              nextCombo >= 3
+                ? `ท่าไม้ตาย COMBO x${nextCombo}! -${dmg} HP`
+                : speedCrit
+                ? `ตอบไวสายฟ้า (${qElapsedSec} วิ)! คริติคอล -${dmg} HP`
+                : `โจมตีสำเร็จ! -${dmg} HP`
             );
             setBossHp((hp) => Math.max(0, hp - dmg));
           } else {
@@ -732,6 +794,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     setEliminatedIndices([]);
     setHintRevealed(false);
     setFloatingCallout(null);
+    questionStartMsRef.current = Date.now();
     setQIndex((i) => i + 1);
   }, [activeBoss, bossHp, concludeBossRun, hearts, qIndex, questions.length]);
 
@@ -882,6 +945,95 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     playCoinCollect();
   };
 
+  const handlePetAction = (action: 'pet' | 'feed') => {
+    const res = feedOrPlayWithPet(profile, action);
+    if (!res.ok) {
+      showToast(res.reason || 'เหรียญยังไม่พอครับ');
+      return;
+    }
+    playPetHappy();
+    commitProfile(() => res.nextProfile);
+    if (action === 'feed') {
+      showToast(`ให้ขนมปลา ${profile.petName} แล้ว! รับบัฟ +25% XP รอบถัดไป +15 XP`);
+    } else {
+      showToast(`${profile.petName} ดีใจมาก! ความผูกพันเพิ่มเป็น ${res.nextProfile.petAffection}/100`);
+    }
+  };
+
+  const handleOpenTreasureChest = () => {
+    const res = openArenaTreasureChest(profile);
+    if (!res.ok || !res.reward) {
+      showToast(res.reason || 'เหรียญยังไม่พอสำหรับเปิดหีบสมบัติ');
+      return;
+    }
+    playChestOpen();
+    if (res.reward.rarity !== 'common') {
+      triggerConfetti();
+    }
+    commitProfile(() => res.nextProfile);
+    setLastChestReward(res.reward);
+    showToast(res.reward.titleTh);
+  };
+
+  const handleConsumePowerUpForTower = useCallback(
+    (key: PowerUpKey): boolean => {
+      if ((profile.powerUps[key] ?? 0) <= 0) {
+        showToast('ไอเท็มหมดแล้ว ซื้อเติมได้ในร้านค้าคู่หูครับ');
+        return false;
+      }
+      commitProfile((prev) => ({
+        ...prev,
+        powerUps: { ...prev.powerUps, [key]: Math.max(0, (prev.powerUps[key] ?? 0) - 1) },
+      }));
+      return true;
+    },
+    [commitProfile, profile.powerUps, showToast]
+  );
+
+  const handleTowerAnswerProgress = useCallback(
+    (params: { isCorrect: boolean; currentCombo: number; speedCrit: boolean }) => {
+      commitProfile((prev) => applyArenaAnswerProgress(prev, params));
+    },
+    [commitProfile]
+  );
+
+  const handleTowerFinish = useCallback(
+    (summary: TowerRunSummary) => {
+      if (summary.cashedOut || summary.floorsCleared >= 5) {
+        triggerConfetti();
+      }
+      commitProfile((prev) =>
+        applyArenaRunCompletion(prev, {
+          kind: 'tower_finish',
+          bonusCoins: summary.coinsEarned,
+          bonusXp: summary.xpEarned,
+          towerFloor: summary.floorsCleared,
+          maxComboInRun: summary.maxCombo,
+        })
+      );
+    },
+    [commitProfile, triggerConfetti]
+  );
+
+  const handleMatchBlitzComplete = useCallback(
+    (res: MatchBlitzResult) => {
+      if (res.pairsMatched >= 6) {
+        triggerConfetti();
+      }
+      commitProfile((prev) =>
+        applyArenaRunCompletion(prev, {
+          kind: 'match_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          matchScore: res.score,
+          correctDelta: res.pairsMatched,
+          maxComboInRun: res.maxCombo,
+        })
+      );
+    },
+    [commitProfile, triggerConfetti]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -890,8 +1042,42 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         return `${profile.petName}: ไม่เป็นไรนะ! อ่านเฉลยทีละสเต็ปแล้วลุยข้อต่อไปกัน`;
       return `${profile.petName}: สู้ๆ นะ ${studentName || 'ผู้กล้า'} เราเชียร์อยู่ข้างๆ!`;
     }
-    return `${profile.petName}: วันนี้พร้อมปราบบอสหรือตะลุย 60 วินาทีเก็บเหรียญกันไหม?`;
+    return `${profile.petName}: วันนี้พร้อมปราบบอส ปีนหอคอย หรือดวลจับคู่สายฟ้ากันไหม?`;
   }, [combo, phase, profile.petName, revealed, studentName]);
+
+  /* ==================== NEW MODE: TOWER CLIMB ==================== */
+  if (phase === 'TOWER_CLIMB') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <TowerClimbMode
+          currentGrade={currentGrade}
+          subjectFilter={towerSubject}
+          bestTowerFloor={profile.bestTowerFloor}
+          powerUps={profile.powerUps}
+          onConsumePowerUp={handleConsumePowerUpForTower}
+          onAnswerProgress={handleTowerAnswerProgress}
+          onFinish={handleTowerFinish}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== NEW MODE: MATCH-PAIR BLITZ ==================== */
+  if (phase === 'MATCH_BLITZ') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <MatchBlitzGame
+          initialDeckId={matchDeckId}
+          bestMatchScore={profile.bestMatchScore}
+          onComplete={handleMatchBlitzComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
 
   /* ==================== ACTIVE GAME STAGE (BOSS BATTLE / SPEED BLITZ) ==================== */
   if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
@@ -1003,6 +1189,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <PetPortrait
                   petName={profile.petName}
                   accessory={profile.equippedAccessory}
+                  imageSrc={petEvo.imageSrc}
+                  stage={petEvo.stage}
                   size="sm"
                 />
               </div>
@@ -1013,6 +1201,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <PetPortrait
                   petName={profile.petName}
                   accessory={profile.equippedAccessory}
+                  imageSrc={petEvo.imageSrc}
+                  stage={petEvo.stage}
                   size="sm"
                 />
                 <div>
@@ -1238,6 +1428,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <PetPortrait
                 petName={profile.petName}
                 accessory={profile.equippedAccessory}
+                imageSrc={petEvo.imageSrc}
+                stage={petEvo.stage}
                 size="md"
               />
             )}
@@ -1329,19 +1521,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {/* Hero Companion & Status Strip (Single focal anchor) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
             <PetPortrait
               petName={profile.petName}
               accessory={profile.equippedAccessory}
+              imageSrc={petEvo.imageSrc}
+              stage={petEvo.stage}
               size="lg"
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span className="font-semibold text-sky-700">ลานเกมติวสอบ · Game Arena</span>
                 <span aria-hidden="true">·</span>
-                <span>ระดับ {GRADE_LEVEL_LABELS[currentGrade]}</span>
+                <span className="font-semibold text-amber-700">{petEvo.titleTh}</span>
                 <span aria-hidden="true">·</span>
-                <span>ใช้คลังข้อสอบจริง 3,080 ข้อ</span>
+                <span>ระดับ {GRADE_LEVEL_LABELS[currentGrade]}</span>
               </div>
 
               <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1384,7 +1578,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
               <p className="mt-1 text-xs text-slate-600">{petReactionLine}</p>
 
-              {/* Level XP bar */}
+              {/* Level XP & Evolution Progress */}
               <div className="mt-3 max-w-md">
                 <div className="mb-1 flex items-center justify-between text-xs tabular-nums">
                   <span className="font-semibold text-slate-800">
@@ -1392,6 +1586,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   </span>
                   <span className="text-slate-500">
                     {levelInfo.currentLevelXp}/{levelInfo.nextLevelXp} XP
+                    {petEvo.nextStageLevel ? ` · ร่างถัดไป Lv.${petEvo.nextStageLevel}` : ' · ร่างสูงสุด'}
                   </span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
@@ -1401,28 +1596,59 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Interactive Pet Care Controls */}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handlePetAction('pet')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Smile className="h-3.5 w-3.5 text-amber-600" />
+                  ลูบหัว (ผูกพัน {profile.petAffection}/100)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePetAction('feed')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
+                >
+                  <Fish className="h-3.5 w-3.5 text-amber-700" />
+                  ให้ขนมปลา (25 เหรียญ · +25% XP)
+                </button>
+                {profile.petXpBoostRuns > 0 && (
+                  <span className="text-xs font-semibold text-emerald-700 tabular-nums">
+                    บัฟ XP +25% เหลือ {profile.petXpBoostRuns} รอบ
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
           {/* Key Stats & Sound Control */}
           <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 pt-4 lg:border-t-0 lg:pt-0">
-            <div className="grid grid-cols-3 gap-4 text-left sm:text-right">
+            <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 text-left sm:grid-cols-4 sm:text-right">
               <div>
                 <div className="text-xs text-slate-500">เหรียญสะสม</div>
-                <div className="mt-0.5 flex items-center gap-1 font-mono text-lg font-bold text-amber-700 tabular-nums sm:justify-end">
+                <div className="mt-0.5 flex items-center gap-1 font-mono text-base font-bold text-amber-700 tabular-nums sm:justify-end">
                   <Coins className="h-4 w-4" />
                   {profile.coins}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">คอมโบสูงสุด</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-orange-600 tabular-nums">
-                  x{profile.bestCombo}
+                <div className="text-xs text-slate-500">หอคอยสูงสุด</div>
+                <div className="mt-0.5 font-mono text-base font-bold text-indigo-700 tabular-nums">
+                  ชั้น {profile.bestTowerFloor}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">จับคู่สูงสุด</div>
+                <div className="mt-0.5 font-mono text-base font-bold text-sky-700 tabular-nums">
+                  {profile.bestMatchScore} แต้ม
                 </div>
               </div>
               <div>
                 <div className="text-xs text-slate-500">บอสที่ชนะ</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-emerald-700 tabular-nums">
+                <div className="mt-0.5 font-mono text-base font-bold text-emerald-700 tabular-nums">
                   {Object.values(profile.bossDefeats).reduce((a, b) => a + b, 0)} ครั้ง
                 </div>
               </div>
@@ -1444,17 +1670,19 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
         {(
           [
-            { key: 'bosses', label: 'ปราบบอสประจำวิชา (6 ตัว)', icon: Swords },
-            { key: 'blitz', label: 'Speed Blitz 60 วินาที', icon: Zap },
+            { key: 'bosses', label: 'ปราบบอส (6 ตัว)', icon: Swords },
+            { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
+            { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
+            { key: 'blitz', label: 'Speed Blitz 60 วิ', icon: Zap },
             {
               key: 'quests',
               label:
-                unclaimedQuestCount > 0
-                  ? `ภารกิจรายวัน & เหรียญตรา (รับได้ ${unclaimedQuestCount})`
-                  : 'ภารกิจรายวัน & เหรียญตรา',
+                freeDailyChestReady || unclaimedQuestCount > 0
+                  ? `หีบสมบัติ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
+                  : 'หีบสมบัติ & ภารกิจ',
               icon: Gift,
             },
-            { key: 'pet_shop', label: 'ร้านค้าคู่หู & ตัวช่วย', icon: ShoppingBag },
+            { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1477,11 +1705,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         })}
       </div>
 
-      {/* TAB 1: BOSS BATTLES */}
+      {/* TAB 1: BOSS BATTLES WITH 1-3 STAR MASTERY */}
       {hubTab === 'bosses' && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {ARENA_BOSSES.map((boss) => {
             const defeats = profile.bossDefeats[boss.id] ?? 0;
+            const stars = profile.bossStars[boss.id] ?? 0;
             return (
               <div
                 key={boss.id}
@@ -1498,6 +1727,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         {boss.nameTh}
                       </h3>
                       <p className="mt-1 text-xs text-slate-500">{boss.subtitleTh}</p>
+                      <div className="mt-2 flex items-center gap-1" aria-label={`ดาวความเชี่ยวชาญ ${stars} จาก 3`}>
+                        {[1, 2, 3].map((s) => (
+                          <Star
+                            key={s}
+                            className={`h-3.5 w-3.5 ${
+                              s <= stars
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-slate-200'
+                            }`}
+                          />
+                        ))}
+                        <span className="ml-1 text-[11px] font-medium text-slate-500 tabular-nums">
+                          {stars > 0 ? `${stars}/3 ดาว` : 'ยังไม่พิชิต'}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -1533,7 +1777,122 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: SPEED BLITZ 60 SECONDS */}
+      {/* TAB 2: ENDLESS SURVIVAL TOWER */}
+      {hubTab === 'tower' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!towerBannerFailed && (
+              <img
+                src={TOWER_FORTRESS_IMAGE_SRC}
+                alt="หอคอยนักปราชญ์"
+                referrerPolicy="no-referrer"
+                onError={() => setTowerBannerFailed(true)}
+                className="h-full w-full object-cover opacity-80"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-amber-300">
+                โหมดผจญภัยไร้ขีดจำกัด · สถิติสูงสุดของคุณคือ ชั้นที่ {profile.bestTowerFloor}
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                หอคอยนักปราชญ์ (Endless Survival Tower)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ไต่ชั้นหอคอยไปเรื่อยๆ ด้วยหัวใจ 3 ดวง ทุกชั้นที่ 5 คือด่านมินิบอสรับเหรียญ 2 เท่า!
+                เมื่อผ่านด่านมินิบอส เลือกได้ว่าจะ “รับสมบัติลงหอปลอดภัย” หรือ “เสี่ยงลุยชั้นถัดไป” เพื่อคูณรางวัลเพิ่ม!
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  { key: 'onet', title: 'หอคอย O-NET ป.6 (4 วิชา)', desc: 'คัดจากคลัง O-NET 400 ข้อ ไต่ชั้นล่ารางวัลใหญ่' },
+                  { key: 'math', title: 'หอคอยคณิตศาสตร์', desc: 'ลับสมองคิดเลข เรขาคณิต โจทย์ปัญหาไต่ระดับ' },
+                  { key: 'science', title: 'หอคอยวิทยาศาสตร์', desc: 'การทดลอง วงจรไฟฟ้า ดาราศาสตร์ ระบบนิเวศ' },
+                  { key: 'english', title: 'หอคอยภาษาอังกฤษ', desc: 'Dialogue, Grammar, Vocabulary และ Reading' },
+                  { key: 'thai', title: 'หอคอยภาษาไทย', desc: 'หลักภาษา สำนวนสุภาษิต วรรณคดี และจับใจความ' },
+                  { key: 'all', title: 'หอคอยรวมทุกวิชา ม.1', desc: 'ท้าทายครบทุกวิชาเหมือนสนามสอบเข้าจริง' },
+                ] as const
+              ).map((entry) => (
+                <div
+                  key={entry.key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">{entry.title}</h3>
+                    <p className="mt-1 text-xs text-slate-600">{entry.desc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTowerSubject(entry.key);
+                      setPhase('TOWER_CLIMB');
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Castle className="h-3.5 w-3.5 text-amber-300" />
+                    เริ่มปีนหอคอย
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: SPEED MATCH-PAIR BLITZ */}
+      {hubTab === 'match' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6">
+          <div className="max-w-2xl">
+            <div className="text-xs font-semibold text-indigo-700">
+              มินิเกม 2D เล่นเพลิน 45 วินาที · จำศัพท์และสูตรแม่นขึ้นทันที
+            </div>
+            <h2 className="mt-1 text-xl font-bold text-slate-900">
+              จับคู่สายฟ้า (Vocab & Formula Match Blitz)
+            </h2>
+            <p className="mt-1.5 text-sm text-slate-600">
+              แตะจับคู่การ์ดโจทย์กับคำตอบให้ไวที่สุด เคลียร์ครบ 6 คู่รับเวลาเพิ่มทันที +8 วินาที
+              พร้อมสะสมคอมโบ เหรียญ และ XP! สถิติสูงสุดตอนนี้:{' '}
+              <span className="font-mono font-bold text-indigo-700 tabular-nums">
+                {profile.bestMatchScore} คะแนน
+              </span>
+            </p>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {MATCH_DECKS.map((deck) => (
+              <div
+                key={deck.id}
+                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-5"
+              >
+                <div>
+                  <div className={`text-xs font-semibold ${deck.badgeColorClass}`}>
+                    {deck.pairs.length} คู่ในสำรับ
+                  </div>
+                  <h3 className="mt-1 text-base font-bold text-slate-900">{deck.titleTh}</h3>
+                  <p className="mt-1.5 text-xs text-slate-600">{deck.subtitleTh}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMatchDeckId(deck.id);
+                    setPhase('MATCH_BLITZ');
+                  }}
+                  className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+                >
+                  <Layers className="h-4 w-4" />
+                  เริ่มจับคู่สายฟ้า
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: SPEED BLITZ 60 SECONDS */}
       {hubTab === 'blitz' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6">
           <div className="max-w-2xl">
@@ -1584,104 +1943,173 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: DAILY QUESTS & BADGES */}
+      {/* TAB 5: TREASURE CHEST, DAILY QUESTS & BADGES */}
       {hubTab === 'quests' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">ภารกิจประจำวัน (Daily Quests)</h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  รีเซ็ตใหม่ทุกวัน ทำครบแล้วกดเปิดกล่องสมบัติรับเหรียญและ XP
-                </p>
+        <div className="space-y-6">
+          {/* Daily Treasure Chest Gacha */}
+          <div className="rounded-2xl border border-amber-300 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 p-5 text-white sm:p-6">
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-4">
+                <div className="h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-amber-400/50 bg-slate-800">
+                  {!chestImgFailed ? (
+                    <img
+                      src={TREASURE_CHEST_IMAGE_SRC}
+                      alt="หีบสมบัติลานเกม"
+                      referrerPolicy="no-referrer"
+                      onError={() => setChestImgFailed(true)}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-amber-300">
+                      <PackageOpen className="h-10 w-10" />
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-amber-300">
+                    หีบสมบัติประจำวัน · เปิดไปแล้ว {profile.chestsOpened} ครั้ง
+                  </div>
+                  <h2 className="mt-0.5 text-lg font-bold sm:text-xl">
+                    ลุ้นเหรียญทอง ชุดตัวช่วย บัฟ XP และของแต่งตัวคู่หูหายาก!
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-300">
+                    เปิดฟรีวันละ 1 ครั้ง หรือใช้ {CHEST_SPIN_COST} เหรียญเพื่อเปิดหีบเพิ่มได้ทันที (ได้ของรางวัลทุกครั้งไม่มีเกลือ!)
+                  </p>
+                </div>
               </div>
-              <Gift className="h-5 w-5 text-amber-600" />
+
+              <button
+                type="button"
+                onClick={handleOpenTreasureChest}
+                className={`inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-colors whitespace-nowrap ${
+                  freeDailyChestReady
+                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                    : 'bg-white text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <PackageOpen className="h-4 w-4" />
+                {freeDailyChestReady
+                  ? 'เปิดหีบฟรีประจำวัน!'
+                  : `เปิดหีบสมบัติ (${CHEST_SPIN_COST} เหรียญ)`}
+              </button>
             </div>
 
-            <div className="mt-4 space-y-3">
-              {profile.dailyQuests.map((q) => {
-                const done = q.progress >= q.target;
-                const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
-                return (
-                  <div
-                    key={q.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900">{q.titleTh}</div>
-                        <div className="mt-1 text-xs text-slate-500 tabular-nums">
-                          ความคืบหน้า {q.progress}/{q.target} · รางวัล +{q.rewardCoins} เหรียญ / +
-                          {q.rewardXp} XP
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!done || q.claimed}
-                        onClick={() => handleClaimQuest(q.id)}
-                        className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                          q.claimed
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : done
-                            ? 'bg-amber-500 text-white hover:bg-amber-600'
-                            : 'bg-slate-200 text-slate-500'
-                        }`}
-                      >
-                        {q.claimed ? 'รับแล้ว' : done ? 'เปิดกล่องรางวัล' : 'กำลังทำ'}
-                      </button>
-                    </div>
-                    <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          done ? 'bg-emerald-500' : 'bg-sky-600'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+            {lastChestReward && (
+              <div className="mt-4 rounded-xl border border-amber-400/40 bg-white/10 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-amber-200">
+                    {lastChestReward.titleTh}
                   </div>
-                );
-              })}
-            </div>
+                  <span className="font-mono text-xs font-semibold text-amber-300">
+                    {lastChestReward.rarity === 'epic'
+                      ? 'ระดับตำนาน'
+                      : lastChestReward.rarity === 'rare'
+                      ? 'ระดับหายาก'
+                      : 'รางวัลพิเศษ'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-200">{lastChestReward.detailTh}</p>
+              </div>
+            )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">เหรียญตราความสำเร็จ (Badges)</h2>
-                <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                  ปลดล็อกแล้ว {profile.unlockedBadges.length}/{ARENA_BADGES.length} เหรียญตรา
-                </p>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">ภารกิจประจำวัน (Daily Quests)</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    รีเซ็ตใหม่ทุกวัน ทำครบแล้วกดเปิดกล่องสมบัติรับเหรียญและ XP
+                  </p>
+                </div>
+                <Gift className="h-5 w-5 text-amber-600" />
               </div>
-              <Award className="h-5 w-5 text-indigo-600" />
+
+              <div className="mt-4 space-y-3">
+                {profile.dailyQuests.map((q) => {
+                  const done = q.progress >= q.target;
+                  const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900">{q.titleTh}</div>
+                          <div className="mt-1 text-xs text-slate-500 tabular-nums">
+                            ความคืบหน้า {q.progress}/{q.target} · รางวัล +{q.rewardCoins} เหรียญ / +
+                            {q.rewardXp} XP
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!done || q.claimed}
+                          onClick={() => handleClaimQuest(q.id)}
+                          className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                            q.claimed
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : done
+                              ? 'bg-amber-500 text-white hover:bg-amber-600'
+                              : 'bg-slate-200 text-slate-500'
+                          }`}
+                        >
+                          {q.claimed ? 'รับแล้ว' : done ? 'เปิดกล่องรางวัล' : 'กำลังทำ'}
+                        </button>
+                      </div>
+                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            done ? 'bg-emerald-500' : 'bg-sky-600'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {ARENA_BADGES.map((badge) => {
-                const unlocked = profile.unlockedBadges.includes(badge.id);
-                return (
-                  <div
-                    key={badge.id}
-                    className={`rounded-xl border p-3.5 ${
-                      unlocked
-                        ? 'border-amber-300 bg-amber-50/50'
-                        : 'border-slate-200 bg-slate-50/40 opacity-65'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <Trophy
-                        className={`h-4 w-4 shrink-0 ${
-                          unlocked ? 'text-amber-600' : 'text-slate-400'
-                        }`}
-                      />
-                      <span className="text-xs font-bold text-slate-900">{badge.titleTh}</span>
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">เหรียญตราความสำเร็จ (Badges)</h2>
+                  <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                    ปลดล็อกแล้ว {profile.unlockedBadges.length}/{ARENA_BADGES.length} เหรียญตรา
+                  </p>
+                </div>
+                <Award className="h-5 w-5 text-indigo-600" />
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {ARENA_BADGES.map((badge) => {
+                  const unlocked = profile.unlockedBadges.includes(badge.id);
+                  return (
+                    <div
+                      key={badge.id}
+                      className={`rounded-xl border p-3.5 ${
+                        unlocked
+                          ? 'border-amber-300 bg-amber-50/50'
+                          : 'border-slate-200 bg-slate-50/40 opacity-65'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Trophy
+                          className={`h-4 w-4 shrink-0 ${
+                            unlocked ? 'text-amber-600' : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="text-xs font-bold text-slate-900">{badge.titleTh}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">{badge.descTh}</p>
+                      <div className="mt-2 text-[11px] font-semibold text-slate-500">
+                        {unlocked ? 'ปลดล็อกแล้ว' : 'ยังไม่ปลดล็อก'}
+                      </div>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">{badge.descTh}</p>
-                    <div className="mt-2 text-[11px] font-semibold text-slate-500">
-                      {unlocked ? 'ปลดล็อกแล้ว' : 'ยังไม่ปลดล็อก'}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

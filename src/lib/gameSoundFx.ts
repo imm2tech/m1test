@@ -139,3 +139,57 @@ export function playTickUrgent(): void {
   if (!ctx) return;
   playTone(ctx, 880, 0, 0.045, 'sine', 0.06);
 }
+
+/** Crisp tactile flick when tapping a Match Blitz card. */
+export function playCardFlip(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 440, 0, 0.045, 'triangle', 0.065);
+  playTone(ctx, 660, 0.025, 0.04, 'sine', 0.05);
+}
+
+/** Ascending xylophone combo chime for Speed Match pairs. */
+export function playMatchCombo(combo = 1): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const base = 523.25 + Math.min(combo, 8) * 36;
+  playTone(ctx, base, 0, 0.09, 'triangle', 0.11);
+  playTone(ctx, base * 1.25, 0.065, 0.12, 'triangle', 0.12);
+  if (combo >= 3) {
+    playTone(ctx, base * 1.5, 0.13, 0.16, 'sine', 0.11);
+  }
+}
+
+/** Sparkling arpeggio fanfare when opening a Treasure Chest. */
+export function playChestOpen(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const notes = [440, 554.37, 659.25, 880, 1108.73];
+  notes.forEach((f, i) => playTone(ctx, f, i * 0.07, 0.2, 'triangle', 0.11));
+  playTone(ctx, 1318.51, 0.36, 0.35, 'sine', 0.12);
+}
+
+/** Cheerful double-chirp when feeding or petting the study companion. */
+export function playPetHappy(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 698.46, 0, 0.08, 'sine', 0.09);
+  playTone(ctx, 932.33, 0.08, 0.11, 'sine', 0.1);
+  playTone(ctx, 1046.5, 0.17, 0.14, 'triangle', 0.085);
+}
+
+/** Heroic step-up sound when advancing a Tower floor (extra chord on Mini-Boss floors). */
+export function playTowerFloorUp(isBossFloor = false): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (isBossFloor) {
+    playTone(ctx, 392, 0, 0.12, 'triangle', 0.12);
+    playTone(ctx, 523.25, 0.1, 0.14, 'triangle', 0.13);
+    playTone(ctx, 659.25, 0.2, 0.16, 'triangle', 0.13);
+    playTone(ctx, 783.99, 0.3, 0.28, 'sine', 0.14);
+  } else {
+    playTone(ctx, 493.88, 0, 0.08, 'triangle', 0.095);
+    playTone(ctx, 659.25, 0.07, 0.14, 'triangle', 0.1);
+  }
+}
+
