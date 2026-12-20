@@ -447,16 +447,18 @@ export function finalizeExamSession(
     };
 
     const isOfflinePractice = q?.pool === 'OFFLINE_PRACTICE' && typeof q.correctIndex === 'number';
+    const scoredSelectedIndex =
+      existing.firstAttempt ? existing.firstAttempt.selectedIndex : existing.selectedIndex;
     const isCorrect =
       isOfflinePractice &&
       !existing.isUnknown &&
       !existing.skipped &&
-      existing.selectedIndex !== null &&
-      existing.selectedIndex === q.correctIndex;
+      scoredSelectedIndex !== null &&
+      scoredSelectedIndex === q.correctIndex;
 
     if (isCorrect) score += 1;
     totalTime += existing.timeSpentSec;
-    updatedAttempts[qId] = { ...existing, isCorrect };
+    updatedAttempts[qId] = { ...existing, selectedIndex: scoredSelectedIndex, isCorrect };
 
     if (isOfflinePractice && typeof q.correctIndex === 'number') {
       revealedAnswers[qId] = {
@@ -476,11 +478,45 @@ export function finalizeExamSession(
       ? Math.round((Math.max(totalTime, session.elapsedSec) / totalQuestions) * 10) / 10
       : 0;
   const now = new Date().toISOString();
+  const baseInt = session.integrity;
+  const computedIntegrity = baseInt
+    ? (() => {
+        const pasteCnt = baseInt.pasteAttemptCount ?? 0;
+        const shortcutCnt = baseInt.shortcutAttemptCount ?? 0;
+        const splitCnt = baseInt.splitScreenCount ?? 0;
+        const switchCnt = baseInt.switchAfterRevealAttemptCount ?? 0;
+        const awaySec = baseInt.awayTotalSec ?? 0;
+        const rapidCnt = session.questionIds.filter((id) => {
+          const a = updatedAttempts[id];
+          return a && a.selectedIndex !== null && !a.isUnknown && !a.skipped && a.timeSpentSec <= 4;
+        }).length;
+        const level: 'CLEAN' | 'NOTICE' | 'WARNING' =
+          baseInt.idleLocked ||
+          baseInt.violationLocked ||
+          baseInt.tabSwitchCount >= 2 ||
+          awaySec >= 20 ||
+          baseInt.copyAttemptCount >= 2 ||
+          pasteCnt >= 1 ||
+          shortcutCnt >= 1 ||
+          splitCnt >= 1 ||
+          switchCnt >= 1
+            ? 'WARNING'
+            : baseInt.tabSwitchCount >= 1 || baseInt.copyAttemptCount >= 1 || rapidCnt >= 2
+              ? 'NOTICE'
+              : 'CLEAN';
+        return {
+          ...baseInt,
+          rapidGuessCount: rapidCnt,
+          integrityLevel: level,
+        };
+      })()
+    : undefined;
 
   return {
     ...session,
     attempts: updatedAttempts,
     revealedAnswers,
+    ...(computedIntegrity ? { integrity: computedIntegrity } : {}),
     isPaused: false,
     status: 'completed',
     updatedAt: now,

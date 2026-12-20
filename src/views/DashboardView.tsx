@@ -20,6 +20,9 @@ import {
   Edit3,
   Check,
   TrendingUp,
+  Gamepad2,
+  Coins,
+  Swords,
 } from 'lucide-react';
 import {
   BarChart,
@@ -62,9 +65,15 @@ import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import {
+  PET_IMAGE_SRC,
+  getLevelInfo,
+  loadArenaProfile,
+} from '../lib/gameArenaEngine';
 
 interface DashboardViewProps {
   db: AppDatabase;
+  userId?: string;
   isAdminRole?: boolean;
   onNavigate: (mod: ModuleKey) => void;
   onStartQuickExam: (
@@ -112,6 +121,7 @@ function countAnsweredInSession(session: ExamSession): number {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   db,
+  userId = 'guest',
   isAdminRole = false,
   onNavigate,
   onStartQuickExam,
@@ -121,6 +131,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSubmitInterruptedSession,
   onUpdateProfile,
 }) => {
+  const arenaProfile = useMemo(() => loadArenaProfile(userId), [userId]);
+  const arenaLevel = useMemo(() => getLevelInfo(arenaProfile.xp), [arenaProfile.xp]);
+  const unclaimedQuests = useMemo(
+    () => arenaProfile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
+    [arenaProfile.dailyQuests]
+  );
+  const [petThumbFailed, setPetThumbFailed] = useState(false);
   const analytics = computePerformanceAnalytics(db);
   const readiness = computeReadinessAssessment(db);
   const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
@@ -399,6 +416,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Game Arena & Study Pet Companion Quick-Launch Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 px-5 py-4 text-slate-100">
+        <div className="flex min-w-0 items-center gap-3.5">
+          <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-amber-300/70 bg-slate-800">
+            {!petThumbFailed ? (
+              <img
+                src={PET_IMAGE_SRC}
+                alt={arenaProfile.petName}
+                referrerPolicy="no-referrer"
+                onError={() => setPetThumbFailed(true)}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-amber-300">
+                <Gamepad2 className="h-6 w-6" />
+              </div>
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-amber-300">
+              <span className="font-semibold">ลานเกมติวสอบ · Game Arena</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                Lv.{arenaLevel.level} ({arenaLevel.titleTh})
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
+                <Coins className="h-3.5 w-3.5" />
+                {arenaProfile.coins} เหรียญ
+              </span>
+            </div>
+            <div className="mt-0.5 text-sm font-bold text-white">
+              ปราบบอส O-NET ป.6 / 6 วิชา · Speed Blitz 60 วิ · แต่งตัวคู่หู “{arenaProfile.petName}”
+            </div>
+            {unclaimedQuests > 0 && (
+              <div className="mt-0.5 text-xs font-semibold text-emerald-300">
+                มีกล่องรางวัลภารกิจรายวันรอเปิดอยู่ {unclaimedQuests} กล่อง!
+              </div>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('game_arena')}
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+        >
+          <Swords className="h-4 w-4" />
+          เข้าลานเกมติวสอบ
+        </button>
+      </div>
+
       {/* Cheerful Daily Pretest Reminder Banner */}
       {db.dailyPretest.reminderEnabled && !dailyDoneToday && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50 via-amber-50/70 to-orange-50/40 px-5 py-4 transition-colors duration-200">

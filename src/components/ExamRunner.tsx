@@ -35,12 +35,16 @@ import {
   DIFFICULTY_ORDER,
   ExamIntegritySummary,
   ExamSession,
+  IntegrityEventInput,
+  IntegrityEvidenceEvent,
+  IntegrityEvidenceType,
   Question,
   SUBJECT_MAP,
   isSecureExamMode,
   isStructuredQuestionType,
   mapDifficultyToLevel6,
 } from '../types/exam';
+import { IntegrityEvidencePanel } from './IntegrityEvidencePanel';
 import {
   deriveThreeStepHints,
   gradeRuleBasedAnswer,
@@ -87,9 +91,7 @@ interface ExamRunnerProps {
   onSyncProgress?: (
     session: ExamSession,
     flagUpdate?: { questionId: string; flagged: boolean },
-    integrityEvent?: {
-      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
-    }
+    integrityEvent?: IntegrityEventInput
   ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
   onExitToHub: () => void;
@@ -131,6 +133,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [isIdleLocked, setIsIdleLocked] = useState<boolean>(false);
   const [isViolationLocked, setIsViolationLocked] = useState<boolean>(false);
   const lastTabSwitchMsRef = useRef<number>(0);
+  const awayStartMsRef = useRef<number | null>(null);
+  const lastSplitResizeMsRef = useRef<number>(0);
+  const lastShortcutMsRef = useRef<number>(0);
+  const initialViewportWidthRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
   const enteredFullscreenRef = useRef<boolean>(false);
   const lastActivityMsRef = useRef<number>(Date.now());
   const idleLockedTriggeredRef = useRef<boolean>(false);
@@ -161,16 +169,27 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const recordIntegrityEvent = useCallback(
     (
-      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock',
-      alertText: string
+      type: IntegrityEvidenceType,
+      alertText: string | null,
+      opts?: { detail?: string; durationAwaySec?: number; showBanner?: boolean }
     ) => {
       const latest = sessionRef.current;
       if (latest.status !== 'in_progress' || latest.isPaused || idleLockedTriggeredRef.current) return;
+      const nowIso = new Date().toISOString();
+      const qIndex = latest.currentIndex + 1;
+      const activeQId = latest.questionIds[latest.currentIndex];
+      const qCode = activeQId ? questionMap.get(activeQId)?.code : undefined;
+
       const prev: ExamIntegritySummary = latest.integrity ?? {
         choicesShuffled: isSecureExamMode(latest.mode),
         tabSwitchCount: 0,
         copyAttemptCount: 0,
         fullscreenExitCount: 0,
+        pasteAttemptCount: 0,
+        shortcutAttemptCount: 0,
+        splitScreenCount: 0,
+        switchAfterRevealAttemptCount: 0,
+        awayTotalSec: 0,
         rapidGuessCount: 0,
         sameChoiceStreakMax: 0,
         guessingFlag: false,
@@ -178,10 +197,79 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         violationLocked: false,
         integrityLevel: 'CLEAN',
         notes: [],
+        evidenceLog: [],
       };
-      const nextTab = prev.tabSwitchCount + (type === 'tab_switch' ? 1 : 0);
-      const nextFs = prev.fullscreenExitCount + (type === 'fullscreen_exit' ? 1 : 0);
-      const nextCopy = prev.copyAttemptCount + (type === 'copy_attempt' ? 1 : 0);
+
+      const prevLog: IntegrityEvidenceEvent[] = Array.isArray(prev.evidenceLog)
+        ? [...prev.evidenceLog]
+        : [];
+      const awaySec =
+        typeof opts?.durationAwaySec === 'number' && opts.durationAwaySec > 0
+          ? Math.min(3600, Math.round(opts.durationAwaySec))
+          : undefined;
+
+      let nextTab = prev.tabSwitchCount;
+      let nextFs = prev.fullscreenExitCount;
+      let nextCopy = prev.copyAttemptCount;
+      let nextPaste = prev.pasteAttemptCount ?? 0;
+      let nextShortcut = prev.shortcutAttemptCount ?? 0;
+      let nextSplit = prev.splitScreenCount ?? 0;
+      let nextSwitchAfterReveal = prev.switchAfterRevealAttemptCount ?? 0;
+      let nextAwayTotal = prev.awayTotalSec ?? 0;
+
+      if (type === 'tab_return') {
+        const dur = awaySec ?? 1;
+        nextAwayTotal += dur;
+        let enriched = false;
+        for (let i = prevLog.length - 1; i >= 0; i -= 1) {
+          if (prevLog[i].type === 'tab_switch' && prevLog[i].durationAwaySec === undefined) {
+            prevLog[i] = {
+              ...prevLog[i],
+              durationAwaySec: dur,
+              detail: `${prevLog[i].detail} (หายไปจากหน้าสอบ ${dur} วินาที)`,
+            };
+            enriched = true;
+            break;
+          }
+        }
+        if (!enriched) {
+          prevLog.push({
+            id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: 'tab_return',
+            at: nowIso,
+            questionIndex: qIndex,
+            questionCode: qCode,
+            durationAwaySec: dur,
+            detail: opts?.detail ?? `กลับเข้าหน้าทำข้อสอบหลังหายไป ${dur} วินาที`,
+            severity: dur >= 10 ? 'high' : 'warning',
+          });
+        }
+      } else {
+        if (type === 'tab_switch') nextTab += 1;
+        else if (type === 'fullscreen_exit') nextFs += 1;
+        else if (type === 'copy_attempt') nextCopy += 1;
+        else if (type === 'paste_attempt') nextPaste += 1;
+        else if (type === 'shortcut_attempt') nextShortcut += 1;
+        else if (type === 'split_screen_resize') nextSplit += 1;
+        else if (type === 'switch_after_reveal_attempt') nextSwitchAfterReveal += 1;
+        if (awaySec !== undefined) nextAwayTotal += awaySec;
+
+        const severity: IntegrityEvidenceEvent['severity'] =
+          type === 'copy_attempt' || type === 'fullscreen_exit' || type === 'rapid_guess'
+            ? 'warning'
+            : 'high';
+        prevLog.push({
+          id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type,
+          at: nowIso,
+          questionIndex: qIndex,
+          questionCode: qCode,
+          ...(awaySec !== undefined ? { durationAwaySec: awaySec } : {}),
+          detail: opts?.detail ?? alertText ?? type,
+          severity,
+        });
+      }
+
       const combinedViolations = nextTab + nextFs;
       const latestStrictLockEnabled = (latest.strictPolicy ?? 'log_only') === 'supervised_strict';
       const reachedViolationLimit =
@@ -190,19 +278,51 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         (type === 'tab_switch' || type === 'fullscreen_exit') &&
         combinedViolations >= MAX_STRICT_VIOLATIONS;
 
+      const nextLevel: ExamIntegritySummary['integrityLevel'] =
+        reachedViolationLimit ||
+        nextTab >= 2 ||
+        nextAwayTotal >= 20 ||
+        nextPaste >= 1 ||
+        nextShortcut >= 1 ||
+        nextSplit >= 1 ||
+        nextSwitchAfterReveal >= 1 ||
+        prev.integrityLevel === 'WARNING'
+          ? 'WARNING'
+          : nextTab >= 1 || nextCopy >= 1 || nextFs >= 1 || prev.integrityLevel === 'NOTICE'
+            ? 'NOTICE'
+            : 'CLEAN';
+
       const nextIntegrity: ExamIntegritySummary = {
         ...prev,
         tabSwitchCount: nextTab,
         copyAttemptCount: nextCopy,
         fullscreenExitCount: nextFs,
+        pasteAttemptCount: nextPaste,
+        shortcutAttemptCount: nextShortcut,
+        splitScreenCount: nextSplit,
+        switchAfterRevealAttemptCount: nextSwitchAfterReveal,
+        awayTotalSec: nextAwayTotal,
         idleLocked: prev.idleLocked || type === 'idle_lock',
         violationLocked: prev.violationLocked || type === 'violation_lock' || reachedViolationLimit,
-        integrityLevel: reachedViolationLimit ? 'WARNING' : prev.integrityLevel,
+        integrityLevel: nextLevel,
+        evidenceLog: prevLog.slice(-100),
       };
       const updated: ExamSession = {
         ...latest,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
         integrity: nextIntegrity,
+      };
+
+      const eventPayload: IntegrityEventInput = {
+        type: reachedViolationLimit ? 'violation_lock' : type,
+        questionIndex: qIndex,
+        questionCode: qCode,
+        ...(awaySec !== undefined ? { durationAwaySec: awaySec } : {}),
+        detail:
+          reachedViolationLimit
+            ? `ล็อกข้อสอบอัตโนมัติ: สลับหน้าจอ/ออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง ที่ข้อ ${qIndex}`
+            : (opts?.detail ?? alertText ?? undefined),
+        at: nowIso,
       };
 
       if (reachedViolationLimit) {
@@ -213,26 +333,29 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           `ล็อกข้อสอบทันที (Supervised Strict Mode): พบการสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ`
         );
         if (updated.serverManaged && onSyncProgress) {
-          onSyncProgress(updated, undefined, { type: 'violation_lock' });
+          onSyncProgress(updated, undefined, eventPayload);
         }
         void onCompleteSession(updated);
         return;
       }
 
       onUpdateSession(updated);
-      setIntegrityAlert(alertText);
+      const shouldShowBanner = opts?.showBanner ?? isSecureExamMode(latest.mode);
+      if (alertText && shouldShowBanner) {
+        setIntegrityAlert(alertText);
+      }
       if (updated.serverManaged && onSyncProgress) {
-        onSyncProgress(updated, undefined, { type });
+        onSyncProgress(updated, undefined, eventPayload);
       }
     },
-    [onUpdateSession, onSyncProgress, onCompleteSession]
+    [onUpdateSession, onSyncProgress, onCompleteSession, questionMap]
   );
 
-  // Anti-cheat listener: detect tab switch / window blur & fullscreen exit in secure exam modes
+  // Forensic integrity listener: collect timestamped evidence across BOTH Secure Exam AND Practice modes
+  // (in Practice mode, silently logs evidence without blocking/locking; in Secure mode, warns & enforces policy)
   useEffect(() => {
     if (
-      !secureMode ||
-      !strictGateCleared ||
+      (secureMode && !strictGateCleared) ||
       session.status !== 'in_progress' ||
       session.isPaused ||
       isLocked
@@ -240,32 +363,108 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       return;
     }
 
-    // P2-TIME: Deduplicate visibilitychange + blur + fullscreenchange fired by a single switch/incoming call
-    const triggerTabSwitch = () => {
+    if (typeof window !== 'undefined' && initialViewportWidthRef.current < 320) {
+      initialViewportWidthRef.current = window.innerWidth;
+    }
+
+    // Deduplicate visibilitychange + blur + fullscreenchange fired by a single switch
+    const triggerTabSwitch = (reason: 'tab_hidden' | 'window_blur') => {
       if (idleLockedTriggeredRef.current) return;
       const now = Date.now();
+      if (awayStartMsRef.current === null) {
+        awayStartMsRef.current = now;
+      }
       if (now - lastTabSwitchMsRef.current < 2500) return;
       lastTabSwitchMsRef.current = now;
+      const latest = sessionRef.current;
+      const qNum = latest.currentIndex + 1;
       const prevTotal =
-        (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
-        (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
+        (latest.integrity?.tabSwitchCount ?? 0) +
+        (latest.integrity?.fullscreenExitCount ?? 0);
       const nextTotal = prevTotal + 1;
-      const strictLock = (sessionRef.current.strictPolicy ?? 'log_only') === 'supervised_strict';
+      const strictLock = (latest.strictPolicy ?? 'log_only') === 'supervised_strict';
+      const detailText =
+        reason === 'tab_hidden'
+          ? `สลับแท็บหรือพับหน้าต่างออกจากหน้าสอบ ขณะอยู่ข้อ ${qNum}`
+          : `คลิกสลับไปหน้าต่าง/แอปอื่นออกจากหน้าสอบ ขณะอยู่ข้อ ${qNum}`;
       recordIntegrityEvent(
         'tab_switch',
-        strictLock
-          ? `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอหรือออกจากหน้าสอบ (โหมดเข้มงวดจะล็อกและส่งอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
-          : `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}: พบการสลับหน้าจอหรือออกจากหน้าสอบ (ระบบบันทึกไว้เพื่อตรวจสอบ ไม่ได้ล็อกหรือหักคะแนนอัตโนมัติ)`
+        secureMode
+          ? strictLock
+            ? `บันทึกหลักฐานครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอที่ข้อ ${qNum} (โหมดเข้มงวดจะล็อกอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+            : `บันทึกหลักฐานครั้งที่ ${nextTotal}: พบการสลับหน้าจอ/ออกจากหน้าสอบที่ข้อ ${qNum} (ระบบบันทึกเวลาและระยะเวลาที่หายไปไว้ให้ผู้ปกครองตรวจสอบ)`
+          : null,
+        { detail: detailText }
       );
+    };
+
+    const triggerTabReturn = () => {
+      if (awayStartMsRef.current === null || idleLockedTriggeredRef.current) return;
+      const awaySec = Math.round((Date.now() - awayStartMsRef.current) / 1000);
+      awayStartMsRef.current = null;
+      if (awaySec >= 1) {
+        const qNum = sessionRef.current.currentIndex + 1;
+        recordIntegrityEvent('tab_return', null, {
+          durationAwaySec: awaySec,
+          detail: `กลับเข้าหน้าทำข้อสอบที่ข้อ ${qNum} (หายไปจากหน้าสอบ ${awaySec} วินาที)`,
+          showBanner: false,
+        });
+      }
     };
 
     const onVisChange = () => {
       if (document.hidden) {
-        triggerTabSwitch();
+        triggerTabSwitch('tab_hidden');
+      } else {
+        triggerTabReturn();
       }
     };
     const onWindowBlur = () => {
-      triggerTabSwitch();
+      triggerTabSwitch('window_blur');
+    };
+    const onWindowFocus = () => {
+      triggerTabReturn();
+    };
+    const onWindowResize = () => {
+      if (idleLockedTriggeredRef.current) return;
+      const availW = window.screen?.availWidth ?? 0;
+      const curW = window.innerWidth;
+      const curH = window.innerHeight;
+      if (availW >= 900 && curW > 0) {
+        const baselineW = Math.max(initialViewportWidthRef.current, availW * 0.8);
+        const isSplitNarrow = curW < baselineW * 0.72 && curW < availW * 0.65;
+        const now = Date.now();
+        if (isSplitNarrow && now - lastSplitResizeMsRef.current > 8000) {
+          lastSplitResizeMsRef.current = now;
+          const qNum = sessionRef.current.currentIndex + 1;
+          recordIntegrityEvent(
+            'split_screen_resize',
+            secureMode
+              ? `บันทึกหลักฐาน: ตรวจพบการย่อขนาดหน้าต่างเหลือ ${curW}×${curH}px ที่ข้อ ${qNum} (ลักษณะคล้ายแบ่งครึ่งหน้าจอ Split-Screen)`
+              : null,
+            {
+              detail: `ย่อหน้าต่างเหลือ ${curW}×${curH}px จากจอ ${availW}px ขณะอยู่ข้อ ${qNum} (ลักษณะแบ่งครึ่งหน้าจอ Split-Screen)`,
+            }
+          );
+        }
+      }
+    };
+    const onPasteCapture = (e: ClipboardEvent) => {
+      if (idleLockedTriggeredRef.current) return;
+      const pastedLen = e.clipboardData?.getData('text')?.length ?? 0;
+      const qNum = sessionRef.current.currentIndex + 1;
+      if (secureMode) {
+        e.preventDefault();
+      }
+      recordIntegrityEvent(
+        'paste_attempt',
+        secureMode
+          ? `ไม่อนุญาตให้วางข้อความจากคลิปบอร์ด (Paste) ในโหมดสอบจริง (บันทึกหลักฐานที่ข้อ ${qNum})`
+          : null,
+        {
+          detail: `พยายามวางข้อความจากภายนอก (Paste ${pastedLen} ตัวอักษร) ขณะอยู่ข้อ ${qNum}`,
+        }
+      );
     };
     const onFullscreenChange = () => {
       const activeFs = Boolean(document.fullscreenElement);
@@ -277,26 +476,37 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         // Share dedup window with tabSwitch so exiting fullscreen via Alt+Tab never double-counts
         if (now - lastTabSwitchMsRef.current < 2500) return;
         lastTabSwitchMsRef.current = now;
+        const latest = sessionRef.current;
+        const qNum = latest.currentIndex + 1;
         const prevTotal =
-          (sessionRef.current.integrity?.tabSwitchCount ?? 0) +
-          (sessionRef.current.integrity?.fullscreenExitCount ?? 0);
+          (latest.integrity?.tabSwitchCount ?? 0) +
+          (latest.integrity?.fullscreenExitCount ?? 0);
         const nextTotal = prevTotal + 1;
-        const strictLock = (sessionRef.current.strictPolicy ?? 'log_only') === 'supervised_strict';
+        const strictLock = (latest.strictPolicy ?? 'log_only') === 'supervised_strict';
         recordIntegrityEvent(
           'fullscreen_exit',
-          strictLock
-            ? `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ (โหมดเข้มงวดจะล็อกและส่งอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
-            : `บันทึกเหตุการณ์ครั้งที่ ${nextTotal}: ออกจากโหมดเต็มจอระหว่างทำข้อสอบ (บันทึกไว้เป็นข้อมูลประกอบ ไม่ได้ล็อกข้อสอบ)`
+          secureMode
+            ? strictLock
+              ? `บันทึกหลักฐานครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอที่ข้อ ${qNum} (โหมดเข้มงวดจะล็อกอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+              : `บันทึกหลักฐานครั้งที่ ${nextTotal}: ออกจากโหมดเต็มจอที่ข้อ ${qNum}`
+            : null,
+          { detail: `ออกจากโหมดเต็มจอระหว่างทำข้อสอบ ขณะอยู่ข้อ ${qNum}` }
         );
       }
     };
 
     document.addEventListener('visibilitychange', onVisChange);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('resize', onWindowResize);
+    document.addEventListener('paste', onPasteCapture);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisChange);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('resize', onWindowResize);
+      document.removeEventListener('paste', onPasteCapture);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
   }, [secureMode, strictGateCleared, session.status, session.isPaused, isLocked, recordIntegrityEvent]);
@@ -600,6 +810,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     [onUpdateSession, onSyncProgress, resetIdleTimer]
   );
 
+  const isQuestionLockedAfterReveal = useCallback(
+    (sess: ExamSession, qId: string): boolean => {
+      if (isSecureExamMode(sess.mode)) return false;
+      const att = sess.attempts[qId];
+      return Boolean(
+        sess.revealedAnswers?.[qId] ||
+          att?.firstAttempt ||
+          (att?.revealEvents?.length ?? 0) > 0
+      );
+    },
+    []
+  );
+
   const handleSelectChoice = useCallback(
     (choiceIdx: number) => {
       if (idleLockedTriggeredRef.current) return;
@@ -607,8 +830,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
       if (!curAtt) return;
+      // Anti-switch lock: in instant-reveal practice modes, lock answer once revealed so kids cannot toggle to the green answer
+      if (isQuestionLockedAfterReveal(latest, currentQId)) {
+        const qNum = latest.currentIndex + 1;
+        recordIntegrityEvent('switch_after_reveal_attempt', null, {
+          detail: `พยายามกดเปลี่ยนคำตอบที่ข้อ ${qNum} หลังจากระบบเฉลยแล้ว (ระบบล็อกคะแนนไว้ตามคำตอบครั้งแรก)`,
+          showBanner: false,
+        });
+        return;
+      }
       resetIdleTimer();
 
+      const nowIso = new Date().toISOString();
       // Offline practice pool evaluates locally; protected server questions NEVER trust client correctness
       const isOfflinePractice =
         !latest.serverManaged &&
@@ -630,6 +863,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             }
           : latest.revealedAnswers;
 
+      const hintsUsed = secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3);
+
       const updated: ExamSession = {
         ...latest,
         revealedAnswers: nextRevealed,
@@ -641,11 +876,24 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             textAnswer: null,
             structuredAnswer: null,
             assistanceTracked: true,
-            hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
+            hintsUsedCount: hintsUsed,
             isUnknown: false,
             skipped: false,
             isCorrect: localCorrect,
-            answeredAt: new Date().toISOString(),
+            answeredAt: nowIso,
+            ...(isOfflinePractice && !curAtt.firstAttempt
+              ? {
+                  firstAttempt: {
+                    selectedIndex: choiceIdx,
+                    textAnswer: null,
+                    structuredAnswer: null,
+                    isCorrect: localCorrect,
+                    confidence: curAtt.confidence ?? null,
+                    hintsUsedCount: hintsUsed,
+                    recordedAt: nowIso,
+                  },
+                }
+              : {}),
           },
         },
       };
@@ -709,6 +957,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       setSaveIndicator,
       handleGoTo,
       resetIdleTimer,
+      recordIntegrityEvent,
     ]
   );
 
@@ -718,6 +967,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
+    if (isQuestionLockedAfterReveal(latest, currentQId)) return;
     const cleaned = textDraft.trim();
     if (!cleaned) return;
     resetIdleTimer();
@@ -792,6 +1042,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
       if (!curAtt || !hasStructuredAnswerValue(structuredPayload)) return;
+      if (isQuestionLockedAfterReveal(latest, currentQId)) return;
       resetIdleTimer();
 
       const nowIso = new Date().toISOString();
@@ -908,6 +1159,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
+    if (isQuestionLockedAfterReveal(latest, currentQId)) return;
     resetIdleTimer();
 
     const updated: ExamSession = {
@@ -953,7 +1205,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleSkipAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -961,6 +1213,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
+    if (isQuestionLockedAfterReveal(latest, currentQId)) return;
     resetIdleTimer();
 
     const nextIdx = Math.min(latest.questionIds.length - 1, latest.currentIndex + 1);
@@ -1021,17 +1274,53 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       ) {
         return;
       }
-      if (secureMode && (e.ctrlKey || e.metaKey)) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'c' || lower === 'x' || lower === 'u' || lower === 'p') {
+      const lower = e.key.toLowerCase();
+      const qNum = sessionRef.current.currentIndex + 1;
+
+      // Detect suspicious DevTools / Screenshot / View-Source / Print shortcuts across ALL modes
+      const isDevToolsShortcut =
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (lower === 'i' || lower === 'j' || lower === 'c'));
+      const isScreenshotShortcut =
+        e.key === 'PrintScreen' ||
+        ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '3' || e.key === '4' || e.key === '5' || lower === 's'));
+      const isInspectOrPrint =
+        (e.ctrlKey || e.metaKey) && !e.shiftKey && (lower === 'u' || lower === 'p');
+
+      if (isDevToolsShortcut || isScreenshotShortcut || isInspectOrPrint) {
+        if (secureMode) {
           e.preventDefault();
-          const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
-          recordIntegrityEvent(
-            'copy_attempt',
-            `ไม่อนุญาตให้คัดลอกหรือพิมพ์โจทย์ในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
-          );
-          return;
         }
+        const now = Date.now();
+        if (now - lastShortcutMsRef.current > 2000) {
+          lastShortcutMsRef.current = now;
+          const label = isDevToolsShortcut
+            ? 'พยายามเปิดเครื่องมือพัฒนาเว็บ (DevTools / Inspect)'
+            : isScreenshotShortcut
+              ? 'พยายามจับภาพหน้าจอ (PrintScreen / Screenshot)'
+              : 'พยายามดูซอร์สโค้ดหรือสั่งพิมพ์ข้อสอบ (Ctrl+U / Ctrl+P)';
+          recordIntegrityEvent(
+            'shortcut_attempt',
+            secureMode ? `บันทึกหลักฐานที่ข้อ ${qNum}: ${label}` : null,
+            { detail: `${label} ขณะอยู่ข้อ ${qNum}` }
+          );
+        }
+        if (secureMode) return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (lower === 'c' || lower === 'x')) {
+        if (secureMode) {
+          e.preventDefault();
+        }
+        const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
+        recordIntegrityEvent(
+          'copy_attempt',
+          secureMode
+            ? `ไม่อนุญาตให้คัดลอกโจทย์ในโหมดสอบจริง (บันทึกหลักฐานครั้งที่ ${nextCopy})`
+            : null,
+          { detail: `กดปุ่มคัดลอกโจทย์ (${e.metaKey ? 'Cmd' : 'Ctrl'}+${lower.toUpperCase()}) ขณะอยู่ข้อ ${qNum}` }
+        );
+        if (secureMode) return;
       }
 
       const activeQ = questionMap.get(sessionRef.current.questionIds[sessionRef.current.currentIndex]);
@@ -1221,85 +1510,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           )}
 
           {session.integrity && (
-            <div
-              className={`mt-5 rounded-xl border p-4 ${
-                session.integrity.integrityLevel === 'WARNING'
-                  ? 'border-red-200 bg-red-50/70'
-                  : session.integrity.integrityLevel === 'NOTICE'
-                    ? 'border-amber-200 bg-amber-50/70'
-                    : 'border-emerald-200 bg-emerald-50/60'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                  {session.integrity.integrityLevel === 'CLEAN' ? (
-                    <ShieldCheck className="h-4 w-4 text-emerald-700" />
-                  ) : (
-                    <ShieldAlert
-                      className={`h-4 w-4 ${
-                        session.integrity.integrityLevel === 'WARNING'
-                          ? 'text-red-600'
-                          : 'text-amber-700'
-                      }`}
-                    />
-                  )}
-                  รายงานความโปร่งใสในการสอบ (Exam Integrity)
-                </div>
-                <span
-                  className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                    session.integrity.integrityLevel === 'WARNING'
-                      ? 'bg-red-100 text-red-700'
-                      : session.integrity.integrityLevel === 'NOTICE'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-emerald-100 text-emerald-800'
-                  }`}
-                >
-                  {session.integrity.integrityLevel === 'CLEAN'
-                    ? 'ปกติ (CLEAN)'
-                    : session.integrity.integrityLevel === 'NOTICE'
-                      ? 'ควรตรวจสอบ (NOTICE)'
-                      : 'พบความเสี่ยง (WARNING)'}
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-700">
-                <span>
-                  สลับตัวเลือก ก–ง:{' '}
-                  <strong className="font-mono">
-                    {session.integrity.choicesShuffled ? 'เปิดใช้งาน' : 'ปกติ'}
-                  </strong>
-                </span>
-                <span>
-                  สลับหน้าจอ:{' '}
-                  <strong className="font-mono">{session.integrity.tabSwitchCount} ครั้ง</strong>
-                </span>
-                <span>
-                  คัดลอกโจทย์:{' '}
-                  <strong className="font-mono">{session.integrity.copyAttemptCount} ครั้ง</strong>
-                </span>
-                <span>
-                  ตอบเร็วผิดปกติ (≤4 วิ):{' '}
-                  <strong className="font-mono">{session.integrity.rapidGuessCount} ข้อ</strong>
-                </span>
-                {session.integrity.idleLocked && (
-                  <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 font-semibold text-red-700">
-                    <Lock className="h-3 w-3" />
-                    ล็อกอัตโนมัติ (ไม่ทำข้อสอบภายใน 5 นาที)
-                  </span>
-                )}
-                {session.integrity.violationLocked && (
-                  <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 font-semibold text-red-700">
-                    <ShieldAlert className="h-3 w-3" />
-                    ล็อกอัตโนมัติ (สลับจอ/ออกเต็มจอครบ 3 ครั้ง)
-                  </span>
-                )}
-              </div>
-              {session.integrity.notes && session.integrity.notes.length > 0 && (
-                <ul className="mt-2 list-disc pl-5 text-xs text-slate-700 space-y-0.5">
-                  {session.integrity.notes.map((note, idx) => (
-                    <li key={idx}>{note}</li>
-                  ))}
-                </ul>
-              )}
+            <div className="mt-5">
+              <IntegrityEvidencePanel
+                integrity={session.integrity}
+                defaultExpanded={session.integrity.integrityLevel !== 'CLEAN'}
+              />
             </div>
           )}
         </div>
@@ -1417,6 +1632,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       (currentAttempt.selectedIndex !== null ||
         Boolean(currentAttempt.textAnswer) ||
         hasStructuredAnswerValue(currentAttempt.structuredAnswer))
+  );
+  const isAnswerLockedAfterReveal = Boolean(
+    isPracticeInstant &&
+      (showInstantFeedback ||
+        Boolean(currentAttempt.firstAttempt) ||
+        (currentAttempt.revealEvents?.length ?? 0) > 0)
   );
 
   const handleToggleFlag = () => {
@@ -1971,12 +2192,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           ) : (
             <div
               onCopy={(e) => {
-                if (!secureMode) return;
-                e.preventDefault();
+                const qNum = sessionRef.current.currentIndex + 1;
                 const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
+                if (secureMode) {
+                  e.preventDefault();
+                }
                 recordIntegrityEvent(
                   'copy_attempt',
-                  `ระบบป้องกันการคัดลอกโจทย์ในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
+                  secureMode
+                    ? `ระบบป้องกันการคัดลอกโจทย์ในโหมดสอบจริง (บันทึกหลักฐานครั้งที่ ${nextCopy})`
+                    : null,
+                  { detail: `พยายามคัดลอกข้อความโจทย์ (Copy) ขณะอยู่ข้อ ${qNum}` }
                 );
               }}
               onCut={(e) => {
@@ -1986,10 +2212,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               onContextMenu={(e) => {
                 if (!secureMode) return;
                 e.preventDefault();
+                const qNum = sessionRef.current.currentIndex + 1;
                 const nextCopy = (sessionRef.current.integrity?.copyAttemptCount ?? 0) + 1;
                 recordIntegrityEvent(
                   'copy_attempt',
-                  `ปิดเมนูคลิกขวาขณะทำข้อสอบในโหมดสอบจริง (บันทึกครั้งที่ ${nextCopy})`
+                  `ปิดเมนูคลิกขวาขณะทำข้อสอบในโหมดสอบจริง (บันทึกหลักฐานครั้งที่ ${nextCopy})`,
+                  { detail: `พยายามคลิกขวาเปิดเมนูคัดลอก/ตรวจสอบหน้าเว็บ ขณะอยู่ข้อ ${qNum}` }
                 );
               }}
               className={`rounded-xl border border-slate-200 bg-white p-5 sm:p-6 ${
@@ -2105,7 +2333,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 <StructuredQuestionWidget
                   question={currentQuestion}
                   savedStructuredAnswer={currentAttempt.structuredAnswer}
-                  disabled={isLocked || session.isPaused || isSubmitting}
+                  disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                   showInstantFeedback={showInstantFeedback}
                   revealedIsCorrect={revealedForCurrent?.isCorrect ?? null}
                   onActivity={resetIdleTimer}
@@ -2126,6 +2354,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     <input
                       type={currentQuestion.questionType === 'numeric' ? 'text' : 'text'}
                       inputMode={currentQuestion.questionType === 'numeric' ? 'decimal' : 'text'}
+                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                       value={textDraft}
                       onChange={(e) => {
                         resetIdleTimer();
@@ -2142,14 +2371,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           ? 'เช่น 42 หรือ 3.5'
                           : 'พิมพ์คำตอบของคุณ...'
                       }
-                      className="min-h-[48px] flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2 text-base text-slate-900 outline-none focus:border-[#0F4C81]"
+                      className="min-h-[48px] flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2 text-base text-slate-900 outline-none focus:border-[#0F4C81] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                     />
                     <button
                       type="button"
+                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                       onClick={handleSubmitTextAnswer}
-                      className="min-h-[48px] rounded-xl bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+                      className="min-h-[48px] rounded-xl bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      บันทึกคำตอบ
+                      {isAnswerLockedAfterReveal ? 'ล็อกคำตอบแล้ว' : 'บันทึกคำตอบ'}
                     </button>
                   </div>
                 </div>
@@ -2167,6 +2397,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         buttonClasses = 'border-emerald-400 bg-emerald-50 text-emerald-950 font-medium';
                       } else if (isSelected && !isCorrectChoice) {
                         buttonClasses = 'border-red-400 bg-red-50 text-red-950';
+                      } else {
+                        buttonClasses = 'border-slate-200 bg-slate-50/60 text-slate-500';
                       }
                     } else if (isSelected) {
                       buttonClasses = 'border-[#0F4C81] bg-sky-50/80 text-slate-950 font-medium';
@@ -2176,8 +2408,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       <button
                         key={idx}
                         type="button"
+                        disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                         onClick={() => handleSelectChoice(idx)}
-                        className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors sm:text-base ${buttonClasses}`}
+                        className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors sm:text-base disabled:cursor-default ${buttonClasses}`}
                       >
                         <div className="flex items-start gap-3">
                           <span
@@ -2200,6 +2433,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       </button>
                     );
                   })}
+                  {isAnswerLockedAfterReveal && (
+                    <div className="flex items-center gap-1.5 pt-1 text-xs font-medium text-slate-500">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>ล็อกคำตอบครั้งแรกแล้ว (เปลี่ยนคำตอบหลังเห็นเฉลยไม่ได้ เพื่อวัดคะแนนจริง)</span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2247,8 +2486,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                     onClick={handleMarkUnknownAction}
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
                       currentAttempt.isUnknown
                         ? 'border-slate-500 bg-slate-200 text-slate-900 font-semibold'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -2260,8 +2500,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
                   <button
                     type="button"
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                     onClick={handleSkipAction}
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
                       currentAttempt.skipped
                         ? 'border-slate-400 bg-slate-100 text-slate-900'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'

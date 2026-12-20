@@ -56,6 +56,12 @@ import { downloadParentProgressPdf } from '../lib/parentReportPdf';
 import { computeParentWeeklySummary } from '../lib/parentWeeklySummary';
 import { APP_BRAND_NAME, APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import {
+  INTEGRITY_EVENT_LABELS,
+  IntegrityEvidencePanel,
+  countIntegrityEvidenceItems,
+  formatBangkokTimeOnly,
+} from '../components/IntegrityEvidencePanel';
 
 interface ParentDashboardViewProps {
   db: AppDatabase;
@@ -85,6 +91,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [copiedLineSummary, setCopiedLineSummary] = useState<boolean>(false);
+  const [expandedEvidenceSessionId, setExpandedEvidenceSessionId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     description: string;
@@ -1283,53 +1290,100 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {viewDb.history.slice(0, 12).map((h) => (
-                          <tr key={h.id}>
-                            <td className="py-2.5 pr-3 font-medium text-slate-900">{h.title}</td>
-                            <td className="py-2.5 pr-3 whitespace-nowrap text-slate-500">
-                              {formatDateTimeTh(h.completedAt ?? h.updatedAt)}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right font-mono font-semibold tabular-nums">
-                              <span
-                                className={
-                                  h.accuracy >= 75
-                                    ? 'text-emerald-700'
-                                    : h.accuracy >= 50
-                                      ? 'text-amber-700'
-                                      : 'text-red-600'
-                                }
-                              >
-                                {h.score}/{h.totalQuestions} ({h.accuracy}%)
-                              </span>
-                              {h.regradeHistory && h.regradeHistory.length > 0 && (
-                                <div className="mt-0.5 font-sans text-[10px] font-medium text-amber-700">
-                                  ปรับคะแนนแล้ว (เดิม {h.regradeHistory[0].originalScore}/
-                                  {h.regradeHistory[0].originalTotalQuestions})
-                                </div>
+                        {viewDb.history.slice(0, 12).map((h) => {
+                          const evCount = countIntegrityEvidenceItems(h.integrity);
+                          const hasInspectableEvidence = Boolean(
+                            h.integrity &&
+                              (evCount > 0 ||
+                                h.integrity.integrityLevel !== 'CLEAN' ||
+                                (h.integrity.notes && h.integrity.notes.length > 0))
+                          );
+                          const isExpanded = expandedEvidenceSessionId === h.id;
+                          return (
+                            <React.Fragment key={h.id}>
+                              <tr>
+                                <td className="py-2.5 pr-3 font-medium text-slate-900">{h.title}</td>
+                                <td className="py-2.5 pr-3 whitespace-nowrap text-slate-500">
+                                  {formatDateTimeTh(h.completedAt ?? h.updatedAt)}
+                                </td>
+                                <td className="py-2.5 pr-3 text-right font-mono font-semibold tabular-nums">
+                                  <span
+                                    className={
+                                      h.accuracy >= 75
+                                        ? 'text-emerald-700'
+                                        : h.accuracy >= 50
+                                          ? 'text-amber-700'
+                                          : 'text-red-600'
+                                    }
+                                  >
+                                    {h.score}/{h.totalQuestions} ({h.accuracy}%)
+                                  </span>
+                                  {h.regradeHistory && h.regradeHistory.length > 0 && (
+                                    <div className="mt-0.5 font-sans text-[10px] font-medium text-amber-700">
+                                      ปรับคะแนนแล้ว (เดิม {h.regradeHistory[0].originalScore}/
+                                      {h.regradeHistory[0].originalTotalQuestions})
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums">
+                                  {formatSeconds(h.elapsedSec)}
+                                </td>
+                                <td className="py-2.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {h.integrity?.violationLocked ? (
+                                      <span className="font-semibold text-red-700">
+                                        ล็อก(สลับจอ 3x)
+                                      </span>
+                                    ) : h.integrity?.idleLocked ? (
+                                      <span className="font-semibold text-red-700">
+                                        ล็อก(นิ่ง 5 น.)
+                                      </span>
+                                    ) : h.integrity?.integrityLevel === 'WARNING' ? (
+                                      <span className="font-semibold text-red-700">
+                                        พบความเสี่ยง
+                                      </span>
+                                    ) : h.integrity?.integrityLevel === 'NOTICE' ? (
+                                      <span className="font-semibold text-amber-800">
+                                        ควรตรวจสอบ
+                                      </span>
+                                    ) : (
+                                      <span className="font-medium text-emerald-700">ปกติ</span>
+                                    )}
+                                    {hasInspectableEvidence && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedEvidenceSessionId((prev) =>
+                                            prev === h.id ? null : h.id
+                                          )
+                                        }
+                                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                      >
+                                        {isExpanded
+                                          ? 'ซ่อนหลักฐาน'
+                                          : evCount > 0
+                                            ? `ดูหลักฐาน (${evCount})`
+                                            : 'ดูรายละเอียด'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                              {isExpanded && h.integrity && (
+                                <tr>
+                                  <td colSpan={5} className="bg-slate-50/70 px-2 py-3">
+                                    <IntegrityEvidencePanel
+                                      integrity={h.integrity}
+                                      sessionTitle={h.title}
+                                      defaultExpanded
+                                      compact
+                                    />
+                                  </td>
+                                </tr>
                               )}
-                            </td>
-                            <td className="py-2.5 pr-3 text-right font-mono text-slate-600 tabular-nums">
-                              {formatSeconds(h.elapsedSec)}
-                            </td>
-                            <td className="py-2.5 text-right whitespace-nowrap">
-                              {h.integrity?.violationLocked ? (
-                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
-                                  ล็อก(สลับจอ 3x)
-                                </span>
-                              ) : h.integrity?.idleLocked ? (
-                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
-                                  ล็อก(นิ่ง 5 น.)
-                                </span>
-                              ) : h.integrity?.integrityLevel === 'WARNING' ? (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                                  ควรตรวจสอบ
-                                </span>
-                              ) : (
-                                <span className="font-medium text-emerald-700">ปกติ</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                            </React.Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1397,8 +1451,28 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                         (acc, h) => acc + (h.integrity?.tabSwitchCount ?? 0),
                         0
                       );
+                      const totalAwaySec = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.awayTotalSec ?? 0),
+                        0
+                      );
                       const totalCopyAttempts = recentWithIntegrity.reduce(
                         (acc, h) => acc + (h.integrity?.copyAttemptCount ?? 0),
+                        0
+                      );
+                      const totalPasteAttempts = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.pasteAttemptCount ?? 0),
+                        0
+                      );
+                      const totalShortcutAttempts = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.shortcutAttemptCount ?? 0),
+                        0
+                      );
+                      const totalSplitScreens = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.splitScreenCount ?? 0),
+                        0
+                      );
+                      const totalSwitchAfterReveal = recentWithIntegrity.reduce(
+                        (acc, h) => acc + (h.integrity?.switchAfterRevealAttemptCount ?? 0),
                         0
                       );
                       const totalRapidGuesses = recentWithIntegrity.reduce(
@@ -1414,23 +1488,66 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                       const hasWarning = recentWithIntegrity.some(
                         (h) => h.integrity?.integrityLevel === 'WARNING'
                       );
+
+                      const recentEvidenceItems = recentWithIntegrity
+                        .flatMap((h) =>
+                          (h.integrity?.evidenceLog ?? []).map((ev) => ({
+                            ...ev,
+                            sessionTitle: h.title,
+                            sessionId: h.id,
+                          }))
+                        )
+                        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+                        .slice(0, 8);
+
                       return (
                         <div
-                          className={`rounded-lg border p-3 text-xs ${
+                          className={`rounded-lg border p-3.5 text-xs ${
                             hasWarning
-                              ? 'border-red-200 bg-red-50/70 text-red-900'
+                              ? 'border-red-200 bg-red-50/70 text-red-950'
                               : totalTabSwitches > 0 || totalRapidGuesses >= 3
-                                ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                                : 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+                                ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                                : 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
                           }`}
                         >
-                          <div className="font-semibold">
-                            ความโปร่งใสในการสอบ ({recentWithIntegrity.length} ชุดล่าสุด)
+                          <div className="flex items-center justify-between gap-2 font-semibold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ShieldAlert className="h-4 w-4 shrink-0" />
+                              หลักฐานความโปร่งใสในการสอบ ({recentWithIntegrity.length} ชุดล่าสุด)
+                            </span>
+                            {recentEvidenceItems.length > 0 && (
+                              <span className="font-mono text-[11px] tabular-nums">
+                                {recentEvidenceItems.length} เหตุการณ์ล่าสุด
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
-                            <span>สลับหน้าจอ: {totalTabSwitches} ครั้ง</span>
-                            <span>คัดลอกโจทย์: {totalCopyAttempts} ครั้ง</span>
-                            <span>ตอบเร็ว ≤4 วิ (ต้องยืนยันความเข้าใจ): {totalRapidGuesses} ข้อ</span>
+                          <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums">
+                            <span>
+                              สลับหน้าจอ: {totalTabSwitches} ครั้ง
+                              {totalAwaySec > 0 ? ` (หายไปรวม ${totalAwaySec} วิ)` : ''}
+                            </span>
+                            <span>คัดลอก/คลิกขวา: {totalCopyAttempts} ครั้ง</span>
+                            {totalPasteAttempts > 0 && (
+                              <span className="font-bold text-red-700">
+                                วางคำตอบ (Paste): {totalPasteAttempts} ครั้ง
+                              </span>
+                            )}
+                            {totalShortcutAttempts > 0 && (
+                              <span className="font-bold text-red-700">
+                                ปุ่มลัด/แคปจอ/DevTools: {totalShortcutAttempts} ครั้ง
+                              </span>
+                            )}
+                            {totalSplitScreens > 0 && (
+                              <span className="font-bold text-red-700">
+                                แบ่งครึ่งจอ: {totalSplitScreens} ครั้ง
+                              </span>
+                            )}
+                            {totalSwitchAfterReveal > 0 && (
+                              <span className="font-bold text-red-700">
+                                พยายามเปลี่ยนคำตอบหลังเฉลย: {totalSwitchAfterReveal} ครั้ง
+                              </span>
+                            )}
+                            <span>ตอบเร็ว ≤4 วิ: {totalRapidGuesses} ข้อ</span>
                             {totalIdleLocks > 0 && (
                               <span className="font-bold text-red-700">
                                 ล็อกอัตโนมัติ (นิ่งเกิน 5 นาที): {totalIdleLocks} ครั้ง
@@ -1442,6 +1559,36 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                               </span>
                             )}
                           </div>
+
+                          {recentEvidenceItems.length > 0 && (
+                            <div className="mt-2.5 overflow-hidden rounded-md border border-slate-200/80 bg-white">
+                              <div className="border-b border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                                บันทึกเหตุการณ์ต้องสงสัยล่าสุด (เวลาจริง)
+                              </div>
+                              <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto">
+                                {recentEvidenceItems.map((ev) => (
+                                  <div
+                                    key={`${ev.sessionId}-${ev.id}`}
+                                    className="px-2.5 py-1.5 text-[11px] text-slate-700"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="font-semibold text-red-700">
+                                        {INTEGRITY_EVENT_LABELS[ev.type]}
+                                        {ev.questionIndex ? ` · ข้อ ${ev.questionIndex}` : ''}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                        {formatBangkokTimeOnly(ev.at)}
+                                        {ev.durationAwaySec ? ` · หายไป ${ev.durationAwaySec} วิ` : ''}
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] text-slate-500">
+                                      {ev.sessionTitle} — {ev.detail}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })()}

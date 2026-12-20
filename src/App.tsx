@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   LogOut,
   Bell,
+  Gamepad2,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -141,6 +142,7 @@ import {
 } from './views/V30ModulesView';
 import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
+import { GameArenaView } from './views/GameArenaView';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
 
@@ -153,6 +155,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', group: 'หลัก', icon: LayoutDashboard },
+  { key: 'game_arena', label: 'Game Arena · ลานเกม', group: 'หลัก', icon: Gamepad2 },
   { key: 'daily_pretest', label: 'Daily Pretest', group: 'หลัก', icon: Flame },
   { key: 'study_planner', label: '90-Day Planner', group: 'หลัก', icon: Calendar },
   { key: 'exam_center', label: 'Exam Center', group: 'หลัก', icon: ClipboardCheck },
@@ -1236,9 +1239,7 @@ export default function App() {
     (
       session: ExamSession,
       flagUpdate?: { questionId: string; flagged: boolean },
-      integrityEvent?: {
-        type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
-      }
+      integrityEvent?: import('./types/exam').IntegrityEventInput
     ) => {
       if (!session.serverManaged || session.status !== 'in_progress') return;
       const questionTimes: Record<string, number> = {};
@@ -1250,6 +1251,11 @@ export default function App() {
             tabSwitchCount: session.integrity.tabSwitchCount,
             copyAttemptCount: session.integrity.copyAttemptCount,
             fullscreenExitCount: session.integrity.fullscreenExitCount,
+            pasteAttemptCount: session.integrity.pasteAttemptCount ?? 0,
+            shortcutAttemptCount: session.integrity.shortcutAttemptCount ?? 0,
+            splitScreenCount: session.integrity.splitScreenCount ?? 0,
+            switchAfterRevealAttemptCount: session.integrity.switchAfterRevealAttemptCount ?? 0,
+            awayTotalSec: session.integrity.awayTotalSec ?? 0,
             idleLocked: Boolean(session.integrity.idleLocked),
             violationLocked: Boolean(session.integrity.violationLocked),
           }
@@ -1315,14 +1321,24 @@ export default function App() {
                 tabSwitchCount: finalRaw.integrity.tabSwitchCount,
                 copyAttemptCount: finalRaw.integrity.copyAttemptCount,
                 fullscreenExitCount: finalRaw.integrity.fullscreenExitCount,
+                pasteAttemptCount: finalRaw.integrity.pasteAttemptCount ?? 0,
+                shortcutAttemptCount: finalRaw.integrity.shortcutAttemptCount ?? 0,
+                splitScreenCount: finalRaw.integrity.splitScreenCount ?? 0,
+                switchAfterRevealAttemptCount: finalRaw.integrity.switchAfterRevealAttemptCount ?? 0,
+                awayTotalSec: finalRaw.integrity.awayTotalSec ?? 0,
                 idleLocked: Boolean(finalRaw.integrity.idleLocked),
                 violationLocked: Boolean(finalRaw.integrity.violationLocked),
               }
             : undefined;
+          const evidenceEvents =
+            finalRaw.integrity?.evidenceLog && finalRaw.integrity.evidenceLog.length > 0
+              ? finalRaw.integrity.evidenceLog.slice(-80)
+              : undefined;
           try {
             const res = await submitSecureExamSession(finalRaw.id, {
               elapsedSec: finalRaw.elapsedSec,
               ...(integrityCounts ? { integrityCounts } : {}),
+              ...(evidenceEvents ? { evidenceEvents } : {}),
               finalAnswers,
             });
             mergeSessionQuestionsIntoMemory(res.questions);
@@ -2331,6 +2347,7 @@ export default function App() {
               {activeModule === 'dashboard' && isModuleAllowedForRole('dashboard', authUser.role) && (
                 <DashboardView
                   db={db}
+                  userId={authUser.id}
                   isAdminRole={isAdminRole}
                   onNavigate={handleNavigate}
                   onStartQuickExam={handleStartQuickExam}
@@ -2341,6 +2358,14 @@ export default function App() {
                   onResumeSession={handleResumeSession}
                   onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
                   onUpdateProfile={handleUpdateProfile}
+                />
+              )}
+
+              {activeModule === 'game_arena' && isModuleAllowedForRole('game_arena', authUser.role) && (
+                <GameArenaView
+                  userId={authUser.id}
+                  studentName={db.profile.name}
+                  currentGrade={normalizeGradeLevel(db.profile.grade)}
                 />
               )}
 

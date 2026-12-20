@@ -6,6 +6,8 @@ import {
   ExamModeType,
   ExamSession,
   GradeLevel,
+  IntegrityEventInput,
+  IntegrityEvidenceEvent,
   MasteryPolicyConfig,
   MasteryPolicyEditableFields,
   MasteryPolicyMutationResult,
@@ -526,13 +528,16 @@ export async function syncSecureExamProgress(
     questionTimes?: Record<string, number>;
     flagQuestionId?: string;
     flagged?: boolean;
-    integrityEvent?: {
-      type: 'tab_switch' | 'copy_attempt' | 'fullscreen_exit' | 'idle_lock' | 'violation_lock';
-    };
+    integrityEvent?: IntegrityEventInput;
     integrityCounts?: {
       tabSwitchCount?: number;
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
+      pasteAttemptCount?: number;
+      shortcutAttemptCount?: number;
+      splitScreenCount?: number;
+      switchAfterRevealAttemptCount?: number;
+      awayTotalSec?: number;
       idleLocked?: boolean;
       violationLocked?: boolean;
     };
@@ -558,9 +563,15 @@ export async function submitSecureExamSession(
       tabSwitchCount?: number;
       copyAttemptCount?: number;
       fullscreenExitCount?: number;
+      pasteAttemptCount?: number;
+      shortcutAttemptCount?: number;
+      splitScreenCount?: number;
+      switchAfterRevealAttemptCount?: number;
+      awayTotalSec?: number;
       idleLocked?: boolean;
       violationLocked?: boolean;
     };
+    evidenceEvents?: IntegrityEvidenceEvent[];
     finalAnswers?: Record<
       string,
       {
@@ -683,3 +694,14 @@ export async function resetAdminMasteryPolicy(payload: {
     body: payload,
   });
 }
+
+export async function requestPracticeLifeline5050(
+  sessionId: string,
+  questionId: string
+): Promise<{ ok: boolean; questionId: string; eliminatedIndices: number[] }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/lifeline-5050`, {
+    method: 'POST',
+    body: { questionId },
+  });
+}
+

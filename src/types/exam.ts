@@ -253,6 +253,7 @@ export function isSecureExamMode(mode: ExamModeType): boolean {
 
 export type ModuleKey =
   | 'dashboard'
+  | 'game_arena'
   | 'daily_pretest'
   | 'study_planner'
   | 'exam_center'
@@ -706,11 +707,49 @@ export interface QuestionWithdrawalAuditRecord {
   }>;
 }
 
+export type IntegrityEvidenceType =
+  | 'tab_switch'
+  | 'tab_return'
+  | 'copy_attempt'
+  | 'paste_attempt'
+  | 'shortcut_attempt'
+  | 'split_screen_resize'
+  | 'fullscreen_exit'
+  | 'switch_after_reveal_attempt'
+  | 'rapid_guess'
+  | 'idle_lock'
+  | 'violation_lock';
+
+export interface IntegrityEvidenceEvent {
+  id: string;
+  type: IntegrityEvidenceType;
+  at: string;
+  questionIndex?: number;
+  questionCode?: string;
+  durationAwaySec?: number;
+  detail: string;
+  severity: 'info' | 'warning' | 'high';
+}
+
+export interface IntegrityEventInput {
+  type: IntegrityEvidenceType;
+  questionIndex?: number;
+  questionCode?: string;
+  durationAwaySec?: number;
+  detail?: string;
+  at?: string;
+}
+
 export interface ExamIntegritySummary {
   choicesShuffled: boolean;
   tabSwitchCount: number;
   copyAttemptCount: number;
   fullscreenExitCount: number;
+  pasteAttemptCount?: number;
+  shortcutAttemptCount?: number;
+  splitScreenCount?: number;
+  switchAfterRevealAttemptCount?: number;
+  awayTotalSec?: number;
   rapidGuessCount: number;
   sameChoiceStreakMax: number;
   guessingFlag: boolean;
@@ -718,6 +757,7 @@ export interface ExamIntegritySummary {
   violationLocked?: boolean;
   integrityLevel: 'CLEAN' | 'NOTICE' | 'WARNING';
   notes?: string[];
+  evidenceLog?: IntegrityEvidenceEvent[];
 }
 
 export type AdaptiveStepDirection = 'up' | 'down' | 'stay';

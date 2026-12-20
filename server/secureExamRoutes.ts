@@ -18,6 +18,9 @@ import type {
   ExamIntegritySummary,
   ExamModeType,
   ExamSession,
+  IntegrityEventInput,
+  IntegrityEvidenceEvent,
+  IntegrityEvidenceType,
   ProtectedQuestion,
   Question,
   QuestionAttempt,
@@ -292,12 +295,239 @@ function sanitizeStructuredAnswerPayload(
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const VALID_INTEGRITY_EVENT_TYPES = new Set<IntegrityEvidenceType>([
+  'tab_switch',
+  'tab_return',
+  'copy_attempt',
+  'paste_attempt',
+  'shortcut_attempt',
+  'split_screen_resize',
+  'fullscreen_exit',
+  'switch_after_reveal_attempt',
+  'rapid_guess',
+  'idle_lock',
+  'violation_lock',
+]);
+
+function getIntegrityEventSeverity(type: IntegrityEvidenceType): IntegrityEvidenceEvent['severity'] {
+  switch (type) {
+    case 'tab_switch':
+    case 'paste_attempt':
+    case 'shortcut_attempt':
+    case 'split_screen_resize':
+    case 'switch_after_reveal_attempt':
+    case 'violation_lock':
+    case 'idle_lock':
+      return 'high';
+    case 'copy_attempt':
+    case 'fullscreen_exit':
+    case 'rapid_guess':
+      return 'warning';
+    default:
+      return 'info';
+  }
+}
+
+function getDefaultIntegrityEventDetail(type: IntegrityEvidenceType): string {
+  switch (type) {
+    case 'tab_switch':
+      return 'สลับหน้าจอ / เปลี่ยนแท็บ หรือออกจากหน้าทำข้อสอบ';
+    case 'tab_return':
+      return 'กลับเข้าหน้าทำข้อสอบ';
+    case 'copy_attempt':
+      return 'พยายามคัดลอกข้อความโจทย์หรือเปิดเมนูคลิกขวา';
+    case 'paste_attempt':
+      return 'พยายามวางข้อความ (Paste) ลงในหน้าทำข้อสอบ';
+    case 'shortcut_attempt':
+      return 'กดปุ่มลัดต้องสงสัย (แคปหน้าจอ / DevTools / สั่งพิมพ์)';
+    case 'split_screen_resize':
+      return 'ย่อหน้าต่างหรือแบ่งครึ่งหน้าจอ (Split-Screen) ระหว่างทำข้อสอบ';
+    case 'fullscreen_exit':
+      return 'ออกจากโหมดเต็มจอระหว่างทำข้อสอบ';
+    case 'switch_after_reveal_attempt':
+      return 'พยายามเปลี่ยนคำตอบหลังจากระบบเฉลยแล้ว (ถูกล็อกไว้ที่คำตอบครั้งแรก)';
+    case 'rapid_guess':
+      return 'ตอบเร็วผิดปกติ (ไม่เกิน 4 วินาที/ข้อ)';
+    case 'idle_lock':
+      return 'ระบบล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีกิจกรรมครบ 5 นาที';
+    case 'violation_lock':
+      return 'ระบบล็อกข้อสอบอัตโนมัติเนื่องจากสลับจอ/ออกเต็มจอครบ 3 ครั้ง';
+  }
+}
+
+function sanitizeIntegrityEvidenceItem(raw: unknown): IntegrityEvidenceEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const src = raw as Record<string, unknown>;
+  const type = typeof src.type === 'string' ? (src.type as IntegrityEvidenceType) : null;
+  if (!type || !VALID_INTEGRITY_EVENT_TYPES.has(type)) return null;
+  const at =
+    typeof src.at === 'string' && !Number.isNaN(Date.parse(src.at))
+      ? src.at
+      : new Date().toISOString();
+  const id =
+    typeof src.id === 'string' && src.id.trim().length > 0
+      ? src.id.trim().slice(0, 64)
+      : `ev-${crypto.randomBytes(4).toString('hex')}`;
+  const detail =
+    typeof src.detail === 'string' && src.detail.trim().length > 0
+      ? src.detail.trim().slice(0, 220)
+      : getDefaultIntegrityEventDetail(type);
+  const questionIndex =
+    typeof src.questionIndex === 'number' && Number.isInteger(src.questionIndex) && src.questionIndex >= 1
+      ? Math.min(500, src.questionIndex)
+      : undefined;
+  const questionCode =
+    typeof src.questionCode === 'string' && src.questionCode.trim().length > 0
+      ? src.questionCode.trim().slice(0, 40)
+      : undefined;
+  const durationAwaySec =
+    typeof src.durationAwaySec === 'number' && Number.isFinite(src.durationAwaySec) && src.durationAwaySec >= 0
+      ? Math.min(3600, Math.round(src.durationAwaySec))
+      : undefined;
+  const severity: IntegrityEvidenceEvent['severity'] =
+    src.severity === 'high' || src.severity === 'warning' || src.severity === 'info'
+      ? src.severity
+      : getIntegrityEventSeverity(type);
+  return {
+    id,
+    type,
+    at,
+    ...(questionIndex !== undefined ? { questionIndex } : {}),
+    ...(questionCode ? { questionCode } : {}),
+    ...(durationAwaySec !== undefined ? { durationAwaySec } : {}),
+    detail,
+    severity,
+  };
+}
+
+function applyIntegrityEvidenceEvent(
+  integrity: ExamIntegritySummary,
+  input: IntegrityEventInput,
+  nowIso: string
+): IntegrityEvidenceEvent | null {
+  if (!input || !VALID_INTEGRITY_EVENT_TYPES.has(input.type)) return null;
+  const log = Array.isArray(integrity.evidenceLog) ? [...integrity.evidenceLog] : [];
+  const questionIndex =
+    typeof input.questionIndex === 'number' && Number.isInteger(input.questionIndex) && input.questionIndex >= 1
+      ? Math.min(500, input.questionIndex)
+      : undefined;
+  const questionCode =
+    typeof input.questionCode === 'string' && input.questionCode.trim().length > 0
+      ? input.questionCode.trim().slice(0, 40)
+      : undefined;
+  const durationAwaySec =
+    typeof input.durationAwaySec === 'number' && Number.isFinite(input.durationAwaySec) && input.durationAwaySec > 0
+      ? Math.min(3600, Math.round(input.durationAwaySec))
+      : undefined;
+
+  if (input.type === 'tab_return') {
+    const awaySec = durationAwaySec ?? 1;
+    integrity.awayTotalSec = Math.min(18000, (integrity.awayTotalSec ?? 0) + awaySec);
+    // Attach exact away duration onto the latest open tab_switch record (within last 30 minutes)
+    const nowMs = Date.parse(nowIso);
+    for (let i = log.length - 1; i >= 0; i -= 1) {
+      const candidate = log[i];
+      if (
+        candidate.type === 'tab_switch' &&
+        candidate.durationAwaySec === undefined &&
+        nowMs - Date.parse(candidate.at) <= 30 * 60 * 1000
+      ) {
+        const enriched: IntegrityEvidenceEvent = {
+          ...candidate,
+          durationAwaySec: awaySec,
+          detail: candidate.detail.includes('หายไปจากหน้าสอบ')
+            ? candidate.detail
+            : `${candidate.detail} (หายไปจากหน้าสอบ ${awaySec} วินาที)`,
+        };
+        log[i] = enriched;
+        integrity.evidenceLog = log.slice(-100);
+        return enriched;
+      }
+    }
+    const fallbackEvt: IntegrityEvidenceEvent = {
+      id: `ev-${crypto.randomBytes(5).toString('hex')}`,
+      type: 'tab_return',
+      at: nowIso,
+      ...(questionIndex !== undefined ? { questionIndex } : {}),
+      ...(questionCode ? { questionCode } : {}),
+      durationAwaySec: awaySec,
+      detail:
+        typeof input.detail === 'string' && input.detail.trim()
+          ? input.detail.trim().slice(0, 220)
+          : `กลับเข้าหน้าทำข้อสอบหลังหายไป ${awaySec} วินาที`,
+      severity: awaySec >= 10 ? 'high' : 'warning',
+    };
+    log.push(fallbackEvt);
+    integrity.evidenceLog = log.slice(-100);
+    return fallbackEvt;
+  }
+
+  switch (input.type) {
+    case 'tab_switch':
+      integrity.tabSwitchCount += 1;
+      break;
+    case 'copy_attempt':
+      integrity.copyAttemptCount += 1;
+      break;
+    case 'paste_attempt':
+      integrity.pasteAttemptCount = (integrity.pasteAttemptCount ?? 0) + 1;
+      break;
+    case 'shortcut_attempt':
+      integrity.shortcutAttemptCount = (integrity.shortcutAttemptCount ?? 0) + 1;
+      break;
+    case 'split_screen_resize':
+      integrity.splitScreenCount = (integrity.splitScreenCount ?? 0) + 1;
+      break;
+    case 'fullscreen_exit':
+      integrity.fullscreenExitCount += 1;
+      break;
+    case 'switch_after_reveal_attempt':
+      integrity.switchAfterRevealAttemptCount = (integrity.switchAfterRevealAttemptCount ?? 0) + 1;
+      break;
+    case 'idle_lock':
+      integrity.idleLocked = true;
+      break;
+    case 'violation_lock':
+      integrity.violationLocked = true;
+      break;
+    default:
+      break;
+  }
+
+  if (durationAwaySec !== undefined) {
+    integrity.awayTotalSec = Math.min(18000, (integrity.awayTotalSec ?? 0) + durationAwaySec);
+  }
+
+  const evt: IntegrityEvidenceEvent = {
+    id: `ev-${crypto.randomBytes(5).toString('hex')}`,
+    type: input.type,
+    at: nowIso,
+    ...(questionIndex !== undefined ? { questionIndex } : {}),
+    ...(questionCode ? { questionCode } : {}),
+    ...(durationAwaySec !== undefined ? { durationAwaySec } : {}),
+    detail:
+      typeof input.detail === 'string' && input.detail.trim().length > 0
+        ? input.detail.trim().slice(0, 220)
+        : getDefaultIntegrityEventDetail(input.type),
+    severity: getIntegrityEventSeverity(input.type),
+  };
+
+  log.push(evt);
+  integrity.evidenceLog = log.slice(-100);
+  return evt;
+}
+
 function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary {
   return {
     choicesShuffled,
     tabSwitchCount: 0,
     copyAttemptCount: 0,
     fullscreenExitCount: 0,
+    pasteAttemptCount: 0,
+    shortcutAttemptCount: 0,
+    splitScreenCount: 0,
+    switchAfterRevealAttemptCount: 0,
+    awayTotalSec: 0,
     rapidGuessCount: 0,
     sameChoiceStreakMax: 0,
     guessingFlag: false,
@@ -305,6 +535,7 @@ function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary 
     violationLocked: false,
     integrityLevel: 'CLEAN',
     notes: [],
+    evidenceLog: [],
   };
 }
 
@@ -316,11 +547,22 @@ function parseIntegrityState(
   try {
     const parsed = JSON.parse(raw) as Partial<ExamIntegritySummary>;
     if (parsed && typeof parsed === 'object') {
+      const evidenceLog = Array.isArray(parsed.evidenceLog)
+        ? parsed.evidenceLog
+            .map((item) => sanitizeIntegrityEvidenceItem(item))
+            .filter((item): item is IntegrityEvidenceEvent => Boolean(item))
+            .slice(-100)
+        : [];
       return {
         choicesShuffled: Boolean(parsed.choicesShuffled ?? choicesShuffledFallback),
         tabSwitchCount: Math.max(0, Number(parsed.tabSwitchCount) || 0),
         copyAttemptCount: Math.max(0, Number(parsed.copyAttemptCount) || 0),
         fullscreenExitCount: Math.max(0, Number(parsed.fullscreenExitCount) || 0),
+        pasteAttemptCount: Math.max(0, Number(parsed.pasteAttemptCount) || 0),
+        shortcutAttemptCount: Math.max(0, Number(parsed.shortcutAttemptCount) || 0),
+        splitScreenCount: Math.max(0, Number(parsed.splitScreenCount) || 0),
+        switchAfterRevealAttemptCount: Math.max(0, Number(parsed.switchAfterRevealAttemptCount) || 0),
+        awayTotalSec: Math.max(0, Number(parsed.awayTotalSec) || 0),
         rapidGuessCount: Math.max(0, Number(parsed.rapidGuessCount) || 0),
         sameChoiceStreakMax: Math.max(0, Number(parsed.sameChoiceStreakMax) || 0),
         guessingFlag: Boolean(parsed.guessingFlag),
@@ -331,6 +573,7 @@ function parseIntegrityState(
             ? parsed.integrityLevel
             : 'CLEAN',
         notes: Array.isArray(parsed.notes) ? parsed.notes.map(String) : [],
+        evidenceLog,
       };
     }
   } catch {
@@ -493,12 +736,34 @@ function computeFinalIntegritySummary(
   const guessingFlag =
     rapidGuessCount >= rapidThreshold || (totalQuestions >= 8 && sameChoiceStreakMax >= 6);
 
+  const pasteCount = base.pasteAttemptCount ?? 0;
+  const shortcutCount = base.shortcutAttemptCount ?? 0;
+  const splitScreenCount = base.splitScreenCount ?? 0;
+  const switchAfterRevealCount = base.switchAfterRevealAttemptCount ?? 0;
+  const awayTotalSec = base.awayTotalSec ?? 0;
+
   const notes: string[] = [];
   if (base.tabSwitchCount > 0) {
-    notes.push(`ตรวจพบการสลับหน้าจอ/ออกจากหน้าสอบ ${base.tabSwitchCount} ครั้ง`);
+    notes.push(
+      awayTotalSec > 0
+        ? `ตรวจพบการสลับหน้าจอ/ออกจากหน้าสอบ ${base.tabSwitchCount} ครั้ง (รวมเวลาที่หายไปจากหน้าสอบ ${awayTotalSec} วินาที)`
+        : `ตรวจพบการสลับหน้าจอ/ออกจากหน้าสอบ ${base.tabSwitchCount} ครั้ง`
+    );
   }
   if (base.copyAttemptCount > 0) {
     notes.push(`ตรวจพบความพยายามคัดลอกโจทย์/คลิกขวา ${base.copyAttemptCount} ครั้ง`);
+  }
+  if (pasteCount > 0) {
+    notes.push(`ตรวจพบการวางข้อความจากภายนอก (Paste) ${pasteCount} ครั้ง`);
+  }
+  if (shortcutCount > 0) {
+    notes.push(`ตรวจพบการกดปุ่มลัดต้องสงสัย (แคปหน้าจอ / DevTools / สั่งพิมพ์) ${shortcutCount} ครั้ง`);
+  }
+  if (splitScreenCount > 0) {
+    notes.push(`ตรวจพบการย่อหน้าต่าง/แบ่งครึ่งหน้าจอ (Split-Screen) ${splitScreenCount} ครั้ง`);
+  }
+  if (switchAfterRevealCount > 0) {
+    notes.push(`ตรวจพบความพยายามเปลี่ยนคำตอบหลังเห็นเฉลย ${switchAfterRevealCount} ครั้ง (ระบบล็อกคะแนนไว้ตามคำตอบครั้งแรก)`);
   }
   if (base.fullscreenExitCount > 0) {
     notes.push(`ออกจากโหมดเต็มจอระหว่างสอบ ${base.fullscreenExitCount} ครั้ง`);
@@ -514,27 +779,41 @@ function computeFinalIntegritySummary(
     notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีการทำข้อสอบภายใน 5 นาที');
   }
   if (base.violationLocked) {
-    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากสลับหน้าจอหรือออกจากโหมดเต็มจอครบ 3 ครั้ง (บันทึกเหตุการณ์ ไม่ถือเป็นหลักฐานโกง)');
+    notes.push('ล็อกข้อสอบอัตโนมัติเนื่องจากสลับหน้าจอหรือออกจากโหมดเต็มจอครบ 3 ครั้ง');
   }
 
   const integrityLevel: ExamIntegritySummary['integrityLevel'] =
     base.idleLocked ||
     base.violationLocked ||
     base.tabSwitchCount >= 2 ||
+    awayTotalSec >= 20 ||
     base.copyAttemptCount >= 2 ||
+    pasteCount >= 1 ||
+    shortcutCount >= 1 ||
+    splitScreenCount >= 1 ||
+    switchAfterRevealCount >= 1 ||
     guessingFlag
       ? 'WARNING'
-      : base.tabSwitchCount >= 1 || base.copyAttemptCount >= 1 || rapidGuessCount >= 2
+      : base.tabSwitchCount >= 1 ||
+          base.copyAttemptCount >= 1 ||
+          base.fullscreenExitCount >= 1 ||
+          rapidGuessCount >= 2
         ? 'NOTICE'
         : 'CLEAN';
 
   return {
     ...base,
+    pasteAttemptCount: pasteCount,
+    shortcutAttemptCount: shortcutCount,
+    splitScreenCount,
+    switchAfterRevealAttemptCount: switchAfterRevealCount,
+    awayTotalSec,
     rapidGuessCount,
     sameChoiceStreakMax,
     guessingFlag,
     integrityLevel,
     notes,
+    evidenceLog: Array.isArray(base.evidenceLog) ? base.evidenceLog.slice(-100) : [],
   };
 }
 
@@ -2283,6 +2562,84 @@ export function createSecureExamRouter(
     const prevHadReveal =
       Boolean(prevAttempt.firstAttempt) || (prevAttempt.revealEvents?.length ?? 0) > 0;
 
+    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
+    const perm = choiceOrders[questionId];
+
+    // Anti-switch lock: once a practice/learning/adaptive question has ALREADY revealed its answer key,
+    // NEVER allow switching the scored answer afterward (prevents random-clicking then picking the green answer for 100%).
+    if (!isSecure && prevHadReveal) {
+      const lockedIsCorrect =
+        typeof prevAttempt.firstAttempt?.isCorrect === 'boolean'
+          ? prevAttempt.firstAttempt.isCorrect
+          : evaluateSingleAttempt(question, prevAttempt, perm);
+      const lockedAttempt: QuestionAttempt = {
+        ...prevAttempt,
+        isCorrect: lockedIsCorrect,
+        timeSpentSec,
+      };
+      attempts[questionId] = lockedAttempt;
+
+      // Record cheating evidence if a student attempts to mutate an answer AFTER reveal
+      const lockedIntegrity = parseIntegrityState(row.integrity_json, false);
+      const qNum = questionIds.indexOf(questionId) + 1;
+      applyIntegrityEvidenceEvent(
+        lockedIntegrity,
+        {
+          type: 'switch_after_reveal_attempt',
+          questionIndex: qNum > 0 ? qNum : undefined,
+          questionCode: question.code,
+          detail: `พยายามส่งคำตอบใหม่หลังเห็นเฉลยแล้วที่ข้อ ${qNum > 0 ? qNum : '?'} (ระบบล็อกคะแนนไว้ตามคำตอบครั้งแรก)`,
+        },
+        nowIso
+      );
+      const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
+      const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
+      const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+
+      db.prepare(`
+        UPDATE secure_exam_sessions
+        SET attempts_json = ?, current_index = ?, elapsed_sec = ?, integrity_json = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        JSON.stringify(attempts),
+        currentIndex,
+        elapsedSec,
+        serializeIntegrityWithMeta(
+          lockedIntegrity,
+          preservedShortfall,
+          preservedRegradeHistory,
+          preservedTargetMeta
+        ),
+        nowIso,
+        sessionId
+      );
+
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'EXAM_SWITCH_AFTER_REVEAL_BLOCKED',
+        targetId: sessionId,
+        status: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        detail: `Blocked post-reveal answer switch attempt on Q#${qNum} (${question.code})`,
+      });
+
+      return res.json({
+        ok: true,
+        attempt: lockedAttempt,
+        lockedAfterReveal: true,
+        updatedAt: nowIso,
+        revealed: {
+          questionId: question.id,
+          isCorrect: lockedIsCorrect,
+          correctIndex: getDisplayedCorrectIndex(question.correctIndex, perm),
+          acceptedAnswers: question.acceptedAnswers,
+          explanation: question.explanation,
+          explanation_illustration_data: question.explanation_illustration_data,
+        },
+      });
+    }
+
     const nextAttempt: QuestionAttempt = {
       ...prevAttempt,
       selectedIndex,
@@ -2297,20 +2654,12 @@ export function createSecureExamRouter(
       isCorrect: null,
       timeSpentSec,
       answeredAt: hasAnswer ? nowIso : null,
-      ...(prevHadReveal && !isSecure
-        ? {
-            isRetryAfterReveal: true,
-            retryCount: (prevAttempt.retryCount ?? 0) + 1,
-          }
-        : {}),
     };
 
-    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     let revealed: RevealedAnswerDetail | null = null;
 
     // Practice / Learning / Weak / Wrong / Adaptive may reveal answer ONLY AFTER submitting an answer
     if (!isSecure && hasAnswer && req.body?.reveal !== false) {
-      const perm = choiceOrders[questionId];
       const isCorrect = evaluateSingleAttempt(question, nextAttempt, perm);
       nextAttempt.isCorrect = isCorrect;
 
@@ -2336,7 +2685,7 @@ export function createSecureExamRouter(
       const prevReveals = Array.isArray(prevAttempt.revealEvents) ? prevAttempt.revealEvents : [];
       nextAttempt.revealEvents = [
         ...prevReveals.slice(-9),
-        { kind: prevHadReveal ? 'retry_check' : 'explanation', at: nowIso },
+        { kind: 'explanation', at: nowIso },
       ];
 
       revealed = {
@@ -2484,6 +2833,58 @@ export function createSecureExamRouter(
     });
   });
 
+  // 4b. Practice-only 50:50 lifeline (strictly blocked in secure exam modes)
+  router.post(
+    '/exam/sessions/:id/lifeline-5050',
+    requireVerifiedUser(),
+    (req: SecureExamRequest, res) => {
+      const principal = req.verifiedPrincipal!;
+      const sessionId = sanitizeText(req.params.id, 128);
+      const row = db
+        .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+        .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+      if (!row) return res.status(404).json({ error: 'Exam session not found' });
+      if (row.owner_user_id !== principal.id) {
+        return res.status(403).json({ error: 'Cross-user exam access is strictly forbidden' });
+      }
+      if (row.is_secure_mode) {
+        return res.status(403).json({ error: '50:50 lifeline is disabled in secure exam mode' });
+      }
+      if (row.status === 'completed') {
+        return res.status(409).json({ error: 'Session is already completed' });
+      }
+
+      const questionId = sanitizeText(req.body?.questionId, 128);
+      const questionIds = JSON.parse(row.question_ids_json) as string[];
+      if (!questionIds.includes(questionId)) {
+        return res.status(400).json({ error: 'Question does not belong to this session' });
+      }
+
+      const question = getProtectedQuestionById(db, questionId);
+      if (!question || !Array.isArray(question.choices) || question.choices.length < 4) {
+        return res.status(400).json({ error: '50:50 lifeline supports 4-choice MCQ questions only' });
+      }
+
+      const choiceOrders = parseChoiceOrders(row.choice_orders_json);
+      const perm = choiceOrders[questionId];
+      const displayedCorrect = getDisplayedCorrectIndex(question.correctIndex, perm);
+      const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== displayedCorrect);
+
+      // Deterministic-safe shuffle using crypto.randomInt
+      for (let i = wrongIndices.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        [wrongIndices[i], wrongIndices[j]] = [wrongIndices[j], wrongIndices[i]];
+      }
+
+      return res.json({
+        ok: true,
+        questionId,
+        eliminatedIndices: wrongIndices.slice(0, 2).sort((a, b) => a - b),
+      });
+    }
+  );
+
   // 5. Skip question
   router.post('/exam/sessions/:id/skip', requireVerifiedUser(), (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
@@ -2518,6 +2919,24 @@ export function createSecureExamRouter(
     const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
 
     const nextIndex = Math.min(questionIds.length - 1, (row.current_index ?? 0) + 1);
+    const prevRevealedLock =
+      !row.is_secure_mode &&
+      (Boolean(prev?.firstAttempt) || (prev?.revealEvents?.length ?? 0) > 0);
+    if (prevRevealedLock && prev) {
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        UPDATE secure_exam_sessions
+        SET current_index = ?, elapsed_sec = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextIndex, elapsedSec, nowIso, sessionId);
+      return res.json({
+        ok: true,
+        attempt: prev,
+        currentIndex: nextIndex,
+        lockedAfterReveal: true,
+      });
+    }
+
     attempts[questionId] = {
       ...(prev ?? {
         questionId,
@@ -2582,6 +3001,13 @@ export function createSecureExamRouter(
         ? Math.max(prev?.timeSpentSec ?? 0, Math.min(7200, Math.floor(req.body.timeSpentSec)))
         : prev?.timeSpentSec ?? 0;
     const elapsedSec = computeAuthoritativeElapsedSec(row, req.body?.elapsedSec);
+
+    const prevRevealedLock =
+      !row.is_secure_mode &&
+      (Boolean(prev?.firstAttempt) || (prev?.revealEvents?.length ?? 0) > 0);
+    if (prevRevealedLock && prev) {
+      return res.json({ ok: true, attempt: prev, lockedAfterReveal: true });
+    }
 
     const nowIso = new Date().toISOString();
     attempts[questionId] = {
@@ -2673,55 +3099,23 @@ export function createSecureExamRouter(
             : 0
           : row.is_paused;
 
-    // Anti-cheat integrity telemetry (strictly monotonic increments on server)
+    // Anti-cheat integrity telemetry & forensic evidence log (strictly monotonic on server)
+    const nowIso = new Date().toISOString();
     const integrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
-    const evtType = req.body?.integrityEvent?.type;
-    if (evtType === 'tab_switch') {
-      integrity.tabSwitchCount += 1;
-      logAudit({
-        actorUserId: principal.id,
-        actorRole: principal.role,
-        eventType: 'EXAM_INTEGRITY_TAB_SWITCH',
-        targetId: sessionId,
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: `Detected tab/window switch #${integrity.tabSwitchCount} during exam ${sessionId}`,
-      });
-    } else if (evtType === 'copy_attempt') {
-      integrity.copyAttemptCount += 1;
-      logAudit({
-        actorUserId: principal.id,
-        actorRole: principal.role,
-        eventType: 'EXAM_INTEGRITY_COPY_BLOCKED',
-        targetId: sessionId,
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: `Blocked copy/contextmenu attempt #${integrity.copyAttemptCount} during exam ${sessionId}`,
-      });
-    } else if (evtType === 'fullscreen_exit') {
-      integrity.fullscreenExitCount += 1;
-    } else if (evtType === 'idle_lock') {
-      integrity.idleLocked = true;
-      logAudit({
-        actorUserId: principal.id,
-        actorRole: principal.role,
-        eventType: 'EXAM_IDLE_LOCKED',
-        targetId: sessionId,
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: `Exam ${sessionId} automatically locked after 5 minutes of inactivity`,
-      });
-    } else if (evtType === 'violation_lock') {
-      integrity.violationLocked = true;
-      logAudit({
-        actorUserId: principal.id,
-        actorRole: principal.role,
-        eventType: 'EXAM_VIOLATION_LOCKED',
-        targetId: sessionId,
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: `Exam ${sessionId} automatically locked after 3 tab-switch/fullscreen-exit violations`,
-      });
+    const rawEvt = req.body?.integrityEvent as IntegrityEventInput | undefined;
+    if (rawEvt && typeof rawEvt === 'object' && VALID_INTEGRITY_EVENT_TYPES.has(rawEvt.type)) {
+      const recorded = applyIntegrityEvidenceEvent(integrity, rawEvt, nowIso);
+      if (recorded && (recorded.severity === 'high' || recorded.type === 'copy_attempt')) {
+        logAudit({
+          actorUserId: principal.id,
+          actorRole: principal.role,
+          eventType: `EXAM_INTEGRITY_${recorded.type.toUpperCase()}`,
+          targetId: sessionId,
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: `${recorded.detail}${recorded.questionCode ? ` [${recorded.questionCode}]` : ''}${recorded.durationAwaySec ? ` (${recorded.durationAwaySec}s)` : ''}`,
+        });
+      }
     }
 
     if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
@@ -2744,6 +3138,39 @@ export function createSecureExamRouter(
           Math.min(500, Math.floor(c.fullscreenExitCount))
         );
       }
+      if (typeof c.pasteAttemptCount === 'number' && Number.isFinite(c.pasteAttemptCount)) {
+        integrity.pasteAttemptCount = Math.max(
+          integrity.pasteAttemptCount ?? 0,
+          Math.min(500, Math.floor(c.pasteAttemptCount))
+        );
+      }
+      if (typeof c.shortcutAttemptCount === 'number' && Number.isFinite(c.shortcutAttemptCount)) {
+        integrity.shortcutAttemptCount = Math.max(
+          integrity.shortcutAttemptCount ?? 0,
+          Math.min(500, Math.floor(c.shortcutAttemptCount))
+        );
+      }
+      if (typeof c.splitScreenCount === 'number' && Number.isFinite(c.splitScreenCount)) {
+        integrity.splitScreenCount = Math.max(
+          integrity.splitScreenCount ?? 0,
+          Math.min(500, Math.floor(c.splitScreenCount))
+        );
+      }
+      if (
+        typeof c.switchAfterRevealAttemptCount === 'number' &&
+        Number.isFinite(c.switchAfterRevealAttemptCount)
+      ) {
+        integrity.switchAfterRevealAttemptCount = Math.max(
+          integrity.switchAfterRevealAttemptCount ?? 0,
+          Math.min(500, Math.floor(c.switchAfterRevealAttemptCount))
+        );
+      }
+      if (typeof c.awayTotalSec === 'number' && Number.isFinite(c.awayTotalSec)) {
+        integrity.awayTotalSec = Math.max(
+          integrity.awayTotalSec ?? 0,
+          Math.min(18000, Math.floor(c.awayTotalSec))
+        );
+      }
       if (c.idleLocked === true) {
         integrity.idleLocked = true;
       }
@@ -2751,8 +3178,6 @@ export function createSecureExamRouter(
         integrity.violationLocked = true;
       }
     }
-
-    const nowIso = new Date().toISOString();
 
     const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
     const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
@@ -2901,7 +3326,11 @@ export function createSecureExamRouter(
               hasServerStructured ||
               Boolean(cur.isUnknown);
 
-            if (incomingBlank && serverHasAnswer) {
+            const curAlreadyRevealed =
+              !row.is_secure_mode &&
+              (Boolean(cur.firstAttempt) || (cur.revealEvents?.length ?? 0) > 0);
+
+            if ((incomingBlank && serverHasAnswer) || curAlreadyRevealed) {
               attempts[qId] = {
                 ...cur,
                 flagged: Boolean(raw.flagged) || cur.flagged,
@@ -2962,7 +3391,18 @@ export function createSecureExamRouter(
             assistanceTracked: true,
             hintsUsedCount: 0,
           };
-          const rawIsCorrect = q ? evaluateSingleAttempt(q, att, perm) : false;
+          // In non-secure practice modes where answers are revealed immediately, strictly grade
+          // against the immutable firstAttempt snapshot so switching answers after reveal never inflates scores.
+          const effectiveAtt: QuestionAttempt =
+            !row.is_secure_mode && att.firstAttempt
+              ? {
+                  ...att,
+                  selectedIndex: att.firstAttempt.selectedIndex,
+                  textAnswer: att.firstAttempt.textAnswer,
+                  structuredAnswer: att.firstAttempt.structuredAnswer ?? null,
+                }
+              : att;
+          const rawIsCorrect = q ? evaluateSingleAttempt(q, effectiveAtt, perm) : false;
           const isWithdrawnExcluded = att.withdrawn?.effectiveRule === 'exclude_from_total';
           const isWithdrawnCredited = Boolean(att.withdrawn) && !isWithdrawnExcluded;
           const isCorrect: boolean | null = isWithdrawnExcluded
@@ -2973,11 +3413,11 @@ export function createSecureExamRouter(
           if (isCorrect === true) score += 1;
           totalTime += att.timeSpentSec;
           const evClass = classifyAttemptEvidence(
-            { ...att, assistanceTracked: att.assistanceTracked ?? true },
+            { ...effectiveAtt, assistanceTracked: att.assistanceTracked ?? true },
             { isCorrectOverride: rawIsCorrect, isTextInput: q ? (q.questionType ?? 'mcq') !== 'mcq' : false }
           );
           gradedAttempts[qId] = {
-            ...att,
+            ...effectiveAtt,
             assistanceTracked: att.assistanceTracked ?? true,
             isCorrect,
             evidenceStatus: evClass.evidenceStatus,
@@ -3010,7 +3450,7 @@ export function createSecureExamRouter(
           }
         }
 
-        // Merge any final monotonic integrity counters and compute authoritative anti-guessing summary
+        // Merge any final monotonic integrity counters and unsynced client evidence entries (append-only!)
         const baseIntegrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
         if (req.body?.integrityCounts && typeof req.body.integrityCounts === 'object') {
           const c = req.body.integrityCounts as Record<string, unknown>;
@@ -3032,12 +3472,65 @@ export function createSecureExamRouter(
               Math.min(500, Math.floor(c.fullscreenExitCount))
             );
           }
+          if (typeof c.pasteAttemptCount === 'number' && Number.isFinite(c.pasteAttemptCount)) {
+            baseIntegrity.pasteAttemptCount = Math.max(
+              baseIntegrity.pasteAttemptCount ?? 0,
+              Math.min(500, Math.floor(c.pasteAttemptCount))
+            );
+          }
+          if (typeof c.shortcutAttemptCount === 'number' && Number.isFinite(c.shortcutAttemptCount)) {
+            baseIntegrity.shortcutAttemptCount = Math.max(
+              baseIntegrity.shortcutAttemptCount ?? 0,
+              Math.min(500, Math.floor(c.shortcutAttemptCount))
+            );
+          }
+          if (typeof c.splitScreenCount === 'number' && Number.isFinite(c.splitScreenCount)) {
+            baseIntegrity.splitScreenCount = Math.max(
+              baseIntegrity.splitScreenCount ?? 0,
+              Math.min(500, Math.floor(c.splitScreenCount))
+            );
+          }
+          if (
+            typeof c.switchAfterRevealAttemptCount === 'number' &&
+            Number.isFinite(c.switchAfterRevealAttemptCount)
+          ) {
+            baseIntegrity.switchAfterRevealAttemptCount = Math.max(
+              baseIntegrity.switchAfterRevealAttemptCount ?? 0,
+              Math.min(500, Math.floor(c.switchAfterRevealAttemptCount))
+            );
+          }
+          if (typeof c.awayTotalSec === 'number' && Number.isFinite(c.awayTotalSec)) {
+            baseIntegrity.awayTotalSec = Math.max(
+              baseIntegrity.awayTotalSec ?? 0,
+              Math.min(18000, Math.floor(c.awayTotalSec))
+            );
+          }
           if (c.idleLocked === true) {
             baseIntegrity.idleLocked = true;
           }
           if (c.violationLocked === true) {
             baseIntegrity.violationLocked = true;
           }
+        }
+        if (Array.isArray(req.body?.evidenceEvents)) {
+          const existingLog = Array.isArray(baseIntegrity.evidenceLog) ? [...baseIntegrity.evidenceLog] : [];
+          for (const rawEv of (req.body.evidenceEvents as unknown[]).slice(-80)) {
+            const cleanEv = sanitizeIntegrityEvidenceItem(rawEv);
+            if (!cleanEv) continue;
+            const evMs = Date.parse(cleanEv.at);
+            const alreadyRecorded = existingLog.some(
+              (ex) =>
+                ex.id === cleanEv.id ||
+                (ex.type === cleanEv.type &&
+                  ex.questionIndex === cleanEv.questionIndex &&
+                  Math.abs(Date.parse(ex.at) - evMs) <= 4000)
+            );
+            if (!alreadyRecorded) {
+              existingLog.push(cleanEv);
+            }
+          }
+          existingLog.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+          baseIntegrity.evidenceLog = existingLog.slice(-100);
         }
         const finalIntegrity = computeFinalIntegritySummary(
           baseIntegrity,

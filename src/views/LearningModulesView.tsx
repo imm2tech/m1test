@@ -58,6 +58,10 @@ import { getBangkokDateKey } from '../lib/dateUtils';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EnglishAudioBar } from '../components/EnglishAudioBar';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
+import {
+  IntegrityEvidencePanel,
+  countIntegrityEvidenceItems,
+} from '../components/IntegrityEvidencePanel';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
@@ -989,7 +993,26 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{h.title}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-900">{h.title}</span>
+                          {h.integrity && h.integrity.integrityLevel !== 'CLEAN' && (
+                            <span
+                              className={`font-mono text-[11px] font-semibold ${
+                                h.integrity.integrityLevel === 'WARNING'
+                                  ? 'text-red-700'
+                                  : 'text-amber-800'
+                              }`}
+                            >
+                              ·{' '}
+                              {h.integrity.integrityLevel === 'WARNING'
+                                ? 'พบหลักฐานต้องตรวจสอบ'
+                                : 'มีบันทึกเหตุการณ์'}
+                              {countIntegrityEvidenceItems(h.integrity) > 0
+                                ? ` (${countIntegrityEvidenceItems(h.integrity)})`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
                         <div className="font-mono text-xs text-slate-500">{h.id}</div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
@@ -1023,10 +1046,19 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
       </div>
 
       {effectiveSelectedSession && (
-        <FiveColumnResultTable
-          session={effectiveSelectedSession}
-          questionMap={mergedQuestionMap}
-        />
+        <div className="space-y-4">
+          {effectiveSelectedSession.integrity && (
+            <IntegrityEvidencePanel
+              integrity={effectiveSelectedSession.integrity}
+              sessionTitle={effectiveSelectedSession.title}
+              defaultExpanded={effectiveSelectedSession.integrity.integrityLevel !== 'CLEAN'}
+            />
+          )}
+          <FiveColumnResultTable
+            session={effectiveSelectedSession}
+            questionMap={mergedQuestionMap}
+          />
+        </div>
       )}
 
       <ConfirmDialog
