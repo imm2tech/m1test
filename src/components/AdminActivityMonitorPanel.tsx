@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDownLeft,
+  ArrowUpRight,
   Camera,
   Clock,
+  Coins,
   Eye,
   FileSpreadsheet,
   Gamepad2,
@@ -32,7 +35,7 @@ interface AdminActivityMonitorPanelProps {
 }
 
 type StatusFilter = 'ALL' | 'LIVE' | 'PAUSED' | 'INTEGRITY' | 'HAS_SNAPSHOT';
-type InspectorSubTab = 'timeline' | 'games' | 'exams' | 'snapshots';
+type InspectorSubTab = 'timeline' | 'games' | 'coins' | 'exams' | 'snapshots';
 type EventCategoryFilter = 'ALL' | 'GAME' | 'EXAM' | 'PAUSE' | 'INTEGRITY' | 'NAV' | 'AUTH';
 
 const SAFE_SNAPSHOT_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
@@ -136,11 +139,31 @@ function gameModeLabel(mode: string): string {
       return 'หอคอยเอาตัวรอด';
     case 'match_blitz':
       return 'จับคู่สายฟ้า';
+    case 'bomb_defusal':
+      return 'กู้ระเบิดถูก-ผิด';
     case 'speed_blitz':
       return 'Speed Blitz 60 วิ';
     default:
       return mode;
   }
+}
+
+function coinSourceLabel(sourceType: string): string {
+  const map: Record<string, string> = {
+    boss_battle: 'ดวลบอส',
+    tower_climb: 'หอคอยนักปราชญ์',
+    match_blitz: 'จับคู่สายฟ้า',
+    bomb_defusal: 'กู้ระเบิดถูก-ผิด',
+    speed_blitz: 'Speed Blitz 60 วิ',
+    quest_claim: 'ภารกิจรายวัน',
+    treasure_chest: 'หีบสมบัติประจำวัน',
+    pet_feed: 'ขนมปลาคู่หู',
+    shop_accessory: 'เครื่องแต่งกายคู่หู',
+    shop_powerup: 'ซื้อตัวช่วย',
+    evo_bonus: 'โบนัสร่างคู่หู',
+    system_reward: 'รางวัลระบบ',
+  };
+  return map[sourceType] ?? sourceType;
 }
 
 export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps> = ({
@@ -873,6 +896,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                   [
                     { key: 'timeline', label: `ไทม์ไลน์ทุกกิจกรรม (${detail?.events?.length ?? 0})`, icon: Clock },
                     { key: 'games', label: `ประวัติการเล่นเกม (${detail?.gameRuns?.length ?? 0})`, icon: Gamepad2 },
+                    { key: 'coins', label: `บัญชีเหรียญละเอียด (${detail?.coinLedger?.length ?? 0})`, icon: Coins },
                     { key: 'exams', label: `ประวัติการสอบ & เวลาพัก (${detail?.examSessions?.length ?? 0})`, icon: FileSpreadsheet },
                     { key: 'snapshots', label: `แกลเลอรีภาพหน้าจอ (${detail?.snapshots?.length ?? 0})`, icon: Camera },
                   ] as const
@@ -1052,6 +1076,139 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                               </td>
                             </tr>
                           ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sub-tab 2B: Detailed Coin Ledger for Admin Audit */}
+              {inspectorTab === 'coins' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+                      <div className="text-[11px] font-medium text-emerald-800">เหรียญที่ได้รับรวมทั้งหมด</div>
+                      <div className="mt-1 font-mono text-lg font-bold text-emerald-900 tabular-nums">
+                        +{detail?.coinSummary?.totalEarned ?? 0} เหรียญ
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-3">
+                      <div className="text-[11px] font-medium text-rose-800">เหรียญที่ใช้จ่ายรวม</div>
+                      <div className="mt-1 font-mono text-lg font-bold text-rose-900 tabular-nums">
+                        -{detail?.coinSummary?.totalSpent ?? 0} เหรียญ
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                      <div className="text-[11px] font-medium text-amber-900">ยอดสุทธิจากบัญชี (Net)</div>
+                      <div className="mt-1 font-mono text-lg font-bold text-amber-950 tabular-nums">
+                        {(detail?.coinSummary?.netCoins ?? 0) >= 0 ? '+' : ''}
+                        {detail?.coinSummary?.netCoins ?? 0} เหรียญ
+                      </div>
+                    </div>
+                  </div>
+
+                  {detail?.coinSummary?.earnedBySource &&
+                    Object.keys(detail.coinSummary.earnedBySource).length > 0 && (
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                        <div className="text-xs font-bold text-slate-800">
+                          สรุปเหรียญที่ได้รับแยกตามแหล่งที่มา
+                        </div>
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {Object.entries(detail.coinSummary.earnedBySource)
+                            .sort((a, b) => b[1] - a[1])
+                            .map(([src, coins]) => (
+                              <div
+                                key={src}
+                                className="flex items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                              >
+                                <span className="font-medium text-slate-700">
+                                  {coinSourceLabel(src)}
+                                </span>
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                  +{coins} เหรียญ
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {!detail?.coinLedger?.length ? (
+                    <div className="rounded-lg border border-slate-200 p-6 text-center text-xs text-slate-500">
+                      ยังไม่มีรายการเดินบัญชีเหรียญสำหรับผู้ใช้งานนี้
+                    </div>
+                  ) : (
+                    <div className="max-h-[380px] overflow-auto rounded-lg border border-slate-200">
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2 whitespace-nowrap">วัน-เวลา</th>
+                            <th className="px-3 py-2">รายการ / แหล่งที่มา</th>
+                            <th className="px-3 py-2">รายละเอียดเหรียญย่อย</th>
+                            <th className="px-3 py-2 text-right whitespace-nowrap">เหรียญ</th>
+                            <th className="px-3 py-2 text-right whitespace-nowrap">XP</th>
+                            <th className="px-3 py-2 text-right whitespace-nowrap">คงเหลือ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {detail.coinLedger.map((entry) => {
+                            const isEarn = entry.direction === 'EARN';
+                            return (
+                              <tr key={entry.id} className="hover:bg-slate-50">
+                                <td className="px-3 py-2 text-[11px] text-slate-500 tabular-nums whitespace-nowrap align-top">
+                                  {formatDateTimeTh(entry.createdAt)}
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <div className="flex items-center gap-1.5 font-medium text-slate-900">
+                                    {isEarn ? (
+                                      <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                    ) : (
+                                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                    )}
+                                    <span>{entry.sourceLabel}</span>
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-slate-500">
+                                    {coinSourceLabel(entry.sourceType)}
+                                    {entry.detail ? ` · ${entry.detail}` : ''}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  {entry.breakdown && entry.breakdown.length > 0 ? (
+                                    <div className="space-y-0.5 text-[11px] text-slate-600">
+                                      {entry.breakdown.map((b, i) => (
+                                        <div key={i} className="flex items-center justify-between gap-2">
+                                          <span>{b.label}</span>
+                                          <span
+                                            className={`font-mono font-semibold tabular-nums ${
+                                              b.coins >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                            }`}
+                                          >
+                                            {b.coins >= 0 ? `+${b.coins}` : b.coins}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400">-</span>
+                                  )}
+                                </td>
+                                <td
+                                  className={`px-3 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top ${
+                                    isEarn ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {entry.deltaCoins > 0 ? `+${entry.deltaCoins}` : entry.deltaCoins}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-[11px] text-indigo-700 tabular-nums whitespace-nowrap align-top">
+                                  {entry.deltaXp > 0 ? `+${entry.deltaXp}` : '-'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap align-top">
+                                  {entry.balanceAfter}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

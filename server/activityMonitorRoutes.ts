@@ -41,12 +41,29 @@ const VALID_GAME_MODES = new Set([
   'tower_climb',
   'match_blitz',
   'speed_blitz',
+  'bomb_defusal',
+]);
+
+const VALID_COIN_SOURCES = new Set([
+  'boss_battle',
+  'tower_climb',
+  'match_blitz',
+  'speed_blitz',
+  'bomb_defusal',
+  'quest_claim',
+  'treasure_chest',
+  'pet_feed',
+  'shop_accessory',
+  'shop_powerup',
+  'evo_bonus',
+  'system_reward',
 ]);
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
 const MAX_SNAPSHOT_CHARS = 480_000; // ~360 KB cap for compressed JPEG/WebP
 const MAX_SNAPSHOTS_PER_USER = 8;
 const MAX_EVENTS_PER_USER = 500;
+const MAX_LEDGER_PER_USER = 500;
 const MIN_PERIODIC_SNAPSHOT_INTERVAL_MS = 4_000;
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -337,6 +354,136 @@ export function createActivityMonitorRouter(
     return id;
   };
 
+  const sanitizeBreakdownList = (
+    raw: unknown
+  ): Array<{ label: string; coins: number }> | null => {
+    if (!Array.isArray(raw)) return null;
+    const cleaned = raw
+      .slice(0, 12)
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const obj = item as { label?: unknown; coins?: unknown };
+        const label = sanitizeText(String(obj.label ?? ''), 80);
+        const coinsNum = Number(obj.coins);
+        if (!label || !Number.isFinite(coinsNum)) return null;
+        const clamped = Math.max(-100_000, Math.min(100_000, Math.round(coinsNum)));
+        return { label, coins: clamped };
+      })
+      .filter((x): x is { label: string; coins: number } => x !== null);
+    return cleaned.length > 0 ? cleaned : null;
+  };
+
+  const insertCoinLedgerEntry = (
+    principal: VerifiedExamPrincipal,
+    params: {
+      sourceType: string;
+      sourceLabel: string;
+      deltaCoins: number;
+      deltaXp?: number;
+      balanceAfter?: number;
+      detail?: string;
+      breakdown?: Array<{ label: string; coins: number }> | null;
+      relatedRunId?: string | null;
+    }
+  ): string => {
+    const id = `coin_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const safeSource = VALID_COIN_SOURCES.has(params.sourceType)
+      ? params.sourceType
+      : 'system_reward';
+    const safeLabel = sanitizeText(params.sourceLabel || safeSource, 140);
+    const safeDeltaCoins = Math.max(
+      -100_000,
+      Math.min(100_000, Math.round(Number(params.deltaCoins) || 0))
+    );
+    const direction = safeDeltaCoins < 0 ? 'SPEND' : 'EARN';
+    const safeDeltaXp = clampNonNegativeInt(params.deltaXp, 100_000);
+    const safeBalance = clampNonNegativeInt(params.balanceAfter, 10_000_000);
+    const safeDetail = sanitizeText(params.detail || '', 300);
+    const safeRelated = params.relatedRunId ? sanitizeText(params.relatedRunId, 80) : null;
+    const breakdownJson = params.breakdown ? JSON.stringify(params.breakdown).slice(0, 2000) : null;
+
+    db.prepare(
+      `INSERT INTO user_coin_ledger (
+        id, user_id, display_name, direction, source_type, source_label,
+        delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      principal.id,
+      sanitizeText(principal.displayName || principal.email || 'ผู้ใช้งาน', 80),
+      direction,
+      safeSource,
+      safeLabel,
+      safeDeltaCoins,
+      safeDeltaXp,
+      safeBalance,
+      safeDetail,
+      breakdownJson,
+      safeRelated,
+      nowIso
+    );
+
+    db.prepare(
+      `DELETE FROM user_coin_ledger
+       WHERE user_id = ?
+         AND id NOT IN (
+           SELECT id FROM user_coin_ledger
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?
+         )`
+    ).run(principal.id, principal.id, MAX_LEDGER_PER_USER);
+
+    return id;
+  };
+
+  const mapLedgerRowsAndSummary = (rows: Array<Record<string, unknown>>) => {
+    let totalEarned = 0;
+    let totalSpent = 0;
+    const earnedBySource: Record<string, number> = {};
+
+    const ledger = rows.map((r) => {
+      const deltaCoins = Number(r.delta_coins || 0);
+      const sourceType = String(r.source_type || 'system_reward');
+      if (deltaCoins > 0) {
+        totalEarned += deltaCoins;
+        earnedBySource[sourceType] = (earnedBySource[sourceType] ?? 0) + deltaCoins;
+      } else if (deltaCoins < 0) {
+        totalSpent += Math.abs(deltaCoins);
+      }
+      return {
+        id: String(r.id),
+        userId: String(r.user_id),
+        displayName: String(r.display_name || r.user_id),
+        direction: (deltaCoins < 0 ? 'SPEND' : 'EARN') as 'EARN' | 'SPEND',
+        sourceType,
+        sourceLabel: String(r.source_label || sourceType),
+        deltaCoins,
+        deltaXp: Number(r.delta_xp || 0),
+        balanceAfter: Number(r.balance_after || 0),
+        detail: String(r.detail || ''),
+        breakdown: safeJsonParse<Array<{ label: string; coins: number }> | null>(
+          r.breakdown_json,
+          null
+        ),
+        relatedRunId: r.related_run_id ? String(r.related_run_id) : null,
+        createdAt: String(r.created_at),
+      };
+    });
+
+    return {
+      coinLedger: ledger,
+      coinSummary: {
+        totalEarned,
+        totalSpent,
+        netCoins: totalEarned - totalSpent,
+        transactionCount: ledger.length,
+        earnedBySource,
+      },
+    };
+  };
+
   /* ==================== USER ACTIVITY TELEMETRY ENDPOINTS ==================== */
 
   // 1. Lightweight heartbeat tracking active play time vs pause/break time
@@ -482,7 +629,27 @@ export function createActivityMonitorRouter(
       tower_climb: 'หอคอยนักปราชญ์',
       match_blitz: 'จับคู่สายฟ้า',
       speed_blitz: 'Speed Blitz 60 วิ',
+      bomb_defusal: 'กู้ระเบิดถูก-ผิด',
     };
+
+    const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
+    const balanceAfter = clampNonNegativeInt(
+      req.body?.balanceAfter ?? (req.body?.gameProfile as { coins?: unknown } | null)?.coins,
+      10_000_000
+    );
+
+    if (coinsEarned > 0 || xpEarned > 0) {
+      insertCoinLedgerEntry(principal, {
+        sourceType: gameMode,
+        sourceLabel: `${modeLabelMap[gameMode] || gameMode}: ${title}`,
+        deltaCoins: coinsEarned,
+        deltaXp: xpEarned,
+        balanceAfter,
+        detail: `คะแนน ${score}${totalItems > 0 ? `/${totalItems}` : ''} · แม่นยำ ${accuracy}% · คอมโบ x${maxCombo}`,
+        breakdown: coinBreakdown,
+        relatedRunId: runId,
+      });
+    }
 
     insertActivityEvent(principal, {
       category: 'GAME',
@@ -504,6 +671,132 @@ export function createActivityMonitorRouter(
     });
 
     return res.json({ ok: true, runId });
+  });
+
+  // 3b. Record any detailed coin earn/spend movement (quest claim, chest, pet treat, shop purchase)
+  router.post('/activity/coin-ledger', requireVerifiedUser, (req: ActivityRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sourceType =
+      typeof req.body?.sourceType === 'string' ? req.body.sourceType : 'system_reward';
+    const sourceLabel =
+      typeof req.body?.sourceLabel === 'string' ? req.body.sourceLabel : sourceType;
+    const deltaCoinsRaw = Number(req.body?.deltaCoins);
+    const deltaCoins = Number.isFinite(deltaCoinsRaw) ? Math.round(deltaCoinsRaw) : 0;
+    const deltaXp = clampNonNegativeInt(req.body?.deltaXp, 100_000);
+    const balanceAfter = clampNonNegativeInt(req.body?.balanceAfter, 10_000_000);
+    const detail = typeof req.body?.detail === 'string' ? req.body.detail : '';
+    const breakdown = sanitizeBreakdownList(req.body?.breakdown);
+    const relatedRunId =
+      typeof req.body?.relatedRunId === 'string' ? req.body.relatedRunId : null;
+    const gameProfileJson =
+      req.body?.gameProfile && typeof req.body.gameProfile === 'object'
+        ? JSON.stringify(req.body.gameProfile).slice(0, 4000)
+        : null;
+
+    if (deltaCoins === 0 && deltaXp === 0) {
+      return res.json({ ok: true, skipped: true });
+    }
+
+    const ledgerId = insertCoinLedgerEntry(principal, {
+      sourceType,
+      sourceLabel,
+      deltaCoins,
+      deltaXp,
+      balanceAfter,
+      detail,
+      breakdown,
+      relatedRunId,
+    });
+
+    if (gameProfileJson) {
+      upsertPresence(principal, {
+        currentModule: 'game_arena',
+        gameProfileJson,
+      });
+    }
+
+    return res.json({ ok: true, ledgerId });
+  });
+
+  // 3c. Authenticated student/user self-service view of their own detailed Game History & Coin Ledger
+  router.get('/activity/my-ledger', requireVerifiedUser, (req: ActivityRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+
+    const gameRunRows = db
+      .prepare(
+        `SELECT id, game_mode, title, subject_filter, victory, score, total_items,
+                accuracy, max_combo, floors_cleared, stars_earned, active_sec, paused_sec,
+                coins_earned, xp_earned, meta_json, completed_at
+         FROM user_game_runs
+         WHERE user_id = ?
+         ORDER BY completed_at DESC
+         LIMIT 100`
+      )
+      .all(principal.id) as Array<Record<string, unknown>>;
+
+    const ledgerRows = db
+      .prepare(
+        `SELECT id, user_id, display_name, direction, source_type, source_label,
+                delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+         FROM user_coin_ledger
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 250`
+      )
+      .all(principal.id) as Array<Record<string, unknown>>;
+
+    const eventRows = db
+      .prepare(
+        `SELECT id, user_id, display_name, category, event_type, module_key,
+                title, detail, duration_sec, paused_sec, meta_json, created_at
+         FROM user_activity_events
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 120`
+      )
+      .all(principal.id) as Array<Record<string, unknown>>;
+
+    const { coinLedger, coinSummary } = mapLedgerRowsAndSummary(ledgerRows);
+
+    return res.json({
+      generatedAt: new Date().toISOString(),
+      userId: principal.id,
+      coinSummary,
+      coinLedger,
+      gameRuns: gameRunRows.map((g) => ({
+        id: String(g.id),
+        gameMode: String(g.game_mode),
+        title: String(g.title),
+        subjectFilter: String(g.subject_filter),
+        victory: Boolean(g.victory),
+        score: Number(g.score || 0),
+        totalItems: Number(g.total_items || 0),
+        accuracy: Number(g.accuracy || 0),
+        maxCombo: Number(g.max_combo || 0),
+        floorsCleared: Number(g.floors_cleared || 0),
+        starsEarned: Number(g.stars_earned || 0),
+        activeSec: Number(g.active_sec || 0),
+        pausedSec: Number(g.paused_sec || 0),
+        coinsEarned: Number(g.coins_earned || 0),
+        xpEarned: Number(g.xp_earned || 0),
+        meta: safeJsonParse<Record<string, unknown> | null>(g.meta_json, null),
+        completedAt: String(g.completed_at),
+      })),
+      events: eventRows.map((r) => ({
+        id: String(r.id),
+        userId: String(r.user_id),
+        displayName: String(r.display_name || principal.id),
+        category: String(r.category),
+        eventType: String(r.event_type),
+        moduleKey: String(r.module_key || ''),
+        title: String(r.title),
+        detail: String(r.detail || ''),
+        durationSec: Number(r.duration_sec || 0),
+        pausedSec: Number(r.paused_sec || 0),
+        meta: safeJsonParse<Record<string, unknown> | null>(r.meta_json, null),
+        createdAt: String(r.created_at),
+      })),
+    });
   });
 
   // 4. Upload latest compressed screen snapshot (strict format & size validation)
@@ -911,6 +1204,19 @@ export function createActivityMonitorRouter(
         };
       });
 
+      const ledgerRows = db
+        .prepare(
+          `SELECT id, user_id, display_name, direction, source_type, source_label,
+                  delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+           FROM user_coin_ledger
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT 250`
+        )
+        .all(targetUserId) as Array<Record<string, unknown>>;
+
+      const { coinLedger, coinSummary } = mapLedgerRowsAndSummary(ledgerRows);
+
       return res.json({
         generatedAt: new Date().toISOString(),
         userId: targetUserId,
@@ -980,6 +1286,8 @@ export function createActivityMonitorRouter(
           completedAt: String(g.completed_at),
         })),
         examSessions,
+        coinSummary,
+        coinLedger,
       });
     }
   );

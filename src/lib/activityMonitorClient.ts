@@ -12,7 +12,64 @@ export type ActivityCategory =
 
 export type ActivityLiveState = 'ACTIVE' | 'PAUSED' | 'IN_EXAM' | 'IN_GAME' | 'IDLE';
 
-export type GameModeKey = 'boss_battle' | 'tower_climb' | 'match_blitz' | 'speed_blitz';
+export type GameModeKey =
+  | 'boss_battle'
+  | 'tower_climb'
+  | 'match_blitz'
+  | 'speed_blitz'
+  | 'bomb_defusal';
+
+export type CoinLedgerSourceType =
+  | 'boss_battle'
+  | 'tower_climb'
+  | 'match_blitz'
+  | 'speed_blitz'
+  | 'bomb_defusal'
+  | 'quest_claim'
+  | 'treasure_chest'
+  | 'pet_feed'
+  | 'shop_accessory'
+  | 'shop_powerup'
+  | 'evo_bonus'
+  | 'system_reward';
+
+export interface CoinBreakdownItem {
+  label: string;
+  coins: number;
+}
+
+export interface CoinLedgerRecord {
+  id: string;
+  userId: string;
+  displayName: string;
+  direction: 'EARN' | 'SPEND';
+  sourceType: string;
+  sourceLabel: string;
+  deltaCoins: number;
+  deltaXp: number;
+  balanceAfter: number;
+  detail: string;
+  breakdown: CoinBreakdownItem[] | null;
+  relatedRunId: string | null;
+  createdAt: string;
+}
+
+export interface CoinLedgerSummary {
+  totalEarned: number;
+  totalSpent: number;
+  netCoins: number;
+  transactionCount: number;
+  earnedBySource: Record<string, number>;
+}
+
+export interface MyGameLedgerResponse {
+  generatedAt: string;
+  userId: string;
+  coinSummary: CoinLedgerSummary;
+  coinLedger: CoinLedgerRecord[];
+  gameRuns: UserGameRunRecord[];
+  events: UserActivityEventRecord[];
+}
 
 export interface UserScreenSnapshotRecord {
   id: string;
@@ -134,6 +191,8 @@ export interface AdminUserActivityDetailResponse {
   events: UserActivityEventRecord[];
   gameRuns: UserGameRunRecord[];
   examSessions: AdminExamSessionRecord[];
+  coinSummary?: CoinLedgerSummary;
+  coinLedger?: CoinLedgerRecord[];
 }
 
 const MAX_UPLOAD_DATA_URL_CHARS = 440_000;
@@ -232,6 +291,8 @@ export async function logUserGameRun(payload: {
   pausedSec?: number;
   coinsEarned: number;
   xpEarned: number;
+  coinBreakdown?: CoinBreakdownItem[];
+  balanceAfter?: number;
   meta?: Record<string, unknown>;
   gameProfile?: Record<string, unknown> | null;
 }): Promise<void> {
@@ -243,6 +304,33 @@ export async function logUserGameRun(payload: {
   } catch {
     // Never interrupt gameplay if offline
   }
+}
+
+export async function logUserCoinLedger(payload: {
+  sourceType: CoinLedgerSourceType;
+  sourceLabel: string;
+  deltaCoins: number;
+  deltaXp?: number;
+  balanceAfter: number;
+  detail?: string;
+  breakdown?: CoinBreakdownItem[];
+  relatedRunId?: string;
+  gameProfile?: Record<string, unknown> | null;
+}): Promise<void> {
+  try {
+    await activityFetch('/api/activity/coin-ledger', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Non-blocking background sync
+  }
+}
+
+export async function fetchMyGameLedger(): Promise<MyGameLedgerResponse> {
+  return activityFetch<MyGameLedgerResponse>('/api/activity/my-ledger', {
+    method: 'GET',
+  });
 }
 
 function hasVisiblePasswordInput(): boolean {

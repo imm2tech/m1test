@@ -106,7 +106,9 @@ export interface GameArenaProfile {
   bestBlitzScore: number;
   bestTowerFloor: number;
   bestMatchScore: number;
+  bestBombScore: number;
   lastDailyChestDate: string | null;
+  dailyChestOpensToday: number;
   chestsOpened: number;
   dailyQuestDate: string;
   dailyQuests: DailyQuestItem[];
@@ -126,6 +128,7 @@ export const PET_KNIGHT_IMAGE_SRC = '/src/assets/images/pet_scholar_knight_17977
 export const PET_SAGE_IMAGE_SRC = '/src/assets/images/pet_grand_sage_1797745726978.jpg';
 export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress_1797745724896.jpg';
 export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
+export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -469,6 +472,12 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     conditionCheck: (p) => p.chestsOpened >= 3,
   },
   {
+    id: 'bomb-defuser',
+    titleTh: 'หน่วยกู้ระเบิดอัจฉริยะ',
+    descTh: 'กู้ระเบิดความรู้ ถูก-ผิด สำเร็จตั้งแต่ 8 ลูกขึ้นไปใน 1 รอบ',
+    conditionCheck: (p) => p.bestBombScore >= 8,
+  },
+  {
     id: 'fashion-pet',
     titleTh: 'คู่หูแฟชั่นนิสต้า',
     descTh: 'ปลดล็อกไอเท็มแต่งตัวคู่หูอย่างน้อย 2 ชิ้น',
@@ -573,7 +582,9 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestBlitzScore: 0,
     bestTowerFloor: 0,
     bestMatchScore: 0,
+    bestBombScore: 0,
     lastDailyChestDate: null,
+    dailyChestOpensToday: 0,
     chestsOpened: 0,
     dailyQuestDate: getBangkokDateKey(),
     dailyQuests: buildFreshDailyQuests(),
@@ -590,6 +601,13 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
     if (!raw) return createInitialArenaProfile();
     const parsed = JSON.parse(raw) as Partial<GameArenaProfile>;
     const base = createInitialArenaProfile();
+    const parsedChestDate = typeof parsed.lastDailyChestDate === 'string' ? parsed.lastDailyChestDate : null;
+    const resolvedDailyOpens =
+      parsedChestDate === today
+        ? typeof parsed.dailyChestOpensToday === 'number'
+          ? Math.max(1, Math.min(MAX_DAILY_CHEST_OPENS, Math.floor(parsed.dailyChestOpensToday)))
+          : 1
+        : 0;
     const merged: GameArenaProfile = {
       ...base,
       ...parsed,
@@ -597,8 +615,10 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
       petXpBoostRuns: typeof parsed.petXpBoostRuns === 'number' ? Math.max(0, parsed.petXpBoostRuns) : 0,
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
       bestMatchScore: typeof parsed.bestMatchScore === 'number' ? Math.max(0, parsed.bestMatchScore) : 0,
+      bestBombScore: typeof parsed.bestBombScore === 'number' ? Math.max(0, parsed.bestBombScore) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
-      lastDailyChestDate: typeof parsed.lastDailyChestDate === 'string' ? parsed.lastDailyChestDate : null,
+      lastDailyChestDate: parsedChestDate,
+      dailyChestOpensToday: resolvedDailyOpens,
       powerUps: { ...base.powerUps, ...(parsed.powerUps ?? {}) },
       bossDefeats: { ...(parsed.bossDefeats ?? {}) },
       bossStars: { ...(parsed.bossStars ?? {}) },
@@ -682,7 +702,13 @@ export function applyArenaAnswerProgress(
 export function applyArenaRunCompletion(
   profile: GameArenaProfile,
   params: {
-    kind: 'boss_victory' | 'boss_defeat' | 'blitz_finish' | 'tower_finish' | 'match_finish';
+    kind:
+      | 'boss_victory'
+      | 'boss_defeat'
+      | 'blitz_finish'
+      | 'tower_finish'
+      | 'match_finish'
+      | 'bomb_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -690,6 +716,7 @@ export function applyArenaRunCompletion(
     blitzScore?: number;
     towerFloor?: number;
     matchScore?: number;
+    bombScore?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -748,6 +775,10 @@ export function applyArenaRunCompletion(
       params.matchScore !== undefined
         ? Math.max(profile.bestMatchScore, params.matchScore)
         : profile.bestMatchScore,
+    bestBombScore:
+      params.bombScore !== undefined
+        ? Math.max(profile.bestBombScore, params.bombScore)
+        : profile.bestBombScore,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)
@@ -798,17 +829,53 @@ export function feedOrPlayWithPet(
   };
 }
 
-export const CHEST_SPIN_COST = 60;
+export const CHEST_SPIN_COST = 80;
+export const MAX_DAILY_CHEST_OPENS = 3; // 1 ฟรีประจำวัน + เปิดเพิ่มด้วยเหรียญสูงสุด 2 ครั้ง/วัน
+
+export function getDailyChestQuota(profile: GameArenaProfile): {
+  usedToday: number;
+  maxPerDay: number;
+  remainingToday: number;
+  freeAvailable: boolean;
+} {
+  const today = getBangkokDateKey();
+  const usedToday =
+    profile.lastDailyChestDate === today
+      ? Math.max(1, Math.min(MAX_DAILY_CHEST_OPENS, Math.floor(profile.dailyChestOpensToday || 1)))
+      : 0;
+  return {
+    usedToday,
+    maxPerDay: MAX_DAILY_CHEST_OPENS,
+    remainingToday: Math.max(0, MAX_DAILY_CHEST_OPENS - usedToday),
+    freeAvailable: usedToday === 0,
+  };
+}
 
 export function isDailyFreeChestAvailable(profile: GameArenaProfile): boolean {
-  return profile.lastDailyChestDate !== getBangkokDateKey();
+  return getDailyChestQuota(profile).freeAvailable;
 }
 
 export function openArenaTreasureChest(
   profile: GameArenaProfile
-): { ok: boolean; reason?: string; nextProfile: GameArenaProfile; reward?: ChestRewardResult; usedFreeDaily?: boolean } {
+): {
+  ok: boolean;
+  reason?: string;
+  nextProfile: GameArenaProfile;
+  reward?: ChestRewardResult;
+  usedFreeDaily?: boolean;
+  costPaid?: number;
+} {
   const today = getBangkokDateKey();
-  const isFree = profile.lastDailyChestDate !== today;
+  const quota = getDailyChestQuota(profile);
+  if (quota.remainingToday <= 0) {
+    return {
+      ok: false,
+      reason: `เปิดหีบสมบัติครบโควตาสูงสุด ${MAX_DAILY_CHEST_OPENS} ครั้งของวันนี้แล้ว กลับมาเปิดใหม่พรุ่งนี้นะครับ`,
+      nextProfile: profile,
+    };
+  }
+
+  const isFree = quota.freeAvailable;
   if (!isFree && profile.coins < CHEST_SPIN_COST) {
     return {
       ok: false,
@@ -817,7 +884,8 @@ export function openArenaTreasureChest(
     };
   }
 
-  const baseCoins = isFree ? profile.coins : profile.coins - CHEST_SPIN_COST;
+  const costPaid = isFree ? 0 : CHEST_SPIN_COST;
+  const baseCoins = profile.coins - costPaid;
   const unownedAccessories = PET_ACCESSORIES.filter(
     (acc) => !profile.ownedAccessories.includes(acc.id)
   );
@@ -829,36 +897,50 @@ export function openArenaTreasureChest(
   let nextXpBoost = profile.petXpBoostRuns;
   let nextAffection = profile.petAffection;
 
-  if (roll < 0.18 && unownedAccessories.length > 0) {
-    const picked = unownedAccessories[Math.floor(Math.random() * unownedAccessories.length)];
-    nextOwnedAccessories = [...nextOwnedAccessories, picked.id];
-    reward = {
-      id: `acc-${picked.id}`,
-      rarity: 'epic',
-      titleTh: `สมบัติระดับตำนาน! ปลดล็อก “${picked.nameTh}”`,
-      detailTh: 'ใส่ให้คู่หูได้ทันทีในตู้เสื้อผ้า + รับโบนัส 30 XP',
-      coinsAwarded: 0,
-      xpAwarded: 30,
-      accessoryAwarded: picked.id,
-    };
-  } else if (roll < 0.34) {
+  if (roll < 0.16) {
+    if (unownedAccessories.length > 0) {
+      const picked = unownedAccessories[Math.floor(Math.random() * unownedAccessories.length)];
+      nextOwnedAccessories = [...nextOwnedAccessories, picked.id];
+      reward = {
+        id: `acc-${picked.id}`,
+        rarity: 'epic',
+        titleTh: `สมบัติระดับตำนาน! ปลดล็อก “${picked.nameTh}”`,
+        detailTh: 'ใส่ให้คู่หูได้ทันทีในตู้เสื้อผ้า + รับโบนัส 30 XP',
+        coinsAwarded: 0,
+        xpAwarded: 30,
+        accessoryAwarded: picked.id,
+      };
+    } else {
+      nextPowerUps.fiftyFifty += 2;
+      nextPowerUps.heartTimeBoost += 2;
+      reward = {
+        id: 'epic-powerup-crate',
+        rarity: 'epic',
+        titleTh: 'ลังยุทธภัณฑ์ระดับตำนาน!',
+        detailTh: 'รับ ตัดช้อยส์ 50:50 ×2 + หัวใจ/เวลา ×2 + 25 เหรียญ + 25 XP',
+        coinsAwarded: 25,
+        xpAwarded: 25,
+        powerUpAwarded: { fiftyFifty: 2, heartTimeBoost: 2 },
+      };
+    }
+  } else if (roll < 0.26) {
     reward = {
       id: 'jackpot-coins',
       rarity: 'epic',
-      titleTh: 'ถุงทองคำมหาปราชญ์! (+120 เหรียญ)',
-      detailTh: 'รับเหรียญทองก้อนโต + 35 XP สำหรับอัปเลเวลคู่หู',
-      coinsAwarded: 120,
-      xpAwarded: 35,
+      titleTh: 'ถุงทองคำมหาปราชญ์! (+90 เหรียญ)',
+      detailTh: 'แจ็คพอตหายาก 10%! รับเหรียญทอง 90 เหรียญ + 30 XP',
+      coinsAwarded: 90,
+      xpAwarded: 30,
     };
-  } else if (roll < 0.56) {
+  } else if (roll < 0.52) {
     nextPowerUps.fiftyFifty += 2;
     nextPowerUps.heartTimeBoost += 1;
     reward = {
       id: 'powerup-pro-pack',
       rarity: 'rare',
       titleTh: 'ชุดยุทธภัณฑ์พิชิตบอส!',
-      detailTh: 'รับ ตัดช้อยส์ 50:50 ×2 + หัวใจ/เวลา ×1 + 25 เหรียญ',
-      coinsAwarded: 25,
+      detailTh: 'รับ ตัดช้อยส์ 50:50 ×2 + หัวใจ/เวลา ×1 + 20 เหรียญ + 20 XP',
+      coinsAwarded: 20,
       xpAwarded: 20,
       powerUpAwarded: { fiftyFifty: 2, heartTimeBoost: 1 },
     };
@@ -869,8 +951,8 @@ export function openArenaTreasureChest(
       id: 'royal-treat',
       rarity: 'rare',
       titleTh: 'ชุดขนมปลาทองคำคู่หู!',
-      detailTh: 'รับบัฟ XP +25% นาน 2 รอบ + ความผูกพันคู่หู +35 + 45 เหรียญ',
-      coinsAwarded: 45,
+      detailTh: 'รับบัฟ XP +25% นาน 2 รอบ + ความผูกพันคู่หู +35 + 25 เหรียญ + 25 XP',
+      coinsAwarded: 25,
       xpAwarded: 25,
       xpBoostAdded: 2,
     };
@@ -880,9 +962,9 @@ export function openArenaTreasureChest(
       id: 'coins-and-radar',
       rarity: 'common',
       titleTh: 'หีบเหรียญและเรดาร์คำใบ้!',
-      detailTh: 'รับ 75 เหรียญ + เรดาร์เปิดคำใบ้ ×2 + 20 XP',
-      coinsAwarded: 75,
-      xpAwarded: 20,
+      detailTh: 'รับ 35 เหรียญ + เรดาร์เปิดคำใบ้ ×2 + 15 XP',
+      coinsAwarded: 35,
+      xpAwarded: 15,
       powerUpAwarded: { hintRadar: 2 },
     };
   }
@@ -895,10 +977,62 @@ export function openArenaTreasureChest(
     ownedAccessories: nextOwnedAccessories,
     petXpBoostRuns: nextXpBoost,
     petAffection: nextAffection,
-    lastDailyChestDate: isFree ? today : profile.lastDailyChestDate,
+    lastDailyChestDate: today,
+    dailyChestOpensToday: quota.usedToday + 1,
     chestsOpened: profile.chestsOpened + 1,
     petMood: reward.rarity === 'epic' ? 'excited' : 'proud',
   });
 
-  return { ok: true, nextProfile, reward, usedFreeDaily: isFree };
+  return { ok: true, nextProfile, reward, usedFreeDaily: isFree, costPaid };
+}
+
+export interface LocalCoinLedgerEntry {
+  id: string;
+  direction: 'EARN' | 'SPEND';
+  sourceType: string;
+  sourceLabel: string;
+  deltaCoins: number;
+  deltaXp: number;
+  balanceAfter: number;
+  detail: string;
+  breakdown: Array<{ label: string; coins: number }> | null;
+  createdAt: string;
+}
+
+function getLocalLedgerKey(userId: string): string {
+  return `smart_m1_coin_ledger_v1_${userId || 'guest'}`;
+}
+
+export function loadLocalCoinLedger(userId: string): LocalCoinLedgerEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(getLocalLedgerKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LocalCoinLedgerEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendLocalCoinLedger(
+  userId: string,
+  entry: Omit<LocalCoinLedgerEntry, 'id' | 'direction' | 'createdAt'>
+): LocalCoinLedgerEntry {
+  const full: LocalCoinLedgerEntry = {
+    id: `lcoin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    direction: entry.deltaCoins < 0 ? 'SPEND' : 'EARN',
+    ...entry,
+    createdAt: new Date().toISOString(),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      const prev = loadLocalCoinLedger(userId);
+      const next = [full, ...prev].slice(0, 200);
+      window.localStorage.setItem(getLocalLedgerKey(userId), JSON.stringify(next));
+    } catch {
+      // ignore quota
+    }
+  }
+  return full;
 }
