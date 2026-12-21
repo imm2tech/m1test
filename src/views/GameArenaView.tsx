@@ -50,6 +50,7 @@ import {
   ARENA_BOSSES,
   ArenaBossConfig,
   BOMB_DEFUSAL_IMAGE_SRC,
+  CASTLE_DEFENSE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -98,11 +99,20 @@ import {
   BombDefusalGame,
   BombDefusalResult,
 } from '../components/game/BombDefusalGame';
+import {
+  CASTLE_DECK_META,
+  CastleDeckKey,
+  CastleDefenseGame,
+  CastleDefenseResult,
+} from '../components/game/CastleDefenseGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
+  CoinAdjustmentRecord,
   CoinBreakdownItem,
   CoinLedgerSourceType,
+  ackPendingCoinAdjustment,
   captureAndUploadScreenSnapshot,
+  fetchMyGameLedger,
   logUserActivityEvent,
   logUserCoinLedger,
   logUserGameRun,
@@ -115,8 +125,9 @@ type ArenaPhase =
   | 'TOWER_CLIMB'
   | 'MATCH_BLITZ'
   | 'BOMB_DEFUSAL'
+  | 'CASTLE_DEFENSE'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'quests' | 'pet_shop' | 'history';
+type HubTab = 'bosses' | 'castle' | 'tower' | 'match' | 'bomb' | 'blitz' | 'quests' | 'pet_shop' | 'history';
 
 interface GameArenaViewProps {
   userId: string;
@@ -359,11 +370,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [towerSubject, setTowerSubject] = useState<TowerSubjectFilter>('onet');
   const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
+  const [castleDeckKey, setCastleDeckKey] = useState<CastleDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
   const [bombBannerFailed, setBombBannerFailed] = useState(false);
+  const [castleBannerFailed, setCastleBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
+  const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
   const blitzTimerRef = useRef<number | null>(null);
   const runStartMsRef = useRef<number>(Date.now());
@@ -386,6 +400,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestTowerFloor: p.bestTowerFloor,
     bestMatchScore: p.bestMatchScore,
     bestBombScore: p.bestBombScore,
+    bestCastleWave: p.bestCastleWave,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -441,6 +456,57 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     },
     [userId, onProfileChange]
   );
+
+  // Sync any server-issued Admin coin reset/reconciliation so abnormal coins are removed on the student device
+  useEffect(() => {
+    let cancelled = false;
+    const syncPendingCoinReset = async () => {
+      try {
+        const res = await fetchMyGameLedger();
+        const adj = res?.pendingCoinAdjustment;
+        if (cancelled || !adj || adj.status !== 'PENDING') return;
+
+        const bangkokToday = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Bangkok',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
+
+        commitProfile((prev) => ({
+          ...prev,
+          coins: Math.max(0, Math.round(adj.targetCoins)),
+          lastDailyChestDate: adj.lockChestsToday ? bangkokToday : prev.lastDailyChestDate,
+          dailyChestOpensToday: adj.lockChestsToday
+            ? MAX_DAILY_CHEST_OPENS
+            : prev.dailyChestOpensToday,
+        }));
+
+        appendLocalCoinLedger(userId, {
+          sourceType: 'admin_reset',
+          sourceLabel: 'ผู้ดูแลระบบปรับปรุงยอดเหรียญ',
+          deltaCoins: adj.deltaCoins,
+          deltaXp: 0,
+          balanceAfter: Math.max(0, Math.round(adj.targetCoins)),
+          detail: adj.reason || 'ปรับสมดุลเหรียญตามสถิติการเล่นจริง',
+          breakdown: [
+            { label: 'ยอดเหรียญเดิม', coins: adj.previousCoins },
+            { label: 'ส่วนต่างที่ปรับปรุง', coins: adj.deltaCoins },
+          ],
+        });
+
+        setAppliedResetNotice(adj);
+        setLedgerRefreshKey((k) => k + 1);
+        await ackPendingCoinAdjustment(adj.id);
+      } catch {
+        // Offline or unauthenticated — skip silently
+      }
+    };
+    void syncPendingCoinReset();
+    return () => {
+      cancelled = true;
+    };
+  }, [commitProfile, userId]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -1543,6 +1609,80 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleCastleDefenseComplete = useCallback(
+    (res: CastleDefenseResult) => {
+      if (res.victory || res.wavesCleared >= 3) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'castle_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          castleWave: res.wavesCleared,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+
+      appendLocalCoinLedger(userId, {
+        sourceType: 'castle_defense',
+        sourceLabel: `ป้องกันป้อมปราการ: ${res.deckTitleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ผ่าน ${res.wavesCleared}/5 คลื่น · กำจัด ${res.monstersDefeated} ตัว · แม่นยำ ${res.accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'castle_defense',
+        title: `ป้องกันป้อมปราการ: ${res.deckTitleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.monstersDefeated,
+        totalItems: res.totalAttempted,
+        accuracy: res.accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.wavesCleared,
+        activeSec: res.activeSec,
+        pausedSec: res.pausedSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          wavesCleared: res.wavesCleared,
+          castleHpRemaining: res.castleHpRemaining,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลป้องกันป้อมปราการ (คลื่น ${res.wavesCleared}/5)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -1551,7 +1691,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         return `${profile.petName}: ไม่เป็นไรนะ! อ่านเฉลยทีละสเต็ปแล้วลุยข้อต่อไปกัน`;
       return `${profile.petName}: สู้ๆ นะ ${studentName || 'ผู้กล้า'} เราเชียร์อยู่ข้างๆ!`;
     }
-    return `${profile.petName}: วันนี้พร้อมปราบบอส ปีนหอคอย กู้ระเบิด หรือดวลจับคู่สายฟ้ากันไหม?`;
+    return `${profile.petName}: วันนี้พร้อมป้องกันป้อม ปราบบอส ปีนหอคอย หรือกู้ระเบิดกันไหม?`;
   }, [combo, phase, profile.petName, revealed, studentName]);
 
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
@@ -1597,6 +1737,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           initialDeck={bombDeckKey}
           bestBombScore={profile.bestBombScore}
           onComplete={handleBombDefusalComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== NEW 6TH MODE: KNOWLEDGE CASTLE DEFENSE ==================== */
+  if (phase === 'CASTLE_DEFENSE') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <CastleDefenseGame
+          initialDeck={castleDeckKey}
+          bestCastleWave={profile.bestCastleWave}
+          onComplete={handleCastleDefenseComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2072,6 +2227,32 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
+      {appliedResetNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-950"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-sm font-bold text-amber-900">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
+              ผู้ดูแลระบบได้ปรับปรุงยอดเหรียญในบัญชีของคุณแล้ว
+            </div>
+            <p className="mt-1 text-xs text-amber-900/90 tabular-nums">
+              ยอดเหรียญเดิม {appliedResetNotice.previousCoins} เหรียญ → ยอดใหม่{' '}
+              <span className="font-mono font-bold">{appliedResetNotice.targetCoins} เหรียญ</span>
+              {appliedResetNotice.reason ? ` · เหตุผล: ${appliedResetNotice.reason}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAppliedResetNotice(null)}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+          >
+            รับทราบ
+          </button>
+        </div>
+      )}
+
       {/* Hero Companion & Status Strip (Single focal anchor) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
@@ -2225,6 +2406,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         {(
           [
             { key: 'bosses', label: 'ปราบบอส (6 ตัว)', icon: Swords },
+            { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
             { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
             { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
             { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
@@ -2238,7 +2420,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               icon: Gift,
             },
             { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
-            { key: 'history', label: 'ประวัติ & บัญชีเหรียญ', icon: History },
+            { key: 'history', label: 'ประวัติ · เหรียญ · อันดับ', icon: History },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -2875,6 +3057,81 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <ShieldAlert className="h-3.5 w-3.5 text-amber-300" />
                     เริ่มภารกิจกู้ระเบิด
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: KNOWLEDGE CASTLE DEFENSE 2D */}
+      {hubTab === 'castle' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!castleBannerFailed && (
+              <img
+                src={CASTLE_DEFENSE_IMAGE_SRC}
+                alt="โหมดป้องกันป้อมปราการความรู้"
+                referrerPolicy="no-referrer"
+                onError={() => setCastleBannerFailed(true)}
+                className="h-full w-full object-cover opacity-85"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-sky-300 tabular-nums">
+                โหมดวางแผน 2D ใหม่ล่าสุด · สถิติสูงสุดของคุณคือ คลื่นที่ {profile.bestCastleWave}/5
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                ป้องกันป้อมปราการความรู้ (Knowledge Castle Defense)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ยิงปืนใหญ่คริสตัลสกัดมอนสเตอร์ทั้ง 3 เลนด้วยการตอบคำถามให้แม่นยำ! สะสม Mana ใช้คาถาแช่แข็ง ซ่อมกำแพง หรือยิงกวาดล้างแนวหน้า
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {CASTLE_DECK_META.map((deck) => (
+                <div
+                  key={deck.key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCastleDeckKey(deck.key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('CASTLE_DEFENSE');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `ป้องกันป้อมปราการ: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มเล่นป้องกันป้อมปราการ: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                      window.setTimeout(() => {
+                        void captureAndUploadScreenSnapshot({
+                          moduleKey: 'game_arena',
+                          screenLabel: `ป้องกันป้อมปราการ: ${deck.titleTh}`,
+                          activityState: 'IN_GAME',
+                          triggerReason: 'game_start',
+                        });
+                      }, 900);
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    เข้าสู่สมรภูมิป้อมปราการ
                   </button>
                 </div>
               ))}

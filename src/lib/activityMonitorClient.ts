@@ -17,7 +17,8 @@ export type GameModeKey =
   | 'tower_climb'
   | 'match_blitz'
   | 'speed_blitz'
-  | 'bomb_defusal';
+  | 'bomb_defusal'
+  | 'castle_defense';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -25,17 +26,52 @@ export type CoinLedgerSourceType =
   | 'match_blitz'
   | 'speed_blitz'
   | 'bomb_defusal'
+  | 'castle_defense'
   | 'quest_claim'
   | 'treasure_chest'
   | 'pet_feed'
   | 'shop_accessory'
   | 'shop_powerup'
   | 'evo_bonus'
-  | 'system_reward';
+  | 'system_reward'
+  | 'admin_reset';
+
+export type CoinResetMode = 'RECALCULATE_LEGIT' | 'RESET_TO_BASE' | 'CUSTOM_SET';
 
 export interface CoinBreakdownItem {
   label: string;
   coins: number;
+}
+
+export interface CoinAnomalyReport {
+  isSuspicious: boolean;
+  severity: 'NONE' | 'WARN' | 'HIGH';
+  reportedCoins: number;
+  estimatedLegitCoins: number;
+  excessCoins: number;
+  totalGameRuns: number;
+  totalGameCoins: number;
+  chestOpensRecorded: number;
+  maxChestOpensInOneDay: number;
+  chestNetCoins: number;
+  reasons: string[];
+}
+
+export interface CoinAdjustmentRecord {
+  id: string;
+  userId: string;
+  adminUserId: string;
+  adminDisplayName: string;
+  mode: string;
+  previousCoins: number;
+  targetCoins: number;
+  deltaCoins: number;
+  lockChestsToday: boolean;
+  reason: string;
+  anomalyFlags: string[] | null;
+  status: string;
+  createdAt: string;
+  appliedAt: string | null;
 }
 
 export interface CoinLedgerRecord {
@@ -69,6 +105,30 @@ export interface MyGameLedgerResponse {
   coinLedger: CoinLedgerRecord[];
   gameRuns: UserGameRunRecord[];
   events: UserActivityEventRecord[];
+  pendingCoinAdjustment?: CoinAdjustmentRecord | null;
+}
+
+export interface ArenaLeaderboardEntry {
+  rank: number;
+  displayName: string;
+  isMe: boolean;
+  totalRuns: number;
+  totalVictories: number;
+  totalGameCoins: number;
+  totalXp: number;
+  bestScore: number;
+  bestCombo: number;
+  avgAccuracy: number;
+  bestCastleWave: number;
+  favoriteMode: string;
+}
+
+export interface ArenaLeaderboardResponse {
+  generatedAt: string;
+  modeFilter: string;
+  totalPlayers: number;
+  entries: ArenaLeaderboardEntry[];
+  myRank: ArenaLeaderboardEntry | null;
 }
 
 export interface UserScreenSnapshotRecord {
@@ -159,6 +219,8 @@ export interface AdminUserActivitySummary {
   totalEvents: number;
   integrityAlerts: number;
   gameProfile: Record<string, unknown> | null;
+  coinAnomaly?: CoinAnomalyReport;
+  pendingCoinResetCount?: number;
   latestSnapshot: UserScreenSnapshotRecord | null;
 }
 
@@ -193,6 +255,8 @@ export interface AdminUserActivityDetailResponse {
   examSessions: AdminExamSessionRecord[];
   coinSummary?: CoinLedgerSummary;
   coinLedger?: CoinLedgerRecord[];
+  coinAnomaly?: CoinAnomalyReport;
+  coinAdjustments?: CoinAdjustmentRecord[];
 }
 
 const MAX_UPLOAD_DATA_URL_CHARS = 440_000;
@@ -333,6 +397,15 @@ export async function fetchMyGameLedger(): Promise<MyGameLedgerResponse> {
   });
 }
 
+export async function fetchArenaLeaderboard(
+  mode: 'all' | GameModeKey = 'all'
+): Promise<ArenaLeaderboardResponse> {
+  const qs = mode && mode !== 'all' ? `?mode=${encodeURIComponent(mode)}` : '';
+  return activityFetch<ArenaLeaderboardResponse>(`/api/activity/leaderboard${qs}`, {
+    method: 'GET',
+  });
+}
+
 function hasVisiblePasswordInput(): boolean {
   if (typeof document === 'undefined') return false;
   const inputs = document.querySelectorAll('input[type="password"]');
@@ -460,4 +533,36 @@ export async function adminFetchUserActivityDetail(
     `/api/admin/activity/user/${encodeURIComponent(userId)}`,
     { method: 'GET' }
   );
+}
+
+export async function adminResetUserCoins(
+  userId: string,
+  payload: {
+    mode: CoinResetMode;
+    customCoins?: number;
+    reason?: string;
+    lockChestsToday?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  adjustment: CoinAdjustmentRecord;
+  previousCoins: number;
+  targetCoins: number;
+  deltaCoins: number;
+}> {
+  return activityFetch(`/api/admin/activity/user/${encodeURIComponent(userId)}/reset-coins`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function ackPendingCoinAdjustment(adjustmentId: string): Promise<void> {
+  try {
+    await activityFetch('/api/activity/ack-coin-adjustment', {
+      method: 'POST',
+      body: JSON.stringify({ adjustmentId }),
+    });
+  } catch {
+    // non-fatal; will retry on next sync
+  }
 }

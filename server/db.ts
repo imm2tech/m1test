@@ -380,6 +380,23 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_coin_adjustments (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      admin_user_id TEXT NOT NULL,
+      admin_display_name TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL,
+      previous_coins INTEGER NOT NULL DEFAULT 0,
+      target_coins INTEGER NOT NULL DEFAULT 0,
+      delta_coins INTEGER NOT NULL DEFAULT 0,
+      lock_chests_today INTEGER NOT NULL DEFAULT 1,
+      reason TEXT NOT NULL DEFAULT '',
+      anomaly_flags_json TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      created_at TEXT NOT NULL,
+      applied_at TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);
@@ -395,6 +412,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_game_runs_user_ts ON user_game_runs(user_id, completed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_snapshots_user_ts ON user_screen_snapshots(user_id, captured_at DESC);
     CREATE INDEX IF NOT EXISTS idx_coin_ledger_user_ts ON user_coin_ledger(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_coin_adj_user_ts ON user_coin_adjustments(user_id, created_at DESC);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables

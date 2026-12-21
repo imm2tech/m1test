@@ -42,6 +42,7 @@ const VALID_GAME_MODES = new Set([
   'match_blitz',
   'speed_blitz',
   'bomb_defusal',
+  'castle_defense',
 ]);
 
 const VALID_COIN_SOURCES = new Set([
@@ -50,6 +51,7 @@ const VALID_COIN_SOURCES = new Set([
   'match_blitz',
   'speed_blitz',
   'bomb_defusal',
+  'castle_defense',
   'quest_claim',
   'treasure_chest',
   'pet_feed',
@@ -57,7 +59,11 @@ const VALID_COIN_SOURCES = new Set([
   'shop_powerup',
   'evo_bonus',
   'system_reward',
+  'admin_reset',
 ]);
+
+const VALID_RESET_MODES = new Set(['RECALCULATE_LEGIT', 'RESET_TO_BASE', 'CUSTOM_SET']);
+const BASE_STARTING_COINS = 90;
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
 const MAX_SNAPSHOT_CHARS = 480_000; // ~360 KB cap for compressed JPEG/WebP
@@ -205,6 +211,213 @@ export function createActivityMonitorRouter(
     }
     return next();
   };
+
+  const requireCsrfHeader = (
+    req: ActivityRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      return next();
+    }
+    const xrw = String(req.headers['x-requested-with'] || '').trim();
+    if (xrw === 'SmartM1Client') {
+      return next();
+    }
+    const origin = String(req.headers.origin || '').trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    if (origin && host) {
+      try {
+        if (new URL(origin).host === host) {
+          return next();
+        }
+      } catch {
+        // invalid origin header
+      }
+    }
+    return res.status(403).json({ error: 'CSRF protection header required' });
+  };
+
+  interface CoinAnomalyReport {
+    isSuspicious: boolean;
+    severity: 'NONE' | 'WARN' | 'HIGH';
+    reportedCoins: number;
+    estimatedLegitCoins: number;
+    excessCoins: number;
+    totalGameRuns: number;
+    totalGameCoins: number;
+    chestOpensRecorded: number;
+    maxChestOpensInOneDay: number;
+    chestNetCoins: number;
+    reasons: string[];
+  }
+
+  const detectUserCoinAnomaly = (
+    userId: string,
+    gameProfile: Record<string, unknown> | null
+  ): CoinAnomalyReport => {
+    const runAgg = db
+      .prepare(
+        `SELECT COUNT(*) as run_count, COALESCE(SUM(coins_earned), 0) as total_coins
+         FROM user_game_runs
+         WHERE user_id = ?`
+      )
+      .get(userId) as { run_count?: number; total_coins?: number } | undefined;
+
+    const totalGameRuns = Number(runAgg?.run_count || 0);
+    const totalGameCoins = Math.max(0, Number(runAgg?.total_coins || 0));
+
+    const ledgerRows = db
+      .prepare(
+        `SELECT source_type, direction, delta_coins, balance_after, created_at
+         FROM user_coin_ledger
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 500`
+      )
+      .all(userId) as Array<{
+      source_type: string;
+      direction: string;
+      delta_coins: number;
+      balance_after: number;
+      created_at: string;
+    }>;
+
+    const chestEventRows = db
+      .prepare(
+        `SELECT created_at
+         FROM user_activity_events
+         WHERE user_id = ? AND event_type = 'TREASURE_CHEST_OPEN'
+         ORDER BY created_at DESC
+         LIMIT 300`
+      )
+      .all(userId) as Array<{ created_at: string }>;
+
+    const chestDayCounts = new Map<string, number>();
+    let rapidChestBurstCount = 0;
+    for (let i = 0; i < chestEventRows.length; i++) {
+      const iso = String(chestEventRows[i].created_at || '');
+      const dayKey = iso.slice(0, 10);
+      if (dayKey) {
+        chestDayCounts.set(dayKey, (chestDayCounts.get(dayKey) ?? 0) + 1);
+      }
+      if (i > 0) {
+        const tCur = new Date(chestEventRows[i].created_at).getTime();
+        const tPrev = new Date(chestEventRows[i - 1].created_at).getTime();
+        if (Number.isFinite(tCur) && Number.isFinite(tPrev) && Math.abs(tPrev - tCur) <= 15_000) {
+          rapidChestBurstCount += 1;
+        }
+      }
+    }
+
+    let questCoins = 0;
+    let legitSpends = 0;
+    let chestNetCoins = 0;
+    let chestLedgerOpens = 0;
+    const chestLedgerDays = new Set<string>();
+    for (const row of ledgerRows) {
+      const delta = Number(row.delta_coins || 0);
+      if (row.source_type === 'quest_claim' && delta > 0) {
+        questCoins += delta;
+      } else if (
+        (row.source_type === 'pet_feed' ||
+          row.source_type === 'shop_accessory' ||
+          row.source_type === 'shop_powerup') &&
+        delta < 0
+      ) {
+        legitSpends += Math.abs(delta);
+      } else if (row.source_type === 'treasure_chest') {
+        chestNetCoins += delta;
+        if (delta > 0) {
+          chestLedgerOpens += 1;
+          const d = String(row.created_at || '').slice(0, 10);
+          if (d) chestLedgerDays.add(d);
+        }
+      }
+    }
+
+    const chestOpensRecorded = Math.max(chestEventRows.length, chestLedgerOpens);
+    let maxChestOpensInOneDay = 0;
+    for (const count of chestDayCounts.values()) {
+      if (count > maxChestOpensInOneDay) maxChestOpensInOneDay = count;
+    }
+
+    const activeChestDays = Math.max(1, chestDayCounts.size, chestLedgerDays.size);
+    const legitFreeChestAllowance = Math.min(chestOpensRecorded, activeChestDays) * 45;
+    // Allow small grace for in-progress runs or offline answers recorded before server sync
+    const rawEstimated =
+      BASE_STARTING_COINS +
+      totalGameCoins +
+      questCoins +
+      legitFreeChestAllowance -
+      legitSpends;
+    const estimatedLegitCoins = Math.max(BASE_STARTING_COINS, Math.round(rawEstimated));
+
+    const profileCoins =
+      gameProfile && typeof gameProfile.coins === 'number' && Number.isFinite(gameProfile.coins)
+        ? Math.max(0, Math.round(gameProfile.coins))
+        : null;
+    const latestLedgerBalance =
+      ledgerRows.length > 0 ? Math.max(0, Math.round(Number(ledgerRows[0].balance_after || 0))) : 0;
+    const reportedCoins = profileCoins !== null ? profileCoins : latestLedgerBalance;
+
+    const excessCoins = Math.max(0, reportedCoins - estimatedLegitCoins);
+    const reasons: string[] = [];
+
+    if (maxChestOpensInOneDay > 3) {
+      reasons.push(`เปิดหีบสมบัติเกินโควตา (${maxChestOpensInOneDay} ครั้งในวันเดียว)`);
+    }
+    if (rapidChestBurstCount >= 3) {
+      reasons.push(`กดเปิดหีบสมบัติรัวต่อเนื่อง ${rapidChestBurstCount + 1} ครั้งภายในไม่กี่วินาที`);
+    }
+    if (chestNetCoins > 120) {
+      reasons.push(`ได้กำไรเหรียญจากหีบสมบัติสูงผิดปกติ (+${chestNetCoins} เหรียญสุทธิ)`);
+    }
+    if (excessCoins >= 250) {
+      reasons.push(
+        `ยอดเหรียญปัจจุบัน (${reportedCoins}) สูงกว่ายอดที่คำนวณจากการเล่นจริง (${estimatedLegitCoins}) เกิน +${excessCoins} เหรียญ`
+      );
+    }
+
+    const severity: 'NONE' | 'WARN' | 'HIGH' =
+      excessCoins >= 500 || maxChestOpensInOneDay >= 6 || chestNetCoins >= 240
+        ? 'HIGH'
+        : reasons.length > 0
+        ? 'WARN'
+        : 'NONE';
+
+    return {
+      isSuspicious: reasons.length > 0,
+      severity,
+      reportedCoins,
+      estimatedLegitCoins,
+      excessCoins,
+      totalGameRuns,
+      totalGameCoins,
+      chestOpensRecorded,
+      maxChestOpensInOneDay,
+      chestNetCoins,
+      reasons,
+    };
+  };
+
+  const mapAdjustmentRow = (r: Record<string, unknown>) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    adminUserId: String(r.admin_user_id),
+    adminDisplayName: String(r.admin_display_name || 'ผู้ดูแลระบบ'),
+    mode: String(r.mode),
+    previousCoins: Number(r.previous_coins || 0),
+    targetCoins: Number(r.target_coins || 0),
+    deltaCoins: Number(r.delta_coins || 0),
+    lockChestsToday: Boolean(r.lock_chests_today),
+    reason: String(r.reason || ''),
+    anomalyFlags: safeJsonParse<string[] | null>(r.anomaly_flags_json, null),
+    status: String(r.status || 'PENDING'),
+    createdAt: String(r.created_at),
+    appliedAt: r.applied_at ? String(r.applied_at) : null,
+  });
 
   const upsertPresence = (
     principal: VerifiedExamPrincipal,
@@ -630,6 +843,7 @@ export function createActivityMonitorRouter(
       match_blitz: 'จับคู่สายฟ้า',
       speed_blitz: 'Speed Blitz 60 วิ',
       bomb_defusal: 'กู้ระเบิดถูก-ผิด',
+      castle_defense: 'ป้องกันป้อมปราการ',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
@@ -796,6 +1010,139 @@ export function createActivityMonitorRouter(
         meta: safeJsonParse<Record<string, unknown> | null>(r.meta_json, null),
         createdAt: String(r.created_at),
       })),
+      pendingCoinAdjustment: (() => {
+        const pendingRow = db
+          .prepare(
+            `SELECT *
+             FROM user_coin_adjustments
+             WHERE user_id = ? AND status = 'PENDING'
+             ORDER BY created_at DESC
+             LIMIT 1`
+          )
+          .get(principal.id) as Record<string, unknown> | undefined;
+        return pendingRow ? mapAdjustmentRow(pendingRow) : null;
+      })(),
+    });
+  });
+
+  // 3C. Acknowledge and confirm client-side sync of a server-issued Admin coin adjustment
+  router.post(
+    '/activity/ack-coin-adjustment',
+    requireVerifiedUser,
+    requireCsrfHeader,
+    (req: ActivityRequest, res) => {
+      const principal = req.verifiedPrincipal!;
+      const adjustmentId = sanitizeText(String(req.body?.adjustmentId || ''), 80);
+      if (!adjustmentId) {
+        return res.status(400).json({ error: 'adjustmentId is required' });
+      }
+      const existing = db
+        .prepare(
+          `SELECT id, user_id, target_coins, status
+           FROM user_coin_adjustments
+           WHERE id = ? AND user_id = ?`
+        )
+        .get(adjustmentId, principal.id) as
+        | { id: string; user_id: string; target_coins: number; status: string }
+        | undefined;
+      if (!existing) {
+        return res.status(404).json({ error: 'Coin adjustment not found' });
+      }
+      const nowIso = new Date().toISOString();
+      if (existing.status === 'PENDING') {
+        db.prepare(
+          `UPDATE user_coin_adjustments
+           SET status = 'APPLIED', applied_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(nowIso, adjustmentId, principal.id);
+      }
+      return res.json({ ok: true, id: adjustmentId, status: 'APPLIED', appliedAt: nowIso });
+    }
+  );
+
+  // 3D. Privacy-safe Arena Leaderboard ranked strictly by server-recorded legitimate game runs
+  router.get('/activity/leaderboard', requireVerifiedUser, (req: ActivityRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const rawMode = typeof req.query?.mode === 'string' ? req.query.mode.trim() : 'all';
+    const modeFilter = rawMode !== 'all' && VALID_GAME_MODES.has(rawMode) ? rawMode : 'all';
+
+    const whereClause = modeFilter === 'all' ? '' : 'WHERE r.game_mode = ?';
+    const queryParams = modeFilter === 'all' ? [] : [modeFilter];
+
+    const aggRows = db
+      .prepare(
+        `SELECT
+           r.user_id,
+           COALESCE(NULLIF(p.display_name, ''), MAX(r.display_name), 'ผู้เรียน') AS raw_name,
+           COUNT(*) AS total_runs,
+           SUM(CASE WHEN r.victory = 1 THEN 1 ELSE 0 END) AS total_victories,
+           SUM(CASE WHEN r.coins_earned > 0 THEN r.coins_earned ELSE 0 END) AS total_game_coins,
+           SUM(CASE WHEN r.xp_earned > 0 THEN r.xp_earned ELSE 0 END) AS total_xp,
+           MAX(r.score) AS best_score,
+           MAX(r.max_combo) AS best_combo,
+           ROUND(AVG(r.accuracy)) AS avg_accuracy,
+           MAX(CASE WHEN r.game_mode = 'castle_defense' THEN r.floors_cleared ELSE 0 END) AS best_castle_wave
+         FROM user_game_runs r
+         LEFT JOIN user_presence p ON p.user_id = r.user_id
+         ${whereClause}
+         GROUP BY r.user_id
+         ORDER BY total_game_coins DESC, total_victories DESC, best_score DESC, total_runs DESC
+         LIMIT 200`
+      )
+      .all(...queryParams) as Array<Record<string, unknown>>;
+
+    // Compute favorite mode per user via parameterized lookup
+    const favModeRows = db
+      .prepare(
+        `SELECT user_id, game_mode, COUNT(*) AS cnt
+         FROM user_game_runs
+         GROUP BY user_id, game_mode
+         ORDER BY cnt DESC`
+      )
+      .all() as Array<{ user_id: string; game_mode: string; cnt: number }>;
+    const favModeByUser = new Map<string, string>();
+    for (const row of favModeRows) {
+      if (!favModeByUser.has(row.user_id)) {
+        favModeByUser.set(row.user_id, String(row.game_mode));
+      }
+    }
+
+    const maskPublicName = (raw: string): string => {
+      const cleaned = sanitizeText(raw, 48).trim();
+      if (!cleaned) return 'นักผจญภัย';
+      if (cleaned.includes('@')) {
+        const local = cleaned.split('@')[0]?.trim() || 'นักผจญภัย';
+        return local.slice(0, 20);
+      }
+      return cleaned;
+    };
+
+    const rankedAll = aggRows.map((row, idx) => {
+      const uid = String(row.user_id);
+      return {
+        rank: idx + 1,
+        displayName: maskPublicName(String(row.raw_name || 'ผู้เรียน')),
+        isMe: uid === principal.id,
+        totalRuns: Number(row.total_runs || 0),
+        totalVictories: Number(row.total_victories || 0),
+        totalGameCoins: Number(row.total_game_coins || 0),
+        totalXp: Number(row.total_xp || 0),
+        bestScore: Number(row.best_score || 0),
+        bestCombo: Number(row.best_combo || 0),
+        avgAccuracy: Number(row.avg_accuracy || 0),
+        bestCastleWave: Number(row.best_castle_wave || 0),
+        favoriteMode: favModeByUser.get(uid) || 'boss_battle',
+      };
+    });
+
+    const myEntry = rankedAll.find((e) => e.isMe) ?? null;
+
+    return res.json({
+      generatedAt: new Date().toISOString(),
+      modeFilter,
+      totalPlayers: rankedAll.length,
+      entries: rankedAll.slice(0, 20),
+      myRank: myEntry,
     });
   });
 
@@ -1025,6 +1372,21 @@ export function createActivityMonitorRouter(
           exMeta.pausedSec + Number(gm?.game_paused_sec || 0)
         );
 
+        const parsedGameProfile = safeJsonParse<Record<string, unknown> | null>(
+          p?.game_profile_json,
+          null
+        );
+        const coinAnomaly = detectUserCoinAnomaly(uid, parsedGameProfile);
+        const pendingAdjCount = Number(
+          (
+            db
+              .prepare(
+                "SELECT COUNT(*) as c FROM user_coin_adjustments WHERE user_id = ? AND status = 'PENDING'"
+              )
+              .get(uid) as { c?: number } | undefined
+          )?.c || 0
+        );
+
         return {
           userId: uid,
           displayName: p ? String(p.display_name || uid) : uid,
@@ -1044,7 +1406,9 @@ export function createActivityMonitorRouter(
           totalGameRuns: Math.max(Number(p?.total_game_runs || 0), Number(gm?.total_runs || 0)),
           totalEvents: Number(ev?.total_events || 0),
           integrityAlerts: exMeta.integrityAlerts + Number(ev?.integrity_events || 0),
-          gameProfile: safeJsonParse<Record<string, unknown> | null>(p?.game_profile_json, null),
+          gameProfile: parsedGameProfile,
+          coinAnomaly,
+          pendingCoinResetCount: pendingAdjCount,
           latestSnapshot: snap
             ? {
                 id: String(snap.id),
@@ -1216,6 +1580,20 @@ export function createActivityMonitorRouter(
         .all(targetUserId) as Array<Record<string, unknown>>;
 
       const { coinLedger, coinSummary } = mapLedgerRowsAndSummary(ledgerRows);
+      const parsedPresenceProfile = safeJsonParse<Record<string, unknown> | null>(
+        presenceRow?.game_profile_json,
+        null
+      );
+      const coinAnomaly = detectUserCoinAnomaly(targetUserId, parsedPresenceProfile);
+      const adjustmentRows = db
+        .prepare(
+          `SELECT *
+           FROM user_coin_adjustments
+           WHERE user_id = ?
+           ORDER BY created_at DESC
+           LIMIT 20`
+        )
+        .all(targetUserId) as Array<Record<string, unknown>>;
 
       return res.json({
         generatedAt: new Date().toISOString(),
@@ -1233,10 +1611,7 @@ export function createActivityMonitorRouter(
               totalPausedSec: Number(presenceRow.total_paused_sec || 0),
               totalGameRuns: Number(presenceRow.total_game_runs || 0),
               totalPauseEvents: Number(presenceRow.total_pause_events || 0),
-              gameProfile: safeJsonParse<Record<string, unknown> | null>(
-                presenceRow.game_profile_json,
-                null
-              ),
+              gameProfile: parsedPresenceProfile,
               lastSeenAt: String(presenceRow.last_seen_at),
               updatedAt: String(presenceRow.updated_at),
             }
@@ -1288,6 +1663,174 @@ export function createActivityMonitorRouter(
         examSessions,
         coinSummary,
         coinLedger,
+        coinAnomaly,
+        coinAdjustments: adjustmentRows.map(mapAdjustmentRow),
+      });
+    }
+  );
+
+  // 7. Admin Reset / Reconcile Abnormal Coins for a Target User
+  router.post(
+    '/admin/activity/user/:userId/reset-coins',
+    requireVerifiedUser,
+    requireAdminRole,
+    requireCsrfHeader,
+    (req: ActivityRequest, res) => {
+      const admin = req.verifiedPrincipal!;
+      const targetUserId = sanitizeText(String(req.params.userId || ''), 128);
+      if (!targetUserId) {
+        return res.status(400).json({ error: 'target userId is required' });
+      }
+
+      const rawMode = String(req.body?.mode || 'RECALCULATE_LEGIT').toUpperCase();
+      if (!VALID_RESET_MODES.has(rawMode)) {
+        return res.status(400).json({ error: 'Invalid reset mode' });
+      }
+
+      const presenceRow = db
+        .prepare('SELECT * FROM user_presence WHERE user_id = ?')
+        .get(targetUserId) as Record<string, unknown> | undefined;
+      const existingProfile = safeJsonParse<Record<string, unknown> | null>(
+        presenceRow?.game_profile_json,
+        null
+      );
+      const anomaly = detectUserCoinAnomaly(targetUserId, existingProfile);
+
+      let targetCoins = anomaly.estimatedLegitCoins;
+      if (rawMode === 'RESET_TO_BASE') {
+        targetCoins = BASE_STARTING_COINS;
+      } else if (rawMode === 'CUSTOM_SET') {
+        const parsedCustom = Number(req.body?.customCoins);
+        if (!Number.isFinite(parsedCustom) || parsedCustom < 0 || parsedCustom > 50_000) {
+          return res.status(400).json({ error: 'customCoins must be between 0 and 50000' });
+        }
+        targetCoins = Math.round(parsedCustom);
+      }
+
+      const previousCoins = anomaly.reportedCoins;
+      const deltaCoins = targetCoins - previousCoins;
+      const lockChestsToday = req.body?.lockChestsToday !== false;
+      const defaultReason =
+        rawMode === 'RECALCULATE_LEGIT'
+          ? 'ปรับยอดเหรียญกลับตามสถิติการเล่นจริง (ตัดเหรียญผิดปกติจากการเปิดหีบเกินโควตา)'
+          : rawMode === 'RESET_TO_BASE'
+          ? 'รีเซ็ตเหรียญเกมกลับเป็นค่าเริ่มต้น 90 เหรียญ'
+          : `ผู้ดูแลระบบปรับยอดเหรียญเป็น ${targetCoins} เหรียญ`;
+      const reason = sanitizeText(String(req.body?.reason || '').trim() || defaultReason, 240);
+      const nowIso = new Date().toISOString();
+      const adjId = `adj_${crypto.randomUUID()}`;
+
+      // Supersede older pending adjustments for this user so only the latest command applies
+      db.prepare(
+        `UPDATE user_coin_adjustments
+         SET status = 'SUPERSEDED'
+         WHERE user_id = ? AND status = 'PENDING'`
+      ).run(targetUserId);
+
+      db.prepare(
+        `INSERT INTO user_coin_adjustments (
+          id, user_id, admin_user_id, admin_display_name, mode,
+          previous_coins, target_coins, delta_coins, lock_chests_today,
+          reason, anomaly_flags_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+      ).run(
+        adjId,
+        targetUserId,
+        admin.id,
+        sanitizeText(admin.displayName || admin.email || 'Admin', 120),
+        rawMode,
+        previousCoins,
+        targetCoins,
+        deltaCoins,
+        lockChestsToday ? 1 : 0,
+        reason,
+        anomaly.reasons.length > 0 ? JSON.stringify(anomaly.reasons) : null,
+        nowIso
+      );
+
+      // Update user_presence game_profile_json immediately so Admin Monitor reflects new balance
+      if (presenceRow) {
+        const nextProfile = {
+          ...(existingProfile ?? {}),
+          coins: targetCoins,
+        };
+        db.prepare(
+          `UPDATE user_presence
+           SET game_profile_json = ?, updated_at = ?
+           WHERE user_id = ?`
+        ).run(JSON.stringify(nextProfile), nowIso, targetUserId);
+      }
+
+      // Append immutable coin ledger audit row
+      const targetDisplayName = presenceRow
+        ? String(presenceRow.display_name || targetUserId)
+        : targetUserId;
+      insertCoinLedgerEntry(
+        {
+          id: targetUserId,
+          displayName: targetDisplayName,
+          email: presenceRow ? String(presenceRow.email || '') : '',
+          role: 'STUDENT',
+          status: 'ACTIVE',
+          authSource: 'sqlite_session',
+        },
+        {
+          sourceType: 'admin_reset',
+          sourceLabel: `ผู้ดูแลระบบรีเซ็ต/ปรับยอดเหรียญ (${rawMode === 'RECALCULATE_LEGIT' ? 'คำนวณตามการเล่นจริง' : rawMode === 'RESET_TO_BASE' ? 'รีเซ็ตค่าเริ่มต้น' : 'กำหนดยอดเอง'})`,
+          deltaCoins,
+          deltaXp: 0,
+          balanceAfter: targetCoins,
+          detail: `${reason} · โดย ${admin.displayName || admin.email}`,
+          breakdown: [
+            { label: `ยอดเหรียญเดิมก่อนปรับปรุง`, coins: previousCoins },
+            { label: `ส่วนต่างที่ปรับปรุง`, coins: deltaCoins },
+          ],
+        }
+      );
+
+      // Record in user_activity_events and server audit_logs
+      db.prepare(
+        `INSERT INTO user_activity_events (
+          id, user_id, display_name, category, event_type, module_key,
+          title, detail, duration_sec, paused_sec, meta_json, created_at
+        ) VALUES (?, ?, ?, 'SYSTEM', 'ADMIN_COIN_RESET', 'game_arena', ?, ?, 0, 0, ?, ?)`
+      ).run(
+        `evt_${crypto.randomUUID()}`,
+        targetUserId,
+        targetDisplayName,
+        `รีเซ็ตยอดเหรียญจาก ${previousCoins} → ${targetCoins} เหรียญ`,
+        `${reason} (โดย ${admin.displayName || admin.email})`,
+        JSON.stringify({ adjustmentId: adjId, mode: rawMode, previousCoins, targetCoins, deltaCoins }),
+        nowIso
+      );
+
+      try {
+        db.prepare(
+          `INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, status, ip_address, detail)
+           VALUES (?, ?, ?, ?, 'ADMIN_COIN_RESET', ?, 'SUCCESS', ?, ?)`
+        ).run(
+          `aud_${crypto.randomUUID()}`,
+          nowIso,
+          admin.id,
+          admin.role,
+          targetUserId,
+          String(req.ip || 'unknown').slice(0, 64),
+          `mode=${rawMode} ${previousCoins}->${targetCoins} (${deltaCoins}) reason=${reason}`
+        );
+      } catch {
+        // ignore audit write failure
+      }
+
+      const createdRow = db
+        .prepare('SELECT * FROM user_coin_adjustments WHERE id = ?')
+        .get(adjId) as Record<string, unknown>;
+
+      return res.json({
+        ok: true,
+        adjustment: mapAdjustmentRow(createdRow),
+        previousCoins,
+        targetCoins,
+        deltaCoins,
       });
     }
   );

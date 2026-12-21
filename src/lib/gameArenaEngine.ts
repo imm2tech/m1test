@@ -107,6 +107,7 @@ export interface GameArenaProfile {
   bestTowerFloor: number;
   bestMatchScore: number;
   bestBombScore: number;
+  bestCastleWave: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -129,6 +130,7 @@ export const PET_SAGE_IMAGE_SRC = '/src/assets/images/pet_grand_sage_17977457269
 export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress_1797745724896.jpg';
 export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
 export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
+export const CASTLE_DEFENSE_IMAGE_SRC = '/src/assets/images/castle_defense_arena_1797776162010.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -483,6 +485,12 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     descTh: 'ปลดล็อกไอเท็มแต่งตัวคู่หูอย่างน้อย 2 ชิ้น',
     conditionCheck: (p) => p.ownedAccessories.length >= 2,
   },
+  {
+    id: 'castle-guardian',
+    titleTh: 'แม่ทัพผู้พิทักษ์ป้อมปราการ',
+    descTh: 'ป้องกันป้อมปราการความรู้ผ่านคลื่นที่ 3 ขึ้นไป',
+    conditionCheck: (p) => p.bestCastleWave >= 3,
+  },
 ];
 
 function buildFreshDailyQuests(): DailyQuestItem[] {
@@ -583,6 +591,7 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestTowerFloor: 0,
     bestMatchScore: 0,
     bestBombScore: 0,
+    bestCastleWave: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -616,6 +625,7 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
       bestMatchScore: typeof parsed.bestMatchScore === 'number' ? Math.max(0, parsed.bestMatchScore) : 0,
       bestBombScore: typeof parsed.bestBombScore === 'number' ? Math.max(0, parsed.bestBombScore) : 0,
+      bestCastleWave: typeof parsed.bestCastleWave === 'number' ? Math.max(0, parsed.bestCastleWave) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -708,7 +718,8 @@ export function applyArenaRunCompletion(
       | 'blitz_finish'
       | 'tower_finish'
       | 'match_finish'
-      | 'bomb_finish';
+      | 'bomb_finish'
+      | 'castle_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -717,6 +728,7 @@ export function applyArenaRunCompletion(
     towerFloor?: number;
     matchScore?: number;
     bombScore?: number;
+    castleWave?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -779,6 +791,10 @@ export function applyArenaRunCompletion(
       params.bombScore !== undefined
         ? Math.max(profile.bestBombScore, params.bombScore)
         : profile.bestBombScore,
+    bestCastleWave:
+      params.castleWave !== undefined
+        ? Math.max(profile.bestCastleWave, params.castleWave)
+        : profile.bestCastleWave,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

@@ -6,11 +6,16 @@ import {
   Coins,
   Gamepad2,
   History,
+  Medal,
   RefreshCw,
+  Trophy,
 } from 'lucide-react';
 import {
+  ArenaLeaderboardResponse,
   CoinLedgerRecord,
+  GameModeKey,
   MyGameLedgerResponse,
+  fetchArenaLeaderboard,
   fetchMyGameLedger,
 } from '../../lib/activityMonitorClient';
 import { GameArenaProfile, loadLocalCoinLedger } from '../../lib/gameArenaEngine';
@@ -22,11 +27,19 @@ interface GameHistoryLedgerPanelProps {
   refreshSignal: number;
 }
 
-type SubView = 'coins' | 'runs' | 'events';
+type SubView = 'coins' | 'runs' | 'events' | 'leaderboard';
 type CoinFilter = 'ALL' | 'EARN' | 'SPEND';
-type ModeFilter = 'all' | 'boss_battle' | 'tower_climb' | 'match_blitz' | 'bomb_defusal' | 'speed_blitz';
+type ModeFilter =
+  | 'all'
+  | 'castle_defense'
+  | 'boss_battle'
+  | 'tower_climb'
+  | 'match_blitz'
+  | 'bomb_defusal'
+  | 'speed_blitz';
 
 const SOURCE_LABELS: Record<string, string> = {
+  castle_defense: 'ป้องกันป้อมปราการความรู้',
   boss_battle: 'ดวลบอส (Boss Battle)',
   tower_climb: 'หอคอยนักปราชญ์',
   match_blitz: 'จับคู่สายฟ้า',
@@ -39,6 +52,7 @@ const SOURCE_LABELS: Record<string, string> = {
   shop_powerup: 'ซื้อไอเท็มช่วยเล่น',
   evo_bonus: 'โบนัสร่างวิวัฒนาการ',
   system_reward: 'รางวัลระบบ',
+  admin_reset: 'ผู้ดูแลระบบรีเซ็ต/ปรับยอดเหรียญ',
 };
 
 function formatDurationTh(sec: number): string {
@@ -61,6 +75,9 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
   const [subView, setSubView] = useState<SubView>('coins');
   const [coinFilter, setCoinFilter] = useState<CoinFilter>('ALL');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
+  const [lbMode, setLbMode] = useState<'all' | GameModeKey>('all');
+  const [leaderboard, setLeaderboard] = useState<ArenaLeaderboardResponse | null>(null);
+  const [lbLoading, setLbLoading] = useState(false);
 
   const loadLedger = useCallback(async () => {
     setLoading(true);
@@ -75,9 +92,27 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
     }
   }, []);
 
+  const loadLeaderboard = useCallback(async (mode: 'all' | GameModeKey) => {
+    setLbLoading(true);
+    try {
+      const res = await fetchArenaLeaderboard(mode);
+      setLeaderboard(res);
+    } catch {
+      // keep existing or null cleanly
+    } finally {
+      setLbLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadLedger();
   }, [loadLedger, refreshSignal]);
+
+  useEffect(() => {
+    if (subView === 'leaderboard') {
+      void loadLeaderboard(lbMode);
+    }
+  }, [lbMode, loadLeaderboard, refreshSignal, subView]);
 
   // Combine server coin ledger with any local offline entries (deduplicated by timestamp/label proximity)
   const combinedLedger = useMemo<CoinLedgerRecord[]>(() => {
@@ -261,6 +296,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
           [
             { key: 'coins', label: `บัญชีเหรียญละเอียด (${combinedLedger.length})`, icon: Coins },
             { key: 'runs', label: `ประวัติการเล่นทุกโหมด (${gameRuns.length})`, icon: Gamepad2 },
+            { key: 'leaderboard', label: 'กระดานผู้นำลานเกม', icon: Trophy },
             { key: 'events', label: `ไทม์ไลน์กิจกรรม & การพัก (${data?.events?.length ?? 0})`, icon: Clock },
           ] as const
         ).map((tab) => {
@@ -403,6 +439,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'ทุกโหมด' },
+                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
                   { key: 'tower_climb', label: 'หอคอย' },
                   { key: 'match_blitz', label: 'จับคู่สายฟ้า' },
@@ -528,6 +565,130 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                           <span className="text-amber-700">พัก {formatDurationTh(ev.pausedSec)}</span>
                         )}
                         {ev.durationSec === 0 && ev.pausedSec === 0 && <span className="text-slate-400">-</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+      {/* VIEW 4: REAL SERVER-BACKED ARENA LEADERBOARD */}
+      {subView === 'leaderboard' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                <Trophy className="h-4 w-4 text-amber-500" />
+                กระดานผู้นำลานเกม (จัดอันดับจากรอบเล่นจริงบนเซิร์ฟเวอร์)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                คำนวณจากเหรียญที่ได้รับจากการเล่นเกมจริงเท่านั้น ไม่รวมยอดเหรียญผิดปกติ
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { key: 'all', label: 'รวมทุกโหมด' },
+                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
+                  { key: 'boss_battle', label: 'ปราบบอส' },
+                  { key: 'tower_climb', label: 'หอคอย' },
+                  { key: 'bomb_defusal', label: 'กู้ระเบิด' },
+                  { key: 'match_blitz', label: 'จับคู่สายฟ้า' },
+                  { key: 'speed_blitz', label: 'Speed Blitz' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setLbMode(m.key)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                    lbMode === m.key
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {leaderboard?.myRank && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-sky-900">
+                <Medal className="h-4 w-4 text-sky-600" />
+                <span>
+                  อันดับของคุณ: อันดับที่ {leaderboard.myRank.rank} จาก {leaderboard.totalPlayers} คน
+                </span>
+              </div>
+              <div className="font-mono text-sky-900 tabular-nums">
+                +{leaderboard.myRank.totalGameCoins} เหรียญเกม · ชนะ {leaderboard.myRank.totalVictories}/
+                {leaderboard.myRank.totalRuns} รอบ · แม่นยำเฉลี่ย {leaderboard.myRank.avgAccuracy}%
+              </div>
+            </div>
+          )}
+
+          {lbLoading && !leaderboard ? (
+            <div className="py-10 text-center text-xs text-slate-500">กำลังโหลดกระดานผู้นำ...</div>
+          ) : !leaderboard || leaderboard.entries.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500">
+              ยังไม่มีสถิติผู้เล่นในโหมดนี้ — เล่นให้จบ 1 รอบเพื่อขึ้นอันดับแรกบนกระดานผู้นำได้เลย!
+            </div>
+          ) : (
+            <div className="max-h-[440px] overflow-auto border-t border-slate-100">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2.5 whitespace-nowrap">อันดับ</th>
+                    <th className="px-3 py-2.5">ผู้เล่น</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">เหรียญจากเกม</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">ชนะ / รอบ</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">คอมโบสูงสุด</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">แม่นยำเฉลี่ย</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {leaderboard.entries.map((entry) => (
+                    <tr
+                      key={`${entry.rank}-${entry.displayName}`}
+                      className={entry.isMe ? 'bg-sky-50/70 font-semibold' : 'hover:bg-slate-50/70'}
+                    >
+                      <td className="px-3 py-2.5 font-mono font-bold tabular-nums whitespace-nowrap">
+                        {entry.rank === 1
+                          ? '🥇 #1'
+                          : entry.rank === 2
+                          ? '🥈 #2'
+                          : entry.rank === 3
+                          ? '🥉 #3'
+                          : `#${entry.rank}`}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-1.5 text-slate-900">
+                          <span>{entry.displayName}</span>
+                          {entry.isMe && (
+                            <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              คุณ
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          โหมดถนัด: {SOURCE_LABELS[entry.favoriteMode] ?? entry.favoriteMode}
+                          {entry.bestCastleWave > 0 && ` · ป้อมสูงสุดคลื่น ${entry.bestCastleWave}`}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-800 tabular-nums whitespace-nowrap">
+                        +{entry.totalGameCoins}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                        {entry.totalVictories}/{entry.totalRuns}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-indigo-700 tabular-nums whitespace-nowrap">
+                        x{entry.bestCombo}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
+                        {entry.avgAccuracy}%
                       </td>
                     </tr>
                   ))}

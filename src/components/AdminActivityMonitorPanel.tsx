@@ -13,6 +13,7 @@ import {
   Monitor,
   PauseCircle,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   Trophy,
@@ -24,9 +25,11 @@ import {
   AdminActivityOverviewResponse,
   AdminUserActivityDetailResponse,
   AdminUserActivitySummary,
+  CoinResetMode,
   UserScreenSnapshotRecord,
   adminFetchActivityOverview,
   adminFetchUserActivityDetail,
+  adminResetUserCoins,
 } from '../lib/activityMonitorClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
 
@@ -34,7 +37,7 @@ interface AdminActivityMonitorPanelProps {
   managedUsers: AuthUser[];
 }
 
-type StatusFilter = 'ALL' | 'LIVE' | 'PAUSED' | 'INTEGRITY' | 'HAS_SNAPSHOT';
+type StatusFilter = 'ALL' | 'LIVE' | 'PAUSED' | 'INTEGRITY' | 'ANOMALY' | 'HAS_SNAPSHOT';
 type InspectorSubTab = 'timeline' | 'games' | 'coins' | 'exams' | 'snapshots';
 type EventCategoryFilter = 'ALL' | 'GAME' | 'EXAM' | 'PAUSE' | 'INTEGRITY' | 'NAV' | 'AUTH';
 
@@ -133,6 +136,8 @@ function categoryMeta(category: string): { label: string; className: string } {
 
 function gameModeLabel(mode: string): string {
   switch (mode) {
+    case 'castle_defense':
+      return 'ป้องกันป้อมปราการความรู้';
     case 'boss_battle':
       return 'ดวลบอส (Boss Battle)';
     case 'tower_climb':
@@ -150,6 +155,7 @@ function gameModeLabel(mode: string): string {
 
 function coinSourceLabel(sourceType: string): string {
   const map: Record<string, string> = {
+    castle_defense: 'ป้องกันป้อมปราการ',
     boss_battle: 'ดวลบอส',
     tower_climb: 'หอคอยนักปราชญ์',
     match_blitz: 'จับคู่สายฟ้า',
@@ -162,6 +168,7 @@ function coinSourceLabel(sourceType: string): string {
     shop_powerup: 'ซื้อตัวช่วย',
     evo_bonus: 'โบนัสร่างคู่หู',
     system_reward: 'รางวัลระบบ',
+    admin_reset: 'ผู้ดูแลระบบรีเซ็ตเหรียญ',
   };
   return map[sourceType] ?? sourceType;
 }
@@ -186,6 +193,15 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
   const [eventCatFilter, setEventCatFilter] = useState<EventCategoryFilter>('ALL');
   const [activeSnapshotIdx, setActiveSnapshotIdx] = useState(0);
   const [lightboxSnapshot, setLightboxSnapshot] = useState<UserScreenSnapshotRecord | null>(null);
+
+  // Admin Coin Reset panel state
+  const [resetMode, setResetMode] = useState<CoinResetMode>('RECALCULATE_LEGIT');
+  const [customCoinsInput, setCustomCoinsInput] = useState<string>('90');
+  const [resetReason, setResetReason] = useState<string>('');
+  const [lockChestsToday, setLockChestsToday] = useState<boolean>(true);
+  const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
+  const [resetSubmitting, setResetSubmitting] = useState<boolean>(false);
+  const [resetFeedback, setResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -213,6 +229,35 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
       setDetailLoading(false);
     }
   }, []);
+
+  const handleExecuteCoinReset = async () => {
+    if (!selectedUserId) return;
+    setResetSubmitting(true);
+    setResetFeedback(null);
+    try {
+      const parsedCustom = Number(customCoinsInput);
+      const res = await adminResetUserCoins(selectedUserId, {
+        mode: resetMode,
+        customCoins: resetMode === 'CUSTOM_SET' ? parsedCustom : undefined,
+        reason: resetReason.trim() || undefined,
+        lockChestsToday,
+      });
+      setConfirmingReset(false);
+      setResetReason('');
+      setResetFeedback({
+        type: 'ok',
+        text: `บันทึกคำสั่งรีเซ็ตเหรียญเรียบร้อยแล้ว (${res.previousCoins} → ${res.targetCoins} เหรียญ) ระบบจะซิงก์ยอดใหม่ไปยังเครื่องนักเรียนทันทีเมื่อเปิดหน้าลานเกม`,
+      });
+      await Promise.all([loadUserDetail(selectedUserId), loadOverview(true)]);
+    } catch (err) {
+      setResetFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถรีเซ็ตเหรียญได้ กรุณาลองอีกครั้ง',
+      });
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     void loadOverview(false);
@@ -306,6 +351,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
       if (statusFilter === 'LIVE' && u.liveStatus === 'OFFLINE') return false;
       if (statusFilter === 'PAUSED' && u.liveStatus !== 'PAUSED' && u.totalPausedSec === 0) return false;
       if (statusFilter === 'INTEGRITY' && u.integrityAlerts <= 0) return false;
+      if (statusFilter === 'ANOMALY' && !u.coinAnomaly?.isSuspicious) return false;
       if (statusFilter === 'HAS_SNAPSHOT' && !u.latestSnapshot) return false;
       if (q) {
         const hay = `${u.displayName} ${u.email} ${u.currentLabel} ${u.role}`.toLowerCase();
@@ -323,7 +369,8 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
     const pausedCount = mergedUsers.filter((u) => u.liveStatus === 'PAUSED').length;
     const snapshotCount = mergedUsers.filter((u) => Boolean(u.latestSnapshot)).length;
     const alertUsers = mergedUsers.filter((u) => u.integrityAlerts > 0).length;
-    return { total, onlineCount, pausedCount, snapshotCount, alertUsers };
+    const coinAnomalyUsers = mergedUsers.filter((u) => Boolean(u.coinAnomaly?.isSuspicious)).length;
+    return { total, onlineCount, pausedCount, snapshotCount, alertUsers, coinAnomalyUsers };
   }, [mergedUsers]);
 
   const filteredInspectorEvents = useMemo(() => {
@@ -450,6 +497,13 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
               { key: 'LIVE', label: 'ออนไลน์ / กำลังเล่น' },
               { key: 'PAUSED', label: 'มีเวลาพัก' },
               { key: 'INTEGRITY', label: 'มีแจ้งเตือนทุจริต' },
+              {
+                key: 'ANOMALY',
+                label:
+                  kpis.coinAnomalyUsers > 0
+                    ? `เหรียญผิดปกติ (${kpis.coinAnomalyUsers})`
+                    : 'เหรียญผิดปกติ',
+              },
               { key: 'HAS_SNAPSHOT', label: 'มีภาพหน้าจอ' },
             ] as const
           ).map((f) => (
@@ -592,6 +646,33 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                         </div>
                       </div>
                     </div>
+                    {/* Abnormal Coin Alert Strip on User Card */}
+                    {u.coinAnomaly?.isSuspicious && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-900">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Coins className="h-3.5 w-3.5 shrink-0 text-rose-700" />
+                          <span className="truncate font-semibold">
+                            พบเหรียญผิดปกติ ({u.coinAnomaly.reportedCoins} · เกิน +{u.coinAnomaly.excessCoins})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetFeedback(null);
+                            setConfirmingReset(false);
+                            openInspector(u, 'coins');
+                          }}
+                          className="shrink-0 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-800 whitespace-nowrap"
+                        >
+                          ตรวจ/รีเซ็ต
+                        </button>
+                      </div>
+                    )}
+                    {!u.coinAnomaly?.isSuspicious && (u.pendingCoinResetCount ?? 0) > 0 && (
+                      <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
+                        มีคำสั่งรีเซ็ตเหรียญรอซิงก์เมื่อนักเรียนเปิดเกม
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -599,7 +680,11 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                 <div className="border-t border-slate-100 bg-slate-50/70 p-3">
                   <button
                     type="button"
-                    onClick={() => openInspector(u, 'timeline')}
+                    onClick={() => {
+                      setResetFeedback(null);
+                      setConfirmingReset(false);
+                      openInspector(u, 'timeline');
+                    }}
                     className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
                   >
                     <Eye className="h-3.5 w-3.5" />
@@ -1083,9 +1168,253 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                 </div>
               )}
 
-              {/* Sub-tab 2B: Detailed Coin Ledger for Admin Audit */}
+              {/* Sub-tab 2B: Detailed Coin Ledger & Abnormal Coin Reset for Admin Audit */}
               {inspectorTab === 'coins' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
+                  {/* Abnormal Coin Detection & Reset Control Panel */}
+                  <div
+                    className={`rounded-xl border p-4 ${
+                      detail?.coinAnomaly?.isSuspicious
+                        ? 'border-rose-300 bg-rose-50/50'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                          <RotateCcw className="h-4 w-4 text-rose-700" />
+                          ระบบตรวจสอบความผิดปกติและรีเซ็ตเหรียญเกม
+                          {detail?.coinAnomaly?.isSuspicious ? (
+                            <span className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                              พบความผิดปกติ ({detail.coinAnomaly.severity})
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              ยังไม่พบความผิดปกติ
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-600">
+                          คำนวณเปรียบเทียบยอดเหรียญปัจจุบันกับเหรียญจริงที่ได้จากการเล่นเกม ภารกิจ และโควตาหีบสมบัติ — เมื่อกดรีเซ็ต ระบบจะบันทึกประวัติและปรับยอดบนเครื่องนักเรียนอัตโนมัติทันทีที่เปิดลานเกม
+                        </p>
+                      </div>
+                    </div>
+
+                    {detail?.coinAnomaly && (
+                      <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+                        <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                          <div className="text-[11px] text-slate-500">เหรียญปัจจุบัน</div>
+                          <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                            {detail.coinAnomaly.reportedCoins}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+                          <div className="text-[11px] text-emerald-800">ยอดที่ควรได้จากการเล่นจริง</div>
+                          <div className="mt-0.5 font-mono text-base font-bold text-emerald-700 tabular-nums">
+                            {detail.coinAnomaly.estimatedLegitCoins}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-rose-200 bg-white p-2.5">
+                          <div className="text-[11px] text-rose-700">ส่วนต่างผิดปกติ</div>
+                          <div className="mt-0.5 font-mono text-base font-bold text-rose-800 tabular-nums">
+                            +{detail.coinAnomaly.excessCoins}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-amber-200 bg-white p-2.5">
+                          <div className="text-[11px] text-amber-800">เปิดหีบสูงสุด/วัน</div>
+                          <div className="mt-0.5 font-mono text-base font-bold text-amber-900 tabular-nums">
+                            {detail.coinAnomaly.maxChestOpensInOneDay} ครั้ง (รวม {detail.coinAnomaly.chestOpensRecorded})
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {detail?.coinAnomaly?.reasons && detail.coinAnomaly.reasons.length > 0 && (
+                      <ul className="mt-3 space-y-1 rounded-lg border border-rose-200 bg-white px-3 py-2 text-[11px] text-rose-900">
+                        {detail.coinAnomaly.reasons.map((r, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                            <span>{r}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {/* Reset Mode Selector */}
+                    <div className="mt-3 space-y-2.5 rounded-lg border border-slate-200 bg-white p-3">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {(
+                          [
+                            {
+                              key: 'RECALCULATE_LEGIT',
+                              title: 'ปรับเป็นยอดจากการเล่นจริง (แนะนำ)',
+                              desc: `เหลือ ${detail?.coinAnomaly?.estimatedLegitCoins ?? 90} เหรียญ (เก็บเหรียญที่ได้จริงไว้)`,
+                            },
+                            {
+                              key: 'RESET_TO_BASE',
+                              title: 'รีเซ็ตเป็นค่าเริ่มต้น (90 เหรียญ)',
+                              desc: 'ล้างเหรียญสะสมทั้งหมดกลับเป็น 90 เหรียญ',
+                            },
+                            {
+                              key: 'CUSTOM_SET',
+                              title: 'กำหนดยอดเหรียญเอง',
+                              desc: 'ระบุยอดเหรียญใหม่ที่ต้องการ (0–50,000)',
+                            },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => {
+                              setResetMode(opt.key);
+                              setConfirmingReset(false);
+                            }}
+                            className={`rounded-lg border p-2.5 text-left transition-colors ${
+                              resetMode === opt.key
+                                ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
+                                : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="text-xs font-bold text-slate-900">{opt.title}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-600">{opt.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {resetMode === 'CUSTOM_SET' && (
+                          <input
+                            type="number"
+                            min={0}
+                            max={50000}
+                            value={customCoinsInput}
+                            onChange={(e) => setCustomCoinsInput(e.target.value)}
+                            placeholder="ยอดเหรียญใหม่"
+                            className="w-36 rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                          />
+                        )}
+                        <input
+                          type="text"
+                          value={resetReason}
+                          onChange={(e) => setResetReason(e.target.value)}
+                          maxLength={200}
+                          placeholder="เหตุผลการรีเซ็ต (ไม่ระบุจะใช้ข้อความมาตรฐานอัตโนมัติ)"
+                          className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0F4C81] focus:outline-none"
+                        />
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={lockChestsToday}
+                            onChange={(e) => setLockChestsToday(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          ล็อกโควตาหีบวันนี้ด้วย
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {!confirmingReset ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetFeedback(null);
+                              setConfirmingReset(true);
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-800 whitespace-nowrap"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            รีเซ็ต / ปรับยอดเหรียญบัญชีนี้
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-rose-800">
+                              ยืนยันการปรับเหรียญเป็น{' '}
+                              <span className="font-mono font-bold">
+                                {resetMode === 'RECALCULATE_LEGIT'
+                                  ? detail?.coinAnomaly?.estimatedLegitCoins ?? 90
+                                  : resetMode === 'RESET_TO_BASE'
+                                  ? 90
+                                  : Math.max(0, Math.min(50000, Math.round(Number(customCoinsInput) || 0)))}{' '}
+                                เหรียญ
+                              </span>
+                              ?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={resetSubmitting}
+                              onClick={() => void handleExecuteCoinReset()}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {resetSubmitting ? 'กำลังบันทึก...' : 'ยืนยันรีเซ็ตทันที'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={resetSubmitting}
+                              onClick={() => setConfirmingReset(false)}
+                              className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              ยกเลิก
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {resetFeedback && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs ${
+                            resetFeedback.type === 'ok'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                              : 'border-rose-200 bg-rose-50 text-rose-900'
+                          }`}
+                        >
+                          {resetFeedback.text}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* History of Admin Coin Resets for this user */}
+                    {detail?.coinAdjustments && detail.coinAdjustments.length > 0 && (
+                      <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
+                        <div className="text-[11px] font-bold text-slate-800">
+                          ประวัติการสั่งรีเซ็ต/ปรับยอดเหรียญ ({detail.coinAdjustments.length} ครั้ง)
+                        </div>
+                        <div className="mt-2 space-y-1.5">
+                          {detail.coinAdjustments.map((adj) => (
+                            <div
+                              key={adj.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                  {adj.previousCoins} → {adj.targetCoins} เหรียญ
+                                </span>
+                                <span className="ml-2 text-slate-600">· {adj.reason}</span>
+                                <span className="ml-2 text-slate-400">
+                                  (โดย {adj.adminDisplayName} · {formatDateTimeTh(adj.createdAt)})
+                                </span>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                  adj.status === 'APPLIED'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : adj.status === 'PENDING'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {adj.status === 'APPLIED'
+                                  ? 'ปรับบนเครื่องนักเรียนแล้ว'
+                                  : adj.status === 'PENDING'
+                                  ? 'รอซิงก์เมื่อนักเรียนเปิดเกม'
+                                  : 'ถูกแทนที่ด้วยคำสั่งใหม่'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
                       <div className="text-[11px] font-medium text-emerald-800">เหรียญที่ได้รับรวมทั้งหมด</div>
