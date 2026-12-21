@@ -31,6 +31,7 @@ import {
   History,
   Compass,
   Users,
+  Rocket,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -54,6 +55,7 @@ import {
   BOMB_DEFUSAL_IMAGE_SRC,
   CASTLE_DEFENSE_IMAGE_SRC,
   MAZE_ESCAPE_IMAGE_SRC,
+  AIRSHIP_RACE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -118,6 +120,12 @@ import {
   ScholarMazeGame,
   ScholarMazeResult,
 } from '../components/game/ScholarMazeGame';
+import {
+  AIRSHIP_DECK_META,
+  AirshipDeckKey,
+  SkyAirshipRaceGame,
+  SkyAirshipRaceResult,
+} from '../components/game/SkyAirshipRaceGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -140,12 +148,14 @@ type ArenaPhase =
   | 'BOMB_DEFUSAL'
   | 'CASTLE_DEFENSE'
   | 'MAZE_ESCAPE'
+  | 'AIRSHIP_RACE'
   | 'SUMMARY';
 type HubTab =
   | 'bosses'
   | 'multiplayer'
-  | 'castle'
+  | 'airship'
   | 'maze'
+  | 'castle'
   | 'tower'
   | 'match'
   | 'bomb'
@@ -398,12 +408,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
   const [castleDeckKey, setCastleDeckKey] = useState<CastleDeckKey>('all');
   const [mazeDeckKey, setMazeDeckKey] = useState<MazeDeckKey>('all');
+  const [airshipDeckKey, setAirshipDeckKey] = useState<AirshipDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
   const [bombBannerFailed, setBombBannerFailed] = useState(false);
   const [castleBannerFailed, setCastleBannerFailed] = useState(false);
   const [mazeBannerFailed, setMazeBannerFailed] = useState(false);
+  const [airshipBannerFailed, setAirshipBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -1786,6 +1798,83 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleAirshipRaceComplete = useCallback(
+    (res: SkyAirshipRaceResult) => {
+      if (res.rank <= 2) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'airship_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          airshipScore: res.raceScore,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+
+      appendLocalCoinLedger(userId, {
+        sourceType: 'airship_race',
+        sourceLabel: `เรือเหาะพิชิตฟ้า: ${res.deckTitleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `อันดับ ${res.rank}/4 · คะแนน ${res.raceScore} · ฝ่าพายุ ${res.stormsCleared} ด่าน · ไนโตร ${res.nitroUsedCount} ครั้ง`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'airship_race',
+        title: `เรือเหาะพิชิตฟ้า: ${res.deckTitleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.raceScore,
+        totalItems: res.totalAttempted,
+        accuracy: res.accuracy,
+        maxCombo: res.maxCombo,
+        activeSec: res.activeSec,
+        pausedSec: res.pausedSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          rank: res.rank,
+          stars: res.stars,
+          league: res.league,
+          topSpeedKnots: res.topSpeedKnots,
+          nitroUsedCount: res.nitroUsedCount,
+          stormsCleared: res.stormsCleared,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลเรือเหาะพิชิตฟ้า (อันดับ ${res.rank}/4)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -1871,6 +1960,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bestMazeFloor={profile.bestMazeFloor}
           petName={profile.petName}
           onComplete={handleScholarMazeComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== NEW 8TH MODE: SKY AIRSHIP RACE 2D ==================== */
+  if (phase === 'AIRSHIP_RACE') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <SkyAirshipRaceGame
+          initialDeck={airshipDeckKey}
+          bestAirshipScore={profile.bestAirshipScore}
+          petName={profile.petName}
+          studentName={studentName}
+          onComplete={handleAirshipRaceComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2549,6 +2655,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             [
               { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
               { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
+              { key: 'airship', label: 'เรือเหาะพิชิตฟ้า', icon: Rocket },
               { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
               { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
               { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
@@ -3377,6 +3484,81 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Compass className="h-3.5 w-3.5" />
                     เข้าสำรวจเขาวงกต
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SKY AIRSHIP RACE 2D */}
+      {hubTab === 'airship' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!airshipBannerFailed && (
+              <img
+                src={AIRSHIP_RACE_IMAGE_SRC}
+                alt="โหมดเรือเหาะพิชิตฟ้า"
+                referrerPolicy="no-referrer"
+                onError={() => setAirshipBannerFailed(true)}
+                className="h-full w-full object-cover opacity-90"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-amber-300 tabular-nums">
+                โหมดแข่งความเร็ว 2 มิติใหม่ล่าสุด · สถิติคะแนนสูงสุดของคุณคือ {profile.bestAirshipScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                เรือเหาะพิชิตฟ้า (Sky Airship Race)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                พา {profile.petName} ซิ่งเรือเหาะแข่งกับคู่แข่ง AI 3 ลำสู่เส้นชัย ม.1 ระยะทาง 1,000 เมตร! ตอบโจทย์ไวเพื่อจุด Super Turbo สะสมไนโตรครบ 100% ฝ่าเมฆพายุฟ้าแลบ
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {AIRSHIP_DECK_META.map((deck) => (
+                <div
+                  key={deck.key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAirshipDeckKey(deck.key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('AIRSHIP_RACE');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `เรือเหาะพิชิตฟ้า: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มแข่งเรือเหาะพิชิตฟ้า: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                      window.setTimeout(() => {
+                        void captureAndUploadScreenSnapshot({
+                          moduleKey: 'game_arena',
+                          screenLabel: `เรือเหาะพิชิตฟ้า: ${deck.titleTh}`,
+                          activityState: 'IN_GAME',
+                          triggerReason: 'game_start',
+                        });
+                      }, 900);
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap"
+                  >
+                    <Rocket className="h-3.5 w-3.5" />
+                    เข้าสนามแข่งเรือเหาะ
                   </button>
                 </div>
               ))}

@@ -19,7 +19,8 @@ export type GameModeKey =
   | 'speed_blitz'
   | 'bomb_defusal'
   | 'castle_defense'
-  | 'maze_escape';
+  | 'maze_escape'
+  | 'airship_race';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -29,6 +30,7 @@ export type CoinLedgerSourceType =
   | 'bomb_defusal'
   | 'castle_defense'
   | 'maze_escape'
+  | 'airship_race'
   | 'quest_claim'
   | 'treasure_chest'
   | 'pet_feed'

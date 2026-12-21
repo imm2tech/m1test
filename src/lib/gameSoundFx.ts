@@ -224,3 +224,21 @@ export function playTowerFloorUp(isBossFloor = false): void {
     playTone(ctx, 659.25, 0.07, 0.14, 'triangle', 0.1);
   }
 }
+
+/** Rising airship turbine sweep + bright chime when firing Nitro Overdrive or clearing a storm. */
+export function playTurboBoost(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const sweep = [330, 440, 587.33, 783.99, 1046.5];
+  sweep.forEach((f, i) => playTone(ctx, f, i * 0.045, 0.14, 'triangle', 0.11));
+  playTone(ctx, 1318.51, 0.22, 0.24, 'sine', 0.12);
+}
+
+/** Soft low rumble when airship hits storm cloud turbulence. */
+export function playStormHit(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 155.56, 0, 0.18, 'sawtooth', 0.08);
+  playTone(ctx, 110.0, 0.1, 0.26, 'sine', 0.1);
+}
+

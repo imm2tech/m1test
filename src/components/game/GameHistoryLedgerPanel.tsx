@@ -31,6 +31,7 @@ type SubView = 'coins' | 'runs' | 'events' | 'leaderboard';
 type CoinFilter = 'ALL' | 'EARN' | 'SPEND';
 type ModeFilter =
   | 'all'
+  | 'airship_race'
   | 'maze_escape'
   | 'castle_defense'
   | 'boss_battle'
@@ -40,6 +41,7 @@ type ModeFilter =
   | 'speed_blitz';
 
 const SOURCE_LABELS: Record<string, string> = {
+  airship_race: 'เรือเหาะพิชิตฟ้า',
   maze_escape: 'เขาวงกตมหาปราชญ์',
   castle_defense: 'ป้องกันป้อมปราการความรู้',
   boss_battle: 'ดวลบอส (Boss Battle)',
@@ -441,6 +443,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'ทุกโหมด' },
+                  { key: 'airship_race', label: 'เรือเหาะ' },
                   { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
@@ -594,6 +597,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'รวมทุกโหมด' },
+                  { key: 'airship_race', label: 'เรือเหาะ' },
                   { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
