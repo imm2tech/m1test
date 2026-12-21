@@ -153,6 +153,7 @@ export const MODE_REWARD_CAPS: Record<
   castle_defense: { perRunCoins: 95, perRunXp: 145, dailyCoins: 220 },
   maze_escape: { perRunCoins: 95, perRunXp: 145, dailyCoins: 220 },
   airship_race: { perRunCoins: 95, perRunXp: 145, dailyCoins: 220 },
+  alchemy_forge: { perRunCoins: 95, perRunXp: 145, dailyCoins: 220 },
   pvp_1v1: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },
   classroom_tournament: { perRunCoins: 130, perRunXp: 190, dailyCoins: 300 },
   team_2v2: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },

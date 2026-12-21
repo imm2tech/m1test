@@ -31,6 +31,7 @@ type SubView = 'coins' | 'runs' | 'events' | 'leaderboard';
 type CoinFilter = 'ALL' | 'EARN' | 'SPEND';
 type ModeFilter =
   | 'all'
+  | 'alchemy_forge'
   | 'airship_race'
   | 'maze_escape'
   | 'castle_defense'
@@ -41,6 +42,7 @@ type ModeFilter =
   | 'speed_blitz';
 
 const SOURCE_LABELS: Record<string, string> = {
+  alchemy_forge: 'ห้องปรุงยานักปราชญ์',
   airship_race: 'เรือเหาะพิชิตฟ้า',
   maze_escape: 'เขาวงกตมหาปราชญ์',
   castle_defense: 'ป้องกันป้อมปราการความรู้',
@@ -443,6 +445,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'ทุกโหมด' },
+                  { key: 'alchemy_forge', label: 'ห้องปรุงยา' },
                   { key: 'airship_race', label: 'เรือเหาะ' },
                   { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },
@@ -597,6 +600,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'รวมทุกโหมด' },
+                  { key: 'alchemy_forge', label: 'ห้องปรุงยา' },
                   { key: 'airship_race', label: 'เรือเหาะ' },
                   { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },

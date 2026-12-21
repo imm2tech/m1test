@@ -242,3 +242,31 @@ export function playStormHit(): void {
   playTone(ctx, 110.0, 0.1, 0.26, 'sine', 0.1);
 }
 
+/** Crisp glass vial clink & liquid plop when dropping an ingredient into the cauldron. */
+export function playVialDrop(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 783.99, 0, 0.055, 'sine', 0.085);
+  playTone(ctx, 1174.66, 0.04, 0.075, 'triangle', 0.07);
+}
+
+/** Shimmering magical bubbling chord when a potion brews successfully (extra sparkle on Golden Fever). */
+export function playPotionBrew(isGolden = false): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const notes = isGolden
+    ? [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98]
+    : [523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((f, i) => playTone(ctx, f, i * 0.05, 0.19, 'triangle', 0.11));
+}
+
+/** Gentle bubbly fizzle when a recipe mismatch occurs. */
+export function playPotionFizzle(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 349.23, 0, 0.11, 'sine', 0.09);
+  playTone(ctx, 277.18, 0.08, 0.15, 'triangle', 0.085);
+  playTone(ctx, 220.0, 0.16, 0.18, 'sine', 0.08);
+}
+
+

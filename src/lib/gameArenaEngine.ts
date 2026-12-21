@@ -115,6 +115,7 @@ export interface GameArenaProfile {
   bestCastleWave: number;
   bestMazeFloor: number;
   bestAirshipScore: number;
+  bestAlchemyScore: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -140,6 +141,7 @@ export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_179
 export const CASTLE_DEFENSE_IMAGE_SRC = '/src/assets/images/castle_defense_arena_1797776162010.jpg';
 export const MAZE_ESCAPE_IMAGE_SRC = '/src/assets/images/scholar_maze_arena_1797830389768.jpg';
 export const AIRSHIP_RACE_IMAGE_SRC = '/src/assets/images/sky_airship_race_arena_1797847623351.jpg';
+export const ALCHEMY_FORGE_IMAGE_SRC = '/src/assets/images/alchemy_forge_arena_1797849455135.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -460,6 +462,12 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     conditionCheck: (p) => p.bestAirshipScore >= 350,
   },
   {
+    id: 'alchemy-master',
+    titleTh: 'ปรมาจารย์ห้องปรุงยา',
+    descTh: 'ทำคะแนนในห้องปรุงยาแห่งนักปราชญ์ได้ตั้งแต่ 350 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestAlchemyScore >= 350,
+  },
+  {
     id: 'arena-all-rounder',
     titleTh: 'ยอดฝีมือรอบด้าน 4 โหมด',
     descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบ',
@@ -473,6 +481,7 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
       if (p.bestCastleWave > 0) played += 1;
       if (p.bestMazeFloor > 0) played += 1;
       if (p.bestAirshipScore > 0) played += 1;
+      if (p.bestAlchemyScore > 0) played += 1;
       return played >= 4;
     },
   },
@@ -579,6 +588,7 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestCastleWave: 0,
     bestMazeFloor: 0,
     bestAirshipScore: 0,
+    bestAlchemyScore: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -616,6 +626,8 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
       bestMazeFloor: typeof parsed.bestMazeFloor === 'number' ? Math.max(0, parsed.bestMazeFloor) : 0,
       bestAirshipScore:
         typeof parsed.bestAirshipScore === 'number' ? Math.max(0, parsed.bestAirshipScore) : 0,
+      bestAlchemyScore:
+        typeof parsed.bestAlchemyScore === 'number' ? Math.max(0, parsed.bestAlchemyScore) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -711,7 +723,8 @@ export function applyArenaRunCompletion(
       | 'bomb_finish'
       | 'castle_finish'
       | 'maze_finish'
-      | 'airship_finish';
+      | 'airship_finish'
+      | 'alchemy_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -723,6 +736,7 @@ export function applyArenaRunCompletion(
     castleWave?: number;
     mazeFloor?: number;
     airshipScore?: number;
+    alchemyScore?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -797,6 +811,10 @@ export function applyArenaRunCompletion(
       params.airshipScore !== undefined
         ? Math.max(profile.bestAirshipScore, params.airshipScore)
         : profile.bestAirshipScore,
+    bestAlchemyScore:
+      params.alchemyScore !== undefined
+        ? Math.max(profile.bestAlchemyScore, params.alchemyScore)
+        : profile.bestAlchemyScore,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

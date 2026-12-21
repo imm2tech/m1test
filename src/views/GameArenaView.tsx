@@ -32,6 +32,7 @@ import {
   Compass,
   Users,
   Rocket,
+  FlaskConical,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -56,6 +57,7 @@ import {
   CASTLE_DEFENSE_IMAGE_SRC,
   MAZE_ESCAPE_IMAGE_SRC,
   AIRSHIP_RACE_IMAGE_SRC,
+  ALCHEMY_FORGE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -126,6 +128,12 @@ import {
   SkyAirshipRaceGame,
   SkyAirshipRaceResult,
 } from '../components/game/SkyAirshipRaceGame';
+import {
+  ALCHEMY_DECK_META,
+  AlchemyDeckKey,
+  AlchemyForgeGame,
+  AlchemyForgeResult,
+} from '../components/game/AlchemyForgeGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -149,10 +157,12 @@ type ArenaPhase =
   | 'CASTLE_DEFENSE'
   | 'MAZE_ESCAPE'
   | 'AIRSHIP_RACE'
+  | 'ALCHEMY_FORGE'
   | 'SUMMARY';
 type HubTab =
   | 'bosses'
   | 'multiplayer'
+  | 'alchemy'
   | 'airship'
   | 'maze'
   | 'castle'
@@ -409,6 +419,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [castleDeckKey, setCastleDeckKey] = useState<CastleDeckKey>('all');
   const [mazeDeckKey, setMazeDeckKey] = useState<MazeDeckKey>('all');
   const [airshipDeckKey, setAirshipDeckKey] = useState<AirshipDeckKey>('all');
+  const [alchemyDeckKey, setAlchemyDeckKey] = useState<AlchemyDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -416,6 +427,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [castleBannerFailed, setCastleBannerFailed] = useState(false);
   const [mazeBannerFailed, setMazeBannerFailed] = useState(false);
   const [airshipBannerFailed, setAirshipBannerFailed] = useState(false);
+  const [alchemyBannerFailed, setAlchemyBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -1875,6 +1887,80 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleAlchemyForgeComplete = useCallback(
+    (res: AlchemyForgeResult) => {
+      if (res.victory || res.potionsBrewed >= 6) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'alchemy_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          alchemyScore: res.alchemyScore,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+
+      appendLocalCoinLedger(userId, {
+        sourceType: 'alchemy_forge',
+        sourceLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${res.deckTitleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ปรุงสำเร็จ ${res.potionsBrewed} ขวด · คะแนน ${res.alchemyScore} · หม้อทองคำ ×2 (${res.goldenBrews} ครั้ง)`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'alchemy_forge',
+        title: `ห้องปรุงยาแห่งนักปราชญ์: ${res.deckTitleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.alchemyScore,
+        totalItems: res.totalAttempted,
+        accuracy: res.accuracy,
+        maxCombo: res.maxCombo,
+        activeSec: res.activeSec,
+        pausedSec: res.pausedSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          potionsBrewed: res.potionsBrewed,
+          goldenBrews: res.goldenBrews,
+          stars: res.stars,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลห้องปรุงยาแห่งนักปราชญ์ (${res.potionsBrewed} ขวด)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -1977,6 +2063,22 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           petName={profile.petName}
           studentName={studentName}
           onComplete={handleAirshipRaceComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== NEW 9TH MODE: SCHOLAR ALCHEMY FORGE 2D ==================== */
+  if (phase === 'ALCHEMY_FORGE') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <AlchemyForgeGame
+          initialDeck={alchemyDeckKey}
+          bestAlchemyScore={profile.bestAlchemyScore}
+          petName={profile.petName}
+          onComplete={handleAlchemyForgeComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2655,6 +2757,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             [
               { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
               { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
+              { key: 'alchemy', label: 'ห้องปรุงยานักปราชญ์', icon: FlaskConical },
               { key: 'airship', label: 'เรือเหาะพิชิตฟ้า', icon: Rocket },
               { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
               { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
@@ -3559,6 +3662,81 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Rocket className="h-3.5 w-3.5" />
                     เข้าสนามแข่งเรือเหาะ
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SCHOLAR ALCHEMY FORGE 2D */}
+      {hubTab === 'alchemy' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!alchemyBannerFailed && (
+              <img
+                src={ALCHEMY_FORGE_IMAGE_SRC}
+                alt="โหมดห้องปรุงยาแห่งนักปราชญ์"
+                referrerPolicy="no-referrer"
+                onError={() => setAlchemyBannerFailed(true)}
+                className="h-full w-full object-cover opacity-90"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-teal-300 tabular-nums">
+                โหมดปรุงสูตร 2D ใหม่ล่าสุด · สถิติคะแนนสูงสุดของคุณคือ {profile.bestAlchemyScore} แต้ม
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                ห้องปรุงยาแห่งนักปราชญ์ (Scholar&apos;s Alchemy Forge)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ช่วย {profile.petName} เลือกขวดวัตถุดิบลงหม้อทองเหลืองให้ตรงตามสูตรคณิต วิทย์ และประโยคอังกฤษ! ปรุงถูกติดกัน 3 ขวด ปลดล็อกหม้อทองคำ ×2 พร้อมโบนัสเวลา +5 วิ
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {ALCHEMY_DECK_META.map((deck) => (
+                <div
+                  key={deck.key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAlchemyDeckKey(deck.key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('ALCHEMY_FORGE');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มปรุงยา: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                      window.setTimeout(() => {
+                        void captureAndUploadScreenSnapshot({
+                          moduleKey: 'game_arena',
+                          screenLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${deck.titleTh}`,
+                          activityState: 'IN_GAME',
+                          triggerReason: 'game_start',
+                        });
+                      }, 900);
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-teal-700 whitespace-nowrap"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    เข้าห้องปรุงยา
                   </button>
                 </div>
               ))}
