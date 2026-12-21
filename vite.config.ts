@@ -5,8 +5,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const rootDir = import.meta.dirname;
   const pkgJson = JSON.parse(
-    fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
+    fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8')
   ) as { version?: string; revision?: string };
   const appVersion = (pkgJson.version || '3.3.0').trim();
   const appRevision = (pkgJson.revision || 'rev.08').trim();
@@ -43,8 +44,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -54,10 +55,64 @@ export default defineConfig(() => {
     ],
     build: {
       sourcemap: false,
+      chunkSizeWarningLimit: 1200,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-firebase',
+                test: /node_modules[\\/](firebase|@firebase)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-charts',
+                test: /node_modules[\\/](recharts|d3-|victory-vendor)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-ui',
+                test: /node_modules[\\/](lucide-react|motion|framer-motion|jszip|modern-screenshot)[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'question-data',
+                test: /src[\\/]data[\\/]/,
+                priority: 12,
+              },
+              {
+                name: 'feature-admin',
+                test: /src[\\/](views[\\/]AdminCenterView|components[\\/](Admin|AcademicQualityControl|MasteryPolicy|QuestionImport))/,
+                priority: 11,
+              },
+              {
+                name: 'feature-game-arena',
+                test: /src[\\/](views[\\/]GameArenaView|components[\\/]game[\\/]|lib[\\/](gameArenaEngine|matchDecksExpanded|gameSoundFx))/,
+                priority: 10,
+              },
+              {
+                name: 'feature-parent',
+                test: /src[\\/](views[\\/]ParentDashboardView|lib[\\/]parent)/,
+                priority: 9,
+              },
+              {
+                name: 'feature-exam',
+                test: /src[\\/](components[\\/](ExamRunner|QuestionIllustration|StructuredQuestionWidget|FiveColumnResultTable)|views[\\/](ExamCenterView|SmartLearningView|QuestionBankView))/,
+                priority: 8,
+              },
+            ],
+          },
+        },
+      },
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {
