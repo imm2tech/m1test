@@ -31,6 +31,7 @@ type SubView = 'coins' | 'runs' | 'events' | 'leaderboard';
 type CoinFilter = 'ALL' | 'EARN' | 'SPEND';
 type ModeFilter =
   | 'all'
+  | 'maze_escape'
   | 'castle_defense'
   | 'boss_battle'
   | 'tower_climb'
@@ -39,6 +40,7 @@ type ModeFilter =
   | 'speed_blitz';
 
 const SOURCE_LABELS: Record<string, string> = {
+  maze_escape: 'เขาวงกตมหาปราชญ์',
   castle_defense: 'ป้องกันป้อมปราการความรู้',
   boss_battle: 'ดวลบอส (Boss Battle)',
   tower_climb: 'หอคอยนักปราชญ์',
@@ -439,6 +441,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'ทุกโหมด' },
+                  { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
                   { key: 'tower_climb', label: 'หอคอย' },
@@ -591,6 +594,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'รวมทุกโหมด' },
+                  { key: 'maze_escape', label: 'เขาวงกต' },
                   { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
                   { key: 'tower_climb', label: 'หอคอย' },
@@ -675,7 +679,8 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500">
                           โหมดถนัด: {SOURCE_LABELS[entry.favoriteMode] ?? entry.favoriteMode}
-                          {entry.bestCastleWave > 0 && ` · ป้อมสูงสุดคลื่น ${entry.bestCastleWave}`}
+                          {entry.bestCastleWave > 0 && ` · ป้อมคลื่น ${entry.bestCastleWave}`}
+                          {(entry.bestMazeFloor ?? 0) > 0 && ` · เขาวงกตชั้น ${entry.bestMazeFloor}`}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-800 tabular-nums whitespace-nowrap">

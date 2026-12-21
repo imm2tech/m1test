@@ -108,6 +108,7 @@ export interface GameArenaProfile {
   bestMatchScore: number;
   bestBombScore: number;
   bestCastleWave: number;
+  bestMazeFloor: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -131,6 +132,7 @@ export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress
 export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
 export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
 export const CASTLE_DEFENSE_IMAGE_SRC = '/src/assets/images/castle_defense_arena_1797776162010.jpg';
+export const MAZE_ESCAPE_IMAGE_SRC = '/src/assets/images/scholar_maze_arena_1797830389768.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -491,6 +493,28 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     descTh: 'ป้องกันป้อมปราการความรู้ผ่านคลื่นที่ 3 ขึ้นไป',
     conditionCheck: (p) => p.bestCastleWave >= 3,
   },
+  {
+    id: 'maze-explorer',
+    titleTh: 'นักสำรวจเขาวงกตมหาปราชญ์',
+    descTh: 'ไขประตูรหัสและผ่านเขาวงกตถึงชั้นที่ 3 ขึ้นไป',
+    conditionCheck: (p) => p.bestMazeFloor >= 3,
+  },
+  {
+    id: 'arena-all-rounder',
+    titleTh: 'ยอดฝีมือรอบด้าน 4 โหมด',
+    descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบ',
+    conditionCheck: (p) => {
+      let played = 0;
+      if (Object.values(p.bossDefeats).some((v) => v > 0)) played += 1;
+      if (p.bestTowerFloor > 0) played += 1;
+      if (p.bestMatchScore > 0) played += 1;
+      if (p.bestBombScore > 0) played += 1;
+      if (p.bestBlitzScore > 0) played += 1;
+      if (p.bestCastleWave > 0) played += 1;
+      if (p.bestMazeFloor > 0) played += 1;
+      return played >= 4;
+    },
+  },
 ];
 
 function buildFreshDailyQuests(): DailyQuestItem[] {
@@ -592,6 +616,7 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestMatchScore: 0,
     bestBombScore: 0,
     bestCastleWave: 0,
+    bestMazeFloor: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -626,6 +651,7 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
       bestMatchScore: typeof parsed.bestMatchScore === 'number' ? Math.max(0, parsed.bestMatchScore) : 0,
       bestBombScore: typeof parsed.bestBombScore === 'number' ? Math.max(0, parsed.bestBombScore) : 0,
       bestCastleWave: typeof parsed.bestCastleWave === 'number' ? Math.max(0, parsed.bestCastleWave) : 0,
+      bestMazeFloor: typeof parsed.bestMazeFloor === 'number' ? Math.max(0, parsed.bestMazeFloor) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -719,7 +745,8 @@ export function applyArenaRunCompletion(
       | 'tower_finish'
       | 'match_finish'
       | 'bomb_finish'
-      | 'castle_finish';
+      | 'castle_finish'
+      | 'maze_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -729,6 +756,7 @@ export function applyArenaRunCompletion(
     matchScore?: number;
     bombScore?: number;
     castleWave?: number;
+    mazeFloor?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -795,6 +823,10 @@ export function applyArenaRunCompletion(
       params.castleWave !== undefined
         ? Math.max(profile.bestCastleWave, params.castleWave)
         : profile.bestCastleWave,
+    bestMazeFloor:
+      params.mazeFloor !== undefined
+        ? Math.max(profile.bestMazeFloor, params.mazeFloor)
+        : profile.bestMazeFloor,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

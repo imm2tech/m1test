@@ -29,6 +29,7 @@ import {
   PackageOpen,
   ShieldAlert,
   History,
+  Compass,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -51,6 +52,7 @@ import {
   ArenaBossConfig,
   BOMB_DEFUSAL_IMAGE_SRC,
   CASTLE_DEFENSE_IMAGE_SRC,
+  MAZE_ESCAPE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -105,6 +107,12 @@ import {
   CastleDefenseGame,
   CastleDefenseResult,
 } from '../components/game/CastleDefenseGame';
+import {
+  MAZE_DECK_META,
+  MazeDeckKey,
+  ScholarMazeGame,
+  ScholarMazeResult,
+} from '../components/game/ScholarMazeGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -126,8 +134,19 @@ type ArenaPhase =
   | 'MATCH_BLITZ'
   | 'BOMB_DEFUSAL'
   | 'CASTLE_DEFENSE'
+  | 'MAZE_ESCAPE'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'castle' | 'tower' | 'match' | 'bomb' | 'blitz' | 'quests' | 'pet_shop' | 'history';
+type HubTab =
+  | 'bosses'
+  | 'castle'
+  | 'maze'
+  | 'tower'
+  | 'match'
+  | 'bomb'
+  | 'blitz'
+  | 'quests'
+  | 'pet_shop'
+  | 'history';
 
 interface GameArenaViewProps {
   userId: string;
@@ -371,11 +390,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
   const [castleDeckKey, setCastleDeckKey] = useState<CastleDeckKey>('all');
+  const [mazeDeckKey, setMazeDeckKey] = useState<MazeDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
   const [bombBannerFailed, setBombBannerFailed] = useState(false);
   const [castleBannerFailed, setCastleBannerFailed] = useState(false);
+  const [mazeBannerFailed, setMazeBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -401,6 +422,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestMatchScore: p.bestMatchScore,
     bestBombScore: p.bestBombScore,
     bestCastleWave: p.bestCastleWave,
+    bestMazeFloor: p.bestMazeFloor,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -1683,6 +1705,80 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleScholarMazeComplete = useCallback(
+    (res: ScholarMazeResult) => {
+      if (res.victory || res.floorsCleared >= 3) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'maze_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          mazeFloor: res.floorsCleared,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+
+      appendLocalCoinLedger(userId, {
+        sourceType: 'maze_escape',
+        sourceLabel: `เขาวงกตมหาปราชญ์: ${res.deckTitleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ผ่าน ${res.floorsCleared}/5 ชั้น · ไข ${res.gatesUnlocked} ประตู · หีบ ${res.chestsCollected} ใบ`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'maze_escape',
+        title: `เขาวงกตมหาปราชญ์: ${res.deckTitleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.gatesUnlocked,
+        totalItems: res.totalAttempted,
+        accuracy: res.accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.floorsCleared,
+        activeSec: res.activeSec,
+        pausedSec: res.pausedSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          floorsCleared: res.floorsCleared,
+          chestsCollected: res.chestsCollected,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลเขาวงกตมหาปราชญ์ (ชั้น ${res.floorsCleared}/5)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -1691,7 +1787,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         return `${profile.petName}: ไม่เป็นไรนะ! อ่านเฉลยทีละสเต็ปแล้วลุยข้อต่อไปกัน`;
       return `${profile.petName}: สู้ๆ นะ ${studentName || 'ผู้กล้า'} เราเชียร์อยู่ข้างๆ!`;
     }
-    return `${profile.petName}: วันนี้พร้อมป้องกันป้อม ปราบบอส ปีนหอคอย หรือกู้ระเบิดกันไหม?`;
+    return `${profile.petName}: วันนี้พร้อมลุยเขาวงกต ป้องกันป้อม ปราบบอส หรือปีนหอคอยกันไหม?`;
   }, [combo, phase, profile.petName, revealed, studentName]);
 
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
@@ -1752,6 +1848,22 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           initialDeck={castleDeckKey}
           bestCastleWave={profile.bestCastleWave}
           onComplete={handleCastleDefenseComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== NEW 7TH MODE: SCHOLAR MAZE ESCAPE ==================== */
+  if (phase === 'MAZE_ESCAPE') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <ScholarMazeGame
+          initialDeck={mazeDeckKey}
+          bestMazeFloor={profile.bestMazeFloor}
+          petName={profile.petName}
+          onComplete={handleScholarMazeComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2401,46 +2513,74 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       </div>
 
-      {/* Segmented Interactive Tab Bar */}
-      <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
-        {(
-          [
-            { key: 'bosses', label: 'ปราบบอส (6 ตัว)', icon: Swords },
-            { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
-            { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
-            { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
-            { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
-            { key: 'blitz', label: 'Speed Blitz 60 วิ', icon: Zap },
-            {
-              key: 'quests',
-              label:
-                freeDailyChestReady || unclaimedQuestCount > 0
-                  ? `หีบสมบัติ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
-                  : 'หีบสมบัติ & ภารกิจ',
-              icon: Gift,
-            },
-            { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
-            { key: 'history', label: 'ประวัติ · เหรียญ · อันดับ', icon: History },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = hubTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setHubTab(tab.key)}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                active
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
+      {/* Organized 2-Group Interactive Hub Navigation (7 Game Modes + Rewards & Leaderboard) */}
+      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between rounded-xl bg-slate-100 p-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
+              { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
+              { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
+              { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
+              { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
+              { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
+              { key: 'blitz', label: 'Speed Blitz', icon: Zap },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = hubTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setHubTab(tab.key)}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 border-t border-slate-200/80 pt-1.5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-2">
+          {(
+            [
+              {
+                key: 'quests',
+                label:
+                  freeDailyChestReady || unclaimedQuestCount > 0
+                    ? `หีบ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
+                    : 'หีบ & ภารกิจ',
+                icon: Gift,
+              },
+              { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
+              { key: 'history', label: 'ประวัติ · เหรียญ · อันดับ', icon: History },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = hubTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setHubTab(tab.key)}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* TAB 1: BOSS BATTLES WITH 1-3 STAR MASTERY */}
@@ -3132,6 +3272,81 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Shield className="h-3.5 w-3.5" />
                     เข้าสู่สมรภูมิป้อมปราการ
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SCHOLAR MAZE ESCAPE 2D */}
+      {hubTab === 'maze' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!mazeBannerFailed && (
+              <img
+                src={MAZE_ESCAPE_IMAGE_SRC}
+                alt="โหมดเขาวงกตมหาปราชญ์"
+                referrerPolicy="no-referrer"
+                onError={() => setMazeBannerFailed(true)}
+                className="h-full w-full object-cover opacity-85"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-emerald-300 tabular-nums">
+                โหมดผจญภัย 2D ใหม่ล่าสุด · สถิติสูงสุดของคุณคือ ชั้นที่ {profile.bestMazeFloor}/5
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                เขาวงกตมหาปราชญ์ (Scholar Maze Escape)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                พา {profile.petName} เดินสำรวจเขาวงกต 5 ชั้น ไขประตูรหัส O-NET เพื่อเก็บกุญแจ ล่าหีบเหรียญลับในซอกทางเดิน และปลดล็อกประตูมิติสีทอง!
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {MAZE_DECK_META.map((deck) => (
+                <div
+                  key={deck.key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMazeDeckKey(deck.key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('MAZE_ESCAPE');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `เขาวงกตมหาปราชญ์: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มสำรวจเขาวงกตมหาปราชญ์: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                      window.setTimeout(() => {
+                        void captureAndUploadScreenSnapshot({
+                          moduleKey: 'game_arena',
+                          screenLabel: `เขาวงกตมหาปราชญ์: ${deck.titleTh}`,
+                          activityState: 'IN_GAME',
+                          triggerReason: 'game_start',
+                        });
+                      }, 900);
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    เข้าสำรวจเขาวงกต
                   </button>
                 </div>
               ))}

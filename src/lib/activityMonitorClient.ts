@@ -18,7 +18,8 @@ export type GameModeKey =
   | 'match_blitz'
   | 'speed_blitz'
   | 'bomb_defusal'
-  | 'castle_defense';
+  | 'castle_defense'
+  | 'maze_escape';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -27,6 +28,7 @@ export type CoinLedgerSourceType =
   | 'speed_blitz'
   | 'bomb_defusal'
   | 'castle_defense'
+  | 'maze_escape'
   | 'quest_claim'
   | 'treasure_chest'
   | 'pet_feed'
@@ -120,6 +122,7 @@ export interface ArenaLeaderboardEntry {
   bestCombo: number;
   avgAccuracy: number;
   bestCastleWave: number;
+  bestMazeFloor?: number;
   favoriteMode: string;
 }
 

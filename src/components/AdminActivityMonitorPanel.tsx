@@ -136,6 +136,8 @@ function categoryMeta(category: string): { label: string; className: string } {
 
 function gameModeLabel(mode: string): string {
   switch (mode) {
+    case 'maze_escape':
+      return 'เขาวงกตมหาปราชญ์';
     case 'castle_defense':
       return 'ป้องกันป้อมปราการความรู้';
     case 'boss_battle':
@@ -155,6 +157,7 @@ function gameModeLabel(mode: string): string {
 
 function coinSourceLabel(sourceType: string): string {
   const map: Record<string, string> = {
+    maze_escape: 'เขาวงกตมหาปราชญ์',
     castle_defense: 'ป้องกันป้อมปราการ',
     boss_battle: 'ดวลบอส',
     tower_climb: 'หอคอยนักปราชญ์',

@@ -43,6 +43,7 @@ const VALID_GAME_MODES = new Set([
   'speed_blitz',
   'bomb_defusal',
   'castle_defense',
+  'maze_escape',
 ]);
 
 const VALID_COIN_SOURCES = new Set([
@@ -52,6 +53,7 @@ const VALID_COIN_SOURCES = new Set([
   'speed_blitz',
   'bomb_defusal',
   'castle_defense',
+  'maze_escape',
   'quest_claim',
   'treasure_chest',
   'pet_feed',
@@ -844,6 +846,7 @@ export function createActivityMonitorRouter(
       speed_blitz: 'Speed Blitz 60 วิ',
       bomb_defusal: 'กู้ระเบิดถูก-ผิด',
       castle_defense: 'ป้องกันป้อมปราการ',
+      maze_escape: 'เขาวงกตมหาปราชญ์',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
@@ -1081,7 +1084,8 @@ export function createActivityMonitorRouter(
            MAX(r.score) AS best_score,
            MAX(r.max_combo) AS best_combo,
            ROUND(AVG(r.accuracy)) AS avg_accuracy,
-           MAX(CASE WHEN r.game_mode = 'castle_defense' THEN r.floors_cleared ELSE 0 END) AS best_castle_wave
+           MAX(CASE WHEN r.game_mode = 'castle_defense' THEN r.floors_cleared ELSE 0 END) AS best_castle_wave,
+           MAX(CASE WHEN r.game_mode = 'maze_escape' THEN r.floors_cleared ELSE 0 END) AS best_maze_floor
          FROM user_game_runs r
          LEFT JOIN user_presence p ON p.user_id = r.user_id
          ${whereClause}
@@ -1131,6 +1135,7 @@ export function createActivityMonitorRouter(
         bestCombo: Number(row.best_combo || 0),
         avgAccuracy: Number(row.avg_accuracy || 0),
         bestCastleWave: Number(row.best_castle_wave || 0),
+        bestMazeFloor: Number(row.best_maze_floor || 0),
         favoriteMode: favModeByUser.get(uid) || 'boss_battle',
       };
     });
