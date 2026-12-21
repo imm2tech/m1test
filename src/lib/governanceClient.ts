@@ -76,12 +76,17 @@ export interface ServerWalletDto {
   dailyDateKey: string;
   dailyCoinsEarned: number;
   dailyCoinsRemaining: number;
-  dailyCoinsCap: number;
+  dailyCoinsCap?: number;
   dailyXpEarned: number;
   dailyXpRemaining: number;
-  dailyXpCap: number;
-  dailyChestsOpened: number;
-  dailyChestsCap: number;
+  dailyXpCap?: number;
+  dailyChestsOpened?: number;
+  dailyChestsCap?: number;
+  dailyCaps?: {
+    maxCoins: number;
+    maxXp: number;
+    maxChests: number;
+  };
   inventory: {
     skins: string[];
     frames: string[];

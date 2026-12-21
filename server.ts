@@ -15,6 +15,9 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
+  app.get('/favicon.ico', (_req, res) => {
+    res.status(204).end();
+  });
 
   const db = getAuthDatabase();
   const hubHolder: { current: MultiplayerHub | null } = { current: null };

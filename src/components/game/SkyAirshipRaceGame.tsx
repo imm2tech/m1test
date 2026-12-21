@@ -730,8 +730,18 @@ export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
   const pausedMsRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
   const completedRef = useRef(false);
+  const pendingTimeoutRef = useRef<number | null>(null);
   const [finalResult, setFinalResult] = useState<SkyAirshipRaceResult | null>(null);
   const [cloudOffset, setCloudOffset] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (pendingTimeoutRef.current !== null) {
+        window.clearTimeout(pendingTimeoutRef.current);
+        pendingTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   // Refs synced for smooth 50ms simulation loop
   const playerDistRef = useRef(0);
@@ -1034,7 +1044,11 @@ export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
             deltaMeters,
             explanationTh: q.explanationTh,
           });
-          window.setTimeout(() => {
+          if (pendingTimeoutRef.current !== null) {
+            window.clearTimeout(pendingTimeoutRef.current);
+          }
+          pendingTimeoutRef.current = window.setTimeout(() => {
+            pendingTimeoutRef.current = null;
             finishRace(nextDist, rivalDistsRef.current);
           }, 420);
           return;
@@ -1064,7 +1078,11 @@ export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
       });
 
       const delayMs = isCorrect ? 680 : 1250;
-      window.setTimeout(() => {
+      if (pendingTimeoutRef.current !== null) {
+        window.clearTimeout(pendingTimeoutRef.current);
+      }
+      pendingTimeoutRef.current = window.setTimeout(() => {
+        pendingTimeoutRef.current = null;
         if (completedRef.current) return;
         setFeedback(null);
         setQIndex((prev) => {

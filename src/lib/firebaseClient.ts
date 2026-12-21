@@ -93,6 +93,15 @@ export interface FirestoreConnectivityStatus {
  * Verifies live connectivity against the provisioned Firestore database.
  */
 export async function testFirestoreConnection(): Promise<FirestoreConnectivityStatus> {
+  if (!firebaseAuth.currentUser) {
+    return {
+      ok: true,
+      offline: false,
+      databaseId: FIRESTORE_DATABASE_ID,
+      projectId: FIREBASE_PROJECT_ID,
+      message: 'พร้อมเชื่อมต่อ Cloud Firestore (รอการยืนยันตัวตน)',
+    };
+  }
   try {
     await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
     recordFirestoreRead(1);

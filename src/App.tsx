@@ -537,14 +537,10 @@ export default function App() {
     }
   }, []);
 
-  // Persistent Firebase Auth Readiness Gate + Startup Cloud Firestore Connectivity Check
+  // Persistent Firebase Auth Readiness Gate + Authenticated Cloud Firestore Connectivity Check
   useEffect(() => {
     let active = true;
-    void testFirestoreConnection().then((status) => {
-      if (active && status.offline) {
-        setFirestoreOfflineMsg(status.message);
-      }
-    });
+    let connectionChecked = false;
 
     const unsub = subscribeAuthSession((res) => {
       if (!active) return;
@@ -554,6 +550,14 @@ export default function App() {
         setActiveModule((prev) =>
           isModuleAllowedForRole(prev, res.user!.role) ? prev : getDefaultModuleForRole(res.user!.role)
         );
+        if (!connectionChecked) {
+          connectionChecked = true;
+          void testFirestoreConnection().then((status) => {
+            if (active && status.offline) {
+              setFirestoreOfflineMsg(status.message);
+            }
+          });
+        }
         void hydrateUserWorkspace(res.user);
       } else {
         setAuthUser(null);

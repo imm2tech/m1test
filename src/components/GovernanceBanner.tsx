@@ -107,8 +107,9 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
               {!compact && (
                 <p className="text-xs text-slate-600 mt-1">
                   <strong>{gate.countdown.phaseLabelTh}:</strong> {gate.countdown.dailyPlanSummaryTh} · เวลาไทย{' '}
-                  {bangkokTimeLabel} · โควต้ารายวันเซิร์ฟเวอร์ {wallet.dailyCoinsEarned}/{wallet.dailyCoinsCap}{' '}
-                  เหรียญ · {wallet.dailyXpEarned}/{wallet.dailyXpCap} XP
+                  {bangkokTimeLabel} · โควต้ารายวันเซิร์ฟเวอร์ {wallet.dailyCoinsEarned}/
+                  {wallet.dailyCaps?.maxCoins ?? wallet.dailyCoinsCap ?? 600}{' '}
+                  เหรียญ · {wallet.dailyXpEarned}/{wallet.dailyCaps?.maxXp ?? wallet.dailyXpCap ?? 900} XP
                 </p>
               )}
             </div>

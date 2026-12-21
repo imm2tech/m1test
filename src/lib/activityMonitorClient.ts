@@ -481,6 +481,7 @@ export async function captureAndUploadScreenSnapshot(params: {
       width: vw,
       height: vh,
       backgroundColor: '#f8fafc',
+      font: false,
       fetch: {
         requestInit: { mode: 'cors', credentials: 'same-origin' },
       },

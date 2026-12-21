@@ -3,8 +3,8 @@ import {
   getBangkokDateKey,
   normalizeCalendarDateYmd,
   parseCalendarYmd,
-} from './dateUtils';
-import type { GradeLevel } from '../types/exam';
+} from './dateUtils.ts';
+import type { GradeLevel } from '../types/exam.ts';
 
 export const DEFAULT_P6_M1_EXAM_DATE = '2027-03-20';
 
