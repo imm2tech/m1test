@@ -211,3 +211,14 @@ export const deleteMyAccount = (payload: { password?: string; confirmPhrase?: st
 /* ==================== IDEMPOTENT SQLITE → FIRESTORE MIGRATION ==================== */
 export const runSqliteToFirestoreMigration = (): Promise<MigrationRunResult> =>
   runIdempotentSqliteToFirestoreMigration();
+
+export {
+  adminSetUserGradeFirestore as adminSetUserGrade,
+  getSystemSettingsFirestore as getFirestoreSystemSettings,
+  saveSystemSettingsFirestore as saveFirestoreSystemSettings,
+  listAnnouncementsFirestore as listFirestoreAnnouncements,
+  saveAnnouncementFirestore as saveFirestoreAnnouncement,
+  deleteAnnouncementFirestore as deleteFirestoreAnnouncement,
+  archiveActivityToFirestore,
+} from './firestoreAuthStore';
+export type { FirestoreSystemSettings, FirestoreAnnouncement } from './firestoreAuthStore';

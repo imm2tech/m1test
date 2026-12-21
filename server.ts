@@ -9,13 +9,23 @@ import {
 } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
 
+import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
 
   const db = getAuthDatabase();
-  app.use('/api', createApiRouter(db));
+  const hubHolder: { current: MultiplayerHub | null } = { current: null };
+  app.use(
+    '/api',
+    createApiRouter(db, {
+      onMultiplayerHubCreated: (hub) => {
+        hubHolder.current = hub;
+      },
+    })
+  );
 
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd =
@@ -44,6 +54,7 @@ async function startServer() {
       `SMART M.1 EXAM MASTER server running on http://0.0.0.0:${PORT} (AUTH_DB_PATH=${getActiveAuthDbPath()})`
     );
   });
+  hubHolder.current?.attachWebSocketServer(server);
 
   const gracefulShutdown = () => {
     server.close(() => {

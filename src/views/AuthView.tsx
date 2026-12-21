@@ -58,6 +58,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   // Register form (strictly STUDENT or PARENT — ADMIN/SUPER_ADMIN cannot self-register)
   const [regRole, setRegRole] = useState<'STUDENT' | 'PARENT'>('STUDENT');
+  const [regGradeLevel, setRegGradeLevel] = useState<'P4' | 'P5' | 'P6'>('P6');
   const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regDisplayName, setRegDisplayName] = useState('');
@@ -113,6 +114,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       const res = await signInWithGooglePersistent({
         role: tab === 'register' ? regRole : 'STUDENT',
+        gradeLevel: tab === 'register' && regRole === 'STUDENT' ? regGradeLevel : undefined,
         rememberMe,
         parentalConsentAccepted: tab === 'register' ? (regRole === 'PARENT' ? true : parentalConsent) : true,
         autoClaimOwnerBootstrap: autoClaimOwner,
@@ -137,6 +139,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         displayName: regDisplayName || regUsername,
         password: regPassword,
         role: regRole,
+        gradeLevel: regRole === 'STUDENT' ? regGradeLevel : undefined,
         parentalConsentAccepted: regRole === 'PARENT' ? true : parentalConsent,
       });
       handleAuthResult(res);
@@ -550,17 +553,50 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
 
               {regRole === 'STUDENT' && (
-                <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={parentalConsent}
-                    onChange={(e) => setParentalConsent(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    ยืนยันความยินยอมจากผู้ปกครอง (Parental Consent) และนโยบายเก็บข้อมูลเท่าที่จำเป็นเพื่อการเรียนรู้เท่านั้น
-                  </span>
-                </label>
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      ระดับชั้นเรียนปัจจุบัน (เลือกครั้งเดียว — เปลี่ยนเองไม่ได้) *
+                    </label>
+                    <div className="mt-1.5 grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { key: 'P4', label: 'ป.4 (สอบปี 2029)' },
+                          { key: 'P5', label: 'ป.5 (สอบปี 2028)' },
+                          { key: 'P6', label: 'ป.6 (สอบ 20 มี.ค. 2027)' },
+                        ] as const
+                      ).map((g) => (
+                        <button
+                          key={g.key}
+                          type="button"
+                          onClick={() => setRegGradeLevel(g.key)}
+                          className={`min-h-[40px] rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                            regGradeLevel === g.key
+                              ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                              : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="mt-1 text-[11px] text-amber-700">
+                      ระบบจะล็อกชั้นเรียนทันทีหลังสมัคร เลื่อนชั้นอัตโนมัติทุกวันที่ 1 พ.ค. (หากเลือกผิด แจ้งแอดมินแก้ไขได้)
+                    </p>
+                  </div>
+
+                  <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={parentalConsent}
+                      onChange={(e) => setParentalConsent(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      ยืนยันความยินยอมจากผู้ปกครอง (Parental Consent) และนโยบายเก็บข้อมูลเท่าที่จำเป็นเพื่อการเรียนรู้เท่านั้น
+                    </span>
+                  </label>
+                </div>
               )}
 
               <div className="flex flex-col items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/70 p-3">

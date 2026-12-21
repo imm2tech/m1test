@@ -1,0 +1,197 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Megaphone,
+  Play,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import {
+  GovernanceStatusResponse,
+  fetchGovernanceStatus,
+} from '../lib/governanceClient';
+
+interface GovernanceBannerProps {
+  compact?: boolean;
+  onStartDailyPretest?: () => void;
+  onStatusLoaded?: (status: GovernanceStatusResponse) => void;
+}
+
+export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
+  compact = false,
+  onStartDailyPretest,
+  onStatusLoaded,
+}) => {
+  const [status, setStatus] = useState<GovernanceStatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const data = await fetchGovernanceStatus('exam');
+      setStatus(data);
+      onStatusLoaded?.(data);
+    } catch {
+      // Gracefully hide banner when offline or unauthenticated
+    } finally {
+      setLoading(false);
+    }
+  }, [onStatusLoaded]);
+
+  useEffect(() => {
+    void loadStatus();
+    const timer = window.setInterval(() => {
+      void loadStatus();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [loadStatus]);
+
+  if (loading || !status) return null;
+
+  const { gate, announcements, wallet } = status;
+  const gradeLabel = gate.grade.thaiLabel;
+  const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
+
+  return (
+    <div className="space-y-2.5 mb-4">
+      {/* System Announcements */}
+      {announcements.length > 0 && (
+        <div className="space-y-1.5">
+          {announcements.slice(0, 2).map((ann) => {
+            const tone =
+              ann.severity === 'critical'
+                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                : ann.severity === 'warning'
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-sky-50 border-sky-200 text-sky-900';
+            return (
+              <div
+                key={ann.id}
+                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm ${tone}`}
+              >
+                <Megaphone className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <span className="font-bold">{ann.title}: </span>
+                  <span>{ann.body}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Countdown + Grade + Daily Pretest + Curfew Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-slate-900">
+                  นับถอยหลังสอบเข้า ม.1 ({gradeLabel}) — เหลือ {gate.countdown.daysRemaining} วัน
+                </span>
+                <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
+                  วันสอบ {gate.countdown.targetExamDate}
+                </span>
+                {gate.grade.wasAutoPromoted && (
+                  <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
+                    เลื่อนชั้นอัตโนมัติ 1 พ.ค. แล้ว
+                  </span>
+                )}
+              </div>
+              {!compact && (
+                <p className="text-xs text-slate-600 mt-1">
+                  <strong>{gate.countdown.phaseLabelTh}:</strong> {gate.countdown.dailyPlanSummaryTh} · เวลาไทย{' '}
+                  {bangkokTimeLabel} · โควต้ารายวันเซิร์ฟเวอร์ {wallet.dailyCoinsEarned}/{wallet.dailyCoinsCap}{' '}
+                  เหรียญ · {wallet.dailyXpEarned}/{wallet.dailyXpCap} XP
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Right Status Action */}
+          <div className="flex flex-wrap items-center gap-2">
+            {gate.pretest.passedToday ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                <CheckCircle2 className="w-4 h-4" />
+                ผ่าน Daily Pretest วันนี้แล้ว ({gate.pretest.bestScoreToday ?? 0}/20)
+              </span>
+            ) : gate.pretest.requiredNow ? (
+              <button
+                type="button"
+                onClick={onStartDailyPretest}
+                disabled={!onStartDailyPretest}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold px-3 py-2 transition"
+              >
+                <Play className="w-3.5 h-3.5" />
+                ทำ Daily Pretest 20 ข้อ (ผ่าน {gate.pretest.passScore}/20 เพื่อปลดล็อก)
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                Daily Pretest เริ่ม {String(gate.pretest.startHour).padStart(2, '0')}:00 น. (+30 เหรียญ / +45 XP)
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Gate Lock Alert Banner (Pretest or Curfew) */}
+        {!gate.allowed && (
+          <div
+            className={`mt-3 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm ${
+              gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' ? (
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              )}
+              <span>{gate.messageTh}</span>
+            </div>
+            {gate.blockReason === 'DAILY_PRETEST_REQUIRED' && onStartDailyPretest && (
+              <button
+                type="button"
+                onClick={onStartDailyPretest}
+                className="rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold px-3 py-1.5"
+              >
+                เริ่ม Daily Pretest ทันที
+              </button>
+            )}
+            {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && !gate.pretest.passedToday && onStartDailyPretest && (
+              <button
+                type="button"
+                onClick={onStartDailyPretest}
+                className="rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold px-3 py-1.5"
+              >
+                ทำ Daily Pretest (อนุญาตช่วงเคอร์ฟิว)
+              </button>
+            )}
+          </div>
+        )}
+
+        {gate.curfew.unlockedTonight && !gate.isExemptRole && (
+          <div className="mt-2.5 flex items-center gap-1.5 text-xs text-emerald-700">
+            <ShieldCheck className="w-4 h-4" />
+            <span>ผู้ปกครอง/ผู้ดูแลระบบปลดล็อกเคอร์ฟิวคืนนี้ให้เรียบร้อยแล้ว</span>
+          </div>
+        )}
+
+        {!compact && gate.pretest.passedToday && gate.allowed && (
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span>ปลดล็อกข้อสอบและลานเกมทุกโหมดเรียบร้อยแล้วสำหรับวันนี้ ({gate.bangkokDate})</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -397,6 +397,130 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       applied_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS system_announcements (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'urgent')),
+      active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS student_grade_records (
+      user_id TEXT PRIMARY KEY,
+      grade_level TEXT NOT NULL CHECK (grade_level IN ('P4', 'P5', 'P6')),
+      academic_year INTEGER NOT NULL,
+      locked INTEGER NOT NULL DEFAULT 1,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS parent_curfew_pins (
+      parent_user_id TEXT PRIMARY KEY,
+      pin_hash TEXT NOT NULL,
+      pin_salt TEXT NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS curfew_unlocks (
+      id TEXT PRIMARY KEY,
+      student_user_id TEXT NOT NULL,
+      bangkok_date TEXT NOT NULL,
+      unlocked_by_user_id TEXT NOT NULL,
+      unlocked_by_role TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_pretest_passes (
+      id TEXT PRIMARY KEY,
+      student_user_id TEXT NOT NULL,
+      bangkok_date TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      total_questions INTEGER NOT NULL,
+      passed INTEGER NOT NULL DEFAULT 0,
+      reward_granted INTEGER NOT NULL DEFAULT 0,
+      question_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS anti_speed_alerts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      session_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      elapsed_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_wallets (
+      user_id TEXT PRIMARY KEY,
+      coins INTEGER NOT NULL DEFAULT 0 CHECK (coins >= 0),
+      xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+      level INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1),
+      inventory_json TEXT NOT NULL DEFAULT '{"fiftyFifty":2,"timeFreeze":2,"hintRadar":2,"shield":1}',
+      owned_cosmetics_json TEXT NOT NULL DEFAULT '["skin_default","frame_default"]',
+      equipped_json TEXT NOT NULL DEFAULT '{"skin":"skin_default","frame":"frame_default","pet":"owl"}',
+      chests_opened_date TEXT NOT NULL DEFAULT '',
+      chests_opened_count INTEGER NOT NULL DEFAULT 0,
+      daily_quests_date TEXT NOT NULL DEFAULT '',
+      daily_quests_claimed_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS economy_idempotency (
+      idempotency_key TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      delta_coins INTEGER NOT NULL DEFAULT 0,
+      delta_xp INTEGER NOT NULL DEFAULT 0,
+      source_type TEXT NOT NULL,
+      response_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS server_game_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      game_mode TEXT NOT NULL,
+      subject_filter TEXT NOT NULL DEFAULT 'all',
+      grade_level TEXT NOT NULL DEFAULT 'P6',
+      question_ids_json TEXT NOT NULL DEFAULT '[]',
+      current_index INTEGER NOT NULL DEFAULT 0,
+      question_sent_at_ms INTEGER NOT NULL DEFAULT 0,
+      answers_json TEXT NOT NULL DEFAULT '[]',
+      powerups_used_json TEXT NOT NULL DEFAULT '[]',
+      speed_alerts INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed', 'abandoned')),
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS multiplayer_leaderboard (
+      user_id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      pvp_wins INTEGER NOT NULL DEFAULT 0,
+      pvp_losses INTEGER NOT NULL DEFAULT 0,
+      pvp_points INTEGER NOT NULL DEFAULT 0,
+      tournament_wins INTEGER NOT NULL DEFAULT 0,
+      boss_clears INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);
@@ -413,6 +537,11 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_snapshots_user_ts ON user_screen_snapshots(user_id, captured_at DESC);
     CREATE INDEX IF NOT EXISTS idx_coin_ledger_user_ts ON user_coin_ledger(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_coin_adj_user_ts ON user_coin_adjustments(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_curfew_unlocks_student_date ON curfew_unlocks(student_user_id, bangkok_date);
+    CREATE INDEX IF NOT EXISTS idx_pretest_passes_student_date ON daily_pretest_passes(student_user_id, bangkok_date);
+    CREATE INDEX IF NOT EXISTS idx_anti_speed_user_ts ON anti_speed_alerts(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_server_game_sessions_user ON server_game_sessions(user_id, status, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mp_lb_points ON multiplayer_leaderboard(pvp_points DESC, pvp_wins DESC);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables
@@ -441,6 +570,21 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_pq_grade_level ON protected_questions(grade_level, subject, active);'
   );
+
+  // Idempotent non-destructive migration for grade lock metadata on users table
+  const userCols = db
+    .prepare('PRAGMA table_info(users)')
+    .all() as Array<{ name: string }>;
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('grade_level')) {
+    db.exec('ALTER TABLE users ADD COLUMN grade_level TEXT;');
+  }
+  if (!userColNames.has('grade_academic_year')) {
+    db.exec('ALTER TABLE users ADD COLUMN grade_academic_year INTEGER;');
+  }
+  if (!userColNames.has('grade_locked')) {
+    db.exec('ALTER TABLE users ADD COLUMN grade_locked INTEGER NOT NULL DEFAULT 0;');
+  }
 
   if (!customPath) {
     singletonDb = db;

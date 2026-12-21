@@ -75,6 +75,14 @@ import {
   previewMasteryPolicyUpdate,
   saveMasteryPolicyConfig,
 } from './masteryPolicyService.ts';
+import {
+  evaluateAccessGate,
+  getStudentGradeRecord,
+  recordAntiSpeedAlert,
+  recordDailyPretestCompletion,
+  selectDailyPretestQuestions,
+} from './governanceService.ts';
+import { grantServerReward } from './economyService.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1017,6 +1025,7 @@ export function createSecureExamRouter(
   options: SecureExamRouterOptions
 ): Router {
   const router = express.Router();
+  const questionDispatchTimestamps = new Map<string, { questionId: string; sentAtMs: number }>();
   ensureProtectedQuestionBankSeeded(db);
 
   const resolveFirebasePrincipal =
@@ -1875,6 +1884,29 @@ export function createSecureExamRouter(
         return res.status(400).json({ error: 'Invalid examination mode' });
       }
 
+      // Step 4 Server-Authoritative Access Gate: Daily Pretest (>=18:00) & Mon–Fri Curfew (>=20:00)
+      const accessGate = evaluateAccessGate(db, {
+        userId: principal.id,
+        role: principal.role,
+        targetAction: mode === 'daily_pretest' ? 'daily_pretest' : 'exam',
+      });
+      if (!accessGate.allowed) {
+        logAudit({
+          actorUserId: principal.id,
+          actorRole: principal.role,
+          eventType: 'EXAM_START_GATE_BLOCKED',
+          status: 'BLOCKED',
+          ipAddress: getClientIp(req),
+          detail: `Blocked starting ${mode}: ${accessGate.blockReason}`,
+        });
+        return res.status(403).json({
+          error: accessGate.messageTh || 'ไม่สามารถเริ่มข้อสอบได้ในขณะนี้',
+          code: accessGate.blockReason,
+          blockReason: accessGate.blockReason,
+          gate: accessGate,
+        });
+      }
+
       const VALID_SUBJECT_KEYS = new Set<SubjectKey>([
         'math',
         'science',
@@ -1981,6 +2013,16 @@ export function createSecureExamRouter(
         };
         adaptiveMetaJson = JSON.stringify(initialAdaptiveState);
         sessionTotalQuestions = count;
+      } else if (mode === 'daily_pretest' && (!requestedQuestionIds || requestedQuestionIds.length === 0)) {
+        // Step 4: Exact 20-Q Daily Pretest (math:4, english:4, science:3, thai:3, social:3, aptitude:3), excluding last 7 days
+        const studentGrade = getStudentGradeRecord(db, principal.id);
+        const effectiveGrade =
+          gradeLevel !== 'all' ? gradeLevel : studentGrade.effectiveGrade;
+        selected = selectDailyPretestQuestions(db, principal.id, effectiveGrade);
+        sessionTotalQuestions = selected.length;
+        if (selected.length === 0) {
+          return res.status(400).json({ error: 'No active questions matched the Daily Pretest criteria' });
+        }
       } else {
         const selection = selectQuestionsWithShortfallAnalysis(db, {
           mode,
@@ -2462,6 +2504,68 @@ export function createSecureExamRouter(
     });
   });
 
+  // 3B. Strict single-question sequential delivery (sends 1 question at a time with zero answer key & stamps server dispatch time)
+  router.get('/exam/sessions/:id/next-question', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam access is strictly forbidden' });
+    }
+    if (row.status === 'completed') {
+      return res.status(409).json({ error: 'Exam session is already completed', code: 'SESSION_ALREADY_COMPLETED' });
+    }
+
+    const questionIds = JSON.parse(row.question_ids_json) as string[];
+    const attempts = JSON.parse(row.attempts_json) as Record<string, QuestionAttempt>;
+    const choiceOrders = parseChoiceOrders(row.choice_orders_json);
+
+    const nextIdx = questionIds.findIndex((qId) => {
+      const att = attempts[qId];
+      return (
+        !att ||
+        (att.selectedIndex === null &&
+          !att.textAnswer &&
+          !hasStructuredAnswerValue(att.structuredAnswer) &&
+          !att.skipped &&
+          !att.isUnknown)
+      );
+    });
+
+    if (nextIdx === -1) {
+      return res.json({
+        done: true,
+        currentIndex: questionIds.length,
+        totalQuestions: questionIds.length,
+        question: null,
+      });
+    }
+
+    const qId = questionIds[nextIdx];
+    const q = getProtectedQuestionById(db, qId);
+    if (!q) return res.status(404).json({ error: 'Question not found' });
+
+    const sentAtMs = Date.now();
+    questionDispatchTimestamps.set(`${sessionId}:${qId}`, { questionId: qId, sentAtMs });
+
+    const sanitized = applyChoicePermutation(
+      toSanitizedPublicQuestion(q, { includeHint: !row.is_secure_mode }),
+      choiceOrders[q.id]
+    );
+
+    return res.json({
+      done: false,
+      currentIndex: nextIdx,
+      totalQuestions: questionIds.length,
+      question: sanitized,
+      dispatchedAtMs: sentAtMs,
+    });
+  });
+
   // 4. Save answer (supports MCQ + Numeric/Short-Answer; rejects client score tampering; reveals ONLY in Practice/Learning after answering)
   router.post('/exam/sessions/:id/answer', requireVerifiedUser(), (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
@@ -2509,7 +2613,8 @@ export function createSecureExamRouter(
 
     const questionId = sanitizeText(req.body?.questionId, 128);
     const questionIds = JSON.parse(row.question_ids_json) as string[];
-    if (!questionIds.includes(questionId)) {
+    const questionIdx = questionIds.indexOf(questionId);
+    if (questionIdx === -1) {
       return res.status(400).json({ error: 'Question does not belong to this exam session' });
     }
 
@@ -2534,19 +2639,81 @@ export function createSecureExamRouter(
       revealEvents: [],
     };
 
+    // Step 3 Strict Sequential / Anti-Duplicate Guard (reject duplicate or skipped-ahead answers when strictSequential=true)
+    const strictSequential = Boolean(req.body?.strictSequential);
+    if (strictSequential) {
+      const alreadyAnswered =
+        Boolean(prevAttempt.answeredAt) ||
+        prevAttempt.selectedIndex !== null ||
+        Boolean(prevAttempt.textAnswer) ||
+        hasStructuredAnswerValue(prevAttempt.structuredAnswer) ||
+        Boolean(prevAttempt.skipped) ||
+        Boolean(prevAttempt.isUnknown);
+      if (alreadyAnswered) {
+        return res.status(409).json({
+          error: 'ห้ามตอบซ้ำข้อที่ส่งคำตอบไปแล้ว',
+          code: 'DUPLICATE_ANSWER_REJECTED',
+        });
+      }
+      const expectedIdx = questionIds.findIndex((qId) => {
+        const a = attempts[qId];
+        return (
+          !a ||
+          (!a.answeredAt &&
+            a.selectedIndex === null &&
+            !a.textAnswer &&
+            !hasStructuredAnswerValue(a.structuredAnswer) &&
+            !a.skipped &&
+            !a.isUnknown)
+        );
+      });
+      if (expectedIdx !== -1 && questionIdx !== expectedIdx) {
+        return res.status(409).json({
+          error: 'ห้ามข้ามข้อ กรุณาตอบคำถามตามลำดับ',
+          code: 'OUT_OF_ORDER_ANSWER_REJECTED',
+        });
+      }
+    }
+
+    // Step 3 <300ms Anti-Speed Guard: answers faster than 300ms after dispatch are forced wrong & alerted
+    const dispatchRec = questionDispatchTimestamps.get(`${sessionId}:${questionId}`);
+    const serverElapsedMs = dispatchRec ? Math.max(0, Date.now() - dispatchRec.sentAtMs) : null;
+    const rawClientMs =
+      typeof req.body?.elapsedMs === 'number' && Number.isFinite(req.body.elapsedMs)
+        ? Math.max(0, Math.round(req.body.elapsedMs))
+        : null;
+    const effectiveAnswerMs = serverElapsedMs !== null ? serverElapsedMs : rawClientMs;
+    const isSub300msSpeedViolation = effectiveAnswerMs !== null && effectiveAnswerMs < 300;
+    if (isSub300msSpeedViolation) {
+      recordAntiSpeedAlert(db, {
+        userId: principal.id,
+        displayName: principal.displayName,
+        sessionId,
+        mode: row.mode,
+        questionId,
+        elapsedMs: effectiveAnswerMs!,
+      });
+    }
+
     const rawSel = req.body?.selectedIndex;
-    const selectedIndex =
-      rawSel === null || rawSel === undefined
+    const selectedIndex = isSub300msSpeedViolation
+      ? null
+      : rawSel === null || rawSel === undefined
         ? null
         : Number.isInteger(rawSel) && rawSel >= 0 && rawSel <= 3
           ? (rawSel as number)
           : null;
-    const textAnswer =
-      typeof req.body?.textAnswer === 'string' ? req.body.textAnswer.trim().slice(0, 160) : null;
-    const structuredAnswer = sanitizeStructuredAnswerPayload(
-      req.body?.structuredAnswer,
-      prevAttempt.structuredAnswer ?? null
-    );
+    const textAnswer = isSub300msSpeedViolation
+      ? null
+      : typeof req.body?.textAnswer === 'string'
+        ? req.body.textAnswer.trim().slice(0, 160)
+        : null;
+    const structuredAnswer = isSub300msSpeedViolation
+      ? null
+      : sanitizeStructuredAnswerPayload(
+          req.body?.structuredAnswer,
+          prevAttempt.structuredAnswer ?? null
+        );
     const confidence =
       req.body?.confidence !== undefined
         ? sanitizeConfidence(req.body.confidence)
@@ -2674,9 +2841,9 @@ export function createSecureExamRouter(
       hintEvents: incomingHintEvents,
       isUnknown: false,
       skipped: false,
-      isCorrect: null,
+      isCorrect: isSub300msSpeedViolation ? false : null,
       timeSpentSec,
-      answeredAt: hasAnswer ? nowIso : null,
+      answeredAt: hasAnswer || isSub300msSpeedViolation ? nowIso : null,
     };
 
     let revealed: RevealedAnswerDetail | null = null;
@@ -2848,6 +3015,7 @@ export function createSecureExamRouter(
     return res.json({
       ok: true,
       attempt: nextAttempt,
+      speedViolation: isSub300msSpeedViolation,
       updatedAt: nowIso,
       ...(revealed ? { revealed } : {}),
       ...(nextQuestionPayload ? { nextQuestion: nextQuestionPayload } : {}),
@@ -3655,10 +3823,44 @@ export function createSecureExamRouter(
             )
           );
 
+        // Step 4 & Step 5: Idempotent Server-Authoritative Pretest / Exam Rewards
+        let pretestResult: ReturnType<typeof recordDailyPretestCompletion> | null = null;
+        let economyReward: ReturnType<typeof grantServerReward> | null = null;
+        if (row.mode === 'daily_pretest') {
+          pretestResult = recordDailyPretestCompletion(db, {
+            studentUserId: principal.id,
+            displayName: principal.displayName,
+            sessionId,
+            score,
+            totalQuestions,
+            questionIds,
+          });
+        } else {
+          const examCoins = Math.min(90, score * 3 + (accuracy >= 80 ? 15 : 0));
+          const examXp = Math.min(140, score * 5 + (accuracy >= 80 ? 25 : 0));
+          economyReward = grantServerReward(db, {
+            userId: principal.id,
+            displayName: principal.displayName,
+            idempotencyKey: `exam_submit:${sessionId}`,
+            sourceType: 'exam',
+            sourceLabel: `ส่งข้อสอบ: ${row.title}`,
+            requestedCoins: examCoins,
+            requestedXp: examXp,
+            detail: `คะแนน ${score}/${totalQuestions} (${accuracy}%) | โหมด ${row.mode}`,
+            relatedRunId: sessionId,
+            answeredCount: Object.values(gradedAttempts).filter(
+              (a) => a.selectedIndex !== null || Boolean(a.textAnswer) || hasStructuredAnswerValue(a.structuredAnswer)
+            ).length,
+            activeSec: elapsedSec,
+          });
+        }
+
         return res.json({
           session: rowToExamSession(updatedRow, revealedAnswers),
           questions,
           revealedAnswers,
+          ...(pretestResult ? { pretestResult } : {}),
+          ...(economyReward ? { economyReward } : {}),
         });
       } catch (err) {
         try {

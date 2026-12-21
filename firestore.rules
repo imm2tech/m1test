@@ -87,6 +87,66 @@ service cloud.firestore {
         data.lockedAt == request.time;
     }
 
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll([
+          'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
+          'curfewEnabled', 'curfewStartHour', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
+          'curfewEnabled', 'curfewStartHour', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.m1ExamDateP6 is string && data.m1ExamDateP6.size() == 10 &&
+        data.m1ExamDateP6.matches('^20[2-9][0-9]-[0-1][0-9]-[0-3][0-9]$') &&
+        data.pretestEnabled is bool &&
+        data.pretestStartHour is number && data.pretestStartHour >= 0 && data.pretestStartHour <= 23 &&
+        data.pretestPassScore is number && data.pretestPassScore >= 1 && data.pretestPassScore <= 20 &&
+        data.curfewEnabled is bool &&
+        data.curfewStartHour is number && data.curfewStartHour >= 12 && data.curfewStartHour <= 23 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAnnouncement(data, announcementId) {
+      return data.keys().hasAll([
+          'id', 'title', 'body', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'body', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == announcementId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.severity in ['info', 'warning', 'urgent'] &&
+        data.active is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivityArchive(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'category', 'eventType', 'title', 'detail',
+          'durationSec', 'pausedSec', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'category', 'eventType', 'title', 'detail',
+          'durationSec', 'pausedSec', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == recordId &&
+        isValidId(data.ownerUid) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.detail is string && data.detail.size() <= 500 &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400 &&
+        data.pausedSec is number && data.pausedSec >= 0 && data.pausedSec <= 86400 &&
+        data.createdAt == request.time;
+    }
+
     function isValidAdminRecord(data, uid) {
       return data.keys().hasAll(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
@@ -108,6 +168,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'username', 'email', 'displayName', 'role', 'status',
           'authProvider', 'emailVerified', 'parentalConsentAccepted', 'parentalConsentAt',
+          'gradeLevel', 'gradeAcademicYear', 'gradeLocked',
           'createdAt', 'updatedAt', 'lastLoginAt'
         ]) &&
         isValidId(data.uid) &&
@@ -122,6 +183,9 @@ service cloud.firestore {
         data.emailVerified is bool &&
         data.parentalConsentAccepted is bool &&
         (!('parentalConsentAt' in data) || (data.parentalConsentAt is string && data.parentalConsentAt.size() <= 64)) &&
+        (!('gradeLevel' in data) || data.gradeLevel in ['P4', 'P5', 'P6']) &&
+        (!('gradeAcademicYear' in data) || (data.gradeAcademicYear is number && data.gradeAcademicYear >= 2020 && data.gradeAcademicYear <= 2100)) &&
+        (!('gradeLocked' in data) || data.gradeLocked is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.lastLoginAt is timestamp;
@@ -140,6 +204,9 @@ service cloud.firestore {
         isValidId(data.ownerUid) &&
         data.ownerUid == studentUid &&
         data.profile is map &&
+        !('coins' in data.profile) &&
+        !('xp' in data.profile) &&
+        !('level' in data.profile) &&
         data.activeSessions is list && data.activeSessions.size() <= 20 &&
         (data.activeSessions.size() == 0 || data.activeSessions[0] is map) &&
         data.wrongBook is map &&
@@ -288,16 +355,67 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // One-time permanent SUPER_ADMIN bootstrap lock
+    // One-time permanent SUPER_ADMIN bootstrap lock & Admin-managed Central System Settings
     match /system_config/{configId} {
-      allow get: if isSignedIn() && configId == 'bootstrap';
+      allow get: if isSignedIn() && configId in ['bootstrap', 'settings'];
       allow list: if false;
-      allow create: if configId == 'bootstrap' &&
-        isDeploymentOwner() &&
-        !isBootstrapLocked() &&
-        isValidBootstrap(incoming()) &&
-        existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
-      allow update, delete: if false;
+      allow create: if (
+          configId == 'bootstrap' &&
+          isDeploymentOwner() &&
+          !isBootstrapLocked() &&
+          isValidBootstrap(incoming()) &&
+          existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))
+        ) || (
+          configId == 'settings' &&
+          isAdmin() &&
+          isValidSystemSettings(incoming())
+        );
+      allow update: if configId == 'settings' &&
+        isAdmin() &&
+        isValidSystemSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
+          'curfewEnabled', 'curfewStartHour', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Admin-Managed Announcements (persistent across deploys)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && ((isSignedIn() && existing().active == true) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.active == true) || isAdmin();
+      allow create: if isValidId(announcementId) &&
+        isAdmin() &&
+        isValidAnnouncement(incoming(), announcementId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementId) &&
+        isAdmin() &&
+        isValidAnnouncement(incoming(), announcementId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'severity', 'active', 'updatedAt']);
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // Permanent Cross-Deploy Activity Archive (Owner, Linked Parent, or Admin)
+    match /activity_archive/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isAdmin() ||
+        (isActiveUser() && existing().ownerUid == request.auth.uid) ||
+        isActiveLinkedParent(existing().ownerUid)
+      );
+      allow list: if isAdmin() || (
+        isActiveUser() && resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(recordId) &&
+        isValidActivityArchive(incoming(), recordId) &&
+        ((isActiveUser() && incoming().ownerUid == request.auth.uid) || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(recordId) && isSuperAdmin();
     }
 
     // Trusted RBAC Admin Registry
@@ -323,7 +441,7 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
     }
 
-    // User Profiles (Strict PII Isolation)
+    // User Profiles (Strict PII Isolation + Immutable Role & Grade Lock for Students)
     match /users/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -336,7 +454,7 @@ service cloud.firestore {
         (
           // Standard verified self-registration: STUDENT or PARENT only -> ACTIVE immediately
           (isOwner(uid) && isEmailVerified() && incoming().role in ['STUDENT', 'PARENT'] && incoming().status == 'ACTIVE' && incoming().emailVerified == true && incoming().parentalConsentAccepted == true) ||
-          // Unverified email/password self-registration: STUDENT or PARENT only -> PENDING_APPROVAL (requires Admin approval or later email verification)
+          // Unverified email/password self-registration: STUDENT or PARENT only -> PENDING_APPROVAL
           (isOwner(uid) && !isEmailVerified() && incoming().role in ['STUDENT', 'PARENT'] && incoming().status == 'PENDING_APPROVAL' && incoming().emailVerified == false && incoming().parentalConsentAccepted == true) ||
           // One-time deployment owner SUPER_ADMIN bootstrap
           (isOwner(uid) && isDeploymentOwner() && !isBootstrapLocked() && incoming().role == 'SUPER_ADMIN' && incoming().status == 'ACTIVE' && existsAfter(/databases/$(database)/documents/system_config/bootstrap)) ||
@@ -350,13 +468,15 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: SUPER_ADMIN can update role, status, displayName, emailVerified
-          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'emailVerified', 'updatedAt'])) ||
-          // Tier 2: ADMIN can approve/suspend/activate or update displayName on non-admin accounts (role remains immutable)
-          (isAdmin() && existing().role in ['STUDENT', 'PARENT'] && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt'])) ||
+          // Tier 1: SUPER_ADMIN can update role, status, displayName, emailVerified, and gradeLevel override
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'emailVerified', 'gradeLevel', 'gradeAcademicYear', 'gradeLocked', 'updatedAt'])) ||
+          // Tier 2: ADMIN can approve/suspend/activate, update displayName, or override student gradeLevel (role immutable)
+          (isAdmin() && existing().role in ['STUDENT', 'PARENT'] && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'gradeLevel', 'gradeAcademicYear', 'gradeLocked', 'updatedAt'])) ||
           // Tier 3A: Owner verifies their email -> auto-activates PENDING_APPROVAL account
           (isOwner(uid) && isEmailVerified() && existing().status == 'PENDING_APPROVAL' && incoming().status == 'ACTIVE' && incoming().emailVerified == true && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'emailVerified', 'lastLoginAt', 'updatedAt'])) ||
-          // Tier 3B: Active account owner can update own non-privileged profile fields only
+          // Tier 3B: Legacy student one-time initial grade lock ONLY if gradeLevel was never set before
+          (isOwner(uid) && existing().status == 'ACTIVE' && existing().role == 'STUDENT' && !('gradeLevel' in existing()) && incoming().gradeLocked == true && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['gradeLevel', 'gradeAcademicYear', 'gradeLocked', 'displayName', 'lastLoginAt', 'updatedAt'])) ||
+          // Tier 3C: Active account owner can update own non-privileged profile fields only (role & grade strictly immutable)
           (isOwner(uid) && existing().status == 'ACTIVE' && (isEmailVerified() || existing().role in ['STUDENT', 'PARENT']) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'emailVerified', 'lastLoginAt', 'updatedAt']))
         );
       // Prevent SUSPENDED or PENDING_APPROVAL users from deleting and re-creating their own account to bypass controls
@@ -366,7 +486,7 @@ service cloud.firestore {
       );
     }
 
-    // Student Learning State (Active Owner + Verified Active Linked Parent + Admin)
+    // Student Learning State (Active Owner + Verified Active Linked Parent + Admin; coins/xp/level forbidden in client writes)
     match /student_states/{studentUid} {
       allow get: if isValidId(studentUid) && ((isOwner(studentUid) && isActiveUser()) || isActiveLinkedParent(studentUid) || isAdmin());
       allow list: if isAdmin();

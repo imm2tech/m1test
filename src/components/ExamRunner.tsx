@@ -65,6 +65,7 @@ import {
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import { playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -164,6 +165,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const currentAttempt = session.attempts[currentQId];
 
   const isPracticeInstant = !secureMode;
+  const lastAudioPlayedKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!isPracticeInstant || !currentQId) return;
+    const rev = session.revealedAnswers?.[currentQId];
+    if (!rev) return;
+    const key = `${session.id}:${currentQId}`;
+    if (lastAudioPlayedKeyRef.current === key) return;
+    lastAudioPlayedKeyRef.current = key;
+    if (rev.isCorrect) {
+      playCorrectChime(1);
+    } else {
+      playWrongBuzz();
+    }
+  }, [isPracticeInstant, currentQId, session.id, session.revealedAnswers]);
   const isSpeedMode = session.mode === 'speed';
   const [selectedStrictPolicy, setSelectedStrictPolicy] = useState<'log_only' | 'supervised_strict'>(
     session.strictPolicy ?? 'log_only'

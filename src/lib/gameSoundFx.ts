@@ -1,15 +1,45 @@
 /**
  * Synthesized Web Audio API Game Sound Effects for Smart M.1 Exam Master.
- * Zero external audio assets; respects user mute toggle and browser autoplay policies.
+ * Zero external audio assets; respects user mute toggle, persisted volume slider (0–100%),
+ * and browser autoplay policies.
  */
 
 const SOUND_PREF_KEY = 'smart_m1_game_sound_enabled_v1';
+const SOUND_VOLUME_KEY = 'smart_m1_game_sound_volume_v1';
 
 let sharedCtx: AudioContext | null = null;
 
+export function getGameSoundVolume(): number {
+  if (typeof window === 'undefined') return 80;
+  try {
+    const raw = window.localStorage.getItem(SOUND_VOLUME_KEY);
+    if (raw === null) return 80;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return 80;
+    return Math.max(0, Math.min(100, Math.round(num)));
+  } catch {
+    return 80;
+  }
+}
+
+export function setGameSoundVolume(volumePct: number): number {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(volumePct) || 0)));
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SOUND_VOLUME_KEY, String(clamped));
+      if (clamped > 0 && !isGameSoundEnabled()) {
+        window.localStorage.setItem(SOUND_PREF_KEY, 'true');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return clamped;
+}
+
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!isGameSoundEnabled()) return null;
+  if (!isGameSoundEnabled() || getGameSoundVolume() <= 0) return null;
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -55,6 +85,8 @@ function playTone(
   type: OscillatorType = 'triangle',
   gainPeak = 0.12
 ): void {
+  const volScale = getGameSoundVolume() / 100;
+  const scaledPeak = Math.max(0.0002, gainPeak * volScale);
   const now = ctx.currentTime + startOffsetSec;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -62,7 +94,7 @@ function playTone(
   osc.frequency.setValueAtTime(freq, now);
 
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(scaledPeak, now + 0.015);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
   osc.connect(gain);
@@ -192,4 +224,3 @@ export function playTowerFloorUp(isBossFloor = false): void {
     playTone(ctx, 659.25, 0.07, 0.14, 'triangle', 0.1);
   }
 }
-

@@ -65,6 +65,7 @@ import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { GovernanceBanner } from '../components/GovernanceBanner';
 import {
   PET_IMAGE_SRC,
   getLevelInfo,
@@ -416,6 +417,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* System Announcements, M.1 Countdown, Daily Pretest Gate & Curfew Status */}
+      <GovernanceBanner onStartDailyPretest={() => onNavigate('daily_pretest')} />
+
       {/* Game Arena & Study Pet Companion Quick-Launch Strip */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 px-5 py-4 text-slate-100">
         <div className="flex min-w-0 items-center gap-3.5">

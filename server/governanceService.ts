@@ -1,0 +1,761 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  addDaysToYmd,
+  getBangkokDateKey,
+  normalizeCalendarDateYmd,
+  parseCalendarYmd,
+} from '../src/lib/dateUtils.ts';
+import {
+  DEFAULT_P6_M1_EXAM_DATE,
+  computeEffectiveGradeLevel,
+  computeM1ExamCountdown,
+  getBangkokAcademicYear,
+  normalizeStudentGradeLevel,
+} from '../src/lib/gradePolicy.ts';
+import { hashPassword, verifyPassword } from './authCrypto.ts';
+import { grantServerReward } from './economyService.ts';
+import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
+
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
+const PIN_LOCKOUT_MINUTES = 10;
+
+export const DAILY_PRETEST_QUOTA: Record<SubjectKey, number> = {
+  math: 4,
+  english: 4,
+  science: 3,
+  thai: 3,
+  social: 3,
+  aptitude: 3,
+};
+export const DAILY_PRETEST_TOTAL = 20;
+export const DAILY_PRETEST_REWARD_COINS = 30;
+export const DAILY_PRETEST_REWARD_XP = 45;
+
+export interface SystemGovernanceSettings {
+  m1ExamDateP6: string;
+  pretestEnabled: boolean;
+  pretestStartHour: number;
+  pretestPassScore: number;
+  curfewEnabled: boolean;
+  curfewStartHour: number;
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+}
+
+export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
+  m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+  pretestEnabled: true,
+  pretestStartHour: 18,
+  pretestPassScore: 14,
+  curfewEnabled: true,
+  curfewStartHour: 20,
+};
+
+export function getBangkokClockInfo(now: Date = new Date()): {
+  bangkokDate: string;
+  hour: number;
+  minute: number;
+  dayOfWeek: number; // 0=Sun, 1=Mon..5=Fri, 6=Sat
+  isWeekday: boolean;
+} {
+  const shifted = new Date(now.getTime() + BANGKOK_OFFSET_MS);
+  const bangkokDate = getBangkokDateKey(now);
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const dayOfWeek = shifted.getUTCDay();
+  const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 5;
+  return { bangkokDate, hour, minute, dayOfWeek, isWeekday };
+}
+
+export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
+  const row = db
+    .prepare("SELECT value_json, updated_by, updated_at FROM system_settings WHERE key = 'governance'")
+    .get() as { value_json: string; updated_by: string | null; updated_at: string } | undefined;
+
+  if (!row) return { ...DEFAULT_GOVERNANCE_SETTINGS };
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<SystemGovernanceSettings>;
+    return {
+      m1ExamDateP6: normalizeCalendarDateYmd(parsed.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE),
+      pretestEnabled:
+        typeof parsed.pretestEnabled === 'boolean'
+          ? parsed.pretestEnabled
+          : DEFAULT_GOVERNANCE_SETTINGS.pretestEnabled,
+      pretestStartHour:
+        typeof parsed.pretestStartHour === 'number' && Number.isFinite(parsed.pretestStartHour)
+          ? Math.max(0, Math.min(23, Math.floor(parsed.pretestStartHour)))
+          : DEFAULT_GOVERNANCE_SETTINGS.pretestStartHour,
+      pretestPassScore:
+        typeof parsed.pretestPassScore === 'number' && Number.isFinite(parsed.pretestPassScore)
+          ? Math.max(1, Math.min(20, Math.floor(parsed.pretestPassScore)))
+          : DEFAULT_GOVERNANCE_SETTINGS.pretestPassScore,
+      curfewEnabled:
+        typeof parsed.curfewEnabled === 'boolean'
+          ? parsed.curfewEnabled
+          : DEFAULT_GOVERNANCE_SETTINGS.curfewEnabled,
+      curfewStartHour:
+        typeof parsed.curfewStartHour === 'number' && Number.isFinite(parsed.curfewStartHour)
+          ? Math.max(12, Math.min(23, Math.floor(parsed.curfewStartHour)))
+          : DEFAULT_GOVERNANCE_SETTINGS.curfewStartHour,
+      updatedBy: row.updated_by,
+      updatedAt: row.updated_at,
+    };
+  } catch {
+    return { ...DEFAULT_GOVERNANCE_SETTINGS };
+  }
+}
+
+export function updateSystemSettings(
+  db: DatabaseSync,
+  patch: Partial<SystemGovernanceSettings>,
+  updatedBy: string
+): SystemGovernanceSettings {
+  const current = getSystemSettings(db);
+  const next: SystemGovernanceSettings = {
+    m1ExamDateP6:
+      patch.m1ExamDateP6 !== undefined
+        ? normalizeCalendarDateYmd(patch.m1ExamDateP6, current.m1ExamDateP6)
+        : current.m1ExamDateP6,
+    pretestEnabled:
+      typeof patch.pretestEnabled === 'boolean' ? patch.pretestEnabled : current.pretestEnabled,
+    pretestStartHour:
+      typeof patch.pretestStartHour === 'number' && Number.isFinite(patch.pretestStartHour)
+        ? Math.max(0, Math.min(23, Math.floor(patch.pretestStartHour)))
+        : current.pretestStartHour,
+    pretestPassScore:
+      typeof patch.pretestPassScore === 'number' && Number.isFinite(patch.pretestPassScore)
+        ? Math.max(1, Math.min(20, Math.floor(patch.pretestPassScore)))
+        : current.pretestPassScore,
+    curfewEnabled:
+      typeof patch.curfewEnabled === 'boolean' ? patch.curfewEnabled : current.curfewEnabled,
+    curfewStartHour:
+      typeof patch.curfewStartHour === 'number' && Number.isFinite(patch.curfewStartHour)
+        ? Math.max(12, Math.min(23, Math.floor(patch.curfewStartHour)))
+        : current.curfewStartHour,
+  };
+
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+    VALUES ('governance', ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(JSON.stringify(next), updatedBy, nowIso);
+
+  return { ...next, updatedBy, updatedAt: nowIso };
+}
+
+export function getStudentGradeRecord(
+  db: DatabaseSync,
+  userId: string,
+  now: Date = new Date()
+) {
+  const row = db
+    .prepare('SELECT grade_level, academic_year, locked FROM student_grade_records WHERE user_id = ?')
+    .get(userId) as { grade_level: GradeLevel; academic_year: number; locked: number } | undefined;
+
+  if (row) {
+    return {
+      ...computeEffectiveGradeLevel(row.grade_level, row.academic_year, now),
+      locked: Boolean(row.locked),
+      isRecorded: true,
+    };
+  }
+
+  const userRow = db
+    .prepare('SELECT grade_level, grade_academic_year, grade_locked FROM users WHERE id = ?')
+    .get(userId) as
+    | { grade_level: string | null; grade_academic_year: number | null; grade_locked: number | null }
+    | undefined;
+
+  if (userRow?.grade_level) {
+    return {
+      ...computeEffectiveGradeLevel(userRow.grade_level, userRow.grade_academic_year, now),
+      locked: Boolean(userRow.grade_locked ?? 1),
+      isRecorded: true,
+    };
+  }
+
+  return {
+    ...computeEffectiveGradeLevel('P6', getBangkokAcademicYear(now), now),
+    locked: false,
+    isRecorded: false,
+  };
+}
+
+export function setStudentGradeRecord(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    gradeLevel: GradeLevel;
+    actorUserId: string;
+    actorRole: string;
+    now?: Date;
+  }
+) {
+  const now = params.now ?? new Date();
+  const current = getStudentGradeRecord(db, params.userId, now);
+  const isAdmin = params.actorRole === 'ADMIN' || params.actorRole === 'SUPER_ADMIN';
+
+  if (current.isRecorded && current.locked && !isAdmin) {
+    throw new Error('ชั้นเรียนถูกล็อกแล้ว นักเรียนไม่สามารถเปลี่ยนชั้นเรียนเองได้ (กรุณาติดต่อผู้ดูแลระบบ)');
+  }
+
+  const normalized = normalizeStudentGradeLevel(params.gradeLevel, 'P6');
+  const academicYear = getBangkokAcademicYear(now);
+  const nowIso = now.toISOString();
+
+  db.prepare(`
+    INSERT INTO student_grade_records (user_id, grade_level, academic_year, locked, updated_by, updated_at)
+    VALUES (?, ?, ?, 1, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      grade_level = excluded.grade_level,
+      academic_year = excluded.academic_year,
+      locked = 1,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(params.userId, normalized, academicYear, params.actorUserId, nowIso);
+
+  db.prepare(
+    'UPDATE users SET grade_level = ?, grade_academic_year = ?, grade_locked = 1, updated_at = ? WHERE id = ?'
+  ).run(normalized, academicYear, nowIso, params.userId);
+
+  return getStudentGradeRecord(db, params.userId, now);
+}
+
+export interface AccessGateEvaluation {
+  allowed: boolean;
+  blockReason: 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
+  messageTh: string | null;
+  bangkokDate: string;
+  bangkokHour: number;
+  bangkokMinute: number;
+  isWeekday: boolean;
+  isExemptRole: boolean;
+  pretest: {
+    enabled: boolean;
+    requiredNow: boolean;
+    passedToday: boolean;
+    passScore: number;
+    totalQuestions: number;
+    startHour: number;
+    attemptsToday: number;
+    bestScoreToday: number | null;
+  };
+  curfew: {
+    enabled: boolean;
+    activeNow: boolean;
+    unlockedTonight: boolean;
+    startHour: number;
+    unlockInfo: { unlockedByRole: string; reason: string; createdAt: string } | null;
+  };
+  grade: ReturnType<typeof getStudentGradeRecord>;
+  countdown: ReturnType<typeof computeM1ExamCountdown>;
+  settings: SystemGovernanceSettings;
+}
+
+/**
+ * Authoritative Bangkok-time Access Gate for Daily Pretest (>=18:00) & Weekday Curfew (Mon–Fri >=20:00).
+ * - Exempt roles: ADMIN, SUPER_ADMIN, PARENT
+ * - Exempt action for curfew & pretest gate: 'daily_pretest' itself
+ * - Finishing an already-in-progress session is NEVER blocked (enforced only on START endpoints)
+ */
+export function evaluateAccessGate(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    role: string;
+    targetAction?: 'exam' | 'game' | 'multiplayer' | 'daily_pretest' | 'status';
+    now?: Date;
+  }
+): AccessGateEvaluation {
+  const now = params.now ?? new Date();
+  const clock = getBangkokClockInfo(now);
+  const settings = getSystemSettings(db);
+  const isExemptRole =
+    params.role === 'ADMIN' || params.role === 'SUPER_ADMIN' || params.role === 'PARENT';
+  const grade = getStudentGradeRecord(db, params.userId, now);
+  const countdown = computeM1ExamCountdown(grade.effectiveGrade, settings.m1ExamDateP6, now);
+
+  const pretestRows = db
+    .prepare(
+      'SELECT score, passed FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date = ? ORDER BY created_at DESC'
+    )
+    .all(params.userId, clock.bangkokDate) as Array<{ score: number; passed: number }>;
+
+  const passedToday = pretestRows.some((r) => r.passed === 1);
+  const bestScoreToday =
+    pretestRows.length > 0 ? Math.max(...pretestRows.map((r) => r.score)) : null;
+
+  const unlockRow = db
+    .prepare(
+      'SELECT unlocked_by_role, reason, created_at FROM curfew_unlocks WHERE student_user_id = ? AND bangkok_date = ? ORDER BY created_at DESC LIMIT 1'
+    )
+    .get(params.userId, clock.bangkokDate) as
+    | { unlocked_by_role: string; reason: string; created_at: string }
+    | undefined;
+
+  const unlockedTonight = Boolean(unlockRow);
+  const pretestRequiredNow =
+    !isExemptRole && settings.pretestEnabled && clock.hour >= settings.pretestStartHour && !passedToday;
+  const curfewActiveNow =
+    !isExemptRole &&
+    settings.curfewEnabled &&
+    clock.isWeekday &&
+    clock.hour >= settings.curfewStartHour &&
+    !unlockedTonight;
+
+  let allowed = true;
+  let blockReason: AccessGateEvaluation['blockReason'] = null;
+  let messageTh: string | null = null;
+
+  const action = params.targetAction ?? 'status';
+  if (action !== 'daily_pretest' && action !== 'status') {
+    if (curfewActiveNow) {
+      allowed = false;
+      blockReason = 'WEEKDAY_CURFEW_ACTIVE';
+      messageTh = `เข้าสู่ช่วงเคอร์ฟิววันจันทร์–ศุกร์ (หลัง ${String(settings.curfewStartHour).padStart(2, '0')}:00 น. เวลาไทย) ห้ามเริ่มเกมหรือข้อสอบใหม่จนกว่าผู้ปกครองหรือแอดมินจะปลดล็อกให้คืนนี้ (สามารถทำ Daily Pretest ได้ตามปกติ)`;
+    } else if (pretestRequiredNow) {
+      allowed = false;
+      blockReason = 'DAILY_PRETEST_REQUIRED';
+      messageTh = `ตั้งแต่ ${String(settings.pretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวัน (${settings.pretestPassScore}/${DAILY_PRETEST_TOTAL} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
+    }
+  }
+
+  return {
+    allowed,
+    blockReason,
+    messageTh,
+    bangkokDate: clock.bangkokDate,
+    bangkokHour: clock.hour,
+    bangkokMinute: clock.minute,
+    isWeekday: clock.isWeekday,
+    isExemptRole,
+    pretest: {
+      enabled: settings.pretestEnabled,
+      requiredNow: pretestRequiredNow,
+      passedToday,
+      passScore: settings.pretestPassScore,
+      totalQuestions: DAILY_PRETEST_TOTAL,
+      startHour: settings.pretestStartHour,
+      attemptsToday: pretestRows.length,
+      bestScoreToday,
+    },
+    curfew: {
+      enabled: settings.curfewEnabled,
+      activeNow: curfewActiveNow,
+      unlockedTonight,
+      startHour: settings.curfewStartHour,
+      unlockInfo: unlockRow
+        ? {
+            unlockedByRole: unlockRow.unlocked_by_role,
+            reason: unlockRow.reason,
+            createdAt: unlockRow.created_at,
+          }
+        : null,
+    },
+    grade,
+    countdown,
+    settings,
+  };
+}
+
+/**
+ * Selects a fresh 20-question Daily Pretest matched to the student's grade:
+ * math: 4, english: 4, science: 3, thai: 3, social: 3, aptitude: 3
+ * Excluding any question used in Daily Pretest during the last 7 Bangkok days whenever pool allows.
+ */
+export function selectDailyPretestQuestions(
+  db: DatabaseSync,
+  studentUserId: string,
+  gradeLevel: GradeLevel,
+  now: Date = new Date()
+): ProtectedQuestion[] {
+  const todayYmd = getBangkokDateKey(now);
+  const cutoffYmd = addDaysToYmd(todayYmd, -6);
+
+  const recentRows = db
+    .prepare(
+      'SELECT question_ids_json FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date >= ?'
+    )
+    .all(studentUserId, cutoffYmd) as Array<{ question_ids_json: string }>;
+
+  const excludeIds = new Set<string>();
+  for (const r of recentRows) {
+    try {
+      const ids = JSON.parse(r.question_ids_json) as unknown;
+      if (Array.isArray(ids)) {
+        for (const id of ids) {
+          if (typeof id === 'string') excludeIds.add(id);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Also exclude questions currently in an open daily_pretest session from today
+  const openSessions = db
+    .prepare(
+      "SELECT question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ? AND mode = 'daily_pretest' AND started_at >= ?"
+    )
+    .all(studentUserId, `${cutoffYmd}T00:00:00.000Z`) as Array<{ question_ids_json: string }>;
+  for (const s of openSessions) {
+    try {
+      const ids = JSON.parse(s.question_ids_json) as unknown;
+      if (Array.isArray(ids)) {
+        for (const id of ids) {
+          if (typeof id === 'string') excludeIds.add(id);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const picked: ProtectedQuestion[] = [];
+  const pickedIds = new Set<string>();
+
+  const loadCandidates = (subject: SubjectKey, matchGrade: boolean): ProtectedQuestion[] => {
+    const sql = matchGrade
+      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ? AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`
+      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`;
+    const rows = (
+      matchGrade ? db.prepare(sql).all(subject, gradeLevel) : db.prepare(sql).all(subject)
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      code: String(r.code),
+      subject: r.subject as SubjectKey,
+      topic: String(r.topic),
+      subtopic: String(r.subtopic),
+      difficulty: String(r.difficulty) as ProtectedQuestion['difficulty'],
+      gradeLevel: normalizeStudentGradeLevel(r.grade_level, 'P6'),
+      questionType: (String(r.question_type || 'mcq') as ProtectedQuestion['questionType']),
+      question: String(r.question_text),
+      choices: JSON.parse(String(r.choices_json)) as [string, string, string, string],
+      correctIndex: Number(r.correct_index) as 0 | 1 | 2 | 3,
+      acceptedAnswers: r.accepted_answers_json
+        ? (JSON.parse(String(r.accepted_answers_json)) as string[])
+        : undefined,
+      explanation: String(r.explanation),
+      hint: String(r.hint),
+      recommendedSeconds: Number(r.recommended_seconds) || 60,
+      active: Boolean(r.active),
+      illustration_type: String(r.illustration_type || 'none') as ProtectedQuestion['illustration_type'],
+      illustration_data: r.illustration_data_json
+        ? JSON.parse(String(r.illustration_data_json))
+        : undefined,
+      explanation_illustration_data: r.explanation_illustration_data_json
+        ? JSON.parse(String(r.explanation_illustration_data_json))
+        : undefined,
+      qcStatus: String(r.qc_status) as ProtectedQuestion['qcStatus'],
+    }));
+  };
+
+  const shuffleInPlace = <T,>(arr: T[]): T[] => {
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  };
+
+  for (const [subject, quota] of Object.entries(DAILY_PRETEST_QUOTA) as Array<[SubjectKey, number]>) {
+    const gradePool = shuffleInPlace(loadCandidates(subject, true));
+    const fallbackPool = shuffleInPlace(loadCandidates(subject, false));
+
+    const tiers = [
+      gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+      fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+      gradePool.filter((q) => !pickedIds.has(q.id)),
+      fallbackPool.filter((q) => !pickedIds.has(q.id)),
+    ];
+
+    let needed = quota;
+    for (const tier of tiers) {
+      for (const q of tier) {
+        if (needed <= 0) break;
+        if (pickedIds.has(q.id)) continue;
+        picked.push(q);
+        pickedIds.add(q.id);
+        needed -= 1;
+      }
+      if (needed <= 0) break;
+    }
+  }
+
+  return shuffleInPlace(picked);
+}
+
+export function recordDailyPretestCompletion(
+  db: DatabaseSync,
+  params: {
+    studentUserId: string;
+    displayName?: string;
+    sessionId: string;
+    score: number;
+    totalQuestions: number;
+    questionIds: string[];
+    now?: Date;
+  }
+): {
+  passed: boolean;
+  firstPassToday: boolean;
+  rewardCoins: number;
+  rewardXp: number;
+  passScoreRequired: number;
+} {
+  const now = params.now ?? new Date();
+  const bangkokDate = getBangkokDateKey(now);
+  const settings = getSystemSettings(db);
+  const passScoreRequired = settings.pretestPassScore;
+  const passed = params.score >= passScoreRequired && params.totalQuestions >= 1;
+
+  const alreadyPassed = db
+    .prepare(
+      'SELECT id FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date = ? AND passed = 1 LIMIT 1'
+    )
+    .get(params.studentUserId, bangkokDate);
+
+  const firstPassToday = passed && !alreadyPassed;
+  let rewardCoins = 0;
+  let rewardXp = 0;
+
+  if (firstPassToday) {
+    const grant = grantServerReward(db, {
+      userId: params.studentUserId,
+      displayName: params.displayName,
+      idempotencyKey: `daily_pretest_pass:${params.studentUserId}:${bangkokDate}`,
+      sourceType: 'daily_pretest',
+      sourceLabel: `ผ่าน Daily Pretest ประจำวัน (${bangkokDate})`,
+      requestedCoins: DAILY_PRETEST_REWARD_COINS,
+      requestedXp: DAILY_PRETEST_REWARD_XP,
+      detail: `สอบผ่าน Daily Pretest ครั้งแรกของวัน ${params.score}/${params.totalQuestions} คะแนน`,
+      relatedRunId: params.sessionId,
+      bypassMinActivityCheck: true,
+      applyDiminishingReturns: false,
+      now,
+    });
+    rewardCoins = grant.grantedCoins;
+    rewardXp = grant.grantedXp;
+  }
+
+  db.prepare(`
+    INSERT INTO daily_pretest_passes (
+      id, student_user_id, bangkok_date, session_id, score, total_questions,
+      passed, reward_granted, question_ids_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    `dpp_${crypto.randomUUID()}`,
+    params.studentUserId,
+    bangkokDate,
+    params.sessionId,
+    params.score,
+    params.totalQuestions,
+    passed ? 1 : 0,
+    firstPassToday ? 1 : 0,
+    JSON.stringify(params.questionIds),
+    now.toISOString()
+  );
+
+  return {
+    passed,
+    firstPassToday,
+    rewardCoins,
+    rewardXp,
+    passScoreRequired,
+  };
+}
+
+export function resetDailyPretestForStudent(
+  db: DatabaseSync,
+  studentUserId: string,
+  now: Date = new Date()
+): { cleared: number; bangkokDate: string } {
+  const bangkokDate = getBangkokDateKey(now);
+  const res = db
+    .prepare('DELETE FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date = ?')
+    .run(studentUserId, bangkokDate);
+  return { cleared: Number(res.changes ?? 0), bangkokDate };
+}
+
+/* ==================== PARENT CURFEW PIN (HASHED + 5-FAIL 10-MIN LOCKOUT) ==================== */
+
+export function setParentCurfewPin(db: DatabaseSync, parentUserId: string, rawPin: string): void {
+  const cleanPin = rawPin.trim();
+  if (!/^\d{4,8}$/.test(cleanPin)) {
+    throw new Error('รหัสปลดล็อกเคอร์ฟิวต้องเป็นตัวเลข 4–8 หลัก');
+  }
+  const { hash, salt } = hashPassword(cleanPin);
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO parent_curfew_pins (parent_user_id, pin_hash, pin_salt, failed_attempts, locked_until, updated_at)
+    VALUES (?, ?, ?, 0, NULL, ?)
+    ON CONFLICT(parent_user_id) DO UPDATE SET
+      pin_hash = excluded.pin_hash,
+      pin_salt = excluded.pin_salt,
+      failed_attempts = 0,
+      locked_until = NULL,
+      updated_at = excluded.updated_at
+  `).run(parentUserId, hash, salt, nowIso);
+}
+
+export function hasParentCurfewPin(db: DatabaseSync, parentUserId: string): boolean {
+  const row = db
+    .prepare('SELECT parent_user_id FROM parent_curfew_pins WHERE parent_user_id = ?')
+    .get(parentUserId);
+  return Boolean(row);
+}
+
+export function unlockCurfewWithParentPin(
+  db: DatabaseSync,
+  params: {
+    parentUserId: string;
+    studentUserId: string;
+    pin: string;
+    reason?: string;
+    skipParentLinkCheckForTests?: boolean;
+    now?: Date;
+  }
+): { ok: true; unlockId: string; bangkokDate: string } {
+  const now = params.now ?? new Date();
+  const bangkokDate = getBangkokDateKey(now);
+
+  // Ensure parent is actively linked to THIS student (prevent unlocking someone else's child!)
+  if (!params.skipParentLinkCheckForTests) {
+    const link = db
+      .prepare(
+        "SELECT id FROM parent_student_links WHERE parent_id = ? AND student_id = ? AND status = 'ACTIVE' LIMIT 1"
+      )
+      .get(params.parentUserId, params.studentUserId);
+    if (!link) {
+      throw new Error('ผู้ปกครองสามารถปลดล็อกเคอร์ฟิวได้เฉพาะบัญชีลูกที่เชื่อมโยงไว้เท่านั้น');
+    }
+  }
+
+  const pinRow = db
+    .prepare(
+      'SELECT pin_hash, pin_salt, failed_attempts, locked_until FROM parent_curfew_pins WHERE parent_user_id = ?'
+    )
+    .get(params.parentUserId) as
+    | { pin_hash: string; pin_salt: string; failed_attempts: number; locked_until: string | null }
+    | undefined;
+
+  if (!pinRow) {
+    throw new Error('ผู้ปกครองยังไม่ได้ตั้งรหัส PIN ปลดล็อกเคอร์ฟิว (ตั้งได้ที่หน้าแดชบอร์ดผู้ปกครอง)');
+  }
+
+  if (pinRow.locked_until) {
+    const lockUntilMs = Date.parse(pinRow.locked_until);
+    if (Number.isFinite(lockUntilMs) && lockUntilMs > now.getTime()) {
+      const waitMin = Math.max(1, Math.ceil((lockUntilMs - now.getTime()) / 60000));
+      throw new Error(
+        `ใส่รหัสผิดครบ ${PIN_LOCKOUT_MAX_ATTEMPTS} ครั้ง ระบบพักการปลดล็อกชั่วคราว กรุณารออีกประมาณ ${waitMin} นาที`
+      );
+    }
+  }
+
+  const isMatch = verifyPassword(params.pin.trim(), pinRow.pin_hash, pinRow.pin_salt);
+  if (!isMatch) {
+    const nextFails = (pinRow.failed_attempts || 0) + 1;
+    const shouldLock = nextFails >= PIN_LOCKOUT_MAX_ATTEMPTS;
+    const lockedUntil = shouldLock
+      ? new Date(now.getTime() + PIN_LOCKOUT_MINUTES * 60 * 1000).toISOString()
+      : null;
+
+    db.prepare(
+      'UPDATE parent_curfew_pins SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE parent_user_id = ?'
+    ).run(shouldLock ? 0 : nextFails, lockedUntil, now.toISOString(), params.parentUserId);
+
+    if (shouldLock) {
+      throw new Error(
+        `รหัส PIN ไม่ถูกต้องครบ ${PIN_LOCKOUT_MAX_ATTEMPTS} ครั้ง ระบบพักการใช้งาน ${PIN_LOCKOUT_MINUTES} นาที`
+      );
+    }
+    throw new Error(
+      `รหัส PIN ไม่ถูกต้อง (ผิดแล้ว ${nextFails}/${PIN_LOCKOUT_MAX_ATTEMPTS} ครั้ง)`
+    );
+  }
+
+  // Success: reset failure counter and record tonight's unlock
+  db.prepare(
+    'UPDATE parent_curfew_pins SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE parent_user_id = ?'
+  ).run(now.toISOString(), params.parentUserId);
+
+  const unlockId = `cu_${crypto.randomUUID()}`;
+  db.prepare(`
+    INSERT INTO curfew_unlocks (id, student_user_id, bangkok_date, unlocked_by_user_id, unlocked_by_role, reason, created_at)
+    VALUES (?, ?, ?, ?, 'PARENT', ?, ?)
+  `).run(
+    unlockId,
+    params.studentUserId,
+    bangkokDate,
+    params.parentUserId,
+    (params.reason || 'ผู้ปกครองปลดล็อกเคอร์ฟิวคืนนี้ด้วย PIN').slice(0, 200),
+    now.toISOString()
+  );
+
+  return { ok: true, unlockId, bangkokDate };
+}
+
+export function unlockCurfewByAdmin(
+  db: DatabaseSync,
+  params: {
+    adminUserId: string;
+    adminRole: string;
+    studentUserId: string;
+    reason?: string;
+    now?: Date;
+  }
+): { ok: true; unlockId: string; bangkokDate: string } {
+  const now = params.now ?? new Date();
+  const bangkokDate = getBangkokDateKey(now);
+  const unlockId = `cu_${crypto.randomUUID()}`;
+  db.prepare(`
+    INSERT INTO curfew_unlocks (id, student_user_id, bangkok_date, unlocked_by_user_id, unlocked_by_role, reason, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    unlockId,
+    params.studentUserId,
+    bangkokDate,
+    params.adminUserId,
+    params.adminRole,
+    (params.reason || 'ผู้ดูแลระบบปลดล็อกเคอร์ฟิวคืนนี้').slice(0, 200),
+    now.toISOString()
+  );
+  return { ok: true, unlockId, bangkokDate };
+}
+
+export function recordAntiSpeedAlert(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName?: string;
+    sessionId: string;
+    mode: string;
+    questionId: string;
+    elapsedMs: number;
+  }
+): void {
+  db.prepare(`
+    INSERT INTO anti_speed_alerts (id, user_id, display_name, session_id, mode, question_id, elapsed_ms, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    `spd_${crypto.randomUUID()}`,
+    params.userId,
+    (params.displayName || '').slice(0, 80),
+    params.sessionId,
+    params.mode.slice(0, 40),
+    params.questionId.slice(0, 80),
+    Math.max(0, Math.round(params.elapsedMs)),
+    new Date().toISOString()
+  );
+}

@@ -44,6 +44,10 @@ const VALID_GAME_MODES = new Set([
   'bomb_defusal',
   'castle_defense',
   'maze_escape',
+  'pvp_1v1',
+  'classroom_tournament',
+  'team_2v2',
+  'ai_boss_coop',
 ]);
 
 const VALID_COIN_SOURCES = new Set([
@@ -54,6 +58,12 @@ const VALID_COIN_SOURCES = new Set([
   'bomb_defusal',
   'castle_defense',
   'maze_escape',
+  'pvp_1v1',
+  'classroom_tournament',
+  'team_2v2',
+  'ai_boss_coop',
+  'daily_pretest',
+  'exam_reward',
   'quest_claim',
   'treasure_chest',
   'pet_feed',
@@ -69,9 +79,11 @@ const BASE_STARTING_COINS = 90;
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
 const MAX_SNAPSHOT_CHARS = 480_000; // ~360 KB cap for compressed JPEG/WebP
-const MAX_SNAPSHOTS_PER_USER = 8;
+const MAX_SNAPSHOTS_PER_USER = 20;
 const MAX_EVENTS_PER_USER = 500;
 const MAX_LEDGER_PER_USER = 500;
+const EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_PERIODIC_SNAPSHOT_INTERVAL_MS = 4_000;
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -554,17 +566,21 @@ export function createActivityMonitorRouter(
       nowIso
     );
 
-    // Keep storage bounded to latest MAX_EVENTS_PER_USER per user
+    // Keep storage bounded to latest MAX_EVENTS_PER_USER per user and 90-day retention
+    const eventCutoffIso = new Date(Date.now() - EVENT_RETENTION_MS).toISOString();
     db.prepare(
       `DELETE FROM user_activity_events
        WHERE user_id = ?
-         AND id NOT IN (
-           SELECT id FROM user_activity_events
-           WHERE user_id = ?
-           ORDER BY created_at DESC
-           LIMIT ?
+         AND (
+           created_at < ?
+           OR id NOT IN (
+             SELECT id FROM user_activity_events
+             WHERE user_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+           )
          )`
-    ).run(principal.id, principal.id, MAX_EVENTS_PER_USER);
+    ).run(principal.id, eventCutoffIso, principal.id, MAX_EVENTS_PER_USER);
 
     return id;
   };
@@ -1202,17 +1218,21 @@ export function createActivityMonitorRouter(
       nowIso
     );
 
-    // Prune older snapshots per user, always retaining the latest MAX_SNAPSHOTS_PER_USER
+    // Prune older snapshots per user: retain latest MAX_SNAPSHOTS_PER_USER (20) and <= 30 days
+    const snapCutoffIso = new Date(Date.now() - SNAPSHOT_RETENTION_MS).toISOString();
     db.prepare(
       `DELETE FROM user_screen_snapshots
        WHERE user_id = ?
-         AND id NOT IN (
-           SELECT id FROM user_screen_snapshots
-           WHERE user_id = ?
-           ORDER BY captured_at DESC
-           LIMIT ?
+         AND (
+           captured_at < ?
+           OR id NOT IN (
+             SELECT id FROM user_screen_snapshots
+             WHERE user_id = ?
+             ORDER BY captured_at DESC
+             LIMIT ?
+           )
          )`
-    ).run(principal.id, principal.id, MAX_SNAPSHOTS_PER_USER);
+    ).run(principal.id, snapCutoffIso, principal.id, MAX_SNAPSHOTS_PER_USER);
 
     upsertPresence(principal, {
       currentModule: moduleKey,

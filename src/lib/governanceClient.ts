@@ -1,0 +1,424 @@
+import { firebaseAuth } from './firebaseClient';
+import type { GradeLevel, Question, SubjectKey } from '../types/exam';
+
+export interface GovernanceSettingsDto {
+  m1ExamDateP6: string;
+  pretestEnabled: boolean;
+  pretestStartHour: number;
+  pretestPassScore: number;
+  curfewEnabled: boolean;
+  curfewStartHour: number;
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface GovernanceAnnouncementDto {
+  id: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccessGateDto {
+  allowed: boolean;
+  blockReason: 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
+  messageTh: string | null;
+  bangkokDate: string;
+  bangkokHour: number;
+  bangkokMinute: number;
+  isWeekday: boolean;
+  isExemptRole: boolean;
+  grade: {
+    effectiveGrade: 'P4' | 'P5' | 'P6';
+    storedGrade: 'P4' | 'P5' | 'P6';
+    storedAcademicYear: number;
+    currentAcademicYear: number;
+    wasAutoPromoted: boolean;
+    thaiLabel: 'ป.4' | 'ป.5' | 'ป.6';
+    locked: boolean;
+  };
+  countdown: {
+    targetExamDate: string;
+    daysRemaining: number;
+    weeksRemaining: number;
+    phaseLabelTh: string;
+    dailyPlanSummaryTh: string;
+    recommendedDailyQuestions: number;
+  };
+  pretest: {
+    enabled: boolean;
+    requiredNow: boolean;
+    passedToday: boolean;
+    passScore: number;
+    totalQuestions: number;
+    startHour: number;
+    attemptsToday: number;
+    bestScoreToday: number | null;
+  };
+  curfew: {
+    enabled: boolean;
+    activeNow: boolean;
+    unlockedTonight: boolean;
+    startHour: number;
+    unlockInfo: { unlockedByRole: string; reason: string; createdAt: string } | null;
+  };
+  settings: GovernanceSettingsDto;
+}
+
+export interface ServerWalletDto {
+  userId: string;
+  coins: number;
+  xp: number;
+  level: number;
+  dailyDateKey: string;
+  dailyCoinsEarned: number;
+  dailyCoinsRemaining: number;
+  dailyCoinsCap: number;
+  dailyXpEarned: number;
+  dailyXpRemaining: number;
+  dailyXpCap: number;
+  dailyChestsOpened: number;
+  dailyChestsCap: number;
+  inventory: {
+    skins: string[];
+    frames: string[];
+    accessories: string[];
+    powerUps: Record<string, number>;
+  };
+  equipped: {
+    skin: string | null;
+    frame: string | null;
+    accessory: string | null;
+  };
+}
+
+export interface GovernanceStatusResponse {
+  gate: AccessGateDto;
+  announcements: GovernanceAnnouncementDto[];
+  wallet: ServerWalletDto;
+  parentHasPin: boolean;
+}
+
+export type MultiplayerMode = 'pvp_1v1' | 'classroom_tournament' | 'team_2v2' | 'ai_boss_coop';
+export type AiBossTier = 'trainee' | 'fighter' | 'mage' | 'legend';
+
+export interface MultiplayerPlayerDto {
+  userId: string;
+  displayName: string;
+  team: 'red' | 'blue' | 'solo';
+  score: number;
+  correctCount: number;
+  answeredCount: number;
+  speedAlerts: number;
+  isBot?: boolean;
+  joinedAt: string;
+  answeredCurrentQuestion: boolean;
+  lastAnswerCorrect?: boolean | null;
+  lastPointsDelta?: number;
+}
+
+export interface MultiplayerRoomDto {
+  code: string;
+  mode: MultiplayerMode;
+  hostUserId: string;
+  subject: SubjectKey | 'all';
+  gradeLevel: 'P4' | 'P5' | 'P6';
+  aiTier: AiBossTier | null;
+  aiTierInfo: {
+    labelTh: string;
+    maxHp: number;
+    accuracyPct: number;
+    rewardCoins: number;
+    rewardXp: number;
+  } | null;
+  bossHp: number;
+  bossMaxHp: number;
+  maxPlayers: number;
+  status: 'lobby' | 'playing' | 'finished';
+  currentIndex: number;
+  totalQuestions: number;
+  timeRemainingMs: number;
+  questionDurationMs: number;
+  currentQuestion: Question | null;
+  players: MultiplayerPlayerDto[];
+  podiumTop3: MultiplayerPlayerDto[];
+  teamScores: { red: number; blue: number };
+  viewerAnsweredCurrent: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeaderboardEntryDto {
+  rank: number;
+  userId: string;
+  displayName: string;
+  wins: number;
+  matchesPlayed: number;
+  totalScore: number;
+  bestScore: number;
+  updatedAt: string;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'SmartM1Client',
+  };
+  try {
+    const current = firebaseAuth?.currentUser;
+    if (current) {
+      const token = await current.getIdToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    }
+  } catch {
+    // Fallback to session cookie
+  }
+  return headers;
+}
+
+async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...headers,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const rawErr =
+      data && typeof data === 'object' && 'error' in data
+        ? String((data as { error: unknown }).error ?? '')
+        : '';
+    const errMsg = rawErr.trim() || `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data as T;
+}
+
+/* ==================== GOVERNANCE ==================== */
+
+export function fetchGovernanceStatus(
+  action: 'exam' | 'game' | 'multiplayer' | 'daily_pretest' | 'status' = 'status'
+): Promise<GovernanceStatusResponse> {
+  return apiJson<GovernanceStatusResponse>(`/api/governance/status?action=${encodeURIComponent(action)}`);
+}
+
+export function lockStudentGradeApi(gradeLevel: 'P4' | 'P5' | 'P6', userId?: string) {
+  return apiJson<{ ok: boolean; grade: unknown }>('/api/governance/grade/lock', {
+    method: 'POST',
+    body: JSON.stringify({ gradeLevel, ...(userId ? { userId } : {}) }),
+  });
+}
+
+export function setParentCurfewPinApi(pin: string) {
+  return apiJson<{ ok: boolean; message: string }>('/api/governance/parent-pin/set', {
+    method: 'POST',
+    body: JSON.stringify({ pin }),
+  });
+}
+
+export function unlockCurfewApi(params: {
+  studentUserId: string;
+  pin?: string;
+  reason?: string;
+  parentLinkVerified?: boolean;
+}) {
+  return apiJson<{ ok: boolean; unlockedUntilDateKey?: string; message?: string }>(
+    '/api/governance/curfew/unlock',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+}
+
+export function updateGovernanceSettingsApi(patch: Partial<GovernanceSettingsDto>) {
+  return apiJson<{ ok: boolean; settings: GovernanceSettingsDto }>('/api/governance/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function fetchAllAnnouncementsApi() {
+  return apiJson<{ announcements: GovernanceAnnouncementDto[] }>('/api/governance/announcements?all=1');
+}
+
+export function saveAnnouncementApi(params: {
+  id?: string;
+  title: string;
+  body: string;
+  severity?: 'info' | 'warning' | 'critical';
+  active?: boolean;
+}) {
+  return apiJson<{ ok: boolean; id: string }>('/api/governance/announcements', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export function deleteAnnouncementApi(id: string) {
+  return apiJson<{ ok: boolean }>(`/api/governance/announcements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function adminResetStudentPretestApi(studentUserId: string) {
+  return apiJson<{ ok: boolean; removed: number }>('/api/governance/admin/reset-pretest', {
+    method: 'POST',
+    body: JSON.stringify({ studentUserId }),
+  });
+}
+
+export function adminGetSpeedAlertsApi() {
+  return apiJson<{
+    alerts: Array<{
+      id: string;
+      userId: string;
+      sessionId: string;
+      mode: string;
+      questionId: string;
+      elapsedMs: number;
+      createdAt: string;
+    }>;
+  }>('/api/governance/admin/speed-alerts');
+}
+
+export function adminGetCurfewUnlocksApi() {
+  return apiJson<{
+    unlocks: Array<{
+      id: string;
+      studentUserId: string;
+      unlockedByUserId: string;
+      unlockedByRole: string;
+      bangkokDateKey: string;
+      reason: string;
+      createdAt: string;
+    }>;
+  }>('/api/governance/admin/curfew-unlocks');
+}
+
+export async function downloadAdminCsvExport(type: 'activity' | 'coins' | 'speed_alerts'): Promise<void> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/governance/admin/export-csv?type=${encodeURIComponent(type)}`, {
+    credentials: 'include',
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`ส่งออกไฟล์ CSV ไม่สำเร็จ (${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `smart-m1-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/* ==================== SERVER ECONOMY ==================== */
+
+export function fetchServerWalletApi() {
+  return apiJson<{ wallet: ServerWalletDto; shopCatalog: unknown[]; dailyQuests: unknown[] }>(
+    '/api/economy/wallet'
+  );
+}
+
+export function openServerChestApi(idempotencyKey?: string) {
+  return apiJson<{ ok: boolean; reward: unknown; wallet: ServerWalletDto }>('/api/economy/chest/open', {
+    method: 'POST',
+    body: JSON.stringify({ idempotencyKey: idempotencyKey || `chest-${Date.now()}` }),
+  });
+}
+
+/* ==================== MULTIPLAYER ARENA ==================== */
+
+export function fetchMultiplayerLeaderboardApi() {
+  return apiJson<{ leaderboard: LeaderboardEntryDto[] }>('/api/multiplayer/leaderboard');
+}
+
+export function listMultiplayerRoomsApi() {
+  return apiJson<{
+    rooms: Array<{
+      code: string;
+      mode: MultiplayerMode;
+      subject: string;
+      gradeLevel: string;
+      status: string;
+      playerCount: number;
+      maxPlayers: number;
+      aiTier: AiBossTier | null;
+    }>;
+  }>('/api/multiplayer/rooms');
+}
+
+export function createMultiplayerRoomApi(params: {
+  mode: MultiplayerMode;
+  subject?: SubjectKey | 'all';
+  gradeLevel?: GradeLevel;
+  questionCount?: number;
+  aiTier?: AiBossTier;
+}) {
+  return apiJson<{ ok: boolean; room: MultiplayerRoomDto }>('/api/multiplayer/rooms', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export function joinMultiplayerRoomApi(code: string, team?: 'red' | 'blue') {
+  return apiJson<{ ok: boolean; room: MultiplayerRoomDto }>(
+    `/api/multiplayer/rooms/${encodeURIComponent(code.trim().toUpperCase())}/join`,
+    {
+      method: 'POST',
+      body: JSON.stringify(team ? { team } : {}),
+    }
+  );
+}
+
+export function startMultiplayerRoomApi(code: string) {
+  return apiJson<{ ok: boolean; room: MultiplayerRoomDto }>(
+    `/api/multiplayer/rooms/${encodeURIComponent(code)}/start`,
+    { method: 'POST', body: '{}' }
+  );
+}
+
+export function getMultiplayerRoomApi(code: string) {
+  return apiJson<{ room: MultiplayerRoomDto }>(`/api/multiplayer/rooms/${encodeURIComponent(code)}`);
+}
+
+export function answerMultiplayerQuestionApi(code: string, selectedIndex: number) {
+  return apiJson<{
+    ok: boolean;
+    isCorrect: boolean;
+    correctIndex: number;
+    explanation: string;
+    pointsDelta: number;
+    speedFlagged: boolean;
+    room: MultiplayerRoomDto;
+  }>(`/api/multiplayer/rooms/${encodeURIComponent(code)}/answer`, {
+    method: 'POST',
+    body: JSON.stringify({ selectedIndex }),
+  });
+}
+
+export function advanceMultiplayerQuestionApi(code: string) {
+  return apiJson<{ ok: boolean; room: MultiplayerRoomDto }>(
+    `/api/multiplayer/rooms/${encodeURIComponent(code)}/next`,
+    { method: 'POST', body: '{}' }
+  );
+}

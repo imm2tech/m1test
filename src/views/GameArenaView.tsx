@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   History,
   Compass,
+  Users,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -78,6 +79,7 @@ import {
   saveArenaProfile,
 } from '../lib/gameArenaEngine';
 import {
+  getGameSoundVolume,
   isGameSoundEnabled,
   playBossHit,
   playChestOpen,
@@ -89,7 +91,10 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
   setGameSoundEnabled,
+  setGameSoundVolume,
 } from '../lib/gameSoundFx';
+import { GovernanceBanner } from '../components/GovernanceBanner';
+import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -138,6 +143,7 @@ type ArenaPhase =
   | 'SUMMARY';
 type HubTab =
   | 'bosses'
+  | 'multiplayer'
   | 'castle'
   | 'maze'
   | 'tower'
@@ -350,6 +356,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 }) => {
   const [profile, setProfile] = useState<GameArenaProfile>(() => loadArenaProfile(userId));
   const [soundOn, setSoundOn] = useState<boolean>(() => isGameSoundEnabled());
+  const [soundVolume, setSoundVolume] = useState<number>(() => getGameSoundVolume());
   const [phase, setPhase] = useState<ArenaPhase>('HUB');
   const [hubTab, setHubTab] = useState<HubTab>('bosses');
   const [confettiKey, setConfettiKey] = useState<number>(0);
@@ -2365,6 +2372,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
+      {/* Central M.1 Countdown, Daily Pretest Gate & Curfew Status */}
+      <GovernanceBanner compact />
+
       {/* Hero Companion & Status Strip (Single focal anchor) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
@@ -2501,28 +2511,48 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={toggleSound}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
-            >
-              {soundOn ? <Volume2 className="h-4 w-4 text-sky-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
-              {soundOn ? 'เปิดเสียงเกม' : 'ปิดเสียงเกม'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={toggleSound}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+              >
+                {soundOn ? <Volume2 className="h-4 w-4 text-sky-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
+                {soundOn ? `เสียง ${soundVolume}%` : 'ปิดเสียง'}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={soundVolume}
+                aria-label="ปรับระดับเสียงเกม"
+                onChange={(e) => {
+                  const nextVol = setGameSoundVolume(Number(e.target.value));
+                  setSoundVolume(nextVol);
+                  if (nextVol > 0 && !soundOn) {
+                    setSoundOn(true);
+                    setGameSoundEnabled(true);
+                  }
+                }}
+                className="w-20 accent-sky-600 cursor-pointer"
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Organized 2-Group Interactive Hub Navigation (7 Game Modes + Rewards & Leaderboard) */}
+      {/* Organized 2-Group Interactive Hub Navigation (Single-Player + Real-Time Multiplayer + Rewards) */}
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between rounded-xl bg-slate-100 p-1.5">
         <div className="flex flex-wrap items-center gap-1">
           {(
             [
               { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
+              { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
               { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
               { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
               { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
-              { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
+              { key: 'match', label: 'จับคู่สายฟ้า (360 คู่)', icon: Layers },
               { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
               { key: 'blitz', label: 'Speed Blitz', icon: Zap },
             ] as const
@@ -3353,6 +3383,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: REAL-TIME MULTIPLAYER ARENA (PvP 1v1, 30p Tournament, 2v2, 4-Tier AI Boss) */}
+      {hubTab === 'multiplayer' && (
+        <MultiplayerArenaPanel
+          currentUserId={userId}
+          defaultGradeLevel={currentGrade}
+        />
       )}
 
       {/* TAB: FULL GAME HISTORY & DETAILED COIN LEDGER */}

@@ -29,6 +29,9 @@ import {
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
+import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
+import { createMultiplayerHub } from './multiplayerRoutes.ts';
+import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import type { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
@@ -56,6 +59,8 @@ export interface ApiRouterOptions {
   googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
   /** Optional override for Firebase Bearer principal resolver in automated tests */
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+  /** Optional callback invoked with the MultiplayerHub so server.ts can attach WebSocket upgrades */
+  onMultiplayerHubCreated?: (hub: MultiplayerHub) => void;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -2510,6 +2515,24 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       firebasePrincipalResolver: options.firebasePrincipalResolver,
     })
   );
+
+  // Governance (Pretest/Curfew/Parent PIN/Settings/Announcements/CSV) + Server-Authoritative Economy & Game Sessions
+  router.use(
+    createGovernanceEconomyRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Real-Time Multiplayer Arena (PvP 1v1, Classroom Tournament 30p, Team 2v2, 4-Tier AI Boss)
+  const mpHub = createMultiplayerHub(db, {
+    sessionCookieName: SESSION_COOKIE_NAME,
+    googleTokenVerifier: options.googleTokenVerifier,
+    firebasePrincipalResolver: options.firebasePrincipalResolver,
+  });
+  router.use(mpHub.router);
+  options.onMultiplayerHubCreated?.(mpHub);
 
   return router;
 }

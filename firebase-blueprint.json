@@ -40,6 +40,9 @@
         "emailVerified": { "type": "boolean" },
         "parentalConsentAccepted": { "type": "boolean" },
         "parentalConsentAt": { "type": "string", "maxLength": 64 },
+        "gradeLevel": { "type": "string", "enum": ["P4", "P5", "P6"] },
+        "gradeAcademicYear": { "type": "number" },
+        "gradeLocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "lastLoginAt": { "type": "string", "format": "date-time" }
@@ -58,6 +61,55 @@
         "updatedAt",
         "lastLoginAt"
       ]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Central admin-managed system configuration including P6 M.1 exam date, Daily Pretest, and Curfew toggles.",
+      "type": "object",
+      "properties": {
+        "m1ExamDateP6": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "pretestEnabled": { "type": "boolean" },
+        "pretestStartHour": { "type": "number" },
+        "pretestPassScore": { "type": "number" },
+        "curfewEnabled": { "type": "boolean" },
+        "curfewStartHour": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["m1ExamDateP6", "pretestEnabled", "pretestStartHour", "pretestPassScore", "curfewEnabled", "curfewStartHour", "updatedByUid", "updatedAt"]
+    },
+    "SystemAnnouncement": {
+      "title": "SystemAnnouncement",
+      "description": "Admin-managed announcement banner displayed to users across deploys.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "severity": { "type": "string", "enum": ["info", "warning", "urgent"] },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "severity", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ActivityArchiveRecord": {
+      "title": "ActivityArchiveRecord",
+      "description": "Permanent cross-deploy activity and game run archive record in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "durationSec": { "type": "number" },
+        "pausedSec": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "category", "eventType", "title", "detail", "durationSec", "pausedSec", "createdAt"]
     },
     "StudentState": {
       "title": "StudentState",
@@ -197,7 +249,15 @@
   "firestore": {
     "/system_config/{configId}": {
       "schema": { "$ref": "#/entities/BootstrapSentinel" },
-      "description": "Stores permanent bootstrap lock sentinel at /system_config/bootstrap."
+      "description": "Stores permanent bootstrap lock sentinel at /system_config/bootstrap and central settings at /system_config/settings."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/SystemAnnouncement" },
+      "description": "Admin-managed system announcements readable by authenticated users."
+    },
+    "/activity_archive/{recordId}": {
+      "schema": { "$ref": "#/entities/ActivityArchiveRecord" },
+      "description": "Permanent cross-deploy activity and game run archive isolated per user."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

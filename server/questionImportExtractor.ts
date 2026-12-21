@@ -1,5 +1,5 @@
-import { GoogleGenAI, Type } from '@google/genai';
-import type { Difficulty, SubjectKey } from '../src/types/exam.ts';
+import { GoogleGenAI } from '@google/genai';
+import type { AcademicQcStatus, Difficulty, SubjectKey } from '../src/types/exam.ts';
 
 export interface ExtractedQuestionDraft {
   subject: SubjectKey;
@@ -12,6 +12,7 @@ export interface ExtractedQuestionDraft {
   explanation: string;
   hint: string;
   sourceTag: string;
+  qcStatus: AcademicQcStatus;
   confidenceNote?: string;
 }
 
@@ -39,6 +40,7 @@ const ALLOWED_MIME_TYPES = new Set<string>([
 ]);
 
 const MAX_BASE64_BYTES = 10 * 1024 * 1024; // 10 MB decoded binary limit
+const FALLBACK_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -57,6 +59,25 @@ function createGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 500 ||
+    status === 504 ||
+    /429|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|rate limit|ECONNRESET|ETIMEDOUT/i.test(msg)
+  );
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function normalizeSubject(raw: unknown, fallback: SubjectKey): SubjectKey {
@@ -146,71 +167,104 @@ export async function extractQuestionsFromExamMedia(params: {
       : 'Classify difficulty accurately as one of: "BASIC", "NORMAL", "HARD", "EXPERT".';
 
   const prompt = [
-    'You are an expert Thai Grade 6 -> Grade 7 (สอบเข้า ม.1) exam digitization assistant.',
+    'You are an expert Thai Grade 4–6 -> M.1 (สอบเข้า ม.1) exam digitization assistant.',
     'Carefully read the attached exam sheet (PDF or image) and extract EVERY multiple-choice question faithfully in Thai (or English if it is an English exam).',
     subjectDirective,
     difficultyDirective,
     'Rules:',
     '1. Extract the exact question text without losing numbers, units, or formulas.',
-    '2. Every question MUST have exactly 4 choices (remove leading labels like "ก.", "ข.", "1.", "A." from each choice string).',
-    '3. Determine correctIndex (0, 1, 2, or 3). If an answer key is visible on the sheet, follow it; otherwise solve carefully and verify your math/facts before setting correctIndex.',
-    '4. Provide a clear, concise Thai explanation showing how to arrive at the correct answer, plus a short helpful hint (without revealing the answer directly).',
+    '2. Every question MUST have exactly 4 distinct choices (remove leading labels like "ก.", "ข.", "1.", "A." from each choice string).',
+    '3. Determine correctIndex (0, 1, 2, or 3). If an answer key is visible on the sheet, follow it; otherwise solve carefully and verify before setting correctIndex.',
+    '4. Provide a clear, concise Thai explanation showing how to arrive at the correct answer, plus a short helpful hint WITHOUT revealing the final answer.',
     '5. Set topic and subtopic concisely in Thai matching Thai M.1 curriculum.',
-    '6. If any question relies on a complex diagram not fully readable from text alone, note that clearly in confidenceNote so the admin reviews it carefully.',
+    '6. If any question relies on a complex diagram not fully readable from text alone, note that clearly in confidenceNote so a human reviewer checks it.',
     '7. Extract up to 50 questions per file. Return an empty JSON array [] if no valid multiple-choice questions exist.',
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType,
-            data: cleanBase64,
-          },
+  const mediaBlockType = mimeType === 'application/pdf' ? 'document' : 'image';
+  const jsonSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        subject: {
+          type: 'string',
+          description: 'One of math, science, english, thai, social, aptitude',
         },
-        { text: prompt },
-      ],
-    },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            subject: {
-              type: Type.STRING,
-              description: 'One of math, science, english, thai, social, aptitude',
-            },
-            topic: { type: Type.STRING },
-            subtopic: { type: Type.STRING },
-            difficulty: {
-              type: Type.STRING,
-              description: 'One of BASIC, NORMAL, HARD, EXPERT',
-            },
-            question: { type: Type.STRING },
-            choices: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Exactly 4 answer choices without leading ก./ข./A./B. labels',
-            },
-            correctIndex: {
-              type: Type.INTEGER,
-              description: '0-based index (0, 1, 2, or 3) of the correct choice',
-            },
-            explanation: { type: Type.STRING },
-            hint: { type: Type.STRING },
-            confidenceNote: { type: Type.STRING },
-          },
-          required: ['subject', 'topic', 'difficulty', 'question', 'choices', 'correctIndex', 'explanation'],
+        topic: { type: 'string' },
+        subtopic: { type: 'string' },
+        difficulty: {
+          type: 'string',
+          description: 'One of BASIC, NORMAL, HARD, EXPERT',
         },
+        question: { type: 'string' },
+        choices: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Exactly 4 answer choices without leading ก./ข./A./B. labels',
+        },
+        correctIndex: {
+          type: 'integer',
+          description: '0-based index (0, 1, 2, or 3) of the correct choice',
+        },
+        explanation: { type: 'string' },
+        hint: { type: 'string' },
+        confidenceNote: { type: 'string' },
       },
+      required: ['subject', 'topic', 'difficulty', 'question', 'choices', 'correctIndex', 'explanation'],
     },
-  });
+  };
 
-  const rawText = (response.text ?? '[]').trim();
+  let rawText = '[]';
+  let lastError: unknown = null;
+
+  // Exponential backoff retry + fallback model chain on 503 / 429
+  for (const modelName of FALLBACK_MODELS) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: modelName,
+          input: [
+            {
+              type: mediaBlockType,
+              mime_type: mimeType,
+              data: cleanBase64,
+            } as unknown as { type: 'image'; mime_type: string; data: string },
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: jsonSchema,
+          },
+          store: false,
+        });
+        rawText = (interaction.output_text ?? '[]').trim();
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (!isRetryableGeminiError(err)) {
+          throw err;
+        }
+        const backoffMs = 600 * Math.pow(2, attempt);
+        await sleepMs(backoffMs);
+      }
+    }
+    if (!lastError) break;
+  }
+
+  if (lastError) {
+    const err = new Error(
+      `บริการ Gemini API ขัดข้องชั่วคราว (503/429) หลังลองใหม่และสลับโมเดลสำรองแล้ว กรุณาลองอีกครั้งภายหลัง`
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -252,6 +306,7 @@ export async function extractQuestionsFromExamMedia(params: {
     const hint = String(obj.hint || '').trim().slice(0, 240);
     const confidenceNote = String(obj.confidenceNote || '').trim().slice(0, 200);
 
+    // STRICT POLICY: Every AI-extracted draft is ALWAYS REVIEW_REQUIRED — AI never self-approves!
     drafts.push({
       subject: normalizeSubject(obj.subject, fallbackSubject),
       topic,
@@ -263,6 +318,7 @@ export async function extractQuestionsFromExamMedia(params: {
       explanation: explanation.slice(0, 2500),
       hint,
       sourceTag,
+      qcStatus: 'REVIEW_REQUIRED',
       ...(confidenceNote ? { confidenceNote } : {}),
     });
   }

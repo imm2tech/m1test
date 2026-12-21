@@ -86,12 +86,21 @@ import {
   recordFirestoreWrite,
 } from './firestoreUsage';
 
+import {
+  DEFAULT_P6_M1_EXAM_DATE,
+  computeEffectiveGradeLevel,
+  getBangkokAcademicYear,
+  gradeLevelToThai,
+  normalizeStudentGradeLevel,
+} from './gradePolicy';
+
 const PENDING_SIGNUP_META_KEY = 'smart_m1_pending_signup_meta_v302';
 
 interface PendingSignupMeta {
   username: string;
   displayName: string;
   role: 'STUDENT' | 'PARENT';
+  gradeLevel?: 'P4' | 'P5' | 'P6';
   parentalConsentAccepted: boolean;
 }
 
@@ -293,38 +302,57 @@ function mapFirebaseError(err: unknown): string {
 }
 
 function mapDocToAuthUser(id: string, data: Record<string, unknown>): AuthUser {
+  const role = (data.role as UserRole) || 'STUDENT';
+  const rawGrade = data.gradeLevel;
+  const rawAcademicYear =
+    typeof data.gradeAcademicYear === 'number' && Number.isFinite(data.gradeAcademicYear)
+      ? Math.floor(data.gradeAcademicYear)
+      : undefined;
+  const effectiveGrade =
+    rawGrade === 'P4' || rawGrade === 'P5' || rawGrade === 'P6'
+      ? computeEffectiveGradeLevel(rawGrade, rawAcademicYear).effectiveGrade
+      : undefined;
+
   return {
     id,
     username: String(data.username || sanitizeUsername(String(data.email || ''), id)),
     email: String(data.email || ''),
     displayName: String(data.displayName || data.username || 'ผู้ใช้'),
-    role: (data.role as UserRole) || 'STUDENT',
+    role,
     status: (data.status as AccountStatus) || 'ACTIVE',
     authProvider: String(data.authProvider || 'google'),
     emailVerified: Boolean(data.emailVerified),
     parentalConsentAccepted: Boolean(data.parentalConsentAccepted),
     parentalConsentAt:
       typeof data.parentalConsentAt === 'string' ? data.parentalConsentAt : null,
+    ...(effectiveGrade ? { gradeLevel: effectiveGrade } : {}),
+    ...(rawAcademicYear ? { gradeAcademicYear: rawAcademicYear } : {}),
+    ...(typeof data.gradeLocked === 'boolean' ? { gradeLocked: data.gradeLocked } : {}),
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
     lastLoginAt: data.lastLoginAt ? toIsoString(data.lastLoginAt) : null,
   };
 }
 
-function buildDefaultStudentStateDoc(uid: string, displayName: string) {
+function buildDefaultStudentStateDoc(
+  uid: string,
+  displayName: string,
+  gradeLevel: 'P4' | 'P5' | 'P6' = 'P6'
+) {
   const todayBkk = getBangkokDateKey();
+  const thaiGrade = gradeLevelToThai(gradeLevel);
   return {
     ownerUid: uid,
     profile: {
-      name: displayName.slice(0, 80) || 'นักเรียน ป.6',
-      grade: 'ป.6',
+      name: displayName.slice(0, 80) || `นักเรียน ${thaiGrade}`,
+      grade: thaiGrade,
       targetSchool: 'โรงเรียนเตรียมอุดมศึกษาพัฒนาการ / ห้องเรียนพิเศษ Gifted',
-      dailyGoalQuestions: 15,
+      dailyGoalQuestions: 20,
     },
     activeSessions: [],
     wrongBook: {},
     dailyPretest: {
-      defaultCount: 6,
+      defaultCount: 20,
       reminderEnabled: true,
       reminderTime: '18:00',
       currentStreak: 0,
@@ -334,7 +362,7 @@ function buildDefaultStudentStateDoc(uid: string, displayName: string) {
     },
     studyPlan: {
       startDate: todayBkk,
-      examDate: addDaysToYmd(todayBkk, 90),
+      examDate: DEFAULT_P6_M1_EXAM_DATE,
       baseDailyQuestions: 20,
       autoAdjustWorkload: true,
       completedMilestones: [],
@@ -460,6 +488,7 @@ export async function resolveFirebaseUserProfile(
     username?: string;
     displayName?: string;
     role?: 'STUDENT' | 'PARENT';
+    gradeLevel?: 'P4' | 'P5' | 'P6';
     parentalConsentAccepted?: boolean;
     authProvider?: 'google' | 'password';
     autoClaimOwnerBootstrap?: boolean;
@@ -600,6 +629,19 @@ export async function resolveFirebaseUserProfile(
   const pending = readPendingSignupMeta();
   const safeRole: 'STUDENT' | 'PARENT' =
     signupDefaults?.role === 'PARENT' || pending?.role === 'PARENT' ? 'PARENT' : 'STUDENT';
+  const chosenGradeLevel: 'P4' | 'P5' | 'P6' = normalizeStudentGradeLevel(
+    signupDefaults?.gradeLevel ?? pending?.gradeLevel ?? 'P6',
+    'P6'
+  );
+  const currentAcademicYear = getBangkokAcademicYear();
+  const gradeFields =
+    safeRole === 'STUDENT'
+      ? {
+          gradeLevel: chosenGradeLevel,
+          gradeAcademicYear: currentAcademicYear,
+          gradeLocked: true,
+        }
+      : {};
   const email = (fbUser.email || `${uid}@users.local`).trim().toLowerCase();
   const displayName = (
     signupDefaults?.displayName ||
@@ -630,6 +672,7 @@ export async function resolveFirebaseUserProfile(
       emailVerified: false,
       parentalConsentAccepted: true,
       parentalConsentAt: nowIso,
+      ...gradeFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       lastLoginAt: serverTimestamp(),
@@ -665,12 +708,16 @@ export async function resolveFirebaseUserProfile(
     emailVerified: true,
     parentalConsentAccepted: true,
     parentalConsentAt: nowIso,
+    ...gradeFields,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     lastLoginAt: serverTimestamp(),
   };
   batch.set(userRef, newUserDoc);
-  batch.set(doc(firestoreDb, 'student_states', uid), buildDefaultStudentStateDoc(uid, displayName));
+  batch.set(
+    doc(firestoreDb, 'student_states', uid),
+    buildDefaultStudentStateDoc(uid, displayName, chosenGradeLevel)
+  );
 
   try {
     await batch.commit();
@@ -686,7 +733,7 @@ export async function resolveFirebaseUserProfile(
     eventType: 'USER_REGISTERED',
     targetId: uid,
     status: 'SUCCESS',
-    detail: `New ${safeRole} account provisioned via ${providerId} (${username})`,
+    detail: `New ${safeRole} account provisioned via ${providerId} (${username}${safeRole === 'STUDENT' ? `, grade=${chosenGradeLevel}` : ''})`,
   });
 
   const created: AuthUser = {
@@ -700,6 +747,13 @@ export async function resolveFirebaseUserProfile(
     emailVerified: true,
     parentalConsentAccepted: true,
     parentalConsentAt: nowIso,
+    ...(safeRole === 'STUDENT'
+      ? {
+          gradeLevel: chosenGradeLevel,
+          gradeAcademicYear: currentAcademicYear,
+          gradeLocked: true,
+        }
+      : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
     lastLoginAt: nowIso,
@@ -831,6 +885,7 @@ export function subscribePersistentAuth(
  */
 export async function signInGooglePersistent(options: {
   role?: 'STUDENT' | 'PARENT';
+  gradeLevel?: 'P4' | 'P5' | 'P6';
   rememberMe?: boolean;
   parentalConsentAccepted?: boolean;
   autoClaimOwnerBootstrap?: boolean;
@@ -845,6 +900,7 @@ export async function signInGooglePersistent(options: {
     const cred = await signInWithPopup(firebaseAuth, provider);
     return await resolveFirebaseUserProfile(cred.user, {
       role: options.role ?? 'STUDENT',
+      gradeLevel: options.gradeLevel,
       parentalConsentAccepted: options.parentalConsentAccepted ?? true,
       authProvider: 'google',
       autoClaimOwnerBootstrap: options.autoClaimOwnerBootstrap,
@@ -860,10 +916,14 @@ export async function registerEmailPasswordPersistent(payload: {
   displayName: string;
   password: string;
   role: 'STUDENT' | 'PARENT';
+  gradeLevel?: 'P4' | 'P5' | 'P6';
   parentalConsentAccepted: boolean;
 }): Promise<PersistentAuthResult> {
   if (payload.role === 'STUDENT' && !payload.parentalConsentAccepted) {
     throw new Error('กรุณายืนยันความยินยอมจากผู้ปกครอง (Parental Consent) ก่อนสมัครบัญชีนักเรียน');
+  }
+  if (payload.role === 'STUDENT' && !payload.gradeLevel) {
+    throw new Error('กรุณาเลือกระดับชั้นเรียน (ป.4 / ป.5 / ป.6) ก่อนสมัครบัญชีนักเรียน');
   }
   if (payload.password.trim().length === 0 || payload.password.length < 6) {
     throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
@@ -876,6 +936,7 @@ export async function registerEmailPasswordPersistent(payload: {
     username: payload.username,
     displayName: payload.displayName || payload.username,
     role: payload.role,
+    gradeLevel: payload.gradeLevel,
     parentalConsentAccepted: true,
   });
 
@@ -899,6 +960,7 @@ export async function registerEmailPasswordPersistent(payload: {
       username: payload.username,
       displayName: payload.displayName || payload.username,
       role: payload.role,
+      gradeLevel: payload.gradeLevel,
       parentalConsentAccepted: true,
       authProvider: 'password',
     });
@@ -3082,3 +3144,224 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
         : `ย้ายข้อมูลเข้าสู่ Cloud Firestore สำเร็จ (ผู้ใช้ใหม่ ${migratedUsers}, ข้ามที่มีอยู่แล้ว ${skippedExistingUsers}, โปรไฟล์นักเรียน ${migratedStates}, ประวัติสอบ ${migratedExamHistory})`,
   };
 }
+
+/* ==================== ADMIN GRADE OVERRIDE, SETTINGS, ANNOUNCEMENTS & ARCHIVE ==================== */
+
+export async function adminSetUserGradeFirestore(
+  userId: string,
+  gradeLevel: 'P4' | 'P5' | 'P6'
+): Promise<{ ok: boolean; gradeLevel: 'P4' | 'P5' | 'P6'; gradeAcademicYear: number }> {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) throw new Error('Authentication required');
+  const academicYear = getBangkokAcademicYear();
+  try {
+    await updateDoc(doc(firestoreDb, 'users', userId), {
+      gradeLevel,
+      gradeAcademicYear: academicYear,
+      gradeLocked: true,
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreWrite(1);
+    await writeAuditLogSafe({
+      actorUid: fbUser.uid,
+      actorRole: cachedCurrentUser?.role || 'ADMIN',
+      eventType: 'ADMIN_SET_USER_GRADE',
+      targetId: userId,
+      status: 'SUCCESS',
+      detail: `Admin changed student grade to ${gradeLevel} (academicYear=${academicYear})`,
+    });
+    return { ok: true, gradeLevel, gradeAcademicYear: academicYear };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+  }
+}
+
+export interface FirestoreSystemSettings {
+  m1ExamDateP6: string;
+  pretestEnabled: boolean;
+  pretestStartHour: number;
+  pretestPassScore: number;
+  curfewEnabled: boolean;
+  curfewStartHour: number;
+  updatedByUid?: string;
+  updatedAt?: string;
+}
+
+export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSettings> {
+  const defaults: FirestoreSystemSettings = {
+    m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+    pretestEnabled: true,
+    pretestStartHour: 18,
+    pretestPassScore: 14,
+    curfewEnabled: true,
+    curfewStartHour: 20,
+  };
+  if (!firebaseAuth.currentUser) return defaults;
+  try {
+    const snap = await getDoc(doc(firestoreDb, 'system_config', 'settings'));
+    recordFirestoreRead(1);
+    if (!snap.exists()) return defaults;
+    const d = snap.data() as Record<string, unknown>;
+    return {
+      m1ExamDateP6:
+        typeof d.m1ExamDateP6 === 'string' && d.m1ExamDateP6.length === 10
+          ? d.m1ExamDateP6
+          : defaults.m1ExamDateP6,
+      pretestEnabled: typeof d.pretestEnabled === 'boolean' ? d.pretestEnabled : true,
+      pretestStartHour:
+        typeof d.pretestStartHour === 'number' ? d.pretestStartHour : defaults.pretestStartHour,
+      pretestPassScore:
+        typeof d.pretestPassScore === 'number' ? d.pretestPassScore : defaults.pretestPassScore,
+      curfewEnabled: typeof d.curfewEnabled === 'boolean' ? d.curfewEnabled : true,
+      curfewStartHour:
+        typeof d.curfewStartHour === 'number' ? d.curfewStartHour : defaults.curfewStartHour,
+      updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
+      updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function saveSystemSettingsFirestore(
+  settings: Omit<FirestoreSystemSettings, 'updatedByUid' | 'updatedAt'>
+): Promise<FirestoreSystemSettings> {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) throw new Error('Authentication required');
+  const payload = {
+    m1ExamDateP6: normalizeCalendarDateYmd(settings.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE),
+    pretestEnabled: Boolean(settings.pretestEnabled),
+    pretestStartHour: Math.max(0, Math.min(23, Math.floor(settings.pretestStartHour))),
+    pretestPassScore: Math.max(1, Math.min(20, Math.floor(settings.pretestPassScore))),
+    curfewEnabled: Boolean(settings.curfewEnabled),
+    curfewStartHour: Math.max(12, Math.min(23, Math.floor(settings.curfewStartHour))),
+    updatedByUid: fbUser.uid,
+    updatedAt: serverTimestamp(),
+  };
+  await setDoc(doc(firestoreDb, 'system_config', 'settings'), payload);
+  recordFirestoreWrite(1);
+  return {
+    ...payload,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export interface FirestoreAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'warning' | 'urgent';
+  active: boolean;
+  createdByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listAnnouncementsFirestore(includeInactive = false): Promise<FirestoreAnnouncement[]> {
+  if (!firebaseAuth.currentUser) return [];
+  try {
+    const q = includeInactive
+      ? query(collection(firestoreDb, 'announcements'), orderBy('updatedAt', 'desc'), limit(25))
+      : query(collection(firestoreDb, 'announcements'), where('active', '==', true), limit(15));
+    const snap = await getDocs(q);
+    recordFirestoreRead(snap.size || 1);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      return {
+        id: docSnap.id,
+        title: String(d.title || ''),
+        body: String(d.body || ''),
+        severity:
+          d.severity === 'urgent' || d.severity === 'warning' ? d.severity : 'info',
+        active: Boolean(d.active),
+        createdByUid: String(d.createdByUid || ''),
+        createdAt: toIsoString(d.createdAt),
+        updatedAt: toIsoString(d.updatedAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAnnouncementFirestore(payload: {
+  id?: string;
+  title: string;
+  body: string;
+  severity: 'info' | 'warning' | 'urgent';
+  active: boolean;
+}): Promise<FirestoreAnnouncement> {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) throw new Error('Authentication required');
+  const id = sanitizeDocId(payload.id || `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const nowIso = new Date().toISOString();
+  const ref = doc(firestoreDb, 'announcements', id);
+  const existingSnap = await getDoc(ref);
+  recordFirestoreRead(1);
+  if (existingSnap.exists()) {
+    await updateDoc(ref, {
+      title: payload.title.trim().slice(0, 140),
+      body: payload.body.trim().slice(0, 1000),
+      severity: payload.severity,
+      active: Boolean(payload.active),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(ref, {
+      id,
+      title: payload.title.trim().slice(0, 140),
+      body: payload.body.trim().slice(0, 1000),
+      severity: payload.severity,
+      active: Boolean(payload.active),
+      createdByUid: fbUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  recordFirestoreWrite(1);
+  return {
+    id,
+    title: payload.title.trim().slice(0, 140),
+    body: payload.body.trim().slice(0, 1000),
+    severity: payload.severity,
+    active: Boolean(payload.active),
+    createdByUid: fbUser.uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function deleteAnnouncementFirestore(id: string): Promise<void> {
+  await deleteDoc(doc(firestoreDb, 'announcements', sanitizeDocId(id)));
+  recordFirestoreDelete(1);
+}
+
+export async function archiveActivityToFirestore(params: {
+  category: string;
+  eventType: string;
+  title: string;
+  detail: string;
+  durationSec?: number;
+  pausedSec?: number;
+}): Promise<void> {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) return;
+  try {
+    const id = sanitizeDocId(`arc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    await setDoc(doc(firestoreDb, 'activity_archive', id), {
+      id,
+      ownerUid: fbUser.uid,
+      category: params.category.slice(0, 40) || 'general',
+      eventType: params.eventType.slice(0, 64) || 'event',
+      title: params.title.slice(0, 180) || 'กิจกรรม',
+      detail: params.detail.slice(0, 500),
+      durationSec: Math.max(0, Math.min(86400, Math.round(params.durationSec ?? 0))),
+      pausedSec: Math.max(0, Math.min(86400, Math.round(params.pausedSec ?? 0))),
+      createdAt: serverTimestamp(),
+    });
+    recordFirestoreWrite(1);
+  } catch {
+    // best-effort archive
+  }
+}
+

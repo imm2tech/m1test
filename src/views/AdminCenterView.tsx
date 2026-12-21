@@ -91,6 +91,7 @@ import { AcademicQualityControlPanel } from '../components/AcademicQualityContro
 import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
+import { AdminGovernancePanel } from '../components/AdminGovernancePanel';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -133,6 +134,7 @@ interface AdminCenterViewProps {
 
 type AdminTab =
   | 'monitor'
+  | 'governance'
   | 'users'
   | 'academic_qc'
   | 'mastery_policy'
@@ -865,6 +867,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               label: 'ติดตามผู้ใช้งาน & ภาพหน้าจอ',
             },
             {
+              key: 'governance',
+              label: 'วันสอบ ม.1 · Pretest · เคอร์ฟิว · CSV',
+            },
+            {
               key: 'users',
               label:
                 pendingApprovalUsers.length > 0
@@ -907,6 +913,14 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
 
       {/* ==================== TAB 0: LIVE MONITOR, ACTIVITY & SCREEN SNAPSHOTS ==================== */}
       {tab === 'monitor' && <AdminActivityMonitorPanel managedUsers={managedUsers} />}
+
+      {/* ==================== TAB 0.2: GOVERNANCE, EXAM DATE, PRETEST, CURFEW & CSV ==================== */}
+      {tab === 'governance' && (
+        <AdminGovernancePanel
+          users={managedUsers}
+          onRefreshUsers={() => void refreshAdminServerData()}
+        />
+      )}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
       {tab === 'mastery_policy' && (

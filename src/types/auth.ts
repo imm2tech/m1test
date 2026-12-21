@@ -21,6 +21,9 @@ export interface AuthUser {
   emailVerified: boolean;
   parentalConsentAccepted: boolean;
   parentalConsentAt: string | null;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
+  gradeAcademicYear?: number;
+  gradeLocked?: boolean;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;

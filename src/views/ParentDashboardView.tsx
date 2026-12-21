@@ -20,6 +20,8 @@ import {
   Check,
   Printer,
   GraduationCap,
+  KeyRound,
+  Unlock,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -56,6 +58,11 @@ import {
 import { downloadParentProgressPdf } from '../lib/parentReportPdf';
 import { computeParentWeeklySummary } from '../lib/parentWeeklySummary';
 import { APP_BRAND_NAME, APP_VERSION_TAG } from '../lib/appVersion';
+import {
+  fetchGovernanceStatus,
+  setParentCurfewPinApi,
+  unlockCurfewApi,
+} from '../lib/governanceClient';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   INTEGRITY_EVENT_LABELS,
@@ -93,6 +100,13 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [copiedLineSummary, setCopiedLineSummary] = useState<boolean>(false);
   const [expandedEvidenceSessionId, setExpandedEvidenceSessionId] = useState<string | null>(null);
+  const [parentHasPin, setParentHasPin] = useState<boolean>(false);
+  const [newCurfewPin, setNewCurfewPin] = useState<string>('');
+  const [unlockPinInput, setUnlockPinInput] = useState<string>('');
+  const [unlockReasonInput, setUnlockReasonInput] = useState<string>('อนุญาตให้ติวสอบเพิ่มเติมคืนนี้');
+  const [curfewMsg, setCurfewMsg] = useState<string | null>(null);
+  const [curfewErr, setCurfewErr] = useState<string | null>(null);
+  const [curfewBusy, setCurfewBusy] = useState<boolean>(false);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     description: string;
@@ -119,6 +133,54 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       setLoadingChildren(false);
     }
   }, [isParentRole]);
+
+  useEffect(() => {
+    if (!isParentRole) return;
+    void fetchGovernanceStatus('status')
+      .then((res) => setParentHasPin(Boolean(res.parentHasPin)))
+      .catch(() => {});
+  }, [isParentRole]);
+
+  const handleSaveParentCurfewPin = async () => {
+    setCurfewErr(null);
+    setCurfewMsg(null);
+    if (!/^\d{4,8}$/.test(newCurfewPin.trim())) {
+      setCurfewErr('กรุณาตั้งรหัส PIN เป็นตัวเลข 4–8 หลัก');
+      return;
+    }
+    setCurfewBusy(true);
+    try {
+      const res = await setParentCurfewPinApi(newCurfewPin.trim());
+      setParentHasPin(true);
+      setNewCurfewPin('');
+      setCurfewMsg(res.message || 'บันทึกรหัส PIN ปลดล็อกเคอร์ฟิวเรียบร้อยแล้ว');
+    } catch (err) {
+      setCurfewErr(err instanceof Error ? err.message : 'บันทึกรหัส PIN ไม่สำเร็จ');
+    } finally {
+      setCurfewBusy(false);
+    }
+  };
+
+  const handleUnlockChildCurfew = async () => {
+    if (!selectedStudentId) return;
+    setCurfewErr(null);
+    setCurfewMsg(null);
+    setCurfewBusy(true);
+    try {
+      const res = await unlockCurfewApi({
+        studentUserId: selectedStudentId,
+        pin: unlockPinInput.trim(),
+        reason: unlockReasonInput.trim() || 'ผู้ปกครองปลดล็อกเคอร์ฟิวคืนนี้',
+        parentLinkVerified: linkedChildren.some((c) => c.studentId === selectedStudentId),
+      });
+      setUnlockPinInput('');
+      setCurfewMsg(res.message || 'ปลดล็อกเคอร์ฟิวคืนนี้ให้ลูกเรียบร้อยแล้ว');
+    } catch (err) {
+      setCurfewErr(err instanceof Error ? err.message : 'ปลดล็อกเคอร์ฟิวไม่สำเร็จ');
+    } finally {
+      setCurfewBusy(false);
+    }
+  };
 
   useEffect(() => {
     void refreshChildren();
@@ -551,6 +613,96 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
               })}
             </div>
           )}
+
+          {/* Parent Curfew PIN Setup & Unlock Tonight Control */}
+          <div className="border-t border-slate-100 pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                <KeyRound className="h-4 w-4 text-indigo-600" />
+                รหัส PIN ผู้ปกครองสำหรับปลดล็อกเคอร์ฟิว (จันทร์–ศุกร์ หลัง 20:00 น.)
+              </div>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                  parentHasPin
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {parentHasPin ? 'ตั้งรหัส PIN แบบเข้ารหัสแล้ว' : 'ยังไม่ได้ตั้งรหัส PIN'}
+              </span>
+            </div>
+
+            {curfewErr && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {curfewErr}
+              </div>
+            )}
+            {curfewMsg && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                {curfewMsg}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="text-xs font-semibold text-slate-700">
+                  1) ตั้ง/เปลี่ยนรหัส PIN ผู้ปกครอง (ตัวเลข 4–8 หลัก, เก็บแบบแฮช)
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={newCurfewPin}
+                    onChange={(e) => setNewCurfewPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="เช่น 2569"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={curfewBusy}
+                    onClick={() => void handleSaveParentCurfewPin()}
+                    className="rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    บันทึก PIN
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                <div className="text-xs font-semibold text-indigo-900">
+                  2) ปลดล็อกเคอร์ฟิวคืนนี้ให้ลูกที่เลือก (ผิด 5 ครั้งพัก 10 นาที)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={unlockPinInput}
+                    onChange={(e) => setUnlockPinInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="กรอก PIN ผู้ปกครอง"
+                    className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={unlockReasonInput}
+                    onChange={(e) => setUnlockReasonInput(e.target.value)}
+                    placeholder="เหตุผลการปลดล็อก"
+                    className="flex-1 min-w-[140px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={curfewBusy || !selectedStudentId}
+                    onClick={() => void handleUnlockChildCurfew()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    ปลดล็อกคืนนี้
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
