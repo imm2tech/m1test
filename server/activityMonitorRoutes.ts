@@ -822,8 +822,10 @@ export function createActivityMonitorRouter(
     const starsEarned = clampNonNegativeInt(req.body?.starsEarned, 3);
     const activeSec = clampNonNegativeInt(req.body?.activeSec, 86_400);
     const pausedSec = clampNonNegativeInt(req.body?.pausedSec, 86_400);
-    const coinsEarned = clampNonNegativeInt(req.body?.coinsEarned, 100_000);
-    const xpEarned = clampNonNegativeInt(req.body?.xpEarned, 100_000);
+    const maxRunCoins = gameMode === 'tower_climb' ? 120 : 200;
+    const maxRunXp = gameMode === 'tower_climb' ? 180 : 300;
+    const coinsEarned = clampNonNegativeInt(req.body?.coinsEarned, maxRunCoins);
+    const xpEarned = clampNonNegativeInt(req.body?.xpEarned, maxRunXp);
     const meta =
       req.body?.meta && typeof req.body.meta === 'object'
         ? (req.body.meta as Record<string, unknown>)

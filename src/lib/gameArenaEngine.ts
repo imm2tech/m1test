@@ -696,7 +696,7 @@ export function syncBadges(profile: GameArenaProfile): GameArenaProfile {
 
 export function applyArenaAnswerProgress(
   profile: GameArenaProfile,
-  params: { isCorrect: boolean; currentCombo: number; speedCrit?: boolean }
+  params: { isCorrect: boolean; currentCombo: number; speedCrit?: boolean; skipCoinGrant?: boolean }
 ): GameArenaProfile {
   const today = getBangkokDateKey();
   const baseQuests =
@@ -713,7 +713,12 @@ export function applyArenaAnswerProgress(
   });
 
   const speedBonus = params.isCorrect && params.speedCrit ? 4 : 0;
-  const earnedCoins = params.isCorrect ? (params.currentCombo >= 3 ? 12 : 8) + speedBonus : 0;
+  const earnedCoins =
+    params.skipCoinGrant
+      ? 0
+      : params.isCorrect
+        ? (params.currentCombo >= 3 ? 12 : 8) + speedBonus
+        : 0;
   const earnedXp = params.isCorrect ? (params.currentCombo >= 3 ? 18 : 12) + speedBonus : 2;
 
   return syncBadges({

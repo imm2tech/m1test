@@ -94,7 +94,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
-          'curfewEnabled', 'curfewStartHour', 'updatedByUid', 'updatedAt'
+          'curfewEnabled', 'curfewStartHour', 'enabledGameModes', 'antiGuessingPolicy',
+          'updatedByUid', 'updatedAt'
         ]) &&
         data.m1ExamDateP6 is string && data.m1ExamDateP6.size() == 10 &&
         data.m1ExamDateP6.matches('^20[2-9][0-9]-[0-1][0-9]-[0-3][0-9]$') &&
@@ -103,9 +104,79 @@ service cloud.firestore {
         data.pretestPassScore is number && data.pretestPassScore >= 1 && data.pretestPassScore <= 20 &&
         data.curfewEnabled is bool &&
         data.curfewStartHour is number && data.curfewStartHour >= 12 && data.curfewStartHour <= 23 &&
+        (!('enabledGameModes' in data) || data.enabledGameModes is map) &&
+        (!('antiGuessingPolicy' in data) || data.antiGuessingPolicy is map) &&
         isValidId(data.updatedByUid) &&
         data.updatedByUid == request.auth.uid &&
         data.updatedAt == request.time;
+    }
+
+    function isValidLiveControlGlobal(data) {
+      return data.keys().hasAll([
+          'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
+          'globalGameKillReason', 'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
+          'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
+          'globalGameKillReason', 'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
+          'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.forceCloseAllGamesSeq is number && data.forceCloseAllGamesSeq >= 0 &&
+        data.forceCloseAllReason is string && data.forceCloseAllReason.size() <= 300 &&
+        data.globalGameKillSwitch is bool &&
+        data.globalGameKillReason is string && data.globalGameKillReason.size() <= 300 &&
+        data.globalAlertId is string && data.globalAlertId.size() <= 80 &&
+        data.globalAlertTitle is string && data.globalAlertTitle.size() <= 140 &&
+        data.globalAlertBody is string && data.globalAlertBody.size() <= 600 &&
+        data.globalAlertSeverity in ['info', 'warning', 'urgent'] &&
+        data.globalAlertSentAt is string && data.globalAlertSentAt.size() <= 64 &&
+        data.globalAlertSentByName is string && data.globalAlertSentByName.size() <= 80 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserControl(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
+          'useCustomGameAccess', 'gameArenaEnabled', 'allowedGameModes',
+          'forceCloseGameSeq', 'forceCloseReason',
+          'activeAlertId', 'activeAlertTitle', 'activeAlertBody',
+          'activeAlertSeverity', 'activeAlertSentAt', 'activeAlertSentByName',
+          'alertAckId', 'alertAckAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
+          'useCustomGameAccess', 'gameArenaEnabled', 'allowedGameModes',
+          'forceCloseGameSeq', 'forceCloseReason',
+          'activeAlertId', 'activeAlertTitle', 'activeAlertBody',
+          'activeAlertSeverity', 'activeAlertSentAt', 'activeAlertSentByName',
+          'alertAckId', 'alertAckAt', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.lockScope in ['NONE', 'GAME_ONLY', 'FULL_APP'] &&
+        data.lockReason is string && data.lockReason.size() <= 300 &&
+        data.lockedByUid is string && data.lockedByUid.size() <= 128 &&
+        data.lockedAt is string && data.lockedAt.size() <= 64 &&
+        data.useCustomGameAccess is bool &&
+        data.gameArenaEnabled is bool &&
+        data.allowedGameModes is map &&
+        data.forceCloseGameSeq is number && data.forceCloseGameSeq >= 0 &&
+        data.forceCloseReason is string && data.forceCloseReason.size() <= 300 &&
+        data.activeAlertId is string && data.activeAlertId.size() <= 80 &&
+        data.activeAlertTitle is string && data.activeAlertTitle.size() <= 140 &&
+        data.activeAlertBody is string && data.activeAlertBody.size() <= 600 &&
+        data.activeAlertSeverity in ['info', 'warning', 'urgent'] &&
+        data.activeAlertSentAt is string && data.activeAlertSentAt.size() <= 64 &&
+        data.activeAlertSentByName is string && data.activeAlertSentByName.size() <= 80 &&
+        data.alertAckId is string && data.alertAckId.size() <= 80 &&
+        data.alertAckAt is string && data.alertAckAt.size() <= 64 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
     }
 
     function isValidAnnouncement(data, announcementId) {
@@ -355,9 +426,9 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // One-time permanent SUPER_ADMIN bootstrap lock & Admin-managed Central System Settings
+    // One-time permanent SUPER_ADMIN bootstrap lock, Central Settings & Live Control Global Broadcast
     match /system_config/{configId} {
-      allow get: if isSignedIn() && configId in ['bootstrap', 'settings'];
+      allow get: if isSignedIn() && configId in ['bootstrap', 'settings', 'live_control'];
       allow list: if false;
       allow create: if (
           configId == 'bootstrap' &&
@@ -369,15 +440,67 @@ service cloud.firestore {
           configId == 'settings' &&
           isAdmin() &&
           isValidSystemSettings(incoming())
+        ) || (
+          configId == 'live_control' &&
+          isAdmin() &&
+          isValidLiveControlGlobal(incoming())
         );
-      allow update: if configId == 'settings' &&
-        isAdmin() &&
-        isValidSystemSettings(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
-          'curfewEnabled', 'curfewStartHour', 'updatedByUid', 'updatedAt'
-        ]);
+      allow update: if (
+          configId == 'settings' &&
+          isAdmin() &&
+          isValidSystemSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'm1ExamDateP6', 'pretestEnabled', 'pretestStartHour', 'pretestPassScore',
+            'curfewEnabled', 'curfewStartHour', 'enabledGameModes', 'antiGuessingPolicy',
+            'updatedByUid', 'updatedAt'
+          ])
+        ) || (
+          configId == 'live_control' &&
+          isAdmin() &&
+          isValidLiveControlGlobal(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
+            'globalGameKillReason', 'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
+            'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
+            'updatedByUid', 'updatedAt'
+          ])
+        );
       allow delete: if false;
+    }
+
+    // Real-Time Per-User Live Controls (Admin manages lock/game access/alerts; owner may ONLY acknowledge alert)
+    match /user_controls/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isAdmin() &&
+        isValidUserControl(incoming(), uid) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isSignedIn() &&
+        isValidUserControl(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin can modify any live control field for the target user
+          (isAdmin() &&
+            incoming().updatedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
+              'useCustomGameAccess', 'gameArenaEnabled', 'allowedGameModes',
+              'forceCloseGameSeq', 'forceCloseReason',
+              'activeAlertId', 'activeAlertTitle', 'activeAlertBody',
+              'activeAlertSeverity', 'activeAlertSentAt', 'activeAlertSentByName',
+              'alertAckId', 'alertAckAt', 'updatedByUid', 'updatedAt'
+            ])) ||
+          // Tier 2: Target user owner may ONLY record alert acknowledgement (cannot alter lock/game permissions)
+          (isOwner(uid) &&
+            incoming().updatedByUid == existing().updatedByUid &&
+            incoming().alertAckId == existing().activeAlertId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['alertAckId', 'alertAckAt', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
     }
 
     // Admin-Managed Announcements (persistent across deploys)

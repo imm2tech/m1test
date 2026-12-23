@@ -150,6 +150,9 @@ import {
 import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
 import { GameArenaView } from './views/GameArenaView';
+import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
+import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
+import type { GlobalLiveControlRecord, UserControlRecord } from './lib/userControlTypes';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
 
@@ -314,10 +317,137 @@ export default function App() {
     getBrowserNotificationPermission()
   );
 
+  // Real-Time Admin Live Controls (Instant Lock, Force-Close Game, Per-User Game Access, Instant Alerts)
+  const [liveUserControl, setLiveUserControl] = useState<UserControlRecord | null>(null);
+  const [liveGlobalControl, setLiveGlobalControl] = useState<GlobalLiveControlRecord | null>(null);
+  const [forceCloseSignal, setForceCloseSignal] = useState<{ seq: number; reason: string } | null>(null);
+  const [forceCloseNotice, setForceCloseNotice] = useState<{ seq: number; reason: string } | null>(null);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const seenUserForceSeqRef = useRef<number | null>(null);
+  const seenGlobalForceSeqRef = useRef<number | null>(null);
+
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
   const saveTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
+
+  // Dual-channel real-time subscription (Firestore onSnapshot + Authenticated Express SSE)
+  useEffect(() => {
+    if (!authUser) {
+      setLiveUserControl(null);
+      setLiveGlobalControl(null);
+      setForceCloseSignal(null);
+      setForceCloseNotice(null);
+      seenUserForceSeqRef.current = null;
+      seenGlobalForceSeqRef.current = null;
+      return;
+    }
+
+    const uid = authUser.id;
+    const isExempt = authUser.role === 'ADMIN' || authUser.role === 'SUPER_ADMIN';
+    seenUserForceSeqRef.current = null;
+    seenGlobalForceSeqRef.current = null;
+
+    const unsub = subscribeLiveUserControl(uid, ({ userControl, globalControl }) => {
+      setLiveUserControl(userControl);
+      setLiveGlobalControl(globalControl);
+
+      if (isExempt) return;
+
+      // Detect newly triggered per-user force-close game command
+      if (seenUserForceSeqRef.current === null) {
+        seenUserForceSeqRef.current = userControl.forceCloseGameSeq;
+      } else if (userControl.forceCloseGameSeq > seenUserForceSeqRef.current) {
+        seenUserForceSeqRef.current = userControl.forceCloseGameSeq;
+        const reason =
+          userControl.forceCloseReason ||
+          'ผู้ดูแลระบบสั่งปิดเกมทันที กรุณากลับไปทำแบบฝึกหัดหรือข้อสอบครับ';
+        const signal = { seq: Date.now(), reason };
+        setForceCloseSignal(signal);
+        setForceCloseNotice(signal);
+        if (userControl.lockScope === 'GAME_ONLY' || !userControl.gameArenaEnabled) {
+          setActiveModule((prev) => (prev === 'game_arena' ? 'dashboard' : prev));
+        }
+      }
+
+      // Detect newly triggered global force-close-all-games command
+      if (seenGlobalForceSeqRef.current === null) {
+        seenGlobalForceSeqRef.current = globalControl.forceCloseAllGamesSeq;
+      } else if (globalControl.forceCloseAllGamesSeq > seenGlobalForceSeqRef.current) {
+        seenGlobalForceSeqRef.current = globalControl.forceCloseAllGamesSeq;
+        const reason =
+          globalControl.forceCloseAllReason ||
+          'ผู้ดูแลระบบสั่งปิดเกมทุกคนทันที กรุณากลับไปเตรียมตัวสอบครับ';
+        const signal = { seq: Date.now(), reason };
+        setForceCloseSignal(signal);
+        setForceCloseNotice(signal);
+        if (globalControl.globalGameKillSwitch) {
+          setActiveModule((prev) => (prev === 'game_arena' ? 'dashboard' : prev));
+        }
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [authUser?.id, authUser?.role]);
+
+  const activeLiveAlert = useMemo<ActiveLiveAlert | null>(() => {
+    if (!authUser || isAdminRole) return null;
+    if (
+      liveUserControl?.activeAlertId &&
+      liveUserControl.activeAlertId !== liveUserControl.alertAckId &&
+      !dismissedAlertIds[liveUserControl.activeAlertId]
+    ) {
+      return {
+        id: liveUserControl.activeAlertId,
+        scope: 'user',
+        title: liveUserControl.activeAlertTitle || 'ข้อความด่วนจากผู้ดูแลระบบ',
+        body: liveUserControl.activeAlertBody,
+        severity: liveUserControl.activeAlertSeverity,
+        sentAt: liveUserControl.activeAlertSentAt,
+        sentByName: liveUserControl.activeAlertSentByName || 'ผู้ดูแลระบบ',
+      };
+    }
+    if (liveGlobalControl?.globalAlertId && !dismissedAlertIds[liveGlobalControl.globalAlertId]) {
+      let alreadyAckGlobal = false;
+      try {
+        alreadyAckGlobal =
+          localStorage.getItem(`smart_m1_ack_galert_${authUser.id}`) === liveGlobalControl.globalAlertId;
+      } catch {
+        alreadyAckGlobal = false;
+      }
+      if (!alreadyAckGlobal) {
+        return {
+          id: liveGlobalControl.globalAlertId,
+          scope: 'global',
+          title: liveGlobalControl.globalAlertTitle || 'ประกาศด่วนจากผู้ดูแลระบบ',
+          body: liveGlobalControl.globalAlertBody,
+          severity: liveGlobalControl.globalAlertSeverity,
+          sentAt: liveGlobalControl.globalAlertSentAt,
+          sentByName: liveGlobalControl.globalAlertSentByName || 'ผู้ดูแลระบบ',
+        };
+      }
+    }
+    return null;
+  }, [authUser, dismissedAlertIds, isAdminRole, liveGlobalControl, liveUserControl]);
+
+  const handleAcknowledgeLiveAlert = useCallback(
+    (alert: ActiveLiveAlert) => {
+      setDismissedAlertIds((prev) => ({ ...prev, [alert.id]: true }));
+      if (!authUser) return;
+      if (alert.scope === 'global') {
+        try {
+          localStorage.setItem(`smart_m1_ack_galert_${authUser.id}`, alert.id);
+        } catch {
+          // ignore storage quota
+        }
+      } else {
+        void acknowledgeLiveAlert(authUser.id, alert.id);
+      }
+    },
+    [authUser]
+  );
 
   // WP-05: Hydrate server-authoritative versioned MasteryPolicyConfig once on startup
   useEffect(() => {
@@ -2585,8 +2715,13 @@ export default function App() {
               {activeModule === 'game_arena' && isModuleAllowedForRole('game_arena', authUser.role) && (
                 <GameArenaView
                   userId={authUser.id}
+                  userRole={authUser.role}
                   studentName={db.profile.name}
                   currentGrade={normalizeGradeLevel(db.profile.grade)}
+                  liveUserControl={liveUserControl}
+                  liveGlobalControl={liveGlobalControl}
+                  forceCloseSignal={forceCloseSignal}
+                  onExitToDashboard={() => setActiveModule('dashboard')}
                 />
               )}
 
@@ -2776,6 +2911,17 @@ export default function App() {
         onChooseUnseenOnly={() => void handleResolveShortfall('use_unseen_only')}
         onChooseIncludeRepeats={() => void handleResolveShortfall('include_review_repeats')}
         onCancel={() => setPendingShortfall(null)}
+      />
+
+      <LiveControlOverlay
+        isExemptAdmin={Boolean(isAdminRole)}
+        userControl={liveUserControl}
+        globalControl={liveGlobalControl}
+        activeAlert={activeLiveAlert}
+        forceCloseNotice={forceCloseNotice}
+        onAcknowledgeAlert={handleAcknowledgeLiveAlert}
+        onDismissForceCloseNotice={() => setForceCloseNotice(null)}
+        onLogout={() => void handleLogout()}
       />
     </div>
   );

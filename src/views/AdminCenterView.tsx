@@ -92,6 +92,7 @@ import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import { AdminGovernancePanel } from '../components/AdminGovernancePanel';
+import { AdminLiveControlPanel } from '../components/AdminLiveControlPanel';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -133,6 +134,7 @@ interface AdminCenterViewProps {
 }
 
 type AdminTab =
+  | 'live_control'
   | 'monitor'
   | 'governance'
   | 'users'
@@ -863,6 +865,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         {(
           [
             {
+              key: 'live_control',
+              label: 'ควบคุมผู้ใช้สด (ปิดเกม · ล็อก · เตือนทันที)',
+            },
+            {
               key: 'monitor',
               label: 'ติดตามผู้ใช้งาน & ภาพหน้าจอ',
             },
@@ -909,6 +915,11 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
           {adminMsg}
         </div>
+      )}
+
+      {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER ==================== */}
+      {tab === 'live_control' && (
+        <AdminLiveControlPanel currentAdmin={authUser} users={managedUsers} />
       )}
 
       {/* ==================== TAB 0: LIVE MONITOR, ACTIVITY & SCREEN SNAPSHOTS ==================== */}

@@ -187,6 +187,12 @@ import {
   evaluateCoinAccuracyGate,
   normalizeAntiGuessingPolicy,
 } from '../lib/antiGuessingGuard';
+import {
+  GlobalLiveControlRecord,
+  UserControlRecord,
+  mapArenaPhaseToGameModeKey,
+  resolveEffectiveGameAccess,
+} from '../lib/userControlTypes';
 
 type ArenaPhase =
   | 'HUB'
@@ -211,8 +217,13 @@ type HubTab =
 
 interface GameArenaViewProps {
   userId: string;
+  userRole?: string;
   studentName: string;
   currentGrade: GradeLevel;
+  liveUserControl?: UserControlRecord | null;
+  liveGlobalControl?: GlobalLiveControlRecord | null;
+  forceCloseSignal?: { seq: number; reason: string } | null;
+  onExitToDashboard?: () => void;
   onProfileChange?: (profile: GameArenaProfile) => void;
 }
 
@@ -406,8 +417,13 @@ const PetPortrait: React.FC<{
 
 export const GameArenaView: React.FC<GameArenaViewProps> = ({
   userId,
+  userRole = 'STUDENT',
   studentName,
   currentGrade,
+  liveUserControl = null,
+  liveGlobalControl = null,
+  forceCloseSignal = null,
+  onExitToDashboard,
   onProfileChange,
 }) => {
   const [profile, setProfile] = useState<GameArenaProfile>(() => loadArenaProfile(userId));
@@ -449,9 +465,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
 
   // New game modes, Admin visibility toggles, Anti-Guessing Policy & chest state
-  const [enabledGameModes, setEnabledGameModes] = useState<EnabledGameModesMap>(
+  const [globalEnabledGameModes, setGlobalEnabledGameModes] = useState<EnabledGameModesMap>(
     DEFAULT_ENABLED_GAME_MODES
   );
+  const effectiveGameAccess = useMemo(
+    () =>
+      resolveEffectiveGameAccess({
+        role: userRole,
+        globalModes: globalEnabledGameModes,
+        userControl: liveUserControl,
+        globalControl: liveGlobalControl,
+      }),
+    [globalEnabledGameModes, liveGlobalControl, liveUserControl, userRole]
+  );
+  const enabledGameModes = effectiveGameAccess.enabledModes;
+  const lastForceCloseSeqRef = useRef<number>(forceCloseSignal?.seq ?? 0);
   const [antiGuessingPolicy, setAntiGuessingPolicy] = useState<AntiGuessingPolicy>(
     DEFAULT_ANTI_GUESSING_POLICY
   );
@@ -572,7 +600,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         const res = await fetchGovernanceSettingsApi();
         if (!cancelled && res?.settings) {
           if (res.settings.enabledGameModes) {
-            setEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
+            setGlobalEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
           }
           if (res.settings.antiGuessingPolicy) {
             setAntiGuessingPolicy(normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy));
@@ -592,6 +620,45 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       window.removeEventListener('focus', handleFocus);
     };
   }, [userId]);
+
+  // Immediately force-abort any running game when Admin triggers Force-Close, locks Game Arena, or disables the active game mode
+  useEffect(() => {
+    const incomingSeq = forceCloseSignal?.seq ?? 0;
+    const forceCloseTriggered = incomingSeq > 0 && incomingSeq !== lastForceCloseSeqRef.current;
+    if (forceCloseTriggered) {
+      lastForceCloseSeqRef.current = incomingSeq;
+    }
+
+    const activeModeKey = mapArenaPhaseToGameModeKey(phase);
+    const activeModeBlocked =
+      phase !== 'HUB' &&
+      (!effectiveGameAccess.gameArenaAllowed ||
+        (activeModeKey !== null && !enabledGameModes[activeModeKey]));
+
+    if (forceCloseTriggered || activeModeBlocked) {
+      if (blitzTimerRef.current !== null) {
+        window.clearInterval(blitzTimerRef.current);
+        blitzTimerRef.current = null;
+      }
+      if (phase !== 'HUB') {
+        setPhase('HUB');
+        setSummaryData(null);
+        setRevealed(null);
+        setToastMessage(
+          forceCloseSignal?.reason ||
+            effectiveGameAccess.blockReasonTh ||
+            'ผู้ดูแลระบบปิดโหมดเกมนี้ทันที'
+        );
+      }
+    }
+  }, [
+    effectiveGameAccess.blockReasonTh,
+    effectiveGameAccess.gameArenaAllowed,
+    enabledGameModes,
+    forceCloseSignal?.reason,
+    forceCloseSignal?.seq,
+    phase,
+  ]);
 
   // If Admin disables the currently viewed game mode tab, seamlessly switch to the first enabled mode (or quests)
   useEffect(() => {
@@ -1713,7 +1780,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const handleTowerAnswerProgress = useCallback(
     (params: { isCorrect: boolean; currentCombo: number; speedCrit: boolean }) => {
-      commitProfile((prev) => applyArenaAnswerProgress(prev, params));
+      // Tower Climb pays all coins cleanly through the capped Tower Vault at run end (prevent double-counting!)
+      commitProfile((prev) => applyArenaAnswerProgress(prev, { ...params, skipCoinGrant: true }));
     },
     [commitProfile]
   );
@@ -1723,17 +1791,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (summary.cashedOut || summary.floorsCleared >= 5) {
         triggerConfetti();
       }
-      const prevEvo = getPetEvolution(profileRef.current.xp);
-      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const cappedSummaryCoins = Math.min(120, Math.max(0, Math.round(summary.coinsEarned)));
+      const cappedSummaryXp = Math.min(180, Math.max(0, Math.round(summary.xpEarned)));
       const towerGate = applyRunCoinAccuracyGate({
-        rawBonusCoins: summary.coinsEarned,
-        rawEvoBonus: rawEvoCoinBonus,
+        rawBonusCoins: cappedSummaryCoins,
+        rawEvoBonus: 0,
         correctCount: summary.correctCount,
         answeredCount: summary.totalAnswered,
         spamFlags: summary.spamFlags ?? 0,
       });
       const finalBonusCoins = towerGate.gatedBonusCoins;
-      const evoCoinBonus = towerGate.gatedEvoBonus;
       const totalCoins = towerGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = [
         {
@@ -1741,9 +1808,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           coins: finalBonusCoins,
         },
       ];
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-      }
       if (towerGate.blocked && towerGate.reasonTh) {
         coinBreakdown.push({ label: towerGate.reasonTh, coins: 0 });
         showToast(towerGate.reasonTh);
@@ -1754,7 +1818,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         const next = applyArenaRunCompletion(prev, {
           kind: 'tower_finish',
           bonusCoins: finalBonusCoins,
-          bonusXp: summary.xpEarned,
+          bonusXp: cappedSummaryXp,
           towerFloor: summary.floorsCleared,
           maxComboInRun: summary.maxCombo,
         });
@@ -1766,7 +1830,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         sourceType: 'tower_climb',
         sourceLabel: `หอคอยนักปราชญ์ (${summary.subjectFilter})`,
         deltaCoins: totalCoins,
-        deltaXp: summary.xpEarned,
+        deltaXp: cappedSummaryXp,
         balanceAfter: finalBalance,
         detail: `พิชิตชั้นที่ ${summary.floorsCleared} · คอมโบสูงสุด x${summary.maxCombo}`,
         breakdown: coinBreakdown,
@@ -1788,7 +1852,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         floorsCleared: summary.floorsCleared,
         activeSec,
         coinsEarned: totalCoins,
-        xpEarned: summary.xpEarned,
+        xpEarned: cappedSummaryXp,
         coinBreakdown,
         balanceAfter: finalBalance,
         meta: { cashedOut: summary.cashedOut },
@@ -2556,6 +2620,47 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
     return `${profile.petName}: วันนี้พร้อมลุยปราบบอส ปีนหอคอยข้อสอบ จับคู่ศัพท์-สูตร หรือเกมผจญภัย 2D กันไหม?`;
   }, [combo, phase, profile.petName, revealed, studentName]);
+
+  /* ==================== INSTANT ADMIN GAME LOCK GATE ==================== */
+  if (!effectiveGameAccess.gameArenaAllowed) {
+    return (
+      <div className="mx-auto max-w-2xl py-8">
+        <div className="overflow-hidden rounded-2xl border-2 border-red-200 bg-white shadow-lg">
+          <div className="flex items-center gap-3 bg-gradient-to-r from-red-600 to-rose-700 px-6 py-5 text-white">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/15">
+              <ShieldAlert className="h-6 w-6" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-red-100">
+                Game Arena Locked
+              </div>
+              <h2 className="text-lg font-bold">ลานเกมถูกปิดสิทธิ์ชั่วคราวโดยผู้ดูแลระบบ</h2>
+            </div>
+          </div>
+          <div className="space-y-4 p-6">
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-950">
+              {effectiveGameAccess.blockReasonTh ||
+                'ผู้ดูแลระบบปิดสิทธิ์การเข้าเล่นเกมสำหรับบัญชีนี้ชั่วคราว กรุณากลับไปทำแบบฝึกหัดหรือข้อสอบก่อนครับ'}
+            </div>
+            <p className="text-xs text-slate-600">
+              ระบบเชื่อมต่อแบบเรียลไทม์ — เมื่อผู้ดูแลระบบเปิดสิทธิ์ให้ หน้านี้จะปลดล็อกให้อัตโนมัติทันทีครับ
+            </p>
+            {onExitToDashboard && (
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={onExitToDashboard}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+                >
+                  กลับไปหน้า Dashboard / ทำข้อสอบ
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
   if (phase === 'TOWER_CLIMB') {
@@ -3508,6 +3613,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           </div>
         </div>
       </div>
+
+      {effectiveGameAccess.isCustomOverride && effectiveGameAccess.enabledCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900">
+          <div className="font-semibold">
+            สิทธิ์เข้าลานเกมเฉพาะบัญชีนี้: เปิดให้เล่นได้ {effectiveGameAccess.enabledCount} / {GAME_MODE_TOGGLE_KEYS.length} โหมดตามที่ผู้ดูแลระบบกำหนด
+          </div>
+        </div>
+      )}
 
       {GAME_MODE_TOGGLE_KEYS.every((k) => !enabledGameModes[k]) && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-5 text-sm text-amber-950">

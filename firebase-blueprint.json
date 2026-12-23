@@ -244,12 +244,98 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "source", "createdByUid", "checksum", "summary", "createdAt"]
+    },
+    "UserControl": {
+      "title": "UserControl",
+      "description": "Admin-managed real-time per-user lock state, custom game access permissions, force-close game sequence, and direct alert messages.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockScope": { "type": "string", "enum": ["NONE", "GAME_ONLY", "FULL_APP"] },
+        "lockReason": { "type": "string", "maxLength": 300 },
+        "lockedByUid": { "type": "string", "maxLength": 128 },
+        "lockedAt": { "type": "string", "maxLength": 64 },
+        "useCustomGameAccess": { "type": "boolean" },
+        "gameArenaEnabled": { "type": "boolean" },
+        "allowedGameModes": { "type": "object" },
+        "forceCloseGameSeq": { "type": "number" },
+        "forceCloseReason": { "type": "string", "maxLength": 300 },
+        "activeAlertId": { "type": "string", "maxLength": 80 },
+        "activeAlertTitle": { "type": "string", "maxLength": 140 },
+        "activeAlertBody": { "type": "string", "maxLength": 600 },
+        "activeAlertSeverity": { "type": "string", "enum": ["info", "warning", "urgent"] },
+        "activeAlertSentAt": { "type": "string", "maxLength": 64 },
+        "activeAlertSentByName": { "type": "string", "maxLength": 80 },
+        "alertAckId": { "type": "string", "maxLength": 80 },
+        "alertAckAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "lockScope",
+        "lockReason",
+        "lockedByUid",
+        "lockedAt",
+        "useCustomGameAccess",
+        "gameArenaEnabled",
+        "allowedGameModes",
+        "forceCloseGameSeq",
+        "forceCloseReason",
+        "activeAlertId",
+        "activeAlertTitle",
+        "activeAlertBody",
+        "activeAlertSeverity",
+        "activeAlertSentAt",
+        "activeAlertSentByName",
+        "alertAckId",
+        "alertAckAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "LiveControlGlobal": {
+      "title": "LiveControlGlobal",
+      "description": "Admin-managed global real-time game kill-switch, force-close all games command, and instant broadcast alert.",
+      "type": "object",
+      "properties": {
+        "forceCloseAllGamesSeq": { "type": "number" },
+        "forceCloseAllReason": { "type": "string", "maxLength": 300 },
+        "globalGameKillSwitch": { "type": "boolean" },
+        "globalGameKillReason": { "type": "string", "maxLength": 300 },
+        "globalAlertId": { "type": "string", "maxLength": 80 },
+        "globalAlertTitle": { "type": "string", "maxLength": 140 },
+        "globalAlertBody": { "type": "string", "maxLength": 600 },
+        "globalAlertSeverity": { "type": "string", "enum": ["info", "warning", "urgent"] },
+        "globalAlertSentAt": { "type": "string", "maxLength": 64 },
+        "globalAlertSentByName": { "type": "string", "maxLength": 80 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "forceCloseAllGamesSeq",
+        "forceCloseAllReason",
+        "globalGameKillSwitch",
+        "globalGameKillReason",
+        "globalAlertId",
+        "globalAlertTitle",
+        "globalAlertBody",
+        "globalAlertSeverity",
+        "globalAlertSentAt",
+        "globalAlertSentByName",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/system_config/{configId}": {
       "schema": { "$ref": "#/entities/BootstrapSentinel" },
-      "description": "Stores permanent bootstrap lock sentinel at /system_config/bootstrap and central settings at /system_config/settings."
+      "description": "Stores permanent bootstrap lock sentinel at /system_config/bootstrap, central settings at /system_config/settings, and global live control at /system_config/live_control."
+    },
+    "/user_controls/{uid}": {
+      "schema": { "$ref": "#/entities/UserControl" },
+      "description": "Per-user real-time admin controls for instant lock, custom game permissions, force-close game, and direct warning alerts."
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/SystemAnnouncement" },

@@ -87,6 +87,9 @@ interface RevealedTowerAnswer {
 
 const MAX_HEARTS = 3;
 const SPEED_CRIT_THRESHOLD_SEC = 10;
+const MAX_TOWER_MULTIPLIER = 2.0;
+const MAX_TOWER_COINS_PER_RUN = 120;
+const MAX_TOWER_XP_PER_RUN = 180;
 
 function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; isMiniBoss: boolean } {
   const isMiniBoss = floor > 0 && floor % 5 === 0;
@@ -307,9 +310,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         }
       }
 
-      const rawCoinsEarned = opts.cashedOut
-        ? Math.max(25, Math.round(opts.finalVaultCoins * opts.finalMultiplier))
-        : Math.max(15, Math.round(opts.finalVaultCoins * 0.65));
+      const uncappedCoins =
+        opts.finalCorrect <= 0
+          ? 0
+          : opts.cashedOut
+            ? Math.round(opts.finalVaultCoins * Math.min(MAX_TOWER_MULTIPLIER, opts.finalMultiplier))
+            : Math.round(opts.finalVaultCoins * 0.65);
+      const rawCoinsEarned = Math.min(MAX_TOWER_COINS_PER_RUN, Math.max(0, uncappedCoins));
       const gate = evaluateCoinAccuracyGate({
         coins: rawCoinsEarned,
         correctCount: opts.finalCorrect,
@@ -318,7 +325,10 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         spamFlags: spamFlagsRef.current,
       });
       const coinsEarned = gate.finalCoins;
-      const xpEarned = Math.max(20, opts.finalVaultXp + opts.finalFloorsCleared * 8);
+      const xpEarned =
+        opts.finalCorrect <= 0
+          ? 5
+          : Math.min(MAX_TOWER_XP_PER_RUN, Math.max(15, opts.finalVaultXp + opts.finalFloorsCleared * 5));
 
       if (opts.cashedOut || opts.finalFloorsCleared >= 5) {
         playVictoryFanfare();
@@ -428,13 +438,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     onAnswerProgress({ isCorrect, currentCombo: nextCombo, speedCrit });
 
     if (isCorrect) {
-      const baseCoins = zoneInfo.isMiniBoss ? 32 : 14;
-      const critCoins = speedCrit ? 6 : 0;
-      const floorCoins = penalizedForSpam ? 0 : baseCoins + critCoins + (nextCombo >= 3 ? 6 : 0);
-      const floorXp = zoneInfo.isMiniBoss ? 36 : 18;
+      const baseCoins = zoneInfo.isMiniBoss ? 16 : 8;
+      const critCoins = speedCrit ? 2 : 0;
+      const floorCoins = penalizedForSpam ? 0 : baseCoins + critCoins + (nextCombo >= 3 ? 2 : 0);
+      const floorXp = zoneInfo.isMiniBoss ? 22 : 12;
 
-      setVaultCoins((prev) => prev + floorCoins);
-      setVaultXp((prev) => prev + floorXp);
+      setVaultCoins((prev) => Math.min(MAX_TOWER_COINS_PER_RUN, prev + floorCoins));
+      setVaultXp((prev) => Math.min(MAX_TOWER_XP_PER_RUN, prev + floorXp));
       setFloorsCleared((prev) => prev + 1);
 
       if (penalizedForSpam) {
@@ -524,16 +534,33 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     }
   };
 
-  const handlePushLuckNextTier = () => {
-    const nextMultiplier = Number((multiplier + 0.25).toFixed(2));
+  const handlePushLuckNextTier = async () => {
+    const nextMultiplier = Math.min(
+      MAX_TOWER_MULTIPLIER,
+      Number((multiplier + 0.25).toFixed(2))
+    );
     setMultiplier(nextMultiplier);
     setHearts((prev) => Math.min(MAX_HEARTS, prev + 1));
     setFloor((prev) => prev + 1);
-    setCurrentIdx((prev) => (prev + 1 < questions.length ? prev + 1 : 0));
     setRevealed(null);
     setEliminatedChoices([]);
     setShowHint(false);
-    setBannerText(`เสี่ยงลุยต่อ! ตัวคูณสมบัติเพิ่มเป็น x${nextMultiplier} และฟื้นหัวใจ +1 ดวง!`);
+
+    if (currentIdx + 1 >= questions.length) {
+      const wave = await fetchTowerWave();
+      setSessionId(wave.nextSessionId);
+      setIsOfflineRun(wave.offline);
+      setQuestions(wave.nextQuestions);
+      setCurrentIdx(0);
+    } else {
+      setCurrentIdx((prev) => prev + 1);
+    }
+
+    setBannerText(
+      nextMultiplier >= MAX_TOWER_MULTIPLIER
+        ? `เสี่ยงลุยต่อ! ตัวคูณสูงสุด x${nextMultiplier} (เพดานรอบละ ${MAX_TOWER_COINS_PER_RUN} เหรียญ) + ฟื้นหัวใจ +1 ดวง`
+        : `เสี่ยงลุยต่อ! ตัวคูณสมบัติเพิ่มเป็น x${nextMultiplier} และฟื้นหัวใจ +1 ดวง!`
+    );
     playTowerFloorUp(true);
     setPhase('PLAYING');
   };
@@ -588,8 +615,12 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   }
 
   if (phase === 'MILESTONE_CHOICE') {
-    const cashOutCoins = Math.round(vaultCoins * multiplier);
-    const nextMult = Number((multiplier + 0.25).toFixed(2));
+    const cashOutCoins = Math.min(
+      MAX_TOWER_COINS_PER_RUN,
+      Math.round(vaultCoins * Math.min(MAX_TOWER_MULTIPLIER, multiplier))
+    );
+    const nextMult = Math.min(MAX_TOWER_MULTIPLIER, Number((multiplier + 0.25).toFixed(2)));
+    const atCoinCap = cashOutCoins >= MAX_TOWER_COINS_PER_RUN;
     return (
       <div className="mx-auto max-w-2xl space-y-5">
         <div className="overflow-hidden rounded-2xl border border-amber-300 bg-white shadow-sm">
@@ -619,7 +650,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               <div>
                 <div className="text-xs text-slate-500">สมบัติในหีบตอนนี้</div>
                 <div className="mt-1 font-mono text-lg font-bold text-amber-700">
-                  {cashOutCoins} เหรียญ
+                  {cashOutCoins}/{MAX_TOWER_COINS_PER_RUN} เหรียญ
                 </div>
               </div>
               <div>
@@ -664,7 +695,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
 
               <button
                 type="button"
-                onClick={handlePushLuckNextTier}
+                onClick={() => void handlePushLuckNextTier()}
                 className="flex min-h-[56px] flex-col items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-center text-white transition-colors hover:bg-slate-800"
               >
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-300">
@@ -672,7 +703,9 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
                   เสี่ยงลุยชั้นที่ {floor + 1} ต่อ!
                 </span>
                 <span className="mt-0.5 text-xs text-slate-200">
-                  ตัวคูณเพิ่มเป็น x{nextMult} + ฟื้นหัวใจ +1 ดวง
+                  {atCoinCap
+                    ? 'ครบเพดานเหรียญรอบนี้แล้ว — ลุยต่อทำลายสถิติชั้นสูงสุด!'
+                    : `ตัวคูณเพิ่มเป็น x${nextMult} + ฟื้นหัวใจ +1 ดวง`}
                 </span>
               </button>
             </div>
@@ -816,7 +849,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               </div>
               <div className="flex items-center gap-1 font-mono font-bold text-amber-300">
                 <Coins className="h-4 w-4" />
-                หีบ {Math.round(vaultCoins * multiplier)}
+                หีบ {Math.min(MAX_TOWER_COINS_PER_RUN, Math.round(vaultCoins * Math.min(MAX_TOWER_MULTIPLIER, multiplier)))}/{MAX_TOWER_COINS_PER_RUN}
               </div>
               <div className="flex items-center gap-1 font-mono font-bold text-orange-300">
                 <Flame className="h-4 w-4" />
@@ -866,7 +899,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         </div>
 
         <div className="text-xs font-medium text-slate-500 tabular-nums">
-          ตอบไว ≤ {SPEED_CRIT_THRESHOLD_SEC} วิ รับโบนัส +6 เหรียญ
+          ตอบไว ≤ {SPEED_CRIT_THRESHOLD_SEC} วิ รับโบนัส +2 เหรียญ · เพดานสูงสุด {MAX_TOWER_COINS_PER_RUN} เหรียญ/รอบ
         </div>
       </div>
 

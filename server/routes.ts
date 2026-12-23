@@ -30,6 +30,7 @@ import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
 import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
+import { createUserControlRouter } from './userControlRoutes.ts';
 import { createMultiplayerHub } from './multiplayerRoutes.ts';
 import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
@@ -2519,6 +2520,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // Governance (Pretest/Curfew/Parent PIN/Settings/Announcements/CSV) + Server-Authoritative Economy & Game Sessions
   router.use(
     createGovernanceEconomyRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Real-Time Per-User Live Controls (Instant Lock, Per-User Game Access, Force-Close Game, Instant Alerts + SSE Hub)
+  router.use(
+    createUserControlRouter(db, {
       sessionCookieName: SESSION_COOKIE_NAME,
       googleTokenVerifier: options.googleTokenVerifier,
       firebasePrincipalResolver: options.firebasePrincipalResolver,

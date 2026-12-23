@@ -1,0 +1,522 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  OperationType,
+  firebaseAuth,
+  firestoreDb,
+} from './firebaseClient';
+import { recordFirestoreRead, recordFirestoreWrite } from './firestoreUsage';
+import {
+  DEFAULT_GLOBAL_LIVE_CONTROL,
+  GlobalLiveControlRecord,
+  UserAlertSeverity,
+  UserControlRecord,
+  UserLockScope,
+  createDefaultUserControl,
+  normalizeGlobalLiveControl,
+  normalizeUserControlRecord,
+} from './userControlTypes';
+import type { EnabledGameModesMap } from './gameModeToggles';
+
+function toIsoString(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    try {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function parseTimestampMs(iso: string | undefined | null): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'SmartM1Client',
+  };
+  try {
+    const current = firebaseAuth?.currentUser;
+    if (current) {
+      const token = await current.getIdToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    }
+  } catch {
+    // Fallback to session cookie
+  }
+  return headers;
+}
+
+async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...headers,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const rawErr =
+      data && typeof data === 'object' && 'error' in data
+        ? String((data as { error: unknown }).error ?? '')
+        : '';
+    throw new Error(rawErr.trim() || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+function normalizeFirestoreUserControl(uid: string, raw: Record<string, unknown>): UserControlRecord {
+  return normalizeUserControlRecord(uid, {
+    ...raw,
+    updatedAt: toIsoString(raw.updatedAt),
+  });
+}
+
+function normalizeFirestoreGlobalControl(raw: Record<string, unknown>): GlobalLiveControlRecord {
+  return normalizeGlobalLiveControl({
+    ...raw,
+    updatedAt: toIsoString(raw.updatedAt),
+  });
+}
+
+function pickFresherUserControl(
+  current: UserControlRecord | null,
+  incoming: UserControlRecord
+): UserControlRecord {
+  if (!current) return incoming;
+  const curMs = parseTimestampMs(current.updatedAt);
+  const incMs = parseTimestampMs(incoming.updatedAt);
+  if (incMs === 0 && curMs > 0) return current;
+  if (incMs >= curMs) return incoming;
+  // Still propagate monotonic forceCloseGameSeq if incoming is strictly higher
+  if (incoming.forceCloseGameSeq > current.forceCloseGameSeq) {
+    return {
+      ...current,
+      forceCloseGameSeq: incoming.forceCloseGameSeq,
+      forceCloseReason: incoming.forceCloseReason || current.forceCloseReason,
+    };
+  }
+  return current;
+}
+
+function pickFresherGlobalControl(
+  current: GlobalLiveControlRecord | null,
+  incoming: GlobalLiveControlRecord
+): GlobalLiveControlRecord {
+  if (!current) return incoming;
+  const curMs = parseTimestampMs(current.updatedAt);
+  const incMs = parseTimestampMs(incoming.updatedAt);
+  if (incMs === 0 && curMs > 0) return current;
+  if (incMs >= curMs) return incoming;
+  if (incoming.forceCloseAllGamesSeq > current.forceCloseAllGamesSeq) {
+    return {
+      ...current,
+      forceCloseAllGamesSeq: incoming.forceCloseAllGamesSeq,
+      forceCloseAllReason: incoming.forceCloseAllReason || current.forceCloseAllReason,
+    };
+  }
+  return current;
+}
+
+export interface LiveControlSnapshot {
+  userControl: UserControlRecord;
+  globalControl: GlobalLiveControlRecord;
+}
+
+/**
+ * Dual-channel real-time subscriber for a signed-in user:
+ * 1) Firestore `onSnapshot` on `/user_controls/{uid}` and `/system_config/live_control`
+ * 2) Express SSE `/api/live-control/stream` (authenticated via Bearer token / HttpOnly cookie)
+ * Whichever channel delivers first triggers immediate state update with automatic deduplication.
+ */
+export function subscribeLiveUserControl(
+  uid: string,
+  onUpdate: (snapshot: LiveControlSnapshot) => void
+): () => void {
+  let closed = false;
+  let latestUser: UserControlRecord = createDefaultUserControl(uid);
+  let latestGlobal: GlobalLiveControlRecord = { ...DEFAULT_GLOBAL_LIVE_CONTROL };
+  let reconnectTimer: number | null = null;
+  let activeAbort: AbortController | null = null;
+
+  const emit = () => {
+    if (closed) return;
+    onUpdate({
+      userControl: latestUser,
+      globalControl: latestGlobal,
+    });
+  };
+
+  // Channel 1: Firestore real-time onSnapshot (cross-device & cross-instance)
+  let unsubUserFs: (() => void) | null = null;
+  let unsubGlobalFs: (() => void) | null = null;
+
+  if (firebaseAuth.currentUser) {
+    try {
+      unsubUserFs = onSnapshot(
+        doc(firestoreDb, 'user_controls', uid),
+        (snap) => {
+          recordFirestoreRead(1);
+          if (snap.exists()) {
+            const parsed = normalizeFirestoreUserControl(uid, snap.data() as Record<string, unknown>);
+            latestUser = pickFresherUserControl(latestUser, parsed);
+            emit();
+          }
+        },
+        (err) => {
+          console.warn(`[live-control] Firestore ${OperationType.GET} user_controls/${uid}:`, err.message);
+        }
+      );
+
+      unsubGlobalFs = onSnapshot(
+        doc(firestoreDb, 'system_config', 'live_control'),
+        (snap) => {
+          recordFirestoreRead(1);
+          if (snap.exists()) {
+            const parsed = normalizeFirestoreGlobalControl(snap.data() as Record<string, unknown>);
+            latestGlobal = pickFresherGlobalControl(latestGlobal, parsed);
+            emit();
+          }
+        },
+        (err) => {
+          console.warn(`[live-control] Firestore ${OperationType.GET} system_config/live_control:`, err.message);
+        }
+      );
+    } catch {
+      // Fall back to SSE channel
+    }
+  }
+
+  // Channel 2: Authenticated Express SSE Stream (sub-50ms live push + SQLite session support)
+  let retryDelayMs = 2000;
+
+  const connectSse = async () => {
+    if (closed) return;
+    activeAbort?.abort();
+    const controller = new AbortController();
+    activeAbort = controller;
+
+    try {
+      const headers = await getAuthHeaders();
+      delete headers['Content-Type'];
+      headers.Accept = 'text/event-stream';
+
+      const res = await fetch('/api/live-control/stream', {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        throw new Error(`SSE HTTP ${res.status}`);
+      }
+
+      retryDelayMs = 2000;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const rawBlock = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          splitIdx = buffer.indexOf('\n\n');
+
+          let eventType = 'message';
+          const dataLines: string[] = [];
+          for (const line of rawBlock.split('\n')) {
+            if (line.startsWith('event:')) {
+              eventType = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (eventType === 'sync' && dataLines.length > 0) {
+            try {
+              const payload = JSON.parse(dataLines.join('\n')) as {
+                userControl?: unknown;
+                globalControl?: unknown;
+              };
+              if (payload.userControl) {
+                latestUser = pickFresherUserControl(
+                  latestUser,
+                  normalizeUserControlRecord(uid, payload.userControl)
+                );
+              }
+              if (payload.globalControl) {
+                latestGlobal = pickFresherGlobalControl(
+                  latestGlobal,
+                  normalizeGlobalLiveControl(payload.globalControl)
+                );
+              }
+              emit();
+            } catch {
+              // ignore malformed SSE JSON
+            }
+          }
+        }
+      }
+    } catch {
+      // Auto-reconnect below if not closed
+    }
+
+    if (!closed) {
+      reconnectTimer = window.setTimeout(() => {
+        retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.5));
+        void connectSse();
+      }, retryDelayMs);
+    }
+  };
+
+  void connectSse();
+
+  return () => {
+    closed = true;
+    unsubUserFs?.();
+    unsubGlobalFs?.();
+    activeAbort?.abort();
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+    }
+  };
+}
+
+export async function acknowledgeLiveAlert(uid: string, alertId: string): Promise<void> {
+  if (!alertId) return;
+  const nowIso = new Date().toISOString();
+  const tasks: Promise<unknown>[] = [
+    apiJson('/api/live-control/ack-alert', {
+      method: 'POST',
+      body: JSON.stringify({ alertId }),
+    }).catch(() => undefined),
+  ];
+
+  if (firebaseAuth.currentUser && firebaseAuth.currentUser.uid === uid) {
+    tasks.push(
+      updateDoc(doc(firestoreDb, 'user_controls', uid), {
+        alertAckId: alertId,
+        alertAckAt: nowIso,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          recordFirestoreWrite(1);
+        })
+        .catch(() => undefined)
+    );
+  }
+  await Promise.all(tasks);
+}
+
+/* ==================== ADMIN API + FIRESTORE DUAL-SYNC ==================== */
+
+export interface AdminUserControlsOverview {
+  controls: Record<string, UserControlRecord>;
+  globalControl: GlobalLiveControlRecord;
+  onlineUserIds: string[];
+}
+
+export async function adminFetchAllUserControls(): Promise<AdminUserControlsOverview> {
+  const controls: Record<string, UserControlRecord> = {};
+  let globalControl: GlobalLiveControlRecord = { ...DEFAULT_GLOBAL_LIVE_CONTROL };
+  let onlineUserIds: string[] = [];
+
+  try {
+    const apiRes = await apiJson<{
+      controls: Record<string, UserControlRecord>;
+      globalControl: GlobalLiveControlRecord;
+      onlineUserIds: string[];
+    }>('/api/admin/user-controls');
+    if (apiRes.controls) {
+      for (const [uid, rec] of Object.entries(apiRes.controls)) {
+        controls[uid] = normalizeUserControlRecord(uid, rec);
+      }
+    }
+    if (apiRes.globalControl) {
+      globalControl = normalizeGlobalLiveControl(apiRes.globalControl);
+    }
+    onlineUserIds = Array.isArray(apiRes.onlineUserIds) ? apiRes.onlineUserIds : [];
+  } catch {
+    // Fallback to Firestore below
+  }
+
+  if (firebaseAuth.currentUser) {
+    try {
+      const [colSnap, globalSnap] = await Promise.all([
+        getDocs(query(collection(firestoreDb, 'user_controls'), limit(200))),
+        getDoc(doc(firestoreDb, 'system_config', 'live_control')),
+      ]);
+      recordFirestoreRead(colSnap.size + 1);
+      colSnap.forEach((docSnap) => {
+        const fsRec = normalizeFirestoreUserControl(docSnap.id, docSnap.data() as Record<string, unknown>);
+        controls[docSnap.id] = pickFresherUserControl(controls[docSnap.id] ?? null, fsRec);
+      });
+      if (globalSnap.exists()) {
+        const fsGlobal = normalizeFirestoreGlobalControl(globalSnap.data() as Record<string, unknown>);
+        globalControl = pickFresherGlobalControl(globalControl, fsGlobal);
+      }
+    } catch {
+      // Keep API results
+    }
+  }
+
+  return { controls, globalControl, onlineUserIds };
+}
+
+export interface AdminUpdateUserControlPatch {
+  lockScope?: UserLockScope;
+  lockReason?: string;
+  useCustomGameAccess?: boolean;
+  gameArenaEnabled?: boolean;
+  allowedGameModes?: EnabledGameModesMap;
+  triggerForceCloseGame?: boolean;
+  forceCloseReason?: string;
+  sendAlert?: {
+    title: string;
+    body: string;
+    severity: UserAlertSeverity;
+  };
+  clearAlert?: boolean;
+}
+
+export async function adminUpdateUserControl(
+  targetUid: string,
+  patch: AdminUpdateUserControlPatch
+): Promise<{ userControl: UserControlRecord; deliveredLive: boolean }> {
+  const apiRes = await apiJson<{
+    ok: boolean;
+    userControl: UserControlRecord;
+    deliveredLive: boolean;
+  }>(`/api/admin/user-controls/${encodeURIComponent(targetUid)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+  const saved = normalizeUserControlRecord(targetUid, apiRes.userControl);
+
+  // Dual-write to Firestore so cross-device / multi-instance clients receive instant onSnapshot push
+  if (firebaseAuth.currentUser) {
+    try {
+      const fbUid = firebaseAuth.currentUser.uid;
+      await setDoc(doc(firestoreDb, 'user_controls', targetUid), {
+        uid: saved.uid,
+        lockScope: saved.lockScope,
+        lockReason: saved.lockReason,
+        lockedByUid: saved.lockedByUid,
+        lockedAt: saved.lockedAt,
+        useCustomGameAccess: saved.useCustomGameAccess,
+        gameArenaEnabled: saved.gameArenaEnabled,
+        allowedGameModes: saved.allowedGameModes,
+        forceCloseGameSeq: saved.forceCloseGameSeq,
+        forceCloseReason: saved.forceCloseReason,
+        activeAlertId: saved.activeAlertId,
+        activeAlertTitle: saved.activeAlertTitle,
+        activeAlertBody: saved.activeAlertBody,
+        activeAlertSeverity: saved.activeAlertSeverity,
+        activeAlertSentAt: saved.activeAlertSentAt,
+        activeAlertSentByName: saved.activeAlertSentByName,
+        alertAckId: saved.alertAckId,
+        alertAckAt: saved.alertAckAt,
+        updatedByUid: fbUid,
+        updatedAt: serverTimestamp(),
+      });
+      recordFirestoreWrite(1);
+    } catch (err) {
+      console.warn('[live-control] Firestore user_controls mirror failed:', err);
+    }
+  }
+
+  return {
+    userControl: saved,
+    deliveredLive: Boolean(apiRes.deliveredLive),
+  };
+}
+
+export interface AdminUpdateGlobalControlPatch {
+  triggerForceCloseAllGames?: boolean;
+  forceCloseAllReason?: string;
+  globalGameKillSwitch?: boolean;
+  globalGameKillReason?: string;
+  sendGlobalAlert?: {
+    title: string;
+    body: string;
+    severity: UserAlertSeverity;
+  };
+  clearGlobalAlert?: boolean;
+}
+
+export async function adminUpdateGlobalLiveControl(
+  patch: AdminUpdateGlobalControlPatch
+): Promise<{ globalControl: GlobalLiveControlRecord; connectedUsersCount: number }> {
+  const apiRes = await apiJson<{
+    ok: boolean;
+    globalControl: GlobalLiveControlRecord;
+    connectedUsersCount: number;
+  }>('/api/admin/user-controls/global', {
+    method: 'POST',
+    body: JSON.stringify(patch),
+  });
+
+  const saved = normalizeGlobalLiveControl(apiRes.globalControl);
+
+  if (firebaseAuth.currentUser) {
+    try {
+      const fbUid = firebaseAuth.currentUser.uid;
+      await setDoc(doc(firestoreDb, 'system_config', 'live_control'), {
+        forceCloseAllGamesSeq: saved.forceCloseAllGamesSeq,
+        forceCloseAllReason: saved.forceCloseAllReason,
+        globalGameKillSwitch: saved.globalGameKillSwitch,
+        globalGameKillReason: saved.globalGameKillReason,
+        globalAlertId: saved.globalAlertId,
+        globalAlertTitle: saved.globalAlertTitle,
+        globalAlertBody: saved.globalAlertBody,
+        globalAlertSeverity: saved.globalAlertSeverity,
+        globalAlertSentAt: saved.globalAlertSentAt,
+        globalAlertSentByName: saved.globalAlertSentByName,
+        updatedByUid: fbUid,
+        updatedAt: serverTimestamp(),
+      });
+      recordFirestoreWrite(1);
+    } catch (err) {
+      console.warn('[live-control] Firestore live_control mirror failed:', err);
+    }
+  }
+
+  return {
+    globalControl: saved,
+    connectedUsersCount: Number(apiRes.connectedUsersCount || 0),
+  };
+}
