@@ -319,6 +319,30 @@ export function playShieldImpact(): void {
   playTone(ctx, 130.81, 0.09, 0.24, 'sine', 0.095);
 }
 
+/** Crisp mechanical iron lever click when flipping a railway switch track. */
+export function playTrackSwitchClick(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 420, 0, 0.04, 'triangle', 0.09);
+  playTone(ctx, 640, 0.025, 0.055, 'sine', 0.08);
+}
 
+/** Warm two-tone brass locomotive whistle when clearing an Express Boss Bridge or starting Turbo. */
+export function playTrainWhistle(isTurbo = false): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const chord = isTurbo ? [587.33, 739.99, 880.0] : [523.25, 659.25];
+  chord.forEach((f) => {
+    playTone(ctx, f, 0, 0.24, 'triangle', 0.085);
+    playTone(ctx, f, 0.26, 0.34, 'sine', 0.095);
+  });
+}
 
-
+/** Pressurized descending steam brake release tone when slowing the train. */
+export function playTrainBrakeHiss(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 740, 0, 0.09, 'sine', 0.07);
+  playTone(ctx, 520, 0.06, 0.14, 'triangle', 0.075);
+  playTone(ctx, 340, 0.14, 0.22, 'sine', 0.07);
+}

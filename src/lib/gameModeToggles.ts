@@ -16,7 +16,8 @@ export type GameModeToggleKey =
   | 'airship'
   | 'alchemy'
   | 'island'
-  | 'starlight';
+  | 'starlight'
+  | 'chrono';
 
 export type EnabledGameModesMap = Record<GameModeToggleKey, boolean>;
 
@@ -41,6 +42,7 @@ export const GAME_MODE_TOGGLE_KEYS: readonly GameModeToggleKey[] = [
   'alchemy',
   'island',
   'starlight',
+  'chrono',
 ] as const;
 
 export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
@@ -128,6 +130,13 @@ export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
     shortLabelTh: 'หอดูดาวจักรวาล',
     descTh: 'เกมอาร์เคด 60fps ยิงเลเซอร์สกัดอุกกาบาต 3 เลน 12 คลื่น พร้อมพลัง Supernova',
   },
+  {
+    key: 'chrono',
+    group: 'arcade_2d',
+    labelTh: 'รถไฟด่วนกาลเวลา ม.1 (Chrono Express)',
+    shortLabelTh: 'รถไฟด่วนกาลเวลา',
+    descTh: 'เกม 2D สับรางรถไฟ 3 ช่อง 12 สถานี ตอบไวเปิด Golden Express ×2 และเบรกไอน้ำชะลอเวลา',
+  },
 ] as const;
 
 export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
@@ -143,6 +152,7 @@ export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
   alchemy: true,
   island: true,
   starlight: true,
+  chrono: true,
 };
 
 export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
@@ -158,6 +168,7 @@ export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
   alchemy: false,
   island: false,
   starlight: false,
+  chrono: false,
 };
 
 /**

@@ -118,6 +118,7 @@ export interface GameArenaProfile {
   bestAlchemyScore: number;
   bestIslandScore: number;
   bestStarlightScore: number;
+  bestChronoScore: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -146,6 +147,7 @@ export const AIRSHIP_RACE_IMAGE_SRC = '/src/assets/images/sky_airship_race_arena
 export const ALCHEMY_FORGE_IMAGE_SRC = '/src/assets/images/alchemy_forge_arena_1797849455135.jpg';
 export const TREASURE_ISLAND_IMAGE_SRC = '/src/assets/images/treasure_island_expedition_1797849877787.jpg';
 export const STARLIGHT_SHIELD_IMAGE_SRC = '/src/assets/images/starlight_observatory_arena_1797899745859.jpg';
+export const CHRONO_EXPRESS_IMAGE_SRC = '/src/assets/images/chrono_express_arena_1798029004928.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -466,6 +468,12 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     conditionCheck: (p) => p.bestStarlightScore >= 500,
   },
   {
+    id: 'chrono-conductor',
+    titleTh: 'นายสถานีรถไฟด่วนกาลเวลา',
+    descTh: 'ทำคะแนนโหมดรถไฟด่วนกาลเวลา ม.1 ตั้งแต่ 600 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestChronoScore >= 600,
+  },
+  {
     id: 'arena-all-rounder',
     titleTh: 'ยอดฝีมือรอบด้าน 4 โหมดลานเกม',
     descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบเข้า ม.1 & O-NET ป.6',
@@ -482,6 +490,7 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
       if (p.bestAlchemyScore > 0) played += 1;
       if (p.bestIslandScore > 0) played += 1;
       if (p.bestStarlightScore > 0) played += 1;
+      if (p.bestChronoScore > 0) played += 1;
       return played >= 4;
     },
   },
@@ -591,6 +600,7 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestAlchemyScore: 0,
     bestIslandScore: 0,
     bestStarlightScore: 0,
+    bestChronoScore: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -634,6 +644,8 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
         typeof parsed.bestIslandScore === 'number' ? Math.max(0, parsed.bestIslandScore) : 0,
       bestStarlightScore:
         typeof parsed.bestStarlightScore === 'number' ? Math.max(0, parsed.bestStarlightScore) : 0,
+      bestChronoScore:
+        typeof parsed.bestChronoScore === 'number' ? Math.max(0, parsed.bestChronoScore) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -732,7 +744,8 @@ export function applyArenaRunCompletion(
       | 'airship_finish'
       | 'alchemy_finish'
       | 'island_finish'
-      | 'starlight_finish';
+      | 'starlight_finish'
+      | 'chrono_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -747,6 +760,7 @@ export function applyArenaRunCompletion(
     alchemyScore?: number;
     islandScore?: number;
     starlightScore?: number;
+    chronoScore?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -828,6 +842,10 @@ export function applyArenaRunCompletion(
       params.starlightScore !== undefined
         ? Math.max(profile.bestStarlightScore, params.starlightScore)
         : profile.bestStarlightScore,
+    bestChronoScore:
+      params.chronoScore !== undefined
+        ? Math.max(profile.bestChronoScore, params.chronoScore)
+        : profile.bestChronoScore,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

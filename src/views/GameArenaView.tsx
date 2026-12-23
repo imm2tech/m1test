@@ -35,6 +35,7 @@ import {
   FlaskConical,
   Map,
   Telescope,
+  TrainFront,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -59,6 +60,7 @@ import {
   ArenaBossConfig,
   BOMB_DEFUSAL_IMAGE_SRC,
   CASTLE_DEFENSE_IMAGE_SRC,
+  CHRONO_EXPRESS_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -158,6 +160,12 @@ import {
   StarlightShieldGame,
   StarlightShieldResult,
 } from '../components/game/StarlightShieldGame';
+import {
+  CHRONO_DECK_META,
+  ChronoDeckKey,
+  ChronoTrainGame,
+  ChronoTrainResult,
+} from '../components/game/ChronoTrainGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -184,6 +192,7 @@ type ArenaPhase =
   | 'ALCHEMY_FORGE'
   | 'TREASURE_ISLAND'
   | 'STARLIGHT_SHIELD'
+  | 'CHRONO_EXPRESS'
   | 'SUMMARY';
 type HubTab =
   | GameModeToggleKey
@@ -442,6 +451,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [alchemyDeckKey, setAlchemyDeckKey] = useState<AlchemyDeckKey>('all');
   const [islandDeckKey, setIslandDeckKey] = useState<IslandDeckKey>('all');
   const [starlightDeckKey, setStarlightDeckKey] = useState<StarlightDeckKey>('all');
+  const [chronoDeckKey, setChronoDeckKey] = useState<ChronoDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -452,6 +462,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [alchemyBannerFailed, setAlchemyBannerFailed] = useState(false);
   const [islandBannerFailed, setIslandBannerFailed] = useState(false);
   const [starlightBannerFailed, setStarlightBannerFailed] = useState(false);
+  const [chronoBannerFailed, setChronoBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -482,6 +493,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestAlchemyScore: p.bestAlchemyScore,
     bestIslandScore: p.bestIslandScore,
     bestStarlightScore: p.bestStarlightScore,
+    bestChronoScore: p.bestChronoScore,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -2144,6 +2156,82 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleChronoTrainComplete = useCallback(
+    (res: ChronoTrainResult) => {
+      if (res.victory || res.score >= 500) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      const deckMeta = CHRONO_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'chrono_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          chronoScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'chrono_express',
+        sourceLabel: `รถไฟด่วนกาลเวลา ม.1: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ผ่าน ${res.stationsCleared} สถานี · ${res.score} แต้ม · แม่นยำ ${accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'chrono_express',
+        title: `รถไฟด่วนกาลเวลา ม.1: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.stationsCleared,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          expressBridgesCleared: res.expressBridgesCleared,
+          turboCount: res.turboCount,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลรถไฟด่วนกาลเวลา ม.1 (${res.score} แต้ม)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -2291,6 +2379,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           deckKey={starlightDeckKey}
           bestScore={profile.bestStarlightScore}
           onComplete={handleStarlightShieldComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: CHRONO EXPRESS RAILWAY ==================== */
+  if (phase === 'CHRONO_EXPRESS') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <ChronoTrainGame
+          deckKey={chronoDeckKey}
+          bestScore={profile.bestChronoScore}
+          onComplete={handleChronoTrainComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2980,6 +3083,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 { key: 'alchemy', label: 'ห้องปรุงยานักปราชญ์', icon: FlaskConical },
                 { key: 'island', label: 'เกาะมหาสมบัติ', icon: Map },
                 { key: 'starlight', label: 'หอดูดาวจักรวาล', icon: Telescope },
+                { key: 'chrono', label: 'รถไฟด่วนกาลเวลา', icon: TrainFront },
               ] as const
             )
               .filter((tab) => enabledGameModes[tab.key])
@@ -4080,6 +4184,76 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Telescope className="h-3.5 w-3.5 text-cyan-300" />
                     เข้าประจำการหอดูดาว
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: 2D ARCADE — CHRONO EXPRESS RAILWAY */}
+      {hubTab === 'chrono' && enabledGameModes.chrono && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!chronoBannerFailed && (
+              <img
+                src={CHRONO_EXPRESS_IMAGE_SRC}
+                alt="รถไฟด่วนกาลเวลา ม.1"
+                referrerPolicy="no-referrer"
+                onError={() => setChronoBannerFailed(true)}
+                className="h-full w-full object-cover opacity-80"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-amber-300 tabular-nums">
+                โหมด 2D Track-Switch Express · สถิติสูงสุดของคุณคือ {profile.bestChronoScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                รถไฟด่วนกาลเวลา ม.1 (Chrono Express Railway)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                สับรางรถไฟด่วนข้าม 3 ช่องประแจ 12 สถานี ฝ่าสะพานด่วนพิเศษทุก 4 สถานี เปิดโหมด Golden Express ×2 และใช้เบรกไอน้ำชะลอเวลาเมื่อเจอโจทย์ยาก!
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(CHRONO_DECK_META) as Array<
+                [ChronoDeckKey, (typeof CHRONO_DECK_META)[ChronoDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-amber-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChronoDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('CHRONO_EXPRESS');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `รถไฟด่วนกาลเวลา ม.1: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มเดินรถไฟด่วนกาลเวลา: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <TrainFront className="h-3.5 w-3.5 text-amber-300" />
+                    ออกเดินรถไฟด่วน
                   </button>
                 </div>
               ))}

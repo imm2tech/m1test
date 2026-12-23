@@ -48,6 +48,7 @@ const VALID_GAME_MODES = new Set([
   'alchemy_forge',
   'treasure_island',
   'starlight_shield',
+  'chrono_express',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -66,6 +67,7 @@ const VALID_COIN_SOURCES = new Set([
   'alchemy_forge',
   'treasure_island',
   'starlight_shield',
+  'chrono_express',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -875,6 +877,7 @@ export function createActivityMonitorRouter(
       alchemy_forge: 'ห้องปรุงยานักปราชญ์',
       treasure_island: 'เกาะมหาสมบัติความรู้',
       starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
+      chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
