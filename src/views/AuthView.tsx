@@ -10,6 +10,7 @@ import {
   MailCheck,
   RefreshCw,
   LogOut,
+  Wifi,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
@@ -23,7 +24,11 @@ import {
   sendFirebasePasswordReset,
   signInWithGooglePersistent,
 } from '../lib/authClient';
-import { DEPLOYMENT_OWNER_EMAIL } from '../lib/firebaseClient';
+import {
+  DEPLOYMENT_OWNER_EMAIL,
+  FirebaseConnectivityDiagnostic,
+  diagnoseFirebaseConnectivity,
+} from '../lib/firebaseClient';
 import { APP_BRAND_NAME } from '../lib/appVersion';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 
@@ -42,6 +47,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(initialPendingState?.message ?? null);
+  const [checkingNetwork, setCheckingNetwork] = useState(false);
+  const [networkDiag, setNetworkDiag] = useState<FirebaseConnectivityDiagnostic | null>(null);
 
   // Pending gate states (Email Verification OR One-Time Owner SUPER_ADMIN Bootstrap)
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(
@@ -88,10 +95,28 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
+  const isNetworkAuthError = Boolean(
+    error &&
+      (error.includes('auth/network-request-failed') ||
+        error.includes('ไม่สามารถเชื่อมต่อเครือข่าย Firebase') ||
+        error.includes('gis/'))
+  );
+
+  const handleRunNetworkCheck = async () => {
+    setCheckingNetwork(true);
+    try {
+      const diag = await diagnoseFirebaseConnectivity();
+      setNetworkDiag(diag);
+    } finally {
+      setCheckingNetwork(false);
+    }
+  };
+
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setNetworkDiag(null);
     setBusy(true);
     try {
       const res = await loginWithEmailPassword({
@@ -107,9 +132,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const handleGoogleUserLogin = async (autoClaimOwner = false) => {
+  const handleGoogleUserLogin = async (
+    autoClaimOwner = false,
+    mode: 'auto' | 'direct_gis' | 'firebase_popup' = 'auto'
+  ) => {
     setError(null);
     setNotice(null);
+    setNetworkDiag(null);
     setBusy(true);
     try {
       const res = await signInWithGooglePersistent({
@@ -118,6 +147,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         rememberMe,
         parentalConsentAccepted: tab === 'register' ? (regRole === 'PARENT' ? true : parentalConsent) : true,
         autoClaimOwnerBootstrap: autoClaimOwner,
+        preferDirectGis: mode === 'direct_gis',
+        forceFirebasePopup: mode === 'firebase_popup',
       });
       handleAuthResult(res);
     } catch (err) {
@@ -428,9 +459,57 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
 
           {error && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
+            <div className="mt-4 space-y-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+
+              {isNetworkAuthError && (
+                <div className="space-y-2 border-t border-red-200/80 pt-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleGoogleUserLogin(false, 'direct_gis')}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-60"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      เข้าสู่ระบบ Google (โหมดตรง ไม่ผ่าน Iframe)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleGoogleUserLogin(false, 'firebase_popup')}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      โหมดป๊อปอัปมาตรฐาน
+                    </button>
+                    <button
+                      type="button"
+                      disabled={checkingNetwork}
+                      onClick={() => void handleRunNetworkCheck()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1 text-xs font-semibold text-red-900 hover:bg-red-100/60 disabled:opacity-60"
+                    >
+                      <Wifi className={`h-3.5 w-3.5 ${checkingNetwork ? 'animate-pulse' : ''}`} />
+                      {checkingNetwork ? 'กำลังตรวจสอบ...' : 'ตรวจสอบการเชื่อมต่อ Firebase'}
+                    </button>
+                  </div>
+
+                  {networkDiag && (
+                    <div className="rounded-md border border-slate-200 bg-white p-2.5 text-[11px] text-slate-700 space-y-1">
+                      <div className="font-semibold text-slate-900">{networkDiag.summaryTh}</div>
+                      <div className="grid grid-cols-2 gap-1 text-[11px]">
+                        <span>อินเทอร์เน็ต: {networkDiag.browserOnline ? 'ปกติ' : 'ออฟไลน์'}</span>
+                        <span>Firebase Auth: {networkDiag.identityToolkitReachable ? 'ปกติ' : 'ติดขัด'}</span>
+                        <span>Google โหมดตรง (GIS): {networkDiag.gisReachable ? 'ปกติ' : 'ถูกบล็อก'}</span>
+                        <span>โดเมนล็อกอิน: {networkDiag.authDomainReachable ? 'ปกติ' : 'ถูกบล็อก'}</span>
+                      </div>
+                      <p className="text-slate-600">{networkDiag.recommendationTh}</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

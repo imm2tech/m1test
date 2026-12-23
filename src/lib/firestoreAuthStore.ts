@@ -1,8 +1,10 @@
 import { deleteApp, initializeApp } from 'firebase/app';
 import {
+  Auth,
   GoogleAuthProvider,
   User as FirebaseUser,
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   browserSessionPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
@@ -16,6 +18,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -93,6 +96,11 @@ import {
   gradeLevelToThai,
   normalizeStudentGradeLevel,
 } from './gradePolicy';
+import {
+  GisAuthError,
+  requestGoogleIdentityAccessToken,
+  shouldPreferDirectGisSignIn,
+} from './gisGoogleSignIn';
 
 const PENDING_SIGNUP_META_KEY = 'smart_m1_pending_signup_meta_v302';
 
@@ -272,30 +280,112 @@ function randomInviteCode(): string {
   return out;
 }
 
-function mapFirebaseError(err: unknown): string {
+function isFirebaseNetworkError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
   const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
+  return (
+    code === 'auth/network-request-failed' ||
+    raw.includes('auth/network-request-failed') ||
+    raw.toLowerCase().includes('network-request-failed')
+  );
+}
+
+async function applySafeAuthPersistence(
+  authInstance: Auth,
+  rememberMe: boolean
+): Promise<void> {
+  const candidates = rememberMe
+    ? [browserLocalPersistence, browserSessionPersistence, inMemoryPersistence]
+    : [browserSessionPersistence, inMemoryPersistence];
+  for (const persistence of candidates) {
+    try {
+      await setPersistence(authInstance, persistence);
+      return;
+    } catch {
+      // Fallback gracefully when embedded iframe or private browsing restricts IndexedDB/localStorage
+    }
+  }
+}
+
+async function withAuthNetworkRetry<T>(
+  operation: () => Promise<T>,
+  maxRetries = 2
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      if (!isFirebaseNetworkError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      const delayMs = 600 * (attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
+function mapFirebaseError(err: unknown, contextFlow?: string): string {
+  const errCode =
+    err instanceof GisAuthError
+      ? err.code
+      : typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+  const raw = err instanceof Error ? err.message : String(err);
+  const combined = `${errCode} ${raw}`;
+
+  if (
+    combined.includes('auth/invalid-credential') ||
+    combined.includes('auth/wrong-password') ||
+    combined.includes('auth/user-not-found')
+  ) {
     return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
   }
-  if (raw.includes('auth/email-already-in-use')) {
+  if (combined.includes('auth/email-already-in-use')) {
     return 'อีเมลนี้ถูกสมัครใช้งานแล้ว กรุณาเข้าสู่ระบบหรือใช้ฟังก์ชันรีเซ็ตรหัสผ่าน';
   }
-  if (raw.includes('auth/weak-password')) {
+  if (combined.includes('auth/weak-password')) {
     return 'รหัสผ่านสั้นเกินไป กรุณาตั้งอย่างน้อย 6 ตัวอักษร';
   }
-  if (raw.includes('auth/too-many-requests')) {
+  if (combined.includes('auth/too-many-requests')) {
     return 'มีการส่งคำขอถี่เกินกำหนด กรุณารอสักครู่แล้วลองใหม่อีกครั้ง';
   }
-  if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
+  if (
+    combined.includes('auth/popup-closed-by-user') ||
+    combined.includes('auth/cancelled-popup-request')
+  ) {
     return 'ยกเลิกหน้าต่างเข้าสู่ระบบ Google แล้ว';
   }
-  if (raw.includes('auth/operation-not-allowed')) {
+  if (combined.includes('auth/popup-blocked')) {
+    return 'เบราว์เซอร์บล็อกหน้าต่างป๊อปอัปของ Google กรุณาอนุญาตป๊อปอัปสำหรับเว็บนี้แล้วลองใหม่อีกครั้ง';
+  }
+  if (combined.includes('auth/unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return `โดเมนปัจจุบัน (${host || 'unknown'}) ยังไม่ได้รับอนุญาตใน Firebase Authorized Domains กรุณาเปิดผ่านลิงก์แอปหลักหรือเพิ่มโดเมนใน Firebase Console`;
+  }
+  if (combined.includes('auth/web-storage-unsupported')) {
+    return 'เบราว์เซอร์ปิดการเก็บข้อมูลชั่วคราว (Cookies/Storage) กรุณาเปิดอนุญาตคุกกี้แล้วลองใหม่อีกครั้ง';
+  }
+  if (combined.includes('auth/operation-not-allowed')) {
     return 'ผู้ดูแลระบบยังไม่ได้เปิดใช้งาน Email/Password Sign-In ใน Firebase Console (Authentication → Sign-in method) — สามารถใช้ปุ่ม Sign in with Google ได้ทันที';
   }
-  if (raw.includes('auth/network-request-failed')) {
-    return 'ไม่สามารถเชื่อมต่อเครือข่าย Firebase ได้ กรุณาตรวจสอบอินเทอร์เน็ต';
+  if (combined.includes('gis/script-blocked') || combined.includes('gis/script-timeout')) {
+    return `ไม่สามารถโหลดสคริปต์ Google Sign-In โหมดตรงได้ (${errCode}) — ลองกดปุ่ม "เข้าสู่ระบบ Google (โหมดป๊อปอัปมาตรฐาน)" ด้านล่าง หรือเข้าสู่ระบบด้วยอีเมลและรหัสผ่านแทน`;
   }
-  if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+  if (errCode.startsWith('gis/')) {
+    return `ไม่สามารถยืนยันตัวตน Google โหมดตรงได้ (${errCode}: ${raw}) — ลองกดปุ่ม "เข้าสู่ระบบ Google (โหมดป๊อปอัปมาตรฐาน)" ด้านล่าง หรือใช้อีเมล/รหัสผ่าน`;
+  }
+  if (combined.includes('auth/network-request-failed')) {
+    const flowTag = contextFlow ? ` [${contextFlow}]` : '';
+    return `ไม่สามารถเชื่อมต่อเครือข่าย Firebase ได้ (auth/network-request-failed${flowTag}) — มักเกิดจากเบราว์เซอร์จำกัดการเชื่อมต่อ iframe ซ่อนของ Firebase หรือส่วนขยายบล็อกโฆษณา ลองกดปุ่ม "เข้าสู่ระบบ Google (โหมดตรง ไม่ผ่าน Iframe)" ด้านล่าง หรือเข้าสู่ระบบด้วยอีเมลและรหัสผ่าน`;
+  }
+  if (combined.includes('permission-denied') || combined.includes('Missing or insufficient permissions')) {
     return 'ไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้ (Firestore Security Rules ตรวจสอบสิทธิ์แล้วปฏิเสธคำขอ)';
   }
   return raw;
@@ -889,15 +979,51 @@ export async function signInGooglePersistent(options: {
   rememberMe?: boolean;
   parentalConsentAccepted?: boolean;
   autoClaimOwnerBootstrap?: boolean;
+  preferDirectGis?: boolean;
+  forceFirebasePopup?: boolean;
 }): Promise<PersistentAuthResult> {
+  const oAuthClientId =
+    typeof firebaseClientConfig.oAuthClientId === 'string'
+      ? firebaseClientConfig.oAuthClientId.trim()
+      : '';
+  const useDirectGis =
+    !options.forceFirebasePopup &&
+    Boolean(oAuthClientId) &&
+    (Boolean(options.preferDirectGis) || shouldPreferDirectGisSignIn(oAuthClientId));
+
+  if (useDirectGis) {
+    try {
+      // Request Google OAuth access token synchronously inside the user click gesture
+      // (zero hidden firebaseapp.com/__/auth/iframe, zero gapi.iframes ping timeout)
+      const accessToken = await requestGoogleIdentityAccessToken(oAuthClientId);
+      if (options.rememberMe === false) {
+        await applySafeAuthPersistence(firebaseAuth, false);
+      }
+      const credential = GoogleAuthProvider.credential(null, accessToken);
+      const cred = await withAuthNetworkRetry(() =>
+        signInWithCredential(firebaseAuth, credential)
+      );
+      return await resolveFirebaseUserProfile(cred.user, {
+        role: options.role ?? 'STUDENT',
+        gradeLevel: options.gradeLevel,
+        parentalConsentAccepted: options.parentalConsentAccepted ?? true,
+        authProvider: 'google',
+        autoClaimOwnerBootstrap: options.autoClaimOwnerBootstrap,
+      });
+    } catch (err) {
+      throw new Error(mapFirebaseError(err, 'google_direct_gis'));
+    }
+  }
+
   try {
-    await setPersistence(
-      firebaseAuth,
-      options.rememberMe === false ? browserSessionPersistence : browserLocalPersistence
-    );
+    // Only adjust persistence when explicitly switching to session-only;
+    // keeping signInWithPopup synchronous inside the click gesture prevents popup/iframe stalls.
+    if (options.rememberMe === false) {
+      await applySafeAuthPersistence(firebaseAuth, false);
+    }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await signInWithPopup(firebaseAuth, provider);
+    const cred = await signInWithPopup(firebaseAuth, provider, browserPopupRedirectResolver);
     return await resolveFirebaseUserProfile(cred.user, {
       role: options.role ?? 'STUDENT',
       gradeLevel: options.gradeLevel,
@@ -906,7 +1032,7 @@ export async function signInGooglePersistent(options: {
       autoClaimOwnerBootstrap: options.autoClaimOwnerBootstrap,
     });
   } catch (err) {
-    throw new Error(mapFirebaseError(err));
+    throw new Error(mapFirebaseError(err, 'google_firebase_popup'));
   }
 }
 
@@ -941,11 +1067,13 @@ export async function registerEmailPasswordPersistent(payload: {
   });
 
   try {
-    await setPersistence(firebaseAuth, browserLocalPersistence);
-    const cred = await createUserWithEmailAndPassword(
-      firebaseAuth,
-      payload.email.trim().toLowerCase(),
-      payload.password
+    await applySafeAuthPersistence(firebaseAuth, true);
+    const cred = await withAuthNetworkRetry(() =>
+      createUserWithEmailAndPassword(
+        firebaseAuth,
+        payload.email.trim().toLowerCase(),
+        payload.password
+      )
     );
     if (payload.displayName.trim()) {
       await updateProfile(cred.user, { displayName: payload.displayName.trim().slice(0, 80) });
@@ -981,15 +1109,16 @@ export async function loginEmailPasswordPersistent(payload: {
     throw new Error('กรุณากรอกอีเมลที่ใช้สมัครสมาชิก (เช่น student@example.com) หรือใช้ปุ่ม Sign in with Google');
   }
   try {
-    await setPersistence(
-      firebaseAuth,
-      payload.rememberMe ? browserLocalPersistence : browserSessionPersistence
+    await applySafeAuthPersistence(firebaseAuth, payload.rememberMe);
+    const cred = await withAuthNetworkRetry(() =>
+      signInWithEmailAndPassword(firebaseAuth, email, payload.password)
     );
-    const cred = await signInWithEmailAndPassword(firebaseAuth, email, payload.password);
     return await resolveFirebaseUserProfile(cred.user, { authProvider: 'password' });
   } catch (err) {
-    recordFailedLoginAttempt();
-    throw new Error(mapFirebaseError(err));
+    if (!isFirebaseNetworkError(err)) {
+      recordFailedLoginAttempt();
+    }
+    throw new Error(mapFirebaseError(err, 'email_password'));
   }
 }
 
@@ -998,7 +1127,7 @@ export async function resendVerificationEmailPersistent(): Promise<void> {
   if (!fbUser) throw new Error('ไม่พบบัญชีที่กำลังเข้าสู่ระบบ');
   if (fbUser.emailVerified) return;
   try {
-    await sendEmailVerification(fbUser);
+    await withAuthNetworkRetry(() => sendEmailVerification(fbUser));
   } catch (err) {
     throw new Error(mapFirebaseError(err));
   }
@@ -1007,8 +1136,8 @@ export async function resendVerificationEmailPersistent(): Promise<void> {
 export async function reloadEmailVerificationStatusPersistent(): Promise<PersistentAuthResult> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return { user: null };
-  await fbUser.reload();
-  await fbUser.getIdToken(true);
+  await withAuthNetworkRetry(() => fbUser.reload());
+  await withAuthNetworkRetry(() => fbUser.getIdToken(true));
   return await resolveFirebaseUserProfile(fbUser);
 }
 
@@ -1018,7 +1147,7 @@ export async function sendPasswordResetPersistent(email: string): Promise<string
     throw new Error('กรุณากรอกอีเมลที่ลงทะเบียนไว้เพื่อรับลิงก์ตั้งรหัสผ่านใหม่');
   }
   try {
-    await sendPasswordResetEmail(firebaseAuth, normalized);
+    await withAuthNetworkRetry(() => sendPasswordResetEmail(firebaseAuth, normalized));
     return `ส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยัง ${normalized} เรียบร้อยแล้ว กรุณาตรวจสอบกล่องจดหมาย (และโฟลเดอร์ Spam)`;
   } catch (err) {
     throw new Error(mapFirebaseError(err));
@@ -3183,6 +3312,7 @@ export interface FirestoreSystemSettings {
   pretestPassScore: number;
   curfewEnabled: boolean;
   curfewStartHour: number;
+  enabledGameModes?: Record<string, boolean>;
   updatedByUid?: string;
   updatedAt?: string;
 }
@@ -3215,6 +3345,10 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
       curfewEnabled: typeof d.curfewEnabled === 'boolean' ? d.curfewEnabled : true,
       curfewStartHour:
         typeof d.curfewStartHour === 'number' ? d.curfewStartHour : defaults.curfewStartHour,
+      enabledGameModes:
+        d.enabledGameModes && typeof d.enabledGameModes === 'object'
+          ? (d.enabledGameModes as Record<string, boolean>)
+          : undefined,
       updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
       updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
     };
@@ -3235,6 +3369,7 @@ export async function saveSystemSettingsFirestore(
     pretestPassScore: Math.max(1, Math.min(20, Math.floor(settings.pretestPassScore))),
     curfewEnabled: Boolean(settings.curfewEnabled),
     curfewStartHour: Math.max(12, Math.min(23, Math.floor(settings.curfewStartHour))),
+    ...(settings.enabledGameModes ? { enabledGameModes: settings.enabledGameModes } : {}),
     updatedByUid: fbUser.uid,
     updatedAt: serverTimestamp(),
   };

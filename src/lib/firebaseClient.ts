@@ -1,6 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  Firestore,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { recordFirestoreQuotaError, recordFirestoreRead } from './firestoreUsage';
 
@@ -13,8 +19,21 @@ export const firebaseClientConfig = Object.freeze({ ...firebaseConfig });
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(firebaseApp);
 
-// CRITICAL: Explicitly pass the provisioned named Firestore database ID
-export const firestoreDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+// CRITICAL: Explicitly pass the provisioned named Firestore database ID with auto long-polling fallback
+// so restrictive school/corporate Wi-Fi or proxies do not stall WebChannel connections.
+function createConfiguredFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      { experimentalAutoDetectLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const firestoreDb = createConfiguredFirestore();
 
 export enum OperationType {
   CREATE = 'create',
@@ -143,3 +162,139 @@ export async function testFirestoreConnection(): Promise<FirestoreConnectivitySt
     };
   }
 }
+
+export interface FirebaseConnectivityDiagnostic {
+  browserOnline: boolean;
+  identityToolkitReachable: boolean;
+  authDomainReachable: boolean;
+  googleApisReachable: boolean;
+  gisReachable: boolean;
+  isEmbeddedIframe: boolean;
+  appServerReachable: boolean;
+  summaryTh: string;
+  recommendationTh: string;
+}
+
+async function probeUrlReachable(
+  url: string,
+  options?: { mode?: RequestMode; timeoutMs?: number }
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), options?.timeoutMs ?? 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      mode: options?.mode ?? 'cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if ((options?.mode ?? 'cors') === 'no-cors') {
+      return true;
+    }
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Probes Firebase Auth & Google Sign-In endpoints directly from the user's browser
+ * to pinpoint whether `auth/network-request-failed` is caused by offline internet,
+ * a blocked ad-blocker/firewall, or nested cross-origin iframe restrictions.
+ */
+export async function diagnoseFirebaseConnectivity(): Promise<FirebaseConnectivityDiagnostic> {
+  const browserOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  let isEmbeddedIframe = false;
+  try {
+    isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    isEmbeddedIframe = true;
+  }
+
+  if (!browserOnline) {
+    return {
+      browserOnline: false,
+      identityToolkitReachable: false,
+      authDomainReachable: false,
+      googleApisReachable: false,
+      gisReachable: false,
+      isEmbeddedIframe,
+      appServerReachable: false,
+      summaryTh: 'เบราว์เซอร์อยู่ในสถานะออฟไลน์ (ไม่มีการเชื่อมต่ออินเทอร์เน็ต)',
+      recommendationTh: 'กรุณาเชื่อมต่อ Wi-Fi หรือเน็ตมือถือ แล้วกดลองเข้าสู่ระบบอีกครั้ง',
+    };
+  }
+
+  const [
+    identityToolkitReachable,
+    authDomainReachable,
+    googleApisReachable,
+    gisReachable,
+    appServerReachable,
+  ] = await Promise.all([
+    probeUrlReachable(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      { mode: 'cors', timeoutMs: 5000 }
+    ),
+    probeUrlReachable(`https://${firebaseConfig.authDomain}/__/auth/iframe`, {
+      mode: 'no-cors',
+      timeoutMs: 5000,
+    }),
+    probeUrlReachable('https://apis.google.com/js/api.js', {
+      mode: 'no-cors',
+      timeoutMs: 5000,
+    }),
+    probeUrlReachable('https://accounts.google.com/gsi/client', {
+      mode: 'no-cors',
+      timeoutMs: 5000,
+    }),
+    probeUrlReachable('/api/health', { mode: 'same-origin', timeoutMs: 4000 }),
+  ]);
+
+  if (identityToolkitReachable && (gisReachable || (authDomainReachable && googleApisReachable))) {
+    return {
+      browserOnline,
+      identityToolkitReachable,
+      authDomainReachable,
+      googleApisReachable,
+      gisReachable,
+      isEmbeddedIframe,
+      appServerReachable,
+      summaryTh: 'เชื่อมต่อเซิร์ฟเวอร์ Firebase และ Google Sign-In ได้ปกติแล้ว',
+      recommendationTh:
+        'อินเทอร์เน็ตปกติครับ — อาการเมื่อสักครู่มักเกิดจากเบราว์เซอร์จำกัด iframe ซ่อนของ Firebase Auth กดปุ่ม "เข้าสู่ระบบ Google (โหมดตรง ไม่ผ่าน Iframe)" ด้านบน หรือใช้อีเมล/รหัสผ่านได้เลยครับ',
+    };
+  }
+
+  if (identityToolkitReachable && (!authDomainReachable || !googleApisReachable)) {
+    return {
+      browserOnline,
+      identityToolkitReachable,
+      authDomainReachable,
+      googleApisReachable,
+      gisReachable,
+      isEmbeddedIframe,
+      appServerReachable,
+      summaryTh:
+        'เชื่อมต่อ Firebase Auth API ได้ แต่เบราว์เซอร์หรือเครือข่ายกำลังบล็อกสคริปต์/โดเมนของ Google Sign-In',
+      recommendationTh:
+        'แนะนำให้ปิดตัวบล็อกโฆษณา (AdBlock / Brave Shields) ชั่วคราว หรือใช้การเข้าสู่ระบบด้วยอีเมลและรหัสผ่านด้านล่างแทนได้ทันที',
+    };
+  }
+
+  return {
+    browserOnline,
+    identityToolkitReachable,
+    authDomainReachable,
+    googleApisReachable,
+    gisReachable,
+    isEmbeddedIframe,
+    appServerReachable,
+    summaryTh: 'เบราว์เซอร์ไม่สามารถติดต่อเซิร์ฟเวอร์ยืนยันตัวตนของ Firebase ได้ในขณะนี้',
+    recommendationTh:
+      'อาจเกิดจากเครือข่าย Wi-Fi โรงเรียน/องค์กร VPN หรือส่วนขยายเบราว์เซอร์บล็อก googleapis.com ลองสลับเครือข่าย (เช่น 4G/5G) หรือปิดส่วนขยายบล็อกโฆษณาแล้วลองใหม่',
+  };
+}
+

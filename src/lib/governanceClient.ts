@@ -1,5 +1,6 @@
 import { firebaseAuth } from './firebaseClient';
 import type { GradeLevel, Question, SubjectKey } from '../types/exam';
+import type { EnabledGameModesMap } from './gameModeToggles';
 
 export interface GovernanceSettingsDto {
   m1ExamDateP6: string;
@@ -8,6 +9,7 @@ export interface GovernanceSettingsDto {
   pretestPassScore: number;
   curfewEnabled: boolean;
   curfewStartHour: number;
+  enabledGameModes?: EnabledGameModesMap;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
@@ -249,6 +251,10 @@ export function unlockCurfewApi(params: {
       body: JSON.stringify(params),
     }
   );
+}
+
+export function fetchGovernanceSettingsApi() {
+  return apiJson<{ settings: GovernanceSettingsDto }>('/api/governance/settings');
 }
 
 export function updateGovernanceSettingsApi(patch: Partial<GovernanceSettingsDto>) {

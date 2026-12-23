@@ -116,6 +116,8 @@ export interface GameArenaProfile {
   bestMazeFloor: number;
   bestAirshipScore: number;
   bestAlchemyScore: number;
+  bestIslandScore: number;
+  bestStarlightScore: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -142,6 +144,8 @@ export const CASTLE_DEFENSE_IMAGE_SRC = '/src/assets/images/castle_defense_arena
 export const MAZE_ESCAPE_IMAGE_SRC = '/src/assets/images/scholar_maze_arena_1797830389768.jpg';
 export const AIRSHIP_RACE_IMAGE_SRC = '/src/assets/images/sky_airship_race_arena_1797847623351.jpg';
 export const ALCHEMY_FORGE_IMAGE_SRC = '/src/assets/images/alchemy_forge_arena_1797849455135.jpg';
+export const TREASURE_ISLAND_IMAGE_SRC = '/src/assets/images/treasure_island_expedition_1797849877787.jpg';
+export const STARLIGHT_SHIELD_IMAGE_SRC = '/src/assets/images/starlight_observatory_arena_1797899745859.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -285,7 +289,7 @@ export const MATCH_DECKS: MatchDeckConfig[] = [
   },
   {
     id: 'math_formulas',
-    titleTh: 'สูตรคณิตและคิดเลขเร็ว ป.4–ป.6',
+    titleTh: 'สูตรคณิตและคิดเลขเร็ว O-NET ป.6 & ม.1',
     subtitleTh: `จับคู่สูตรเรขาคณิต ร้อยละ สมบัติจำนวน และคิดเลขเร็ว (${EXPANDED_MATH_MATCH_PAIRS.length} คู่ไม่ซ้ำ)`,
     badgeColorClass: 'text-sky-700',
     pairs: EXPANDED_MATH_MATCH_PAIRS,
@@ -415,62 +419,56 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
   },
   {
     id: 'match-blitz-pro',
-    titleTh: 'ปรมาจารย์จับคู่สายฟ้า',
-    descTh: 'ทำคะแนนจับคู่คำศัพท์/สูตรได้ 180 คะแนนขึ้นไป',
+    titleTh: 'ปรมาจารย์จับคู่ศัพท์ & สูตร',
+    descTh: 'ทำคะแนนจับคู่คำศัพท์/สูตรออกสอบได้ 180 คะแนนขึ้นไป',
     conditionCheck: (p) => p.bestMatchScore >= 180,
   },
   {
-    id: 'pet-evolved',
-    titleTh: 'คู่หูพัฒนาร่างอัศวิน',
-    descTh: 'อัปเลเวลคู่หูถึง Lv.3 เพื่อปลดล็อกร่างอัศวินเหมียว',
-    conditionCheck: (p) => getLevelInfo(p.xp).level >= 3,
-  },
-  {
-    id: 'chest-hunter',
-    titleTh: 'นักล่าหีบสมบัติ',
-    descTh: 'เปิดหีบสมบัติลานเกมครบ 3 ครั้งขึ้นไป',
-    conditionCheck: (p) => p.chestsOpened >= 3,
-  },
-  {
     id: 'bomb-defuser',
-    titleTh: 'หน่วยกู้ระเบิดอัจฉริยะ',
-    descTh: 'กู้ระเบิดความรู้ ถูก-ผิด สำเร็จตั้งแต่ 8 ลูกขึ้นไปใน 1 รอบ',
+    titleTh: 'เซียนจับผิดข้อลวง O-NET',
+    descTh: 'แยกข้อลวง ถูก-ผิด O-NET/ม.1 สำเร็จตั้งแต่ 8 ข้อขึ้นไปใน 1 รอบ',
     conditionCheck: (p) => p.bestBombScore >= 8,
   },
   {
-    id: 'fashion-pet',
-    titleTh: 'คู่หูแฟชั่นนิสต้า',
-    descTh: 'ปลดล็อกไอเท็มแต่งตัวคู่หูอย่างน้อย 2 ชิ้น',
-    conditionCheck: (p) => p.ownedAccessories.length >= 2,
-  },
-  {
-    id: 'castle-guardian',
-    titleTh: 'แม่ทัพผู้พิทักษ์ป้อมปราการ',
-    descTh: 'ป้องกันป้อมปราการความรู้ผ่านคลื่นที่ 3 ขึ้นไป',
+    id: 'castle-defender',
+    titleTh: 'ขุนพลพิทักษ์ป้อมความรู้',
+    descTh: 'ป้องกันป้อมปราการความรู้ผ่านอย่างน้อย 3 คลื่นใน 1 รอบ',
     conditionCheck: (p) => p.bestCastleWave >= 3,
   },
   {
     id: 'maze-explorer',
     titleTh: 'นักสำรวจเขาวงกตมหาปราชญ์',
-    descTh: 'ไขประตูรหัสและผ่านเขาวงกตถึงชั้นที่ 3 ขึ้นไป',
+    descTh: 'ผ่านเขาวงกตมหาปราชญ์ถึงชั้นที่ 3 ขึ้นไป',
     conditionCheck: (p) => p.bestMazeFloor >= 3,
   },
   {
-    id: 'airship-ace',
-    titleTh: 'กัปตันเรือเหาะพิชิตฟ้า',
-    descTh: 'ทำคะแนนในโหมดเรือเหาะพิชิตฟ้าได้ตั้งแต่ 350 คะแนนขึ้นไป',
-    conditionCheck: (p) => p.bestAirshipScore >= 350,
+    id: 'sky-racer',
+    titleTh: 'กัปตันเรือเหาะเจ้าเวหา',
+    descTh: 'ทำคะแนนโหมดเรือเหาะพิชิตฟ้าตั้งแต่ 600 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestAirshipScore >= 600,
   },
   {
     id: 'alchemy-master',
-    titleTh: 'ปรมาจารย์ห้องปรุงยา',
-    descTh: 'ทำคะแนนในห้องปรุงยาแห่งนักปราชญ์ได้ตั้งแต่ 350 แต้มขึ้นไป',
-    conditionCheck: (p) => p.bestAlchemyScore >= 350,
+    titleTh: 'นักปรุงยาอัจฉริยะ',
+    descTh: 'ทำคะแนนห้องปรุงยานักปราชญ์ตั้งแต่ 400 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestAlchemyScore >= 400,
+  },
+  {
+    id: 'island-legend',
+    titleTh: 'นักล่าขุมทรัพย์เกาะความรู้',
+    descTh: 'ทำคะแนนโหมดเกาะมหาสมบัติความรู้ตั้งแต่ 500 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestIslandScore >= 500,
+  },
+  {
+    id: 'starlight-commander',
+    titleTh: 'ผู้บัญชาการหอดูดาวพิทักษ์จักรวาล',
+    descTh: 'ทำคะแนนโหมดหอดูดาวพิทักษ์จักรวาลตั้งแต่ 500 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestStarlightScore >= 500,
   },
   {
     id: 'arena-all-rounder',
-    titleTh: 'ยอดฝีมือรอบด้าน 4 โหมด',
-    descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบ',
+    titleTh: 'ยอดฝีมือรอบด้าน 4 โหมดลานเกม',
+    descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบเข้า ม.1 & O-NET ป.6',
     conditionCheck: (p) => {
       let played = 0;
       if (Object.values(p.bossDefeats).some((v) => v > 0)) played += 1;
@@ -482,6 +480,8 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
       if (p.bestMazeFloor > 0) played += 1;
       if (p.bestAirshipScore > 0) played += 1;
       if (p.bestAlchemyScore > 0) played += 1;
+      if (p.bestIslandScore > 0) played += 1;
+      if (p.bestStarlightScore > 0) played += 1;
       return played >= 4;
     },
   },
@@ -491,7 +491,7 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
   return [
     {
       id: 'dq-correct-5',
-      titleTh: 'ตอบถูกในลานเกมครบ 5 ข้อ',
+      titleTh: 'ตอบถูกในลานเกมติวสอบครบ 5 ข้อ',
       target: 5,
       progress: 0,
       rewardCoins: 60,
@@ -500,7 +500,7 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
     },
     {
       id: 'dq-combo-3',
-      titleTh: 'ทำคอมโบถูกติดกัน 3 ข้อ (ปล่อยท่าไม้ตาย)',
+      titleTh: 'ทำคอมโบตอบถูกติดกัน 3 ข้อ',
       target: 3,
       progress: 0,
       rewardCoins: 80,
@@ -509,7 +509,7 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
     },
     {
       id: 'dq-finish-run',
-      titleTh: 'เล่นโหมดใดก็ได้จนจบ 1 รอบ (บอส / หอคอย / จับคู่ / Speed Blitz)',
+      titleTh: 'เล่นโหมดติวสอบใดก็ได้จนจบ 1 รอบ (บอส / หอคอย / จับคู่ / ข้อลวง / Speed Blitz)',
       target: 1,
       progress: 0,
       rewardCoins: 110,
@@ -589,6 +589,8 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestMazeFloor: 0,
     bestAirshipScore: 0,
     bestAlchemyScore: 0,
+    bestIslandScore: 0,
+    bestStarlightScore: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -628,6 +630,10 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
         typeof parsed.bestAirshipScore === 'number' ? Math.max(0, parsed.bestAirshipScore) : 0,
       bestAlchemyScore:
         typeof parsed.bestAlchemyScore === 'number' ? Math.max(0, parsed.bestAlchemyScore) : 0,
+      bestIslandScore:
+        typeof parsed.bestIslandScore === 'number' ? Math.max(0, parsed.bestIslandScore) : 0,
+      bestStarlightScore:
+        typeof parsed.bestStarlightScore === 'number' ? Math.max(0, parsed.bestStarlightScore) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -724,7 +730,9 @@ export function applyArenaRunCompletion(
       | 'castle_finish'
       | 'maze_finish'
       | 'airship_finish'
-      | 'alchemy_finish';
+      | 'alchemy_finish'
+      | 'island_finish'
+      | 'starlight_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -737,6 +745,8 @@ export function applyArenaRunCompletion(
     mazeFloor?: number;
     airshipScore?: number;
     alchemyScore?: number;
+    islandScore?: number;
+    starlightScore?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -769,18 +779,13 @@ export function applyArenaRunCompletion(
     }
   }
 
-  // Apply evolution passive & Pet XP Boost
-  const evo = getPetEvolution(profile.xp);
-  const evoCoinBonus = countsForQuest ? (evo.stage === 3 ? 12 : evo.stage === 2 ? 5 : 0) : 0;
-  const hasBoost = profile.petXpBoostRuns > 0 && params.bonusXp > 0;
-  const xpMultiplier = (evo.stage === 3 ? 1.1 : 1) * (hasBoost ? 1.25 : 1);
-  const finalBonusXp = Math.round(Math.max(0, params.bonusXp) * xpMultiplier);
+  // Pure academic exam rewards (no pet evolution/treat multipliers)
+  const finalBonusXp = Math.round(Math.max(0, params.bonusXp));
 
   return syncBadges({
     ...profile,
     xp: profile.xp + finalBonusXp,
-    coins: profile.coins + Math.max(0, params.bonusCoins) + evoCoinBonus,
-    petXpBoostRuns: hasBoost ? Math.max(0, profile.petXpBoostRuns - 1) : profile.petXpBoostRuns,
+    coins: profile.coins + Math.max(0, params.bonusCoins),
     bossDefeats: nextBossDefeats,
     bossStars: nextBossStars,
     bestBlitzScore:
@@ -815,6 +820,14 @@ export function applyArenaRunCompletion(
       params.alchemyScore !== undefined
         ? Math.max(profile.bestAlchemyScore, params.alchemyScore)
         : profile.bestAlchemyScore,
+    bestIslandScore:
+      params.islandScore !== undefined
+        ? Math.max(profile.bestIslandScore, params.islandScore)
+        : profile.bestIslandScore,
+    bestStarlightScore:
+      params.starlightScore !== undefined
+        ? Math.max(profile.bestStarlightScore, params.starlightScore)
+        : profile.bestStarlightScore,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

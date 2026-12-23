@@ -29,10 +29,12 @@ import {
   PackageOpen,
   ShieldAlert,
   History,
-  Compass,
   Users,
+  Compass,
   Rocket,
   FlaskConical,
+  Map,
+  Telescope,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -50,27 +52,29 @@ import {
 } from '../lib/secureExamClient';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import {
+  AIRSHIP_RACE_IMAGE_SRC,
+  ALCHEMY_FORGE_IMAGE_SRC,
   ARENA_BADGES,
   ARENA_BOSSES,
   ArenaBossConfig,
   BOMB_DEFUSAL_IMAGE_SRC,
   CASTLE_DEFENSE_IMAGE_SRC,
-  MAZE_ESCAPE_IMAGE_SRC,
-  AIRSHIP_RACE_IMAGE_SRC,
-  ALCHEMY_FORGE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
   MATCH_DECKS,
   MAX_DAILY_CHEST_OPENS,
+  MAZE_ESCAPE_IMAGE_SRC,
   MatchDeckId,
   PET_ACCESSORIES,
   PET_IMAGE_SRC,
   POWER_UP_SHOP,
   PetAccessoryId,
   PowerUpKey,
+  STARLIGHT_SHIELD_IMAGE_SRC,
   TOWER_FORTRESS_IMAGE_SRC,
   TREASURE_CHEST_IMAGE_SRC,
+  TREASURE_ISLAND_IMAGE_SRC,
   appendLocalCoinLedger,
   applyArenaAnswerProgress,
   applyArenaRunCompletion,
@@ -97,6 +101,14 @@ import {
   setGameSoundEnabled,
   setGameSoundVolume,
 } from '../lib/gameSoundFx';
+import {
+  DEFAULT_ENABLED_GAME_MODES,
+  EnabledGameModesMap,
+  GameModeToggleKey,
+  GAME_MODE_TOGGLE_KEYS,
+  normalizeEnabledGameModes,
+} from '../lib/gameModeToggles';
+import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
 import { ConfettiBurst } from '../components/ConfettiBurst';
@@ -134,6 +146,18 @@ import {
   AlchemyForgeGame,
   AlchemyForgeResult,
 } from '../components/game/AlchemyForgeGame';
+import {
+  ISLAND_DECK_META,
+  IslandDeckKey,
+  TreasureIslandGame,
+  TreasureIslandResult,
+} from '../components/game/TreasureIslandGame';
+import {
+  STARLIGHT_DECK_META,
+  StarlightDeckKey,
+  StarlightShieldGame,
+  StarlightShieldResult,
+} from '../components/game/StarlightShieldGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -158,18 +182,11 @@ type ArenaPhase =
   | 'MAZE_ESCAPE'
   | 'AIRSHIP_RACE'
   | 'ALCHEMY_FORGE'
+  | 'TREASURE_ISLAND'
+  | 'STARLIGHT_SHIELD'
   | 'SUMMARY';
 type HubTab =
-  | 'bosses'
-  | 'multiplayer'
-  | 'alchemy'
-  | 'airship'
-  | 'maze'
-  | 'castle'
-  | 'tower'
-  | 'match'
-  | 'bomb'
-  | 'blitz'
+  | GameModeToggleKey
   | 'quests'
   | 'pet_shop'
   | 'history';
@@ -412,7 +429,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
 
-  // New game modes & chest state
+  // New game modes, Admin visibility toggles & chest state
+  const [enabledGameModes, setEnabledGameModes] = useState<EnabledGameModesMap>(
+    DEFAULT_ENABLED_GAME_MODES
+  );
   const [towerSubject, setTowerSubject] = useState<TowerSubjectFilter>('onet');
   const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
@@ -420,6 +440,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [mazeDeckKey, setMazeDeckKey] = useState<MazeDeckKey>('all');
   const [airshipDeckKey, setAirshipDeckKey] = useState<AirshipDeckKey>('all');
   const [alchemyDeckKey, setAlchemyDeckKey] = useState<AlchemyDeckKey>('all');
+  const [islandDeckKey, setIslandDeckKey] = useState<IslandDeckKey>('all');
+  const [starlightDeckKey, setStarlightDeckKey] = useState<StarlightDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -428,6 +450,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [mazeBannerFailed, setMazeBannerFailed] = useState(false);
   const [airshipBannerFailed, setAirshipBannerFailed] = useState(false);
   const [alchemyBannerFailed, setAlchemyBannerFailed] = useState(false);
+  const [islandBannerFailed, setIslandBannerFailed] = useState(false);
+  const [starlightBannerFailed, setStarlightBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -454,6 +478,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestBombScore: p.bestBombScore,
     bestCastleWave: p.bestCastleWave,
     bestMazeFloor: p.bestMazeFloor,
+    bestAirshipScore: p.bestAirshipScore,
+    bestAlchemyScore: p.bestAlchemyScore,
+    bestIslandScore: p.bestIslandScore,
+    bestStarlightScore: p.bestStarlightScore,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -498,6 +526,39 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     setProfile(loaded);
     setPetNameDraft(loaded.petName);
   }, [userId]);
+
+  // Sync Admin-controlled game mode ON/OFF visibility from central governance settings
+  useEffect(() => {
+    let cancelled = false;
+    const syncGameModeToggles = async () => {
+      try {
+        const res = await fetchGovernanceSettingsApi();
+        if (!cancelled && res?.settings?.enabledGameModes) {
+          setEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
+        }
+      } catch {
+        // Keep current defaults cleanly when offline
+      }
+    };
+    void syncGameModeToggles();
+    const handleFocus = () => {
+      void syncGameModeToggles();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [userId]);
+
+  // If Admin disables the currently viewed game mode tab, seamlessly switch to the first enabled mode (or quests)
+  useEffect(() => {
+    const isPlayableTab = (GAME_MODE_TOGGLE_KEYS as readonly string[]).includes(hubTab);
+    if (!isPlayableTab) return;
+    if (enabledGameModes[hubTab as GameModeToggleKey]) return;
+    const firstEnabled = GAME_MODE_TOGGLE_KEYS.find((k) => enabledGameModes[k]);
+    setHubTab(firstEnabled ?? 'quests');
+  }, [enabledGameModes, hubTab]);
 
   const commitProfile = useCallback(
     (updater: (prev: GameArenaProfile) => GameArenaProfile) => {
@@ -1690,44 +1751,39 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       const finalBalance =
         (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-
       appendLocalCoinLedger(userId, {
         sourceType: 'castle_defense',
-        sourceLabel: `ป้องกันป้อมปราการ: ${res.deckTitleTh}`,
+        sourceLabel: `ป้องกันป้อมปราการความรู้: ${res.deckTitleTh}`,
         deltaCoins: totalCoins,
         deltaXp: res.xpEarned,
         balanceAfter: finalBalance,
-        detail: `ผ่าน ${res.wavesCleared}/5 คลื่น · กำจัด ${res.monstersDefeated} ตัว · แม่นยำ ${res.accuracy}%`,
+        detail: `ผ่าน ${res.wavesCleared} คลื่น · กำจัดมอนสเตอร์ ${res.monstersDefeated} ตัว · แม่นยำ ${res.accuracy}%`,
         breakdown: coinBreakdown,
       });
       setLedgerRefreshKey((k) => k + 1);
 
       void logUserGameRun({
         gameMode: 'castle_defense',
-        title: `ป้องกันป้อมปราการ: ${res.deckTitleTh}`,
+        title: `ป้องกันป้อมปราการความรู้: ${res.deckTitleTh}`,
         subjectFilter: res.deckKey,
         victory: res.victory,
-        score: res.monstersDefeated,
-        totalItems: res.totalAttempted,
+        score: res.wavesCleared,
+        totalItems: Math.max(res.totalAttempted, res.correctCount),
         accuracy: res.accuracy,
         maxCombo: res.maxCombo,
         floorsCleared: res.wavesCleared,
         activeSec: res.activeSec,
-        pausedSec: res.pausedSec,
         coinsEarned: totalCoins,
         xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: {
-          wavesCleared: res.wavesCleared,
-          castleHpRemaining: res.castleHpRemaining,
-        },
+        meta: { monstersDefeated: res.monstersDefeated, castleHpRemaining: res.castleHpRemaining },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
         void captureAndUploadScreenSnapshot({
           moduleKey: 'game_arena',
-          screenLabel: `สรุปผลป้องกันป้อมปราการ (คลื่น ${res.wavesCleared}/5)`,
+          screenLabel: `สรุปผลป้องกันป้อมความรู้ (${res.wavesCleared} คลื่น)`,
           activityState: 'IN_GAME',
           triggerReason: 'game_complete',
         });
@@ -1764,14 +1820,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       const finalBalance =
         (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-
       appendLocalCoinLedger(userId, {
         sourceType: 'maze_escape',
         sourceLabel: `เขาวงกตมหาปราชญ์: ${res.deckTitleTh}`,
         deltaCoins: totalCoins,
         deltaXp: res.xpEarned,
         balanceAfter: finalBalance,
-        detail: `ผ่าน ${res.floorsCleared}/5 ชั้น · ไข ${res.gatesUnlocked} ประตู · หีบ ${res.chestsCollected} ใบ`,
+        detail: `ผ่าน ${res.floorsCleared} ชั้น · ไขประตู ${res.gatesUnlocked} บาน · หีบ ${res.chestsCollected} ใบ`,
         breakdown: coinBreakdown,
       });
       setLedgerRefreshKey((k) => k + 1);
@@ -1781,27 +1836,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         title: `เขาวงกตมหาปราชญ์: ${res.deckTitleTh}`,
         subjectFilter: res.deckKey,
         victory: res.victory,
-        score: res.gatesUnlocked,
-        totalItems: res.totalAttempted,
+        score: res.floorsCleared,
+        totalItems: Math.max(res.totalAttempted, res.correctCount),
         accuracy: res.accuracy,
         maxCombo: res.maxCombo,
         floorsCleared: res.floorsCleared,
         activeSec: res.activeSec,
-        pausedSec: res.pausedSec,
         coinsEarned: totalCoins,
         xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: {
-          floorsCleared: res.floorsCleared,
-          chestsCollected: res.chestsCollected,
-        },
+        meta: { gatesUnlocked: res.gatesUnlocked, chestsCollected: res.chestsCollected },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
         void captureAndUploadScreenSnapshot({
           moduleKey: 'game_arena',
-          screenLabel: `สรุปผลเขาวงกตมหาปราชญ์ (ชั้น ${res.floorsCleared}/5)`,
+          screenLabel: `สรุปผลเขาวงกตมหาปราชญ์ (ชั้น ${res.floorsCleared})`,
           activityState: 'IN_GAME',
           triggerReason: 'game_complete',
         });
@@ -1810,9 +1861,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
-  const handleAirshipRaceComplete = useCallback(
+  const handleSkyAirshipComplete = useCallback(
     (res: SkyAirshipRaceResult) => {
-      if (res.rank <= 2) {
+      if (res.victory || res.rank <= 2) {
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
@@ -1838,14 +1889,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       const finalBalance =
         (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-
       appendLocalCoinLedger(userId, {
         sourceType: 'airship_race',
         sourceLabel: `เรือเหาะพิชิตฟ้า: ${res.deckTitleTh}`,
         deltaCoins: totalCoins,
         deltaXp: res.xpEarned,
         balanceAfter: finalBalance,
-        detail: `อันดับ ${res.rank}/4 · คะแนน ${res.raceScore} · ฝ่าพายุ ${res.stormsCleared} ด่าน · ไนโตร ${res.nitroUsedCount} ครั้ง`,
+        detail: `อันดับ #${res.rank} · ${res.raceScore} แต้ม · ${res.stars} ดาว · แม่นยำ ${res.accuracy}%`,
         breakdown: coinBreakdown,
       });
       setLedgerRefreshKey((k) => k + 1);
@@ -1856,29 +1906,22 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         subjectFilter: res.deckKey,
         victory: res.victory,
         score: res.raceScore,
-        totalItems: res.totalAttempted,
+        totalItems: Math.max(res.totalAttempted, res.correctCount),
         accuracy: res.accuracy,
         maxCombo: res.maxCombo,
+        starsEarned: res.stars,
         activeSec: res.activeSec,
-        pausedSec: res.pausedSec,
         coinsEarned: totalCoins,
         xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: {
-          rank: res.rank,
-          stars: res.stars,
-          league: res.league,
-          topSpeedKnots: res.topSpeedKnots,
-          nitroUsedCount: res.nitroUsedCount,
-          stormsCleared: res.stormsCleared,
-        },
+        meta: { rank: res.rank, league: res.league, topSpeedKnots: res.topSpeedKnots },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
         void captureAndUploadScreenSnapshot({
           moduleKey: 'game_arena',
-          screenLabel: `สรุปผลเรือเหาะพิชิตฟ้า (อันดับ ${res.rank}/4)`,
+          screenLabel: `สรุปผลเรือเหาะพิชิตฟ้า (อันดับ #${res.rank})`,
           activityState: 'IN_GAME',
           triggerReason: 'game_complete',
         });
@@ -1889,7 +1932,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const handleAlchemyForgeComplete = useCallback(
     (res: AlchemyForgeResult) => {
-      if (res.victory || res.potionsBrewed >= 6) {
+      if (res.victory || res.potionsBrewed >= 5) {
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
@@ -1915,44 +1958,184 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       const finalBalance =
         (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-
       appendLocalCoinLedger(userId, {
         sourceType: 'alchemy_forge',
-        sourceLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${res.deckTitleTh}`,
+        sourceLabel: `ห้องปรุงยานักปราชญ์: ${res.deckTitleTh}`,
         deltaCoins: totalCoins,
         deltaXp: res.xpEarned,
         balanceAfter: finalBalance,
-        detail: `ปรุงสำเร็จ ${res.potionsBrewed} ขวด · คะแนน ${res.alchemyScore} · หม้อทองคำ ×2 (${res.goldenBrews} ครั้ง)`,
+        detail: `ปรุงสำเร็จ ${res.potionsBrewed} ขวด · ${res.alchemyScore} แต้ม · แม่นยำ ${res.accuracy}%`,
         breakdown: coinBreakdown,
       });
       setLedgerRefreshKey((k) => k + 1);
 
       void logUserGameRun({
         gameMode: 'alchemy_forge',
-        title: `ห้องปรุงยาแห่งนักปราชญ์: ${res.deckTitleTh}`,
+        title: `ห้องปรุงยานักปราชญ์: ${res.deckTitleTh}`,
         subjectFilter: res.deckKey,
         victory: res.victory,
         score: res.alchemyScore,
-        totalItems: res.totalAttempted,
+        totalItems: Math.max(res.totalAttempted, res.correctCount),
         accuracy: res.accuracy,
         maxCombo: res.maxCombo,
+        starsEarned: res.stars,
         activeSec: res.activeSec,
-        pausedSec: res.pausedSec,
         coinsEarned: totalCoins,
         xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: {
-          potionsBrewed: res.potionsBrewed,
-          goldenBrews: res.goldenBrews,
-          stars: res.stars,
-        },
+        meta: { potionsBrewed: res.potionsBrewed, goldenBrews: res.goldenBrews },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
         void captureAndUploadScreenSnapshot({
           moduleKey: 'game_arena',
-          screenLabel: `สรุปผลห้องปรุงยาแห่งนักปราชญ์ (${res.potionsBrewed} ขวด)`,
+          screenLabel: `สรุปผลห้องปรุงยานักปราชญ์ (${res.alchemyScore} แต้ม)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
+  const handleTreasureIslandComplete = useCallback(
+    (res: TreasureIslandResult) => {
+      if (res.victory || res.tilesReached >= 16) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      const deckMeta = ISLAND_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'island_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          islandScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'treasure_island',
+        sourceLabel: `เกาะมหาสมบัติความรู้: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ถึงช่อง ${res.tilesReached}/24 · อัญมณี ${res.gemsCollected} เม็ด · ${res.score} แต้ม`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'treasure_island',
+        title: `เกาะมหาสมบัติความรู้: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: { tilesReached: res.tilesReached, gemsCollected: res.gemsCollected, turnsUsed: res.turnsUsed },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลเกาะมหาสมบัติความรู้ (${res.score} แต้ม)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
+  );
+
+  const handleStarlightShieldComplete = useCallback(
+    (res: StarlightShieldResult) => {
+      if (res.victory || res.wavesCleared >= 12) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      const deckMeta = STARLIGHT_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'starlight_finish',
+          bonusCoins: res.coinsEarned,
+          bonusXp: res.xpEarned,
+          starlightScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'starlight_shield',
+        sourceLabel: `หอดูดาวพิทักษ์จักรวาล: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ผ่าน ${res.wavesCleared} คลื่น · ${res.score} แต้ม · แม่นยำ ${accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'starlight_shield',
+        title: `หอดูดาวพิทักษ์จักรวาล: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.wavesCleared,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: { bossCometsCleared: res.bossCometsCleared, supernovaCount: res.supernovaCount },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลหอดูดาวพิทักษ์จักรวาล (${res.score} แต้ม)`,
           activityState: 'IN_GAME',
           triggerReason: 'game_complete',
         });
@@ -1969,7 +2152,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         return `${profile.petName}: ไม่เป็นไรนะ! อ่านเฉลยทีละสเต็ปแล้วลุยข้อต่อไปกัน`;
       return `${profile.petName}: สู้ๆ นะ ${studentName || 'ผู้กล้า'} เราเชียร์อยู่ข้างๆ!`;
     }
-    return `${profile.petName}: วันนี้พร้อมลุยเขาวงกต ป้องกันป้อม ปราบบอส หรือปีนหอคอยกันไหม?`;
+    return `${profile.petName}: วันนี้พร้อมลุยปราบบอส ปีนหอคอยข้อสอบ จับคู่ศัพท์-สูตร หรือเกมผจญภัย 2D กันไหม?`;
   }, [combo, phase, profile.petName, revealed, studentName]);
 
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
@@ -2021,7 +2204,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
-  /* ==================== NEW 6TH MODE: KNOWLEDGE CASTLE DEFENSE ==================== */
+  /* ==================== 2D ARCADE MODE: CASTLE DEFENSE ==================== */
   if (phase === 'CASTLE_DEFENSE') {
     return (
       <>
@@ -2036,7 +2219,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
-  /* ==================== NEW 7TH MODE: SCHOLAR MAZE ESCAPE ==================== */
+  /* ==================== 2D ARCADE MODE: SCHOLAR MAZE ==================== */
   if (phase === 'MAZE_ESCAPE') {
     return (
       <>
@@ -2052,7 +2235,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
-  /* ==================== NEW 8TH MODE: SKY AIRSHIP RACE 2D ==================== */
+  /* ==================== 2D ARCADE MODE: SKY AIRSHIP RACE ==================== */
   if (phase === 'AIRSHIP_RACE') {
     return (
       <>
@@ -2062,14 +2245,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bestAirshipScore={profile.bestAirshipScore}
           petName={profile.petName}
           studentName={studentName}
-          onComplete={handleAirshipRaceComplete}
+          onComplete={handleSkyAirshipComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
     );
   }
 
-  /* ==================== NEW 9TH MODE: SCHOLAR ALCHEMY FORGE 2D ==================== */
+  /* ==================== 2D ARCADE MODE: ALCHEMY FORGE ==================== */
   if (phase === 'ALCHEMY_FORGE') {
     return (
       <>
@@ -2079,6 +2262,35 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bestAlchemyScore={profile.bestAlchemyScore}
           petName={profile.petName}
           onComplete={handleAlchemyForgeComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: TREASURE ISLAND ==================== */
+  if (phase === 'TREASURE_ISLAND') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <TreasureIslandGame
+          deckKey={islandDeckKey}
+          onComplete={handleTreasureIslandComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: STARLIGHT SHIELD ==================== */
+  if (phase === 'STARLIGHT_SHIELD') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <StarlightShieldGame
+          deckKey={starlightDeckKey}
+          bestScore={profile.bestStarlightScore}
+          onComplete={handleStarlightShieldComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -2750,81 +2962,96 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       </div>
 
-      {/* Organized 2-Group Interactive Hub Navigation (Single-Player + Real-Time Multiplayer + Rewards) */}
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between rounded-xl bg-slate-100 p-1.5">
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
-              { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
-              { key: 'alchemy', label: 'ห้องปรุงยานักปราชญ์', icon: FlaskConical },
-              { key: 'airship', label: 'เรือเหาะพิชิตฟ้า', icon: Rocket },
-              { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
-              { key: 'castle', label: 'ป้องกันป้อมปราการ', icon: Shield },
-              { key: 'tower', label: 'หอคอยนักปราชญ์', icon: Castle },
-              { key: 'match', label: 'จับคู่สายฟ้า (360 คู่)', icon: Layers },
-              { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
-              { key: 'blitz', label: 'Speed Blitz', icon: Zap },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = hubTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setHubTab(tab.key)}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+      {/* Organized Interactive Hub Navigation (Dynamically filtered by Admin ON/OFF Toggles) */}
+      <div className="space-y-2 rounded-xl bg-slate-100 p-1.5">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
+                { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
+                { key: 'tower', label: 'หอคอยข้อสอบ', icon: Castle },
+                { key: 'match', label: 'จับคู่ศัพท์-สูตร', icon: Layers },
+                { key: 'bomb', label: 'เช็กข้อลวง ถูก-ผิด', icon: ShieldAlert },
+                { key: 'blitz', label: 'Speed Blitz 60 วิ', icon: Zap },
+                { key: 'castle', label: 'ป้องกันป้อมความรู้', icon: Shield },
+                { key: 'maze', label: 'เขาวงกตมหาปราชญ์', icon: Compass },
+                { key: 'airship', label: 'เรือเหาะพิชิตฟ้า', icon: Rocket },
+                { key: 'alchemy', label: 'ห้องปรุงยานักปราชญ์', icon: FlaskConical },
+                { key: 'island', label: 'เกาะมหาสมบัติ', icon: Map },
+                { key: 'starlight', label: 'หอดูดาวจักรวาล', icon: Telescope },
+              ] as const
+            )
+              .filter((tab) => enabledGameModes[tab.key])
+              .map((tab) => {
+                const Icon = tab.icon;
+                const active = hubTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setHubTab(tab.key)}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1 border-t border-slate-200/80 pt-1.5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-2">
-          {(
-            [
-              {
-                key: 'quests',
-                label:
-                  freeDailyChestReady || unclaimedQuestCount > 0
-                    ? `หีบ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
-                    : 'หีบ & ภารกิจ',
-                icon: Gift,
-              },
-              { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
-              { key: 'history', label: 'ประวัติ · เหรียญ · อันดับ', icon: History },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = hubTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setHubTab(tab.key)}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'text-slate-700 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
+          <div className="flex flex-wrap items-center gap-1 border-t border-slate-200/80 pt-1.5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-2 shrink-0">
+            {(
+              [
+                {
+                  key: 'quests',
+                  label:
+                    freeDailyChestReady || unclaimedQuestCount > 0
+                      ? `หีบ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
+                      : 'หีบ & ภารกิจ',
+                  icon: Gift,
+                },
+                { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
+                { key: 'history', label: 'ประวัติ · เหรียญ · อันดับ', icon: History },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = hubTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setHubTab(tab.key)}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
+      {GAME_MODE_TOGGLE_KEYS.every((k) => !enabledGameModes[k]) && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-5 text-sm text-amber-950">
+          <div className="font-bold">ผู้ดูแลระบบปิดโหมดเกมทั้งหมดไว้ชั่วคราว</div>
+          <p className="mt-1 text-xs text-amber-900/90">
+            ขณะนี้คุณยังสามารถเปิดหีบสมบัติประจำวัน รับรางวัลภารกิจ ซื้อไอเท็มคู่หู และดูประวัติคะแนนได้ตามปกติ หรือไปฝึกทำข้อสอบในเมนูโหมดฝึกฝนและจำลองสนามสอบครับ
+          </p>
+        </div>
+      )}
+
       {/* TAB 1: BOSS BATTLES WITH 1-3 STAR MASTERY */}
-      {hubTab === 'bosses' && (
+      {hubTab === 'bosses' && enabledGameModes.bosses && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {ARENA_BOSSES.map((boss) => {
             const defeats = profile.bossDefeats[boss.id] ?? 0;
@@ -2896,7 +3123,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB 2: ENDLESS SURVIVAL TOWER */}
-      {hubTab === 'tower' && (
+      {hubTab === 'tower' && enabledGameModes.tower && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!towerBannerFailed && (
@@ -2980,7 +3207,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB 3: SPEED MATCH-PAIR BLITZ */}
-      {hubTab === 'match' && (
+      {hubTab === 'match' && enabledGameModes.match && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6">
           <div className="max-w-2xl">
             <div className="text-xs font-semibold text-indigo-700">
@@ -3047,7 +3274,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB 4: SPEED BLITZ 60 SECONDS */}
-      {hubTab === 'blitz' && (
+      {hubTab === 'blitz' && enabledGameModes.blitz && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6">
           <div className="max-w-2xl">
             <div className="text-xs font-semibold text-sky-700">โหมดเล่นสั้น 1 นาที · ไม่น่าเบื่อ</div>
@@ -3378,7 +3605,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB: BOMB DEFUSAL TRUE/FALSE */}
-      {hubTab === 'bomb' && (
+      {hubTab === 'bomb' && enabledGameModes.bomb && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!bombBannerFailed && (
@@ -3445,35 +3672,43 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB: KNOWLEDGE CASTLE DEFENSE 2D */}
-      {hubTab === 'castle' && (
+      {/* TAB: REAL-TIME MULTIPLAYER ARENA (PvP 1v1, 30p Tournament, 2v2, 4-Tier AI Boss) */}
+      {hubTab === 'multiplayer' && enabledGameModes.multiplayer && (
+        <MultiplayerArenaPanel
+          currentUserId={userId}
+          defaultGradeLevel={currentGrade}
+        />
+      )}
+
+      {/* TAB: 2D ARCADE — CASTLE DEFENSE */}
+      {hubTab === 'castle' && enabledGameModes.castle && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!castleBannerFailed && (
               <img
                 src={CASTLE_DEFENSE_IMAGE_SRC}
-                alt="โหมดป้องกันป้อมปราการความรู้"
+                alt="ป้องกันป้อมปราการความรู้"
                 referrerPolicy="no-referrer"
                 onError={() => setCastleBannerFailed(true)}
-                className="h-full w-full object-cover opacity-85"
+                className="h-full w-full object-cover opacity-80"
               />
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
             <div className="absolute bottom-5 left-6 right-6 text-white">
-              <div className="text-xs font-semibold text-sky-300 tabular-nums">
-                โหมดวางแผน 2D ใหม่ล่าสุด · สถิติสูงสุดของคุณคือ คลื่นที่ {profile.bestCastleWave}/5
+              <div className="text-xs font-semibold text-amber-300 tabular-nums">
+                โหมด 2D Tower Defense · สถิติสูงสุดของคุณคือ ผ่านคลื่นที่ {profile.bestCastleWave}
               </div>
               <h2 className="mt-1 text-xl font-bold sm:text-2xl">
-                ป้องกันป้อมปราการความรู้ (Knowledge Castle Defense)
+                ป้องกันป้อมปราการความรู้ (Castle Knowledge Defense)
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
-                ยิงปืนใหญ่คริสตัลสกัดมอนสเตอร์ทั้ง 3 เลนด้วยการตอบคำถามให้แม่นยำ! สะสม Mana ใช้คาถาแช่แข็ง ซ่อมกำแพง หรือยิงกวาดล้างแนวหน้า
+                ยิงปืนใหญ่ความรู้สกัดทัพมอนสเตอร์ 3 เลน 5 คลื่นต่อเนื่อง! ตอบถูกโจมตีแรงพร้อมชาร์จสกิลแช่แข็ง ซ่อมกำแพง และฝนดาวตก
               </p>
             </div>
           </div>
 
           <div className="p-6">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {CASTLE_DECK_META.map((deck) => (
                 <div
                   key={deck.key}
@@ -3494,24 +3729,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         category: 'GAME',
                         eventType: 'GAME_STARTED',
                         moduleKey: 'game_arena',
-                        screenLabel: `ป้องกันป้อมปราการ: ${deck.titleTh}`,
+                        screenLabel: `ป้องกันป้อมความรู้: ${deck.titleTh}`,
                         activityState: 'IN_GAME',
-                        title: `เริ่มเล่นป้องกันป้อมปราการ: ${deck.titleTh}`,
+                        title: `เริ่มเล่นป้องกันป้อมความรู้: ${deck.titleTh}`,
                         detail: deck.subtitleTh,
                       });
-                      window.setTimeout(() => {
-                        void captureAndUploadScreenSnapshot({
-                          moduleKey: 'game_arena',
-                          screenLabel: `ป้องกันป้อมปราการ: ${deck.titleTh}`,
-                          activityState: 'IN_GAME',
-                          triggerReason: 'game_start',
-                        });
-                      }, 900);
                     }}
-                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap"
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
                   >
-                    <Shield className="h-3.5 w-3.5" />
-                    เข้าสู่สมรภูมิป้อมปราการ
+                    <Shield className="h-3.5 w-3.5 text-amber-300" />
+                    เริ่มป้องกันป้อม
                   </button>
                 </div>
               ))}
@@ -3520,35 +3747,35 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB: SCHOLAR MAZE ESCAPE 2D */}
-      {hubTab === 'maze' && (
+      {/* TAB: 2D ARCADE — SCHOLAR MAZE */}
+      {hubTab === 'maze' && enabledGameModes.maze && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!mazeBannerFailed && (
               <img
                 src={MAZE_ESCAPE_IMAGE_SRC}
-                alt="โหมดเขาวงกตมหาปราชญ์"
+                alt="เขาวงกตมหาปราชญ์"
                 referrerPolicy="no-referrer"
                 onError={() => setMazeBannerFailed(true)}
-                className="h-full w-full object-cover opacity-85"
+                className="h-full w-full object-cover opacity-80"
               />
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
             <div className="absolute bottom-5 left-6 right-6 text-white">
               <div className="text-xs font-semibold text-emerald-300 tabular-nums">
-                โหมดผจญภัย 2D ใหม่ล่าสุด · สถิติสูงสุดของคุณคือ ชั้นที่ {profile.bestMazeFloor}/5
+                โหมด 2D Dungeon Explorer · สถิติสูงสุดของคุณคือ ผ่านชั้นที่ {profile.bestMazeFloor}
               </div>
               <h2 className="mt-1 text-xl font-bold sm:text-2xl">
                 เขาวงกตมหาปราชญ์ (Scholar Maze Escape)
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
-                พา {profile.petName} เดินสำรวจเขาวงกต 5 ชั้น ไขประตูรหัส O-NET เพื่อเก็บกุญแจ ล่าหีบเหรียญลับในซอกทางเดิน และปลดล็อกประตูมิติสีทอง!
+                บังคับคู่หูเดินสำรวจแผนที่เขาวงกต 5 ชั้น ไขรหัสประตูความรู้และเก็บหีบสมบัติลับเพื่อหาประตูวาร์ปสู่ชั้นถัดไป
               </p>
             </div>
           </div>
 
           <div className="p-6">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {MAZE_DECK_META.map((deck) => (
                 <div
                   key={deck.key}
@@ -3571,22 +3798,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         moduleKey: 'game_arena',
                         screenLabel: `เขาวงกตมหาปราชญ์: ${deck.titleTh}`,
                         activityState: 'IN_GAME',
-                        title: `เริ่มสำรวจเขาวงกตมหาปราชญ์: ${deck.titleTh}`,
+                        title: `เริ่มเล่นเขาวงกตมหาปราชญ์: ${deck.titleTh}`,
                         detail: deck.subtitleTh,
                       });
-                      window.setTimeout(() => {
-                        void captureAndUploadScreenSnapshot({
-                          moduleKey: 'game_arena',
-                          screenLabel: `เขาวงกตมหาปราชญ์: ${deck.titleTh}`,
-                          activityState: 'IN_GAME',
-                          triggerReason: 'game_start',
-                        });
-                      }, 900);
                     }}
-                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
                   >
-                    <Compass className="h-3.5 w-3.5" />
-                    เข้าสำรวจเขาวงกต
+                    <Compass className="h-3.5 w-3.5 text-emerald-300" />
+                    เข้าสู่เขาวงกต
                   </button>
                 </div>
               ))}
@@ -3595,35 +3814,35 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB: SKY AIRSHIP RACE 2D */}
-      {hubTab === 'airship' && (
+      {/* TAB: 2D ARCADE — SKY AIRSHIP RACE */}
+      {hubTab === 'airship' && enabledGameModes.airship && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!airshipBannerFailed && (
               <img
                 src={AIRSHIP_RACE_IMAGE_SRC}
-                alt="โหมดเรือเหาะพิชิตฟ้า"
+                alt="เรือเหาะพิชิตฟ้า"
                 referrerPolicy="no-referrer"
                 onError={() => setAirshipBannerFailed(true)}
-                className="h-full w-full object-cover opacity-90"
+                className="h-full w-full object-cover opacity-80"
               />
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
             <div className="absolute bottom-5 left-6 right-6 text-white">
-              <div className="text-xs font-semibold text-amber-300 tabular-nums">
-                โหมดแข่งความเร็ว 2 มิติใหม่ล่าสุด · สถิติคะแนนสูงสุดของคุณคือ {profile.bestAirshipScore} คะแนน
+              <div className="text-xs font-semibold text-sky-300 tabular-nums">
+                โหมด 2D Turbo Racing · สถิติสูงสุดของคุณคือ {profile.bestAirshipScore} คะแนน
               </div>
               <h2 className="mt-1 text-xl font-bold sm:text-2xl">
-                เรือเหาะพิชิตฟ้า (Sky Airship Race)
+                เรือเหาะพิชิตฟ้า (Sky Airship Grand Prix)
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
-                พา {profile.petName} ซิ่งเรือเหาะแข่งกับคู่แข่ง AI 3 ลำสู่เส้นชัย ม.1 ระยะทาง 1,000 เมตร! ตอบโจทย์ไวเพื่อจุด Super Turbo สะสมไนโตรครบ 100% ฝ่าเมฆพายุฟ้าแลบ
+                ซิ่งเรือเหาะความเร็วสูงระยะทาง 1,000 เมตร แข่งกับนักบิน AI 3 ลำ ตอบไวสะสมเกจ Nitro พุ่งทะยานเข้าเส้นชัยอันดับ 1!
               </p>
             </div>
           </div>
 
           <div className="p-6">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {AIRSHIP_DECK_META.map((deck) => (
                 <div
                   key={deck.key}
@@ -3649,19 +3868,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         title: `เริ่มแข่งเรือเหาะพิชิตฟ้า: ${deck.titleTh}`,
                         detail: deck.subtitleTh,
                       });
-                      window.setTimeout(() => {
-                        void captureAndUploadScreenSnapshot({
-                          moduleKey: 'game_arena',
-                          screenLabel: `เรือเหาะพิชิตฟ้า: ${deck.titleTh}`,
-                          activityState: 'IN_GAME',
-                          triggerReason: 'game_start',
-                        });
-                      }, 900);
                     }}
-                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap"
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
                   >
-                    <Rocket className="h-3.5 w-3.5" />
-                    เข้าสนามแข่งเรือเหาะ
+                    <Rocket className="h-3.5 w-3.5 text-sky-300" />
+                    ออกบินแข่งขัน
                   </button>
                 </div>
               ))}
@@ -3670,29 +3881,29 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB: SCHOLAR ALCHEMY FORGE 2D */}
-      {hubTab === 'alchemy' && (
+      {/* TAB: 2D ARCADE — ALCHEMY FORGE */}
+      {hubTab === 'alchemy' && enabledGameModes.alchemy && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="relative h-48 w-full bg-slate-900 sm:h-56">
             {!alchemyBannerFailed && (
               <img
                 src={ALCHEMY_FORGE_IMAGE_SRC}
-                alt="โหมดห้องปรุงยาแห่งนักปราชญ์"
+                alt="ห้องปรุงยานักปราชญ์"
                 referrerPolicy="no-referrer"
                 onError={() => setAlchemyBannerFailed(true)}
-                className="h-full w-full object-cover opacity-90"
+                className="h-full w-full object-cover opacity-80"
               />
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
             <div className="absolute bottom-5 left-6 right-6 text-white">
-              <div className="text-xs font-semibold text-teal-300 tabular-nums">
-                โหมดปรุงสูตร 2D ใหม่ล่าสุด · สถิติคะแนนสูงสุดของคุณคือ {profile.bestAlchemyScore} แต้ม
+              <div className="text-xs font-semibold text-violet-300 tabular-nums">
+                โหมด 2D Formula Crafter · สถิติสูงสุดของคุณคือ {profile.bestAlchemyScore} คะแนน
               </div>
               <h2 className="mt-1 text-xl font-bold sm:text-2xl">
-                ห้องปรุงยาแห่งนักปราชญ์ (Scholar&apos;s Alchemy Forge)
+                ห้องปรุงยานักปราชญ์ (Scholar Alchemy Forge)
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
-                ช่วย {profile.petName} เลือกขวดวัตถุดิบลงหม้อทองเหลืองให้ตรงตามสูตรคณิต วิทย์ และประโยคอังกฤษ! ปรุงถูกติดกัน 3 ขวด ปลดล็อกหม้อทองคำ ×2 พร้อมโบนัสเวลา +5 วิ
+                เลือกหยดขวดสูตรคณิต วิทย์ และศัพท์อังกฤษ 2 ขวดลงหม้อต้มให้ตรงตามตำรา สะสมคอมโบปลุกโหมดหม้อทองคำ ×2 คะแนน!
               </p>
             </div>
           </div>
@@ -3719,23 +3930,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         category: 'GAME',
                         eventType: 'GAME_STARTED',
                         moduleKey: 'game_arena',
-                        screenLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${deck.titleTh}`,
+                        screenLabel: `ห้องปรุงยานักปราชญ์: ${deck.titleTh}`,
                         activityState: 'IN_GAME',
-                        title: `เริ่มปรุงยา: ${deck.titleTh}`,
+                        title: `เริ่มเล่นห้องปรุงยานักปราชญ์: ${deck.titleTh}`,
                         detail: deck.subtitleTh,
                       });
-                      window.setTimeout(() => {
-                        void captureAndUploadScreenSnapshot({
-                          moduleKey: 'game_arena',
-                          screenLabel: `ห้องปรุงยาแห่งนักปราชญ์: ${deck.titleTh}`,
-                          activityState: 'IN_GAME',
-                          triggerReason: 'game_start',
-                        });
-                      }, 900);
                     }}
-                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-teal-700 whitespace-nowrap"
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
                   >
-                    <FlaskConical className="h-3.5 w-3.5" />
+                    <FlaskConical className="h-3.5 w-3.5 text-violet-300" />
                     เข้าห้องปรุงยา
                   </button>
                 </div>
@@ -3745,12 +3948,144 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
-      {/* TAB: REAL-TIME MULTIPLAYER ARENA (PvP 1v1, 30p Tournament, 2v2, 4-Tier AI Boss) */}
-      {hubTab === 'multiplayer' && (
-        <MultiplayerArenaPanel
-          currentUserId={userId}
-          defaultGradeLevel={currentGrade}
-        />
+      {/* TAB: 2D ARCADE — TREASURE ISLAND */}
+      {hubTab === 'island' && enabledGameModes.island && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!islandBannerFailed && (
+              <img
+                src={TREASURE_ISLAND_IMAGE_SRC}
+                alt="เกาะมหาสมบัติความรู้"
+                referrerPolicy="no-referrer"
+                onError={() => setIslandBannerFailed(true)}
+                className="h-full w-full object-cover opacity-80"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-amber-300 tabular-nums">
+                โหมด 2D Board Expedition · สถิติสูงสุดของคุณคือ {profile.bestIslandScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                เกาะมหาสมบัติความรู้ (Treasure Island Expedition)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ทอยลูกเต๋าเดินสำรวจ 24 ช่องบนเกาะสมบัติ เก็บอัญมณี โหนซิปไลน์ ฝ่าพายุทราย และตอบคำถามพิชิตวิหาร ม.1 ให้สำเร็จ
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(ISLAND_DECK_META) as Array<
+                [IslandDeckKey, (typeof ISLAND_DECK_META)[IslandDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-amber-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIslandDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('TREASURE_ISLAND');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `เกาะมหาสมบัติความรู้: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มผจญภัยเกาะมหาสมบัติ: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Map className="h-3.5 w-3.5 text-amber-300" />
+                    ออกเรือล่าสมบัติ
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: 2D ARCADE — STARLIGHT SHIELD */}
+      {hubTab === 'starlight' && enabledGameModes.starlight && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-900 sm:h-56">
+            {!starlightBannerFailed && (
+              <img
+                src={STARLIGHT_SHIELD_IMAGE_SRC}
+                alt="หอดูดาวพิทักษ์จักรวาล"
+                referrerPolicy="no-referrer"
+                onError={() => setStarlightBannerFailed(true)}
+                className="h-full w-full object-cover opacity-80"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-cyan-300 tabular-nums">
+                โหมด 2D Space Shooter · สถิติสูงสุดของคุณคือ {profile.bestStarlightScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                หอดูดาวพิทักษ์จักรวาล (Starlight Shield Observatory)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ยิงลำแสงดาวตกคำตอบที่ถูกต้องข้าม 3 ช่องวงโคจร ปกป้องโดมหอดูดาว และปลดปล่อย Supernova เคลียร์อุกกาบาตบอส!
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(STARLIGHT_DECK_META) as Array<
+                [StarlightDeckKey, (typeof STARLIGHT_DECK_META)[StarlightDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-cyan-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStarlightDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('STARLIGHT_SHIELD');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `หอดูดาวพิทักษ์จักรวาล: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มเล่นหอดูดาวพิทักษ์จักรวาล: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Telescope className="h-3.5 w-3.5 text-cyan-300" />
+                    เข้าประจำการหอดูดาว
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* TAB: FULL GAME HISTORY & DETAILED COIN LEDGER */}

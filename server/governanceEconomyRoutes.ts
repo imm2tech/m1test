@@ -287,8 +287,9 @@ export function createGovernanceEconomyRouter(
       pretestPassScore: number;
       curfewEnabled: boolean;
       curfewStartHour: number;
+      enabledGameModes: Record<string, boolean>;
     }>;
-    const settings = updateSystemSettings(db, body, p.id);
+    const settings = updateSystemSettings(db, body as Parameters<typeof updateSystemSettings>[1], p.id);
     res.json({ ok: true, settings });
   });
 

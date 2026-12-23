@@ -21,7 +21,9 @@ export type GameModeKey =
   | 'castle_defense'
   | 'maze_escape'
   | 'airship_race'
-  | 'alchemy_forge';
+  | 'alchemy_forge'
+  | 'treasure_island'
+  | 'starlight_shield';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -33,6 +35,8 @@ export type CoinLedgerSourceType =
   | 'maze_escape'
   | 'airship_race'
   | 'alchemy_forge'
+  | 'treasure_island'
+  | 'starlight_shield'
   | 'quest_claim'
   | 'treasure_chest'
   | 'pet_feed'

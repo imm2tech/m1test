@@ -269,4 +269,56 @@ export function playPotionFizzle(): void {
   playTone(ctx, 220.0, 0.16, 0.18, 'sine', 0.08);
 }
 
+/** Tactile wooden dice rattle across 4 quick percussive ticks. */
+export function playDiceRoll(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const ticks = [320, 460, 380, 560];
+  ticks.forEach((f, i) => playTone(ctx, f, i * 0.075, 0.045, 'triangle', 0.085));
+}
+
+/** Light playful marimba hop when advancing one board tile. */
+export function playTileHop(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 587.33, 0, 0.055, 'sine', 0.075);
+  playTone(ctx, 783.99, 0.035, 0.06, 'triangle', 0.065);
+}
+
+/** Sparkling crystal chord when collecting a Treasure Island gem. */
+export function playTreasureGem(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const notes = [659.25, 880.0, 1174.66, 1567.98];
+  notes.forEach((f, i) => playTone(ctx, f, i * 0.055, 0.2, 'sine', 0.11));
+}
+
+/** Crisp cosmic starlight beam pulse when firing the observatory cannon. */
+export function playLaserZap(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 1046.5, 0, 0.06, 'triangle', 0.095);
+  playTone(ctx, 659.25, 0.04, 0.08, 'sine', 0.08);
+}
+
+/** Sparkling crystalline chord when shattering a target meteor (extra sparkle for Boss Comets). */
+export function playStarShatter(isBoss = false): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  const notes = isBoss
+    ? [587.33, 783.99, 1046.5, 1318.51, 1567.98]
+    : [587.33, 880.0, 1174.66];
+  notes.forEach((f, i) => playTone(ctx, f, i * 0.05, 0.18, 'triangle', 0.11));
+}
+
+/** Warm low dome shield thud when absorbing a decoy or meteor crash. */
+export function playShieldImpact(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 196.0, 0, 0.15, 'sawtooth', 0.075);
+  playTone(ctx, 130.81, 0.09, 0.24, 'sine', 0.095);
+}
+
+
+
 

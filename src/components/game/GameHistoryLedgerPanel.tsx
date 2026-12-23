@@ -31,17 +31,21 @@ type SubView = 'coins' | 'runs' | 'events' | 'leaderboard';
 type CoinFilter = 'ALL' | 'EARN' | 'SPEND';
 type ModeFilter =
   | 'all'
-  | 'alchemy_forge'
-  | 'airship_race'
-  | 'maze_escape'
-  | 'castle_defense'
   | 'boss_battle'
   | 'tower_climb'
   | 'match_blitz'
   | 'bomb_defusal'
-  | 'speed_blitz';
+  | 'speed_blitz'
+  | 'castle_defense'
+  | 'maze_escape'
+  | 'airship_race'
+  | 'alchemy_forge'
+  | 'treasure_island'
+  | 'starlight_shield';
 
 const SOURCE_LABELS: Record<string, string> = {
+  starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
+  treasure_island: 'เกาะมหาสมบัติความรู้',
   alchemy_forge: 'ห้องปรุงยานักปราชญ์',
   airship_race: 'เรือเหาะพิชิตฟ้า',
   maze_escape: 'เขาวงกตมหาปราชญ์',
@@ -207,7 +211,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
             ตรวจสอบที่มาของเหรียญทุกรายการ ประวัติเกมทุกโหมด และบันทึกการพัก
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            แสดงรายการรับเหรียญจากตอบถูก คอมโบ โบนัสชนะ ภารกิจ หีบสมบัติ และรายการใช้เหรียญในร้านค้าอย่างละเอียด
+            แสดงรายการรับเหรียญจากตอบถูก คอมโบ โบนัสชนะ ภารกิจติวสอบ และรายการใช้เหรียญซื้อตัวช่วยสอบอย่างละเอียด
           </p>
         </div>
         <button
@@ -235,7 +239,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
             <Coins className="h-5 w-5" />
             {profile.coins}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">พร้อมใช้ซื้อไอเท็มและหีบสมบัติ</div>
+          <div className="mt-0.5 text-[11px] text-slate-500">พร้อมใช้แลกตัวช่วยทำข้อสอบ</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-xs text-slate-500">เหรียญที่ได้รับสะสม</div>
@@ -252,7 +256,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
             -{summary.totalSpent}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            ขนมคู่หู · ร้านค้า · เปิดหีบสมบัติเพิ่ม
+            ซื้อตัวช่วย 50:50 · เรดาร์คำใบ้ · เพิ่มเวลา/หัวใจ
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -356,7 +360,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
 
           {filteredLedger.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500">
-              ยังไม่มีรายการเหรียญในหมวดนี้ — ลองเล่นเกม ปราบบอส กู้ระเบิด หรือเปิดหีบสมบัติ แล้วรายการละเอียดจะบันทึกที่นี่ทันที
+              ยังไม่มีรายการเหรียญในหมวดนี้ — ลองเล่นโหมดปราบบอส หอคอยข้อสอบ จับคู่ศัพท์-สูตร หรือ Speed Blitz แล้วรายการละเอียดจะบันทึกที่นี่ทันที
             </div>
           ) : (
             <div className="max-h-[460px] overflow-auto border-t border-slate-100">
@@ -445,15 +449,17 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'ทุกโหมด' },
-                  { key: 'alchemy_forge', label: 'ห้องปรุงยา' },
-                  { key: 'airship_race', label: 'เรือเหาะ' },
-                  { key: 'maze_escape', label: 'เขาวงกต' },
-                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
-                  { key: 'tower_climb', label: 'หอคอย' },
-                  { key: 'match_blitz', label: 'จับคู่สายฟ้า' },
-                  { key: 'bomb_defusal', label: 'กู้ระเบิด' },
-                  { key: 'speed_blitz', label: 'Speed Blitz' },
+                  { key: 'tower_climb', label: 'หอคอยข้อสอบ' },
+                  { key: 'match_blitz', label: 'จับคู่ศัพท์-สูตร' },
+                  { key: 'bomb_defusal', label: 'เช็กข้อลวง ถูก-ผิด' },
+                  { key: 'speed_blitz', label: 'Speed Blitz 60 วิ' },
+                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
+                  { key: 'maze_escape', label: 'เขาวงกต' },
+                  { key: 'airship_race', label: 'เรือเหาะ' },
+                  { key: 'alchemy_forge', label: 'ปรุงยา' },
+                  { key: 'treasure_island', label: 'เกาะมหาสมบัติ' },
+                  { key: 'starlight_shield', label: 'หอดูดาว' },
                 ] as const
               ).map((m) => (
                 <button
@@ -600,15 +606,17 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
               {(
                 [
                   { key: 'all', label: 'รวมทุกโหมด' },
-                  { key: 'alchemy_forge', label: 'ห้องปรุงยา' },
-                  { key: 'airship_race', label: 'เรือเหาะ' },
-                  { key: 'maze_escape', label: 'เขาวงกต' },
-                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
                   { key: 'boss_battle', label: 'ปราบบอส' },
-                  { key: 'tower_climb', label: 'หอคอย' },
-                  { key: 'bomb_defusal', label: 'กู้ระเบิด' },
-                  { key: 'match_blitz', label: 'จับคู่สายฟ้า' },
+                  { key: 'tower_climb', label: 'หอคอยข้อสอบ' },
+                  { key: 'bomb_defusal', label: 'เช็กข้อลวง' },
+                  { key: 'match_blitz', label: 'จับคู่ศัพท์-สูตร' },
                   { key: 'speed_blitz', label: 'Speed Blitz' },
+                  { key: 'castle_defense', label: 'ป้องกันป้อม' },
+                  { key: 'maze_escape', label: 'เขาวงกต' },
+                  { key: 'airship_race', label: 'เรือเหาะ' },
+                  { key: 'alchemy_forge', label: 'ปรุงยา' },
+                  { key: 'treasure_island', label: 'เกาะมหาสมบัติ' },
+                  { key: 'starlight_shield', label: 'หอดูดาว' },
                 ] as const
               ).map((m) => (
                 <button
@@ -687,8 +695,6 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500">
                           โหมดถนัด: {SOURCE_LABELS[entry.favoriteMode] ?? entry.favoriteMode}
-                          {entry.bestCastleWave > 0 && ` · ป้อมคลื่น ${entry.bestCastleWave}`}
-                          {(entry.bestMazeFloor ?? 0) > 0 && ` · เขาวงกตชั้น ${entry.bestMazeFloor}`}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-800 tabular-nums whitespace-nowrap">

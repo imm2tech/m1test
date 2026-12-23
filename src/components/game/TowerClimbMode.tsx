@@ -152,7 +152,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         title: isOnet ? 'หอคอยนักปราชญ์: O-NET ป.6' : `หอคอยนักปราชญ์: ${subjectFilter}`,
         subject: subjectParam,
         subjects: isOnet ? ['math', 'thai', 'science', 'english'] : undefined,
-        gradeLevel: isOnet ? 'P6' : currentGrade,
+        gradeLevel: 'P6',
         sourceTag: isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
         count: 25,
         shortfallResolution: 'include_review_repeats',

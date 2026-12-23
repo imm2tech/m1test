@@ -3,17 +3,27 @@ import {
   AlertTriangle,
   Calendar,
   Download,
+  Gamepad2,
   Lock,
   Megaphone,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
+  ToggleLeft,
+  ToggleRight,
   Trash2,
   Unlock,
   UserCog,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
+import {
+  CORE_EXAM_ONLY_GAME_MODES,
+  DEFAULT_ENABLED_GAME_MODES,
+  GAME_MODE_TOGGLE_CATALOG,
+  GameModeToggleKey,
+  normalizeEnabledGameModes,
+} from '../lib/gameModeToggles';
 import {
   GovernanceAnnouncementDto,
   GovernanceSettingsDto,
@@ -46,6 +56,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     pretestPassScore: 14,
     curfewEnabled: true,
     curfewStartHour: 20,
+    enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
     updatedAt: '',
   });
   const [announcements, setAnnouncements] = useState<GovernanceAnnouncementDto[]>([]);
@@ -95,7 +106,10 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         adminGetSpeedAlertsApi(),
         adminGetCurfewUnlocksApi(),
       ]);
-      setSettings(statusRes.gate.settings);
+      setSettings({
+        ...statusRes.gate.settings,
+        enabledGameModes: normalizeEnabledGameModes(statusRes.gate.settings.enabledGameModes),
+      });
       setAnnouncements(annRes.announcements);
       setSpeedAlerts(alertsRes.alerts);
       setCurfewUnlocks(unlocksRes.unlocks);
@@ -116,14 +130,39 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     }
   }, [selectedStudentId, studentUsers]);
 
-  const handleSaveSettings = async () => {
+  const enabledGameModes = normalizeEnabledGameModes(settings.enabledGameModes);
+  const enabledGameModeCount = Object.values(enabledGameModes).filter(Boolean).length;
+
+  const handleToggleGameMode = (key: GameModeToggleKey) => {
+    setSettings((prev) => {
+      const current = normalizeEnabledGameModes(prev.enabledGameModes);
+      return {
+        ...prev,
+        enabledGameModes: {
+          ...current,
+          [key]: !current[key],
+        },
+      };
+    });
+  };
+
+  const handleSaveSettings = async (customNotice?: string) => {
     setBusy(true);
     setNotice(null);
     setErrorMsg(null);
     try {
-      const res = await updateGovernanceSettingsApi(settings);
-      setSettings(res.settings);
-      setNotice('บันทึกวันสอบเข้า ม.1 และนโยบาย Daily Pretest / เคอร์ฟิว เรียบร้อยแล้ว');
+      const res = await updateGovernanceSettingsApi({
+        ...settings,
+        enabledGameModes: normalizeEnabledGameModes(settings.enabledGameModes),
+      });
+      setSettings({
+        ...res.settings,
+        enabledGameModes: normalizeEnabledGameModes(res.settings.enabledGameModes),
+      });
+      setNotice(
+        customNotice ??
+          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว และการเปิด-ปิดโหมดเกมเรียบร้อยแล้ว'
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ');
     } finally {
@@ -349,13 +388,141 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
 
         <button
           type="button"
-          onClick={handleSaveSettings}
+          onClick={() => void handleSaveSettings()}
           disabled={busy}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-4 py-2"
+          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-4 py-2 whitespace-nowrap"
         >
           <Save className="w-4 h-4" />
           บันทึกการตั้งค่าทั้งหมด
         </button>
+      </div>
+
+      {/* 1.5 Game Arena Mode Visibility & Toggle Control */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <Gamepad2 className="w-4 h-4 text-sky-600" />
+              ควบคุมการเปิด-ปิดโหมดเกมใน Game Arena
+            </h4>
+            <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              เปิดใช้งานอยู่ {enabledGameModeCount} / {GAME_MODE_TOGGLE_CATALOG.length} โหมด · โหมดที่ปิดจะถูกซ่อนจากแท็บลานเกมของนักเรียนทันทีหลังบันทึก
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setSettings((s) => ({
+                  ...s,
+                  enabledGameModes: { ...CORE_EXAM_ONLY_GAME_MODES },
+                }))
+              }
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+            >
+              เปิดเฉพาะโหมดติวสอบหลัก (6 โหมด)
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setSettings((s) => ({
+                  ...s,
+                  enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+                }))
+              }
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap"
+            >
+              เปิดครบทุกโหมด (12 โหมด)
+            </button>
+          </div>
+        </div>
+
+        {(
+          [
+            {
+              group: 'core_exam',
+              heading: 'โหมดติวสอบหลัก (6 โหมด)',
+              caption: 'เน้นข้อสอบ O-NET ป.6 และข้อสอบเข้า ม.1 โดยตรง',
+            },
+            {
+              group: 'arcade_2d',
+              heading: 'โหมดเกมเสริม 2 มิติ (6 โหมด)',
+              caption: 'เกมผจญภัยและอาร์เคดทบทวนความรู้ แอดมินสามารถเปิด-ปิดรายโหมดได้ตามช่วงติวสอบ',
+            },
+          ] as const
+        ).map((section) => {
+          const items = GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === section.group);
+          return (
+            <div key={section.group} className="space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-1.5">
+                <div className="text-xs font-bold text-slate-800">{section.heading}</div>
+                <div className="text-[11px] text-slate-500">{section.caption}</div>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                {items.map((item) => {
+                  const isOn = enabledGameModes[item.key];
+                  return (
+                    <div
+                      key={item.key}
+                      className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition-colors ${
+                        isOn
+                          ? 'border-slate-200 bg-white'
+                          : 'border-slate-200 bg-slate-50/90 opacity-80'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">{item.labelTh}</div>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                          {item.descTh}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isOn}
+                        aria-label={`สลับสถานะโหมด ${item.labelTh}`}
+                        onClick={() => handleToggleGameMode(item.key)}
+                        className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                          isOn
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isOn ? (
+                          <ToggleRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                        ) : (
+                          <ToggleLeft className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                        )}
+                        {isOn ? 'เปิดใช้งาน' : 'ปิดซ่อน'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[11px] text-slate-500">
+            หมายเหตุ: ประวัติการเล่นและบัญชีเหรียญย้อนหลังของโหมดที่ปิดไว้จะยังคงเก็บรักษาไว้ครบถ้วน
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              void handleSaveSettings(
+                `บันทึกการเปิด-ปิดโหมดเกมเรียบร้อยแล้ว (เปิดใช้งาน ${enabledGameModeCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด)`
+              )
+            }
+            disabled={busy}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 whitespace-nowrap"
+          >
+            <Save className="w-4 h-4" />
+            บันทึกการเปิด-ปิดโหมดเกม
+          </button>
+        </div>
       </div>
 
       {/* 2. Per-Student Grade Override, Pretest Reset & Curfew Unlock */}

@@ -15,6 +15,11 @@ import {
 } from '../src/lib/gradePolicy.ts';
 import { hashPassword, verifyPassword } from './authCrypto.ts';
 import { grantServerReward } from './economyService.ts';
+import {
+  DEFAULT_ENABLED_GAME_MODES,
+  type EnabledGameModesMap,
+  normalizeEnabledGameModes,
+} from '../src/lib/gameModeToggles.ts';
 import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -40,6 +45,7 @@ export interface SystemGovernanceSettings {
   pretestPassScore: number;
   curfewEnabled: boolean;
   curfewStartHour: number;
+  enabledGameModes: EnabledGameModesMap;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
@@ -51,6 +57,7 @@ export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   pretestPassScore: 14,
   curfewEnabled: true,
   curfewStartHour: 20,
+  enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
 };
 
 export function getBangkokClockInfo(now: Date = new Date()): {
@@ -99,11 +106,15 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
         typeof parsed.curfewStartHour === 'number' && Number.isFinite(parsed.curfewStartHour)
           ? Math.max(12, Math.min(23, Math.floor(parsed.curfewStartHour)))
           : DEFAULT_GOVERNANCE_SETTINGS.curfewStartHour,
+      enabledGameModes: normalizeEnabledGameModes(parsed.enabledGameModes, DEFAULT_ENABLED_GAME_MODES),
       updatedBy: row.updated_by,
       updatedAt: row.updated_at,
     };
   } catch {
-    return { ...DEFAULT_GOVERNANCE_SETTINGS };
+    return {
+      ...DEFAULT_GOVERNANCE_SETTINGS,
+      enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+    };
   }
 }
 
@@ -134,6 +145,10 @@ export function updateSystemSettings(
       typeof patch.curfewStartHour === 'number' && Number.isFinite(patch.curfewStartHour)
         ? Math.max(12, Math.min(23, Math.floor(patch.curfewStartHour)))
         : current.curfewStartHour,
+    enabledGameModes:
+      patch.enabledGameModes !== undefined
+        ? normalizeEnabledGameModes(patch.enabledGameModes, current.enabledGameModes)
+        : current.enabledGameModes,
   };
 
   const nowIso = new Date().toISOString();

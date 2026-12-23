@@ -78,13 +78,10 @@ const AI_TIERS: Array<{ id: AiBossTier; labelTh: string; hp: string }> = [
 
 export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
   currentUserId,
-  defaultGradeLevel = 'P6',
 }) => {
   const [selectedMode, setSelectedMode] = useState<MultiplayerMode>('pvp_1v1');
   const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
-  const [gradeLevel, setGradeLevel] = useState<'P4' | 'P5' | 'P6'>(
-    defaultGradeLevel === 'P4' || defaultGradeLevel === 'P5' ? defaultGradeLevel : 'P6'
-  );
+  const gradeLevel = 'P6' as const;
   const [questionCount, setQuestionCount] = useState<number>(8);
   const [aiTier, setAiTier] = useState<AiBossTier>('fighter');
   const [joinCode, setJoinCode] = useState('');
@@ -668,16 +665,10 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">ระดับชั้น</label>
-                  <select
-                    value={gradeLevel}
-                    onChange={(e) => setGradeLevel(e.target.value as 'P4' | 'P5' | 'P6')}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="P4">ป.4</option>
-                    <option value="P5">ป.5</option>
-                    <option value="P6">ป.6</option>
-                  </select>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ระดับข้อสอบ</label>
+                  <div className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
+                    ป.6 (O-NET &amp; สอบเข้า ม.1)
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">จำนวนข้อ</label>

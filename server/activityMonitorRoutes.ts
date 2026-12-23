@@ -46,6 +46,8 @@ const VALID_GAME_MODES = new Set([
   'maze_escape',
   'airship_race',
   'alchemy_forge',
+  'treasure_island',
+  'starlight_shield',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -62,6 +64,8 @@ const VALID_COIN_SOURCES = new Set([
   'maze_escape',
   'airship_race',
   'alchemy_forge',
+  'treasure_island',
+  'starlight_shield',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -867,6 +871,10 @@ export function createActivityMonitorRouter(
       bomb_defusal: 'กู้ระเบิดถูก-ผิด',
       castle_defense: 'ป้องกันป้อมปราการ',
       maze_escape: 'เขาวงกตมหาปราชญ์',
+      airship_race: 'เรือเหาะพิชิตฟ้า',
+      alchemy_forge: 'ห้องปรุงยานักปราชญ์',
+      treasure_island: 'เกาะมหาสมบัติความรู้',
+      starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
