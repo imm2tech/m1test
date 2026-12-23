@@ -25,6 +25,14 @@ import {
   normalizeEnabledGameModes,
 } from '../lib/gameModeToggles';
 import {
+  AntiGuessingPolicy,
+  DEFAULT_ANTI_GUESSING_POLICY,
+  OFF_ANTI_GUESSING_POLICY,
+  STRICT_ANTI_GUESSING_POLICY,
+  detectAntiGuessingPreset,
+  normalizeAntiGuessingPolicy,
+} from '../lib/antiGuessingGuard';
+import {
   GovernanceAnnouncementDto,
   GovernanceSettingsDto,
   adminGetCurfewUnlocksApi,
@@ -57,6 +65,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     curfewEnabled: true,
     curfewStartHour: 20,
     enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+    antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     updatedAt: '',
   });
   const [announcements, setAnnouncements] = useState<GovernanceAnnouncementDto[]>([]);
@@ -109,6 +118,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       setSettings({
         ...statusRes.gate.settings,
         enabledGameModes: normalizeEnabledGameModes(statusRes.gate.settings.enabledGameModes),
+        antiGuessingPolicy: normalizeAntiGuessingPolicy(statusRes.gate.settings.antiGuessingPolicy),
       });
       setAnnouncements(annRes.announcements);
       setSpeedAlerts(alertsRes.alerts);
@@ -132,6 +142,18 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
 
   const enabledGameModes = normalizeEnabledGameModes(settings.enabledGameModes);
   const enabledGameModeCount = Object.values(enabledGameModes).filter(Boolean).length;
+  const antiGuessingPolicy = normalizeAntiGuessingPolicy(settings.antiGuessingPolicy);
+  const activeAntiGuessPreset = detectAntiGuessingPreset(antiGuessingPolicy);
+
+  const patchAntiGuessing = (patch: Partial<AntiGuessingPolicy>) => {
+    setSettings((prev) => ({
+      ...prev,
+      antiGuessingPolicy: normalizeAntiGuessingPolicy({
+        ...normalizeAntiGuessingPolicy(prev.antiGuessingPolicy),
+        ...patch,
+      }),
+    }));
+  };
 
   const handleToggleGameMode = (key: GameModeToggleKey) => {
     setSettings((prev) => {
@@ -154,14 +176,16 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       const res = await updateGovernanceSettingsApi({
         ...settings,
         enabledGameModes: normalizeEnabledGameModes(settings.enabledGameModes),
+        antiGuessingPolicy: normalizeAntiGuessingPolicy(settings.antiGuessingPolicy),
       });
       setSettings({
         ...res.settings,
         enabledGameModes: normalizeEnabledGameModes(res.settings.enabledGameModes),
+        antiGuessingPolicy: normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy),
       });
       setNotice(
         customNotice ??
-          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว และการเปิด-ปิดโหมดเกมเรียบร้อยแล้ว'
+          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมเรียบร้อยแล้ว'
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ');
@@ -434,7 +458,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
               }
               className="inline-flex min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap"
             >
-              เปิดครบทุกโหมด (12 โหมด)
+              เปิดครบทุกโหมด ({GAME_MODE_TOGGLE_CATALOG.length} โหมด)
             </button>
           </div>
         </div>
@@ -443,12 +467,12 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           [
             {
               group: 'core_exam',
-              heading: 'โหมดติวสอบหลัก (6 โหมด)',
+              heading: `โหมดติวสอบหลัก (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'core_exam').length} โหมด)`,
               caption: 'เน้นข้อสอบ O-NET ป.6 และข้อสอบเข้า ม.1 โดยตรง',
             },
             {
               group: 'arcade_2d',
-              heading: 'โหมดเกมเสริม 2 มิติ (6 โหมด)',
+              heading: `โหมดเกมเสริม 2 มิติ (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'arcade_2d').length} โหมด)`,
               caption: 'เกมผจญภัยและอาร์เคดทบทวนความรู้ แอดมินสามารถเปิด-ปิดรายโหมดได้ตามช่วงติวสอบ',
             },
           ] as const
@@ -521,6 +545,269 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           >
             <Save className="w-4 h-4" />
             บันทึกการเปิด-ปิดโหมดเกม
+          </button>
+        </div>
+      </div>
+
+      {/* 1.8 Anti-Guessing Protection Suite */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-indigo-600" />
+              ระบบป้องกันการเดาสุ่ม (Anti-Guessing Guard)
+            </h4>
+            <p className="mt-0.5 text-xs text-slate-500">
+              บังคับใช้พร้อมกันทั้งในโหมดทำข้อสอบและ Game Arena เพื่อฝึกให้นักเรียนอ่านโจทย์และเฉลยจริง ไม่กดสุ่มเพื่อฟาร์มเหรียญ
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                {
+                  id: 'standard',
+                  label: 'มาตรฐานแนะนำ',
+                  policy: DEFAULT_ANTI_GUESSING_POLICY,
+                },
+                {
+                  id: 'strict',
+                  label: 'เข้มงวดสอบจริง',
+                  policy: STRICT_ANTI_GUESSING_POLICY,
+                },
+                {
+                  id: 'off',
+                  label: 'ปิดชั่วคราว',
+                  policy: OFF_ANTI_GUESSING_POLICY,
+                },
+              ] as const
+            ).map((preset) => {
+              const isSelected = activeAntiGuessPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      antiGuessingPolicy: { ...preset.policy },
+                    }))
+                  }
+                  className={`inline-flex min-h-[36px] items-center rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                      : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div>
+            <div className="text-xs font-bold text-slate-900">เปิดใช้งานระบบป้องกันการเดาสุ่มทั้งหมด</div>
+            <div className="text-[11px] text-slate-500">
+              หากปิดสวิตช์หลัก ระบบจะปิดทุกมาตรการย่อยด้านล่างชั่วคราวทันที
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={antiGuessingPolicy.enabled}
+            onClick={() => patchAntiGuessing({ enabled: !antiGuessingPolicy.enabled })}
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold whitespace-nowrap ${
+              antiGuessingPolicy.enabled
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {antiGuessingPolicy.enabled ? (
+              <ToggleRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+            ) : (
+              <ToggleLeft className="h-4 w-4 text-slate-400" aria-hidden="true" />
+            )}
+            {antiGuessingPolicy.enabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+          </button>
+        </div>
+
+        <div
+          className={`grid grid-cols-1 gap-3 md:grid-cols-2 ${
+            antiGuessingPolicy.enabled ? '' : 'opacity-50 pointer-events-none'
+          }`}
+        >
+          {/* 1. Reading Lock */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  1. หน่วงเวลาอ่านโจทย์ก่อนกดตอบ (Reading Lock)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  ล็อกตัวเลือกชั่วคราวเมื่อขึ้นข้อใหม่ (ยกเว้นโหมดจับเวลาเร็ว Speed Blitz / Speed Drill) และบวกเพิ่ม 1 วิ สำหรับโจทย์ยาว
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={antiGuessingPolicy.readingLockEnabled}
+                onChange={(e) => patchAntiGuessing({ readingLockEnabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300"
+              />
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600">เวลาหน่วงมาตรฐาน</span>
+              <input
+                type="number"
+                min={0}
+                max={6}
+                step={1}
+                disabled={!antiGuessingPolicy.readingLockEnabled}
+                value={antiGuessingPolicy.readingLockSec}
+                onChange={(e) => patchAntiGuessing({ readingLockSec: Number(e.target.value) })}
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-semibold tabular-nums"
+              />
+              <span className="text-slate-500">วินาที (แนะนำ 2–3 วิ)</span>
+            </div>
+          </div>
+
+          {/* 2. Wrong-Answer Reflection Cooldown */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  2. บังคับอ่านเฉลยเมื่อตอบผิด (Reflection Cooldown)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  เมื่อตอบผิดในโหมดฝึกหัด บอส หรือหอคอย จะหน่วงปุ่ม &ldquo;ข้อต่อไป&rdquo; เพื่อให้นักเรียนอ่านวิธีคิดก่อนข้ามข้อ
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={antiGuessingPolicy.wrongReflectionEnabled}
+                onChange={(e) => patchAntiGuessing({ wrongReflectionEnabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300"
+              />
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600">หน่วงปุ่มข้อต่อไป</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                disabled={!antiGuessingPolicy.wrongReflectionEnabled}
+                value={antiGuessingPolicy.wrongReflectionSec}
+                onChange={(e) => patchAntiGuessing({ wrongReflectionSec: Number(e.target.value) })}
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-semibold tabular-nums"
+              />
+              <span className="text-slate-500">วินาที (แนะนำ 3–5 วิ)</span>
+            </div>
+          </div>
+
+          {/* 3. Accuracy Gate for Coins */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  3. เกณฑ์ความแม่นยำขั้นต่ำในการรับเหรียญ (Accuracy Gate)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  หากความแม่นยำในรอบเกมต่ำกว่าเกณฑ์ (ตั้งแต่ 3 ข้อขึ้นไป) จะงดเหรียญโบนัสทันทีเพื่อกันการเดาฟาร์มเหรียญ แต่ยังได้ XP และเฉลย
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={antiGuessingPolicy.accuracyGateEnabled}
+                onChange={(e) => patchAntiGuessing({ accuracyGateEnabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300"
+              />
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600">ความแม่นยำขั้นต่ำ</span>
+              <input
+                type="number"
+                min={0}
+                max={90}
+                step={5}
+                disabled={!antiGuessingPolicy.accuracyGateEnabled}
+                value={antiGuessingPolicy.minAccuracyForCoinsPct}
+                onChange={(e) =>
+                  patchAntiGuessing({ minAccuracyForCoinsPct: Number(e.target.value) })
+                }
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-semibold tabular-nums"
+              />
+              <span className="text-slate-500">% (แนะนำ 50–60%)</span>
+            </div>
+          </div>
+
+          {/* 4. Spam & Same-Choice Pattern Guard */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  4. ตรวจจับการกดรัว / กดช้อยส์ซ้ำ (Spam &amp; Pattern Guard)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  หากกดตอบเร็วติดกัน 2 ข้อ หรือกดตัวเลือกเดิมซ้ำ 3 ข้อติดกัน ระบบจะพักหน้าจอชั่วคราว งดเหรียญข้อนั้น และบันทึกหลักฐานส่งผู้ปกครอง
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={antiGuessingPolicy.spamGuardEnabled}
+                onChange={(e) => patchAntiGuessing({ spamGuardEnabled: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-600">เกณฑ์ตอบเร็ว</span>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                step={0.5}
+                disabled={!antiGuessingPolicy.spamGuardEnabled}
+                value={antiGuessingPolicy.rapidAnswerThresholdSec}
+                onChange={(e) =>
+                  patchAntiGuessing({ rapidAnswerThresholdSec: Number(e.target.value) })
+                }
+                className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-semibold tabular-nums"
+              />
+              <span className="text-slate-500">วิ · พักหน้าจอ</span>
+              <input
+                type="number"
+                min={2}
+                max={15}
+                step={1}
+                disabled={!antiGuessingPolicy.spamGuardEnabled}
+                value={antiGuessingPolicy.spamCooldownSec}
+                onChange={(e) => patchAntiGuessing({ spamCooldownSec: Number(e.target.value) })}
+                className="w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-sm font-semibold tabular-nums"
+              />
+              <span className="text-slate-500">วิ</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[11px] text-slate-500">
+            สถิติการเดาสุ่มจะถูกรวมเข้ากับรายงานความซื่อสัตย์ (Integrity Report) ในแดชบอร์ดผู้ปกครองและแอดมินโดยอัตโนมัติ
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              void handleSaveSettings(
+                antiGuessingPolicy.enabled
+                  ? `บันทึกนโยบายป้องกันการเดาสุ่มเรียบร้อยแล้ว (หน่วงอ่าน ${antiGuessingPolicy.readingLockSec} วิ · อ่านเฉลย ${antiGuessingPolicy.wrongReflectionSec} วิ · เกณฑ์เหรียญ ${antiGuessingPolicy.minAccuracyForCoinsPct}%)`
+                  : 'ปิดระบบป้องกันการเดาสุ่มชั่วคราวเรียบร้อยแล้ว'
+              )
+            }
+            disabled={busy}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 whitespace-nowrap"
+          >
+            <Save className="w-4 h-4" />
+            บันทึกนโยบายป้องกันการเดาสุ่ม
           </button>
         </div>
       </div>

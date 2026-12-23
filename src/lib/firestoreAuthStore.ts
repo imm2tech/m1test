@@ -3313,6 +3313,7 @@ export interface FirestoreSystemSettings {
   curfewEnabled: boolean;
   curfewStartHour: number;
   enabledGameModes?: Record<string, boolean>;
+  antiGuessingPolicy?: Record<string, unknown>;
   updatedByUid?: string;
   updatedAt?: string;
 }
@@ -3349,6 +3350,10 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
         d.enabledGameModes && typeof d.enabledGameModes === 'object'
           ? (d.enabledGameModes as Record<string, boolean>)
           : undefined,
+      antiGuessingPolicy:
+        d.antiGuessingPolicy && typeof d.antiGuessingPolicy === 'object'
+          ? (d.antiGuessingPolicy as Record<string, unknown>)
+          : undefined,
       updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
       updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
     };
@@ -3370,6 +3375,7 @@ export async function saveSystemSettingsFirestore(
     curfewEnabled: Boolean(settings.curfewEnabled),
     curfewStartHour: Math.max(12, Math.min(23, Math.floor(settings.curfewStartHour))),
     ...(settings.enabledGameModes ? { enabledGameModes: settings.enabledGameModes } : {}),
+    ...(settings.antiGuessingPolicy ? { antiGuessingPolicy: settings.antiGuessingPolicy } : {}),
     updatedByUid: fbUser.uid,
     updatedAt: serverTimestamp(),
   };

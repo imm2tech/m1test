@@ -178,6 +178,15 @@ import {
   logUserCoinLedger,
   logUserGameRun,
 } from '../lib/activityMonitorClient';
+import {
+  AntiGuessingPolicy,
+  DEFAULT_ANTI_GUESSING_POLICY,
+  computeReadingLockMs,
+  computeWrongReflectionMs,
+  detectGuessPattern,
+  evaluateCoinAccuracyGate,
+  normalizeAntiGuessingPolicy,
+} from '../lib/antiGuessingGuard';
 
 type ArenaPhase =
   | 'HUB'
@@ -226,6 +235,7 @@ interface RunSummaryData {
   earnedCoins: number;
   earnedXp: number;
   coinBreakdown?: CoinBreakdownItem[];
+  antiGuessingNote?: string | null;
   bossConfig?: ArenaBossConfig;
   blitzSubject?: SubjectKey | 'all' | 'onet';
 }
@@ -438,10 +448,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
 
-  // New game modes, Admin visibility toggles & chest state
+  // New game modes, Admin visibility toggles, Anti-Guessing Policy & chest state
   const [enabledGameModes, setEnabledGameModes] = useState<EnabledGameModesMap>(
     DEFAULT_ENABLED_GAME_MODES
   );
+  const [antiGuessingPolicy, setAntiGuessingPolicy] = useState<AntiGuessingPolicy>(
+    DEFAULT_ANTI_GUESSING_POLICY
+  );
+  const [bossReadingLockSec, setBossReadingLockSec] = useState(0);
+  const [bossWrongCooldownSec, setBossWrongCooldownSec] = useState(0);
+  const [bossSpamCooldownSec, setBossSpamCooldownSec] = useState(0);
+  const [bossSpamNotice, setBossSpamNotice] = useState<string | null>(null);
   const [towerSubject, setTowerSubject] = useState<TowerSubjectFilter>('onet');
   const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
@@ -477,6 +494,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const maxComboRef = useRef(0);
   const profileRef = useRef(profile);
   profileRef.current = profile;
+  const antiGuessingPolicyRef = useRef<AntiGuessingPolicy>(antiGuessingPolicy);
+  antiGuessingPolicyRef.current = antiGuessingPolicy;
+  const bossReadingLockUntilMsRef = useRef<number>(0);
+  const bossWrongCooldownUntilMsRef = useRef<number>(0);
+  const bossSpamCooldownUntilMsRef = useRef<number>(0);
+  const bossRecentChoicesRef = useRef<number[]>([]);
+  const bossRecentTimesRef = useRef<number[]>([]);
+  const bossSpamFlagsRef = useRef<number>(0);
 
   const buildCompactProfileSnapshot = useCallback((p: GameArenaProfile) => ({
     xp: p.xp,
@@ -539,22 +564,27 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     setPetNameDraft(loaded.petName);
   }, [userId]);
 
-  // Sync Admin-controlled game mode ON/OFF visibility from central governance settings
+  // Sync Admin-controlled game mode ON/OFF visibility & Anti-Guessing Policy from central governance settings
   useEffect(() => {
     let cancelled = false;
-    const syncGameModeToggles = async () => {
+    const syncGovernancePolicies = async () => {
       try {
         const res = await fetchGovernanceSettingsApi();
-        if (!cancelled && res?.settings?.enabledGameModes) {
-          setEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
+        if (!cancelled && res?.settings) {
+          if (res.settings.enabledGameModes) {
+            setEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
+          }
+          if (res.settings.antiGuessingPolicy) {
+            setAntiGuessingPolicy(normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy));
+          }
         }
       } catch {
         // Keep current defaults cleanly when offline
       }
     };
-    void syncGameModeToggles();
+    void syncGovernancePolicies();
     const handleFocus = () => {
-      void syncGameModeToggles();
+      void syncGovernancePolicies();
     };
     window.addEventListener('focus', handleFocus);
     return () => {
@@ -663,6 +693,83 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const currentQuestion = questions[qIndex] ?? null;
 
+  // Boss Battle Reading Lock (skipped in Speed Blitz 60s)
+  useEffect(() => {
+    if (phase !== 'BOSS_BATTLE' || revealed || !currentQuestion) {
+      bossReadingLockUntilMsRef.current = 0;
+      setBossReadingLockSec(0);
+      return;
+    }
+    questionStartMsRef.current = Date.now();
+    const lockMs = computeReadingLockMs(currentQuestion.question, antiGuessingPolicy);
+    if (lockMs > 0) {
+      bossReadingLockUntilMsRef.current = Date.now() + lockMs;
+      setBossReadingLockSec(Math.ceil(lockMs / 1000));
+    } else {
+      bossReadingLockUntilMsRef.current = 0;
+      setBossReadingLockSec(0);
+    }
+  }, [phase, qIndex, revealed, currentQuestion, antiGuessingPolicy]);
+
+  // Unified 250ms ticker for Boss Battle anti-guessing countdowns
+  useEffect(() => {
+    if (bossReadingLockSec <= 0 && bossWrongCooldownSec <= 0 && bossSpamCooldownSec <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const rLeft = Math.max(0, Math.ceil((bossReadingLockUntilMsRef.current - now) / 1000));
+      const wLeft = Math.max(0, Math.ceil((bossWrongCooldownUntilMsRef.current - now) / 1000));
+      const sLeft = Math.max(0, Math.ceil((bossSpamCooldownUntilMsRef.current - now) / 1000));
+      setBossReadingLockSec((p) => (p === rLeft ? p : rLeft));
+      setBossWrongCooldownSec((p) => (p === wLeft ? p : wLeft));
+      setBossSpamCooldownSec((p) => (p === sLeft ? p : sLeft));
+      if (sLeft === 0) setBossSpamNotice((p) => (p ? null : p));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [bossReadingLockSec, bossWrongCooldownSec, bossSpamCooldownSec]);
+
+  const applyRunCoinAccuracyGate = useCallback(
+    (params: {
+      rawBonusCoins: number;
+      rawEvoBonus: number;
+      correctCount: number;
+      answeredCount: number;
+      spamFlags?: number;
+      extraRunCoins?: number;
+    }) => {
+      const totalRawBonus = params.rawBonusCoins + params.rawEvoBonus;
+      const gate = evaluateCoinAccuracyGate({
+        coins: totalRawBonus,
+        correctCount: params.correctCount,
+        answeredCount: params.answeredCount,
+        policy: antiGuessingPolicyRef.current,
+        spamFlags: params.spamFlags ?? 0,
+      });
+      if (!gate.blocked) {
+        return {
+          gatedBonusCoins: params.rawBonusCoins,
+          gatedEvoBonus: params.rawEvoBonus,
+          totalCoins: (params.extraRunCoins ?? 0) + params.rawBonusCoins + params.rawEvoBonus,
+          blocked: false,
+          reasonTh: null as string | null,
+        };
+      }
+      // If fully blocked (accuracy below threshold), withhold bonus + evo bonus cleanly
+      const gatedBonusCoins = gate.finalCoins;
+      const gatedEvoBonus = 0;
+      const totalCoins = (params.extraRunCoins ?? 0) + gatedBonusCoins;
+      return {
+        gatedBonusCoins,
+        gatedEvoBonus,
+        totalCoins,
+        blocked: true,
+        reasonTh: gate.reasonTh,
+      };
+    },
+    []
+  );
+
   const stopBlitzTimer = useCallback(() => {
     if (blitzTimerRef.current !== null) {
       window.clearInterval(blitzTimerRef.current);
@@ -675,7 +782,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     const finalCorrect = correctRef.current;
     const finalAnswered = answeredRef.current;
     const finalCombo = maxComboRef.current;
-    const bonusCoins = finalCorrect >= 5 ? 45 : 20;
+    const rawBonusCoins = finalCorrect >= 5 ? 45 : 20;
     const bonusXp = finalCorrect >= 5 ? 60 : 25;
 
     if (finalCorrect >= 5) {
@@ -687,8 +794,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
     const activeSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
     const prevEvo = getPetEvolution(profileRef.current.xp);
-    const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-    const totalCoins = runCoinsRef.current + bonusCoins + evoCoinBonus;
+    const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+    const gate = applyRunCoinAccuracyGate({
+      rawBonusCoins,
+      rawEvoBonus: rawEvoCoinBonus,
+      correctCount: finalCorrect,
+      answeredCount: finalAnswered,
+      extraRunCoins: runCoinsRef.current,
+    });
+    const bonusCoins = gate.gatedBonusCoins;
+    const evoCoinBonus = gate.gatedEvoBonus;
+    const totalCoins = gate.totalCoins;
     const totalXp = runXpRef.current + bonusXp;
     const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
 
@@ -704,6 +820,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
     if (evoCoinBonus > 0) {
       coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+    }
+    if (gate.blocked && gate.reasonTh) {
+      coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
     }
 
     let updatedProfileSnap: GameArenaProfile | null = null;
@@ -748,6 +867,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       xpEarned: totalXp,
       coinBreakdown,
       balanceAfter: finalBalance,
+      meta: gate.blocked ? { antiGuessingCoinGate: true } : undefined,
       gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
     });
     window.setTimeout(() => {
@@ -769,10 +889,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       earnedCoins: totalCoins,
       earnedXp: totalXp,
       coinBreakdown,
+      antiGuessingNote: gate.reasonTh,
       blitzSubject,
     });
     setPhase('SUMMARY');
-  }, [blitzSubject, buildCompactProfileSnapshot, commitProfile, isOfflineRun, sessionId, stopBlitzTimer, triggerConfetti, userId]);
+  }, [applyRunCoinAccuracyGate, blitzSubject, buildCompactProfileSnapshot, commitProfile, isOfflineRun, sessionId, stopBlitzTimer, triggerConfetti, userId]);
 
   // Speed Blitz countdown loop
   useEffect(() => {
@@ -827,6 +948,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setRunCoins(0);
       setRunXp(0);
       setQIndex(0);
+      bossReadingLockUntilMsRef.current = 0;
+      bossWrongCooldownUntilMsRef.current = 0;
+      bossSpamCooldownUntilMsRef.current = 0;
+      bossRecentChoicesRef.current = [];
+      bossRecentTimesRef.current = [];
+      bossSpamFlagsRef.current = 0;
+      setBossReadingLockSec(0);
+      setBossWrongCooldownSec(0);
+      setBossSpamCooldownSec(0);
+      setBossSpamNotice(null);
       runStartMsRef.current = Date.now();
       questionStartMsRef.current = Date.now();
 
@@ -959,7 +1090,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const concludeBossRun = useCallback(
     (victory: boolean, boss: ArenaBossConfig) => {
-      const bonusCoins = victory ? boss.rewardCoins : Math.round(boss.rewardCoins * 0.25);
+      const rawBonusCoins = victory ? boss.rewardCoins : Math.round(boss.rewardCoins * 0.25);
       const bonusXp = victory ? boss.rewardXp : Math.round(boss.rewardXp * 0.35);
       const starsEarned: 1 | 2 | 3 = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
 
@@ -972,11 +1103,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
       const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = victory ? (prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0) : 0;
-      const totalCoins = runCoinsRef.current + bonusCoins + evoCoinBonus;
-      const totalXp = runXpRef.current + bonusXp;
+      const rawEvoCoinBonus = victory ? (prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0) : 0;
       const finalCorrect = correctRef.current;
       const finalAnswered = answeredRef.current;
+      const gate = applyRunCoinAccuracyGate({
+        rawBonusCoins,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: finalCorrect,
+        answeredCount: finalAnswered,
+        spamFlags: bossSpamFlagsRef.current,
+        extraRunCoins: runCoinsRef.current,
+      });
+      const bonusCoins = gate.gatedBonusCoins;
+      const evoCoinBonus = gate.gatedEvoBonus;
+      const totalCoins = gate.totalCoins;
+      const totalXp = runXpRef.current + bonusXp;
       const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
 
       const coinBreakdown: CoinBreakdownItem[] = [];
@@ -991,6 +1132,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       }
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (gate.blocked && gate.reasonTh) {
+        coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
@@ -1037,7 +1181,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         xpEarned: totalXp,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: { bossId: boss.id, heartsRemaining: hearts },
+        meta: {
+          bossId: boss.id,
+          heartsRemaining: hearts,
+          ...(gate.blocked ? { antiGuessingCoinGate: true } : {}),
+          ...(bossSpamFlagsRef.current > 0 ? { antiGuessingSpamFlags: bossSpamFlagsRef.current } : {}),
+        },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
@@ -1059,17 +1208,24 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         earnedCoins: totalCoins,
         earnedXp: totalXp,
         coinBreakdown,
+        antiGuessingNote: gate.reasonTh,
         bossConfig: boss,
       });
       setPhase('SUMMARY');
     },
-    [buildCompactProfileSnapshot, commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti, userId]
+    [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti, userId]
   );
 
   const handleSelectChoice = useCallback(
     async (choiceIdx: number) => {
       if (!currentQuestion || submittingAnswer || revealed) return;
       if (eliminatedIndices.includes(choiceIdx)) return;
+      if (phase === 'BOSS_BATTLE') {
+        const nowMs = Date.now();
+        if (bossReadingLockUntilMsRef.current > nowMs || bossSpamCooldownUntilMsRef.current > nowMs) {
+          return;
+        }
+      }
 
       setSubmittingAnswer(true);
       try {
@@ -1097,11 +1253,42 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           isCorrect = choiceIdx === correctIndex;
         }
 
+        let penalizedForSpam = false;
+        if (phase === 'BOSS_BATTLE' && activeBoss) {
+          const exactElapsedSec = Math.max(0.2, (Date.now() - questionStartMsRef.current) / 1000);
+          bossRecentChoicesRef.current = [...bossRecentChoicesRef.current.slice(-4), choiceIdx];
+          bossRecentTimesRef.current = [...bossRecentTimesRef.current.slice(-4), exactElapsedSec];
+          const guessPattern = detectGuessPattern({
+            recentChoiceIndices: bossRecentChoicesRef.current,
+            recentElapsedSec: bossRecentTimesRef.current,
+            policy: antiGuessingPolicyRef.current,
+          });
+          if (guessPattern.triggered && guessPattern.cooldownSec > 0) {
+            penalizedForSpam = true;
+            bossSpamFlagsRef.current += 1;
+            bossSpamCooldownUntilMsRef.current = Date.now() + guessPattern.cooldownSec * 1000;
+            setBossSpamCooldownSec(guessPattern.cooldownSec);
+            setBossSpamNotice(guessPattern.messageTh);
+            bossRecentChoicesRef.current = [];
+            bossRecentTimesRef.current = [];
+            void logUserActivityEvent({
+              category: 'INTEGRITY',
+              eventType: 'ANTI_GUESSING_GUARD',
+              moduleKey: 'game_arena',
+              screenLabel: `ดวลบอส: ${activeBoss.nameTh}`,
+              activityState: 'IN_GAME',
+              title: `ตรวจพบการเดาสุ่มในดวลบอส: ${activeBoss.nameTh}`,
+              detail: guessPattern.messageTh ?? 'กดตอบเร็วหรือกดตัวเลือกซ้ำติดต่อกัน',
+            });
+          }
+        }
+
         const nextCombo = isCorrect ? combo + 1 : 0;
         const nextMaxCombo = Math.max(maxCombo, nextCombo);
         const speedCrit = isCorrect && qElapsedSec <= 10;
         const isCrit = isCorrect && (nextCombo >= 3 || speedCrit);
-        const gainCoins = isCorrect ? (nextCombo >= 3 ? 12 : 8) + (speedCrit ? 4 : 0) : 0;
+        const gainCoins =
+          isCorrect && !penalizedForSpam ? (nextCombo >= 3 ? 12 : 8) + (speedCrit ? 4 : 0) : 0;
         const gainXp = isCorrect ? (nextCombo >= 3 ? 18 : 12) + (speedCrit ? 4 : 0) : 2;
 
         setCombo(nextCombo);
@@ -1124,7 +1311,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             setBossShaking(true);
             window.setTimeout(() => setBossShaking(false), 260);
             setFloatingCallout(
-              nextCombo >= 3
+              penalizedForSpam
+                ? `โจมตีสำเร็จ -${dmg} HP (งดเหรียญข้อนี้ชั่วคราวเพราะกดเร็ว/ซ้ำติดกัน)`
+                : nextCombo >= 3
                 ? `ท่าไม้ตาย COMBO x${nextCombo}! -${dmg} HP`
                 : speedCrit
                 ? `ตอบไวสายฟ้า (${qElapsedSec} วิ)! คริติคอล -${dmg} HP`
@@ -1133,6 +1322,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             setBossHp((hp) => Math.max(0, hp - dmg));
           } else {
             playWrongBuzz();
+            const coolMs = computeWrongReflectionMs(antiGuessingPolicyRef.current);
+            if (coolMs > 0) {
+              bossWrongCooldownUntilMsRef.current = Date.now() + coolMs;
+              setBossWrongCooldownSec(Math.ceil(coolMs / 1000));
+            }
             setFloatingCallout('บอสสวนกลับ! เสียหัวใจ 1 ดวง — อ่านเฉลยด้านล่างได้เลย');
             setHearts((h) => Math.max(0, h - 1));
           }
@@ -1207,6 +1401,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const handleNextBossQuestion = useCallback(() => {
     if (!activeBoss) return;
+    if (bossWrongCooldownUntilMsRef.current > Date.now()) return;
+    bossWrongCooldownUntilMsRef.current = 0;
+    setBossWrongCooldownSec(0);
     if (bossHp <= 0) {
       concludeBossRun(true, activeBoss);
       return;
@@ -1527,23 +1724,36 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = summary.coinsEarned + evoCoinBonus;
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const towerGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: summary.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: summary.correctCount,
+        answeredCount: summary.totalAnswered,
+        spamFlags: summary.spamFlags ?? 0,
+      });
+      const finalBonusCoins = towerGate.gatedBonusCoins;
+      const evoCoinBonus = towerGate.gatedEvoBonus;
+      const totalCoins = towerGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = [
         {
           label: `รางวัลหอคอย (ถึงชั้น ${summary.floorsCleared}${summary.cashedOut ? ' · ถอนปลอดภัย' : ''})`,
-          coins: summary.coinsEarned,
+          coins: finalBonusCoins,
         },
       ];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (towerGate.blocked && towerGate.reasonTh) {
+        coinBreakdown.push({ label: towerGate.reasonTh, coins: 0 });
+        showToast(towerGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'tower_finish',
-          bonusCoins: summary.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: summary.xpEarned,
           towerFloor: summary.floorsCleared,
           maxComboInRun: summary.maxCombo,
@@ -1672,18 +1882,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const bombGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.defusedCount,
+        answeredCount: res.totalAttempted,
+      });
+      const finalBonusCoins = bombGate.gatedBonusCoins;
+      const evoCoinBonus = bombGate.gatedEvoBonus;
+      const totalCoins = bombGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = bombGate.blocked
+        ? [{ label: bombGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (bombGate.blocked && bombGate.reasonTh) {
+        showToast(bombGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'bomb_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           bombScore: res.defusedCount,
           correctDelta: res.defusedCount,
@@ -1741,18 +1964,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const castleGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.totalAttempted,
+      });
+      const finalBonusCoins = castleGate.gatedBonusCoins;
+      const evoCoinBonus = castleGate.gatedEvoBonus;
+      const totalCoins = castleGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = castleGate.blocked
+        ? [{ label: castleGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (castleGate.blocked && castleGate.reasonTh) {
+        showToast(castleGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'castle_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           castleWave: res.wavesCleared,
           correctDelta: res.correctCount,
@@ -1810,18 +2046,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const mazeGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.totalAttempted,
+      });
+      const finalBonusCoins = mazeGate.gatedBonusCoins;
+      const evoCoinBonus = mazeGate.gatedEvoBonus;
+      const totalCoins = mazeGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = mazeGate.blocked
+        ? [{ label: mazeGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (mazeGate.blocked && mazeGate.reasonTh) {
+        showToast(mazeGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'maze_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           mazeFloor: res.floorsCleared,
           correctDelta: res.correctCount,
@@ -1879,18 +2128,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const airshipGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.totalAttempted,
+      });
+      const finalBonusCoins = airshipGate.gatedBonusCoins;
+      const evoCoinBonus = airshipGate.gatedEvoBonus;
+      const totalCoins = airshipGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = airshipGate.blocked
+        ? [{ label: airshipGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (airshipGate.blocked && airshipGate.reasonTh) {
+        showToast(airshipGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'airship_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           airshipScore: res.raceScore,
           correctDelta: res.correctCount,
@@ -1948,18 +2210,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const alchemyGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.totalAttempted,
+      });
+      const finalBonusCoins = alchemyGate.gatedBonusCoins;
+      const evoCoinBonus = alchemyGate.gatedEvoBonus;
+      const totalCoins = alchemyGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = alchemyGate.blocked
+        ? [{ label: alchemyGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (alchemyGate.blocked && alchemyGate.reasonTh) {
+        showToast(alchemyGate.reasonTh);
       }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'alchemy_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           alchemyScore: res.alchemyScore,
           correctDelta: res.correctCount,
@@ -2017,11 +2292,24 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const islandGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = islandGate.gatedBonusCoins;
+      const evoCoinBonus = islandGate.gatedEvoBonus;
+      const totalCoins = islandGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = islandGate.blocked
+        ? [{ label: islandGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (islandGate.blocked && islandGate.reasonTh) {
+        showToast(islandGate.reasonTh);
       }
       const deckMeta = ISLAND_DECK_META[res.deckKey];
       const accuracy =
@@ -2031,7 +2319,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'island_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           islandScore: res.score,
           correctDelta: res.correctCount,
@@ -2089,11 +2377,24 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const starlightGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = starlightGate.gatedBonusCoins;
+      const evoCoinBonus = starlightGate.gatedEvoBonus;
+      const totalCoins = starlightGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = starlightGate.blocked
+        ? [{ label: starlightGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (starlightGate.blocked && starlightGate.reasonTh) {
+        showToast(starlightGate.reasonTh);
       }
       const deckMeta = STARLIGHT_DECK_META[res.deckKey];
       const accuracy =
@@ -2103,7 +2404,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'starlight_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           starlightScore: res.score,
           correctDelta: res.correctCount,
@@ -2162,11 +2463,24 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const chronoGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = chronoGate.gatedBonusCoins;
+      const evoCoinBonus = chronoGate.gatedEvoBonus;
+      const totalCoins = chronoGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = chronoGate.blocked
+        ? [{ label: chronoGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (chronoGate.blocked && chronoGate.reasonTh) {
+        showToast(chronoGate.reasonTh);
       }
       const deckMeta = CHRONO_DECK_META[res.deckKey];
       const accuracy =
@@ -2176,7 +2490,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'chrono_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: finalBonusCoins,
           bonusXp: res.xpEarned,
           chronoScore: res.score,
           correctDelta: res.correctCount,
@@ -2253,6 +2567,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           subjectFilter={towerSubject}
           bestTowerFloor={profile.bestTowerFloor}
           powerUps={profile.powerUps}
+          antiGuessingPolicy={antiGuessingPolicy}
           onConsumePowerUp={handleConsumePowerUpForTower}
           onAnswerProgress={handleTowerAnswerProgress}
           onFinish={handleTowerFinish}
@@ -2628,11 +2943,41 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </div>
             )}
 
+            {phase === 'BOSS_BATTLE' && !revealed && bossReadingLockSec > 0 && (
+              <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-sky-700" />
+                  อ่านโจทย์ให้ครบก่อนโจมตีบอส
+                </span>
+                <span className="font-mono font-bold tabular-nums text-sky-800">
+                  ปลดล็อกใน {bossReadingLockSec} วิ
+                </span>
+              </div>
+            )}
+            {phase === 'BOSS_BATTLE' && bossSpamCooldownSec > 0 && (
+              <div className="mt-3 flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    {bossSpamNotice ??
+                      'ตรวจพบการกดตอบเร็วหรือเลือกข้อซ้ำติดต่อกัน — พักอ่านโจทย์สักครู่นะครับ'}
+                  </span>
+                </div>
+                <span className="shrink-0 font-mono font-bold tabular-nums text-amber-800">
+                  {bossSpamCooldownSec} วิ
+                </span>
+              </div>
+            )}
+
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {currentQuestion.choices.map((choiceText, idx) => {
                 const isEliminated = eliminatedIndices.includes(idx);
                 const isSelected = revealed?.selectedIndex === idx;
                 const isCorrectChoice = revealed?.correctIndex === idx;
+                const isBossGuardLocked =
+                  phase === 'BOSS_BATTLE' &&
+                  !revealed &&
+                  (bossReadingLockSec > 0 || bossSpamCooldownSec > 0);
 
                 let btnStyle =
                   'border-slate-200 bg-white text-slate-800 hover:border-sky-400 hover:bg-sky-50/50';
@@ -2646,13 +2991,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   } else {
                     btnStyle = 'border-slate-200 bg-slate-50/60 text-slate-500';
                   }
+                } else if (isBossGuardLocked) {
+                  btnStyle = 'border-slate-200 bg-slate-50/75 text-slate-500';
                 }
 
                 return (
                   <button
                     key={idx}
                     type="button"
-                    disabled={submittingAnswer || Boolean(revealed) || isEliminated}
+                    disabled={submittingAnswer || Boolean(revealed) || isEliminated || isBossGuardLocked}
                     onClick={() => handleSelectChoice(idx)}
                     className={`flex min-h-[56px] items-start gap-3 rounded-xl border-2 px-4 py-3 text-left text-sm font-medium transition-all duration-150 ${btnStyle}`}
                   >
@@ -2694,17 +3041,27 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
                   <button
                     type="button"
+                    disabled={bossWrongCooldownSec > 0}
                     onClick={handleNextBossQuestion}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400 whitespace-nowrap shrink-0 tabular-nums"
                   >
-                    {bossHp <= 0
-                      ? 'รับรางวัลพิชิตบอส'
-                      : hearts <= 0
-                      ? 'สรุปผลการต่อสู้'
-                      : qIndex + 1 >= questions.length
-                      ? 'ดูผลสรุปรอบนี้'
-                      : 'ลุยข้อถัดไป'}
-                    <ChevronRight className="h-4 w-4" />
+                    {bossWrongCooldownSec > 0 ? (
+                      <>
+                        <Clock className="h-4 w-4" />
+                        อ่านเฉลยก่อน ({bossWrongCooldownSec} วิ)
+                      </>
+                    ) : (
+                      <>
+                        {bossHp <= 0
+                          ? 'รับรางวัลพิชิตบอส'
+                          : hearts <= 0
+                          ? 'สรุปผลการต่อสู้'
+                          : qIndex + 1 >= questions.length
+                          ? 'ดูผลสรุปรอบนี้'
+                          : 'ลุยข้อถัดไป'}
+                        <ChevronRight className="h-4 w-4" />
+                      </>
+                    )}
                   </button>
                 </div>
 
@@ -2796,6 +3153,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </div>
             </div>
           </div>
+
+          {summaryData.antiGuessingNote && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs font-medium text-amber-950">
+              <span className="font-bold">หมายเหตุระบบป้องกันการเดาสุ่ม: </span>
+              {summaryData.antiGuessingNote}
+            </div>
+          )}
 
           {summaryData.coinBreakdown && summaryData.coinBreakdown.length > 0 && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-left">

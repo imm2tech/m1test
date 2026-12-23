@@ -20,6 +20,11 @@ import {
   type EnabledGameModesMap,
   normalizeEnabledGameModes,
 } from '../src/lib/gameModeToggles.ts';
+import {
+  type AntiGuessingPolicy,
+  DEFAULT_ANTI_GUESSING_POLICY,
+  normalizeAntiGuessingPolicy,
+} from '../src/lib/antiGuessingGuard.ts';
 import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -46,6 +51,7 @@ export interface SystemGovernanceSettings {
   curfewEnabled: boolean;
   curfewStartHour: number;
   enabledGameModes: EnabledGameModesMap;
+  antiGuessingPolicy: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
@@ -58,6 +64,7 @@ export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   curfewEnabled: true,
   curfewStartHour: 20,
   enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+  antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
 };
 
 export function getBangkokClockInfo(now: Date = new Date()): {
@@ -107,6 +114,10 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
           ? Math.max(12, Math.min(23, Math.floor(parsed.curfewStartHour)))
           : DEFAULT_GOVERNANCE_SETTINGS.curfewStartHour,
       enabledGameModes: normalizeEnabledGameModes(parsed.enabledGameModes, DEFAULT_ENABLED_GAME_MODES),
+      antiGuessingPolicy: normalizeAntiGuessingPolicy(
+        parsed.antiGuessingPolicy,
+        DEFAULT_ANTI_GUESSING_POLICY
+      ),
       updatedBy: row.updated_by,
       updatedAt: row.updated_at,
     };
@@ -114,6 +125,7 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
     return {
       ...DEFAULT_GOVERNANCE_SETTINGS,
       enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+      antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     };
   }
 }
@@ -149,6 +161,10 @@ export function updateSystemSettings(
       patch.enabledGameModes !== undefined
         ? normalizeEnabledGameModes(patch.enabledGameModes, current.enabledGameModes)
         : current.enabledGameModes,
+    antiGuessingPolicy:
+      patch.antiGuessingPolicy !== undefined
+        ? normalizeAntiGuessingPolicy(patch.antiGuessingPolicy, current.antiGuessingPolicy)
+        : current.antiGuessingPolicy,
   };
 
   const nowIso = new Date().toISOString();

@@ -66,6 +66,15 @@ import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
 import { playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
+import {
+  AntiGuessingPolicy,
+  DEFAULT_ANTI_GUESSING_POLICY,
+  computeReadingLockMs,
+  computeWrongReflectionMs,
+  detectGuessPattern,
+  normalizeAntiGuessingPolicy,
+} from '../lib/antiGuessingGuard';
+import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -165,21 +174,128 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const currentAttempt = session.attempts[currentQId];
 
   const isPracticeInstant = !secureMode;
+  const [antiGuessingPolicy, setAntiGuessingPolicy] = useState<AntiGuessingPolicy>(
+    DEFAULT_ANTI_GUESSING_POLICY
+  );
+  const [readingLockLeftSec, setReadingLockLeftSec] = useState<number>(0);
+  const [wrongCooldownLeftSec, setWrongCooldownLeftSec] = useState<number>(0);
+  const [spamCooldownLeftSec, setSpamCooldownLeftSec] = useState<number>(0);
+  const [spamNoticeMsg, setSpamNoticeMsg] = useState<string | null>(null);
+  const readingLockUntilMsRef = useRef<number>(0);
+  const wrongCooldownUntilMsRef = useRef<number>(0);
+  const spamCooldownUntilMsRef = useRef<number>(0);
+  const questionEnteredAtMsRef = useRef<number>(Date.now());
+  const recentChoiceIndicesRef = useRef<number[]>([]);
+  const recentAnswerTimesSecRef = useRef<number[]>([]);
+  const lastWrongCooldownKeyRef = useRef<string>('');
   const lastAudioPlayedKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchGovernanceSettingsApi()
+      .then((res) => {
+        if (!cancelled && res?.settings?.antiGuessingPolicy) {
+          setAntiGuessingPolicy(normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy));
+        }
+      })
+      .catch(() => {
+        // Offline / guest fallback keeps default policy
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isSpeedMode = session.mode === 'speed';
+
+  // Reading Lock: brief lock on unanswered questions (skipped in Speed Drill)
+  const hasAnsweredCurrent = Boolean(
+    currentAttempt &&
+      (currentAttempt.selectedIndex !== null ||
+        Boolean(currentAttempt.textAnswer && currentAttempt.textAnswer.trim()) ||
+        hasStructuredAnswerValue(currentAttempt.structuredAnswer) ||
+        Boolean(session.revealedAnswers?.[currentQId]))
+  );
+
+  useEffect(() => {
+    questionEnteredAtMsRef.current = Date.now();
+    if (
+      session.status !== 'in_progress' ||
+      session.isPaused ||
+      !strictGateCleared ||
+      !currentQId ||
+      hasAnsweredCurrent
+    ) {
+      readingLockUntilMsRef.current = 0;
+      setReadingLockLeftSec(0);
+      return;
+    }
+    const lockMs = computeReadingLockMs(currentQuestion?.question, antiGuessingPolicy, {
+      isSpeedDrill: isSpeedMode,
+    });
+    if (lockMs <= 0) {
+      readingLockUntilMsRef.current = 0;
+      setReadingLockLeftSec(0);
+      return;
+    }
+    readingLockUntilMsRef.current = Date.now() + lockMs;
+    setReadingLockLeftSec(Math.ceil(lockMs / 1000));
+  }, [
+    session.id,
+    session.status,
+    session.isPaused,
+    strictGateCleared,
+    currentQId,
+    currentQuestion?.question,
+    hasAnsweredCurrent,
+    antiGuessingPolicy,
+    isSpeedMode,
+  ]);
+
+  // Wrong-Answer Reflection Cooldown + Instant Audio feedback in practice modes
   useEffect(() => {
     if (!isPracticeInstant || !currentQId) return;
     const rev = session.revealedAnswers?.[currentQId];
     if (!rev) return;
     const key = `${session.id}:${currentQId}`;
-    if (lastAudioPlayedKeyRef.current === key) return;
-    lastAudioPlayedKeyRef.current = key;
-    if (rev.isCorrect) {
-      playCorrectChime(1);
-    } else {
-      playWrongBuzz();
+    if (lastAudioPlayedKeyRef.current !== key) {
+      lastAudioPlayedKeyRef.current = key;
+      if (rev.isCorrect) {
+        playCorrectChime(1);
+      } else {
+        playWrongBuzz();
+      }
     }
-  }, [isPracticeInstant, currentQId, session.id, session.revealedAnswers]);
-  const isSpeedMode = session.mode === 'speed';
+    if (!rev.isCorrect && lastWrongCooldownKeyRef.current !== key) {
+      lastWrongCooldownKeyRef.current = key;
+      const coolMs = computeWrongReflectionMs(antiGuessingPolicy);
+      if (coolMs > 0) {
+        wrongCooldownUntilMsRef.current = Date.now() + coolMs;
+        setWrongCooldownLeftSec(Math.ceil(coolMs / 1000));
+      }
+    }
+  }, [isPracticeInstant, currentQId, session.id, session.revealedAnswers, antiGuessingPolicy]);
+
+  // Unified 250ms ticker for Reading Lock, Wrong Reflection Cooldown, and Spam Cooldown
+  useEffect(() => {
+    if (readingLockLeftSec <= 0 && wrongCooldownLeftSec <= 0 && spamCooldownLeftSec <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const rLeft = Math.max(0, Math.ceil((readingLockUntilMsRef.current - now) / 1000));
+      const wLeft = Math.max(0, Math.ceil((wrongCooldownUntilMsRef.current - now) / 1000));
+      const sLeft = Math.max(0, Math.ceil((spamCooldownUntilMsRef.current - now) / 1000));
+      setReadingLockLeftSec((prev) => (prev === rLeft ? prev : rLeft));
+      setWrongCooldownLeftSec((prev) => (prev === wLeft ? prev : wLeft));
+      setSpamCooldownLeftSec((prev) => (prev === sLeft ? prev : sLeft));
+      if (sLeft === 0) {
+        setSpamNoticeMsg((prev) => (prev ? null : prev));
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [readingLockLeftSec, wrongCooldownLeftSec, spamCooldownLeftSec]);
+
   const [selectedStrictPolicy, setSelectedStrictPolicy] = useState<'log_only' | 'supervised_strict'>(
     session.strictPolicy ?? 'log_only'
   );
@@ -239,6 +355,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       let nextShortcut = prev.shortcutAttemptCount ?? 0;
       let nextSplit = prev.splitScreenCount ?? 0;
       let nextSwitchAfterReveal = prev.switchAfterRevealAttemptCount ?? 0;
+      let nextRapidGuess = prev.rapidGuessCount ?? 0;
       let nextAwayTotal = prev.awayTotalSec ?? 0;
 
       if (type === 'tab_return') {
@@ -276,6 +393,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         else if (type === 'shortcut_attempt') nextShortcut += 1;
         else if (type === 'split_screen_resize') nextSplit += 1;
         else if (type === 'switch_after_reveal_attempt') nextSwitchAfterReveal += 1;
+        else if (type === 'rapid_guess') nextRapidGuess += 1;
         if (awaySec !== undefined) nextAwayTotal += awaySec;
 
         const severity: IntegrityEvidenceEvent['severity'] =
@@ -310,9 +428,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         nextShortcut >= 1 ||
         nextSplit >= 1 ||
         nextSwitchAfterReveal >= 1 ||
+        nextRapidGuess >= 2 ||
         prev.integrityLevel === 'WARNING'
           ? 'WARNING'
-          : nextTab >= 1 || nextCopy >= 1 || nextFs >= 1 || prev.integrityLevel === 'NOTICE'
+          : nextTab >= 1 || nextCopy >= 1 || nextFs >= 1 || nextRapidGuess >= 1 || prev.integrityLevel === 'NOTICE'
             ? 'NOTICE'
             : 'CLEAN';
 
@@ -325,6 +444,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         shortcutAttemptCount: nextShortcut,
         splitScreenCount: nextSplit,
         switchAfterRevealAttemptCount: nextSwitchAfterReveal,
+        rapidGuessCount: nextRapidGuess,
+        guessingFlag: Boolean(prev.guessingFlag || nextRapidGuess >= 2),
         awayTotalSec: nextAwayTotal,
         idleLocked: prev.idleLocked || type === 'idle_lock',
         violationLocked: prev.violationLocked || type === 'violation_lock' || reachedViolationLimit,
@@ -910,6 +1031,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (idleLockedTriggeredRef.current) return;
       const latest = sessionRef.current;
       if (idx < 0 || idx >= latest.questionIds.length) return;
+      // Block moving forward while wrong-answer reflection cooldown is active
+      if (idx > latest.currentIndex && wrongCooldownUntilMsRef.current > Date.now()) {
+        return;
+      }
+      wrongCooldownUntilMsRef.current = 0;
+      setWrongCooldownLeftSec(0);
       resetIdleTimer();
       const nextSession: ExamSession = {
         ...latest,
@@ -940,6 +1067,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const handleSelectChoice = useCallback(
     (choiceIdx: number) => {
       if (idleLockedTriggeredRef.current) return;
+      const nowMs = Date.now();
+      if (readingLockUntilMsRef.current > nowMs || spamCooldownUntilMsRef.current > nowMs) {
+        return;
+      }
       const latest = sessionRef.current;
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
@@ -1016,6 +1147,52 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
       );
 
+      // Real-time Anti-Guessing Pattern & Spam Guard (skipped in Speed Drill)
+      if (!isSpeedMode) {
+        const elapsedSinceEnterSec = Math.max(
+          0.2,
+          (Date.now() - questionEnteredAtMsRef.current) / 1000
+        );
+        recentChoiceIndicesRef.current = [...recentChoiceIndicesRef.current.slice(-4), choiceIdx];
+        recentAnswerTimesSecRef.current = [
+          ...recentAnswerTimesSecRef.current.slice(-4),
+          elapsedSinceEnterSec,
+        ];
+        const pattern = detectGuessPattern({
+          recentChoiceIndices: recentChoiceIndicesRef.current,
+          recentElapsedSec: recentAnswerTimesSecRef.current,
+          policy: antiGuessingPolicy,
+        });
+        if (pattern.triggered && pattern.cooldownSec > 0) {
+          spamCooldownUntilMsRef.current = Date.now() + pattern.cooldownSec * 1000;
+          setSpamCooldownLeftSec(pattern.cooldownSec);
+          setSpamNoticeMsg(pattern.messageTh);
+          recentChoiceIndicesRef.current = [];
+          recentAnswerTimesSecRef.current = [];
+          recordIntegrityEvent('rapid_guess', null, {
+            detail:
+              pattern.messageTh ??
+              `ตรวจพบพฤติกรรมเดาสุ่มที่ข้อ ${latest.currentIndex + 1} (${elapsedSinceEnterSec.toFixed(1)} วิ)`,
+            showBanner: false,
+          });
+          void logUserActivityEvent({
+            category: 'INTEGRITY',
+            eventType: 'ANTI_GUESSING_GUARD',
+            moduleKey: 'exam_runner',
+            screenLabel: latest.title,
+            activityState: 'IN_EXAM',
+            title: `ป้องกันการเดาสุ่ม: ${latest.title}`,
+            detail: pattern.messageTh ?? 'ตรวจพบการกดตอบเร็วหรือกดตัวเลือกซ้ำผิดปกติ',
+            meta: {
+              sessionId: latest.id,
+              reason: pattern.reason,
+              questionIndex: latest.currentIndex + 1,
+              elapsedSec: Number(elapsedSinceEnterSec.toFixed(1)),
+            },
+          });
+        }
+      }
+
       // Gentle real-time check in secure exam modes (neutral verification notice, never an accusation)
       if (secureMode && !isSpeedMode) {
         if (curAtt.timeSpentSec <= 4) {
@@ -1072,6 +1249,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       handleGoTo,
       resetIdleTimer,
       recordIntegrityEvent,
+      antiGuessingPolicy,
     ]
   );
 
@@ -2660,10 +2838,38 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
               ) : (
                 <div className="mt-6 space-y-3">
+                  {readingLockLeftSec > 0 && !isAnswerLockedAfterReveal && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-sky-700" />
+                        อ่านโจทย์ให้ครบก่อนเลือกคำตอบ
+                      </span>
+                      <span className="font-mono font-bold tabular-nums text-sky-800">
+                        ปลดล็อกใน {readingLockLeftSec} วิ
+                      </span>
+                    </div>
+                  )}
+                  {spamCooldownLeftSec > 0 && (
+                    <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                        <span>
+                          {spamNoticeMsg ??
+                            'ตรวจพบการกดตอบเร็วหรือเลือกข้อซ้ำติดต่อกัน — ลองอ่านโจทย์อย่างใจเย็นก่อนกดตอบนะครับ'}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono font-bold tabular-nums text-amber-800">
+                        {spamCooldownLeftSec} วิ
+                      </span>
+                    </div>
+                  )}
                   {currentQuestion.choices.map((choice, idx) => {
                     const isSelected = currentAttempt.selectedIndex === idx;
                     const isCorrectChoice =
                       showInstantFeedback && revealedForCurrent?.correctIndex === idx;
+                    const isChoiceTemporarilyLocked =
+                      !isAnswerLockedAfterReveal &&
+                      (readingLockLeftSec > 0 || spamCooldownLeftSec > 0);
 
                     let buttonClasses =
                       'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50';
@@ -2677,13 +2883,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       }
                     } else if (isSelected) {
                       buttonClasses = 'border-[#0F4C81] bg-sky-50/80 text-slate-950 font-medium';
+                    } else if (isChoiceTemporarilyLocked) {
+                      buttonClasses = 'border-slate-200 bg-slate-50/70 text-slate-500';
                     }
 
                     return (
                       <button
                         key={idx}
                         type="button"
-                        disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                        disabled={
+                          isLocked ||
+                          session.isPaused ||
+                          isSubmitting ||
+                          isAnswerLockedAfterReveal ||
+                          isChoiceTemporarilyLocked
+                        }
                         onClick={() => handleSelectChoice(idx)}
                         className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors sm:text-base disabled:cursor-default ${buttonClasses}`}
                       >
@@ -2886,11 +3100,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 {session.currentIndex < session.questionIds.length - 1 ? (
                   <button
                     type="button"
+                    disabled={wrongCooldownLeftSec > 0}
                     onClick={() => handleGoTo(session.currentIndex + 1)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:cursor-not-allowed disabled:bg-slate-400 whitespace-nowrap tabular-nums"
                   >
-                    ข้อถัดไป
-                    <ChevronRight className="h-4 w-4" />
+                    {wrongCooldownLeftSec > 0 ? (
+                      <>
+                        <Clock className="h-4 w-4" />
+                        อ่านเฉลยก่อน ({wrongCooldownLeftSec} วิ)
+                      </>
+                    ) : (
+                      <>
+                        ข้อถัดไป
+                        <ChevronRight className="h-4 w-4" />
+                      </>
+                    )}
                   </button>
                 ) : session.mode === 'adaptive' &&
                   session.questionIds.length < session.totalQuestions ? (

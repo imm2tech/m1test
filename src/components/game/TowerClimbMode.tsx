@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Castle,
   CheckCircle2,
+  Clock,
   Coins,
   Crown,
   Flame,
@@ -12,6 +13,7 @@ import {
   Loader2,
   RotateCcw,
   Scissors,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Timer,
@@ -37,6 +39,15 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  AntiGuessingPolicy,
+  DEFAULT_ANTI_GUESSING_POLICY,
+  computeReadingLockMs,
+  computeWrongReflectionMs,
+  detectGuessPattern,
+  evaluateCoinAccuracyGate,
+} from '../../lib/antiGuessingGuard';
+import { logUserActivityEvent } from '../../lib/activityMonitorClient';
 
 export type TowerSubjectFilter = 'onet' | 'all' | 'math' | 'science' | 'english' | 'thai';
 
@@ -49,6 +60,8 @@ export interface TowerRunSummary {
   cashedOut: boolean;
   coinsEarned: number;
   xpEarned: number;
+  spamFlags?: number;
+  antiGuessingNote?: string | null;
 }
 
 interface TowerClimbModeProps {
@@ -56,6 +69,7 @@ interface TowerClimbModeProps {
   subjectFilter: TowerSubjectFilter;
   bestTowerFloor: number;
   powerUps: Record<PowerUpKey, number>;
+  antiGuessingPolicy?: AntiGuessingPolicy;
   onConsumePowerUp: (key: PowerUpKey) => boolean;
   onAnswerProgress: (params: { isCorrect: boolean; currentCombo: number; speedCrit: boolean }) => void;
   onFinish: (summary: TowerRunSummary) => void;
@@ -103,6 +117,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   subjectFilter,
   bestTowerFloor,
   powerUps,
+  antiGuessingPolicy = DEFAULT_ANTI_GUESSING_POLICY,
   onConsumePowerUp,
   onAnswerProgress,
   onFinish,
@@ -131,10 +146,20 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   const [submittingAnswer, setSubmittingAnswer] = useState<boolean>(false);
   const [bannerImgFailed, setBannerImgFailed] = useState<boolean>(false);
   const [summary, setSummary] = useState<TowerRunSummary | null>(null);
+  const [readingLockLeftSec, setReadingLockLeftSec] = useState<number>(0);
+  const [wrongCooldownLeftSec, setWrongCooldownLeftSec] = useState<number>(0);
+  const [spamCooldownLeftSec, setSpamCooldownLeftSec] = useState<number>(0);
+  const [spamNotice, setSpamNotice] = useState<string | null>(null);
 
   const runStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
   const finishedRef = useRef<boolean>(false);
+  const readingLockUntilMsRef = useRef<number>(0);
+  const wrongCooldownUntilMsRef = useRef<number>(0);
+  const spamCooldownUntilMsRef = useRef<number>(0);
+  const recentChoiceIndicesRef = useRef<number[]>([]);
+  const recentElapsedSecRef = useRef<number[]>([]);
+  const spamFlagsRef = useRef<number>(0);
 
   const currentQuestion = questions[currentIdx] ?? null;
   const zoneInfo = useMemo(() => getFloorZoneInfo(floor), [floor]);
@@ -199,6 +224,16 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     runStartMsRef.current = Date.now();
     questionStartMsRef.current = Date.now();
     setQuestionElapsedSec(0);
+    readingLockUntilMsRef.current = 0;
+    wrongCooldownUntilMsRef.current = 0;
+    spamCooldownUntilMsRef.current = 0;
+    recentChoiceIndicesRef.current = [];
+    recentElapsedSecRef.current = [];
+    spamFlagsRef.current = 0;
+    setReadingLockLeftSec(0);
+    setWrongCooldownLeftSec(0);
+    setSpamCooldownLeftSec(0);
+    setSpamNotice(null);
 
     const wave = await fetchTowerWave();
     setSessionId(wave.nextSessionId);
@@ -212,16 +247,42 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     void loadTowerSession();
   }, [loadTowerSession]);
 
-  // Live per-question timer for Speed-Crit bonus
+  // Live per-question timer + Reading Lock
   useEffect(() => {
-    if (phase !== 'PLAYING' || revealed) return;
+    if (phase !== 'PLAYING' || revealed || !currentQuestion) return;
     questionStartMsRef.current = Date.now();
     setQuestionElapsedSec(0);
+    const lockMs = computeReadingLockMs(currentQuestion.question, antiGuessingPolicy);
+    if (lockMs > 0) {
+      readingLockUntilMsRef.current = Date.now() + lockMs;
+      setReadingLockLeftSec(Math.ceil(lockMs / 1000));
+    } else {
+      readingLockUntilMsRef.current = 0;
+      setReadingLockLeftSec(0);
+    }
     const timer = window.setInterval(() => {
       setQuestionElapsedSec(Math.floor((Date.now() - questionStartMsRef.current) / 1000));
     }, 500);
     return () => window.clearInterval(timer);
-  }, [phase, currentIdx, revealed]);
+  }, [phase, currentIdx, revealed, currentQuestion, antiGuessingPolicy]);
+
+  // Unified 250ms ticker for anti-guessing countdowns
+  useEffect(() => {
+    if (readingLockLeftSec <= 0 && wrongCooldownLeftSec <= 0 && spamCooldownLeftSec <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const rLeft = Math.max(0, Math.ceil((readingLockUntilMsRef.current - now) / 1000));
+      const wLeft = Math.max(0, Math.ceil((wrongCooldownUntilMsRef.current - now) / 1000));
+      const sLeft = Math.max(0, Math.ceil((spamCooldownUntilMsRef.current - now) / 1000));
+      setReadingLockLeftSec((p) => (p === rLeft ? p : rLeft));
+      setWrongCooldownLeftSec((p) => (p === wLeft ? p : wLeft));
+      setSpamCooldownLeftSec((p) => (p === sLeft ? p : sLeft));
+      if (sLeft === 0) setSpamNotice((p) => (p ? null : p));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [readingLockLeftSec, wrongCooldownLeftSec, spamCooldownLeftSec]);
 
   const completeTowerRun = useCallback(
     async (opts: {
@@ -246,9 +307,17 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         }
       }
 
-      const coinsEarned = opts.cashedOut
+      const rawCoinsEarned = opts.cashedOut
         ? Math.max(25, Math.round(opts.finalVaultCoins * opts.finalMultiplier))
         : Math.max(15, Math.round(opts.finalVaultCoins * 0.65));
+      const gate = evaluateCoinAccuracyGate({
+        coins: rawCoinsEarned,
+        correctCount: opts.finalCorrect,
+        answeredCount: opts.finalTotal,
+        policy: antiGuessingPolicy,
+        spamFlags: spamFlagsRef.current,
+      });
+      const coinsEarned = gate.finalCoins;
       const xpEarned = Math.max(20, opts.finalVaultXp + opts.finalFloorsCleared * 8);
 
       if (opts.cashedOut || opts.finalFloorsCleared >= 5) {
@@ -264,17 +333,21 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         cashedOut: opts.cashedOut,
         coinsEarned,
         xpEarned,
+        spamFlags: spamFlagsRef.current,
+        antiGuessingNote: gate.reasonTh,
       };
       setSummary(result);
       setPhase('SUMMARY');
       onFinish(result);
     },
-    [isOfflineRun, onFinish, sessionId, subjectFilter]
+    [antiGuessingPolicy, isOfflineRun, onFinish, sessionId, subjectFilter]
   );
 
   const handleSelectChoice = async (choiceIdx: number) => {
     if (!currentQuestion || revealed || submittingAnswer) return;
     if (eliminatedChoices.includes(choiceIdx)) return;
+    const nowMs = Date.now();
+    if (readingLockUntilMsRef.current > nowMs || spamCooldownUntilMsRef.current > nowMs) return;
     setSubmittingAnswer(true);
 
     const elapsedSec = Math.max(1, Math.round((Date.now() - questionStartMsRef.current) / 1000));
@@ -325,19 +398,51 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     });
     setSubmittingAnswer(false);
 
+    const exactElapsedSec = Math.max(0.2, (Date.now() - questionStartMsRef.current) / 1000);
+    recentChoiceIndicesRef.current = [...recentChoiceIndicesRef.current.slice(-4), choiceIdx];
+    recentElapsedSecRef.current = [...recentElapsedSecRef.current.slice(-4), exactElapsedSec];
+    const guessPattern = detectGuessPattern({
+      recentChoiceIndices: recentChoiceIndicesRef.current,
+      recentElapsedSec: recentElapsedSecRef.current,
+      policy: antiGuessingPolicy,
+    });
+    const penalizedForSpam = guessPattern.triggered && guessPattern.cooldownSec > 0;
+    if (penalizedForSpam) {
+      spamFlagsRef.current += 1;
+      spamCooldownUntilMsRef.current = Date.now() + guessPattern.cooldownSec * 1000;
+      setSpamCooldownLeftSec(guessPattern.cooldownSec);
+      setSpamNotice(guessPattern.messageTh);
+      recentChoiceIndicesRef.current = [];
+      recentElapsedSecRef.current = [];
+      void logUserActivityEvent({
+        category: 'INTEGRITY',
+        eventType: 'ANTI_GUESSING_GUARD',
+        moduleKey: 'game_arena',
+        screenLabel: `หอคอยนักปราชญ์ ชั้นที่ ${floor}`,
+        activityState: 'IN_GAME',
+        title: 'ตรวจพบการเดาสุ่มในโหมดหอคอยนักปราชญ์',
+        detail: guessPattern.messageTh ?? 'กดตอบเร็วหรือกดตัวเลือกซ้ำติดต่อกัน',
+      });
+    }
+
     onAnswerProgress({ isCorrect, currentCombo: nextCombo, speedCrit });
 
     if (isCorrect) {
       const baseCoins = zoneInfo.isMiniBoss ? 32 : 14;
       const critCoins = speedCrit ? 6 : 0;
-      const floorCoins = baseCoins + critCoins + (nextCombo >= 3 ? 6 : 0);
+      const floorCoins = penalizedForSpam ? 0 : baseCoins + critCoins + (nextCombo >= 3 ? 6 : 0);
       const floorXp = zoneInfo.isMiniBoss ? 36 : 18;
 
       setVaultCoins((prev) => prev + floorCoins);
       setVaultXp((prev) => prev + floorXp);
       setFloorsCleared((prev) => prev + 1);
 
-      if (nextCombo > 0 && nextCombo % 3 === 0) {
+      if (penalizedForSpam) {
+        playCorrectChime(1);
+        setBannerText(
+          `ผ่านชั้นที่ ${floor} แล้ว แต่งดเหรียญข้อนี้ชั่วคราวเพราะตรวจพบการกดเร็ว/ซ้ำติดกัน — ค่อยๆ อ่านโจทย์นะครับ`
+        );
+      } else if (nextCombo > 0 && nextCombo % 3 === 0) {
         playBossHit(true);
         setBannerText(
           `คอมโบ x${nextCombo}! พิชิตชั้นที่ ${floor} สำเร็จ (+${floorCoins} เหรียญในหีบสมบัติ)`
@@ -357,6 +462,11 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       }
     } else {
       playWrongBuzz();
+      const coolMs = computeWrongReflectionMs(antiGuessingPolicy);
+      if (coolMs > 0) {
+        wrongCooldownUntilMsRef.current = Date.now() + coolMs;
+        setWrongCooldownLeftSec(Math.ceil(coolMs / 1000));
+      }
       const nextHearts = Math.max(0, hearts - 1);
       setHearts(nextHearts);
       setBannerText(
@@ -369,6 +479,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
 
   const handleAdvanceFloor = async () => {
     if (!revealed) return;
+    if (wrongCooldownUntilMsRef.current > Date.now()) return;
 
     if (hearts <= 0) {
       await completeTowerRun({
@@ -625,6 +736,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             </div>
           </div>
 
+          {summary.antiGuessingNote && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs font-medium text-amber-950">
+              <span className="font-bold">หมายเหตุระบบป้องกันการเดาสุ่ม: </span>
+              {summary.antiGuessingNote}
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
@@ -785,12 +903,39 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             </div>
           )}
 
+          {!revealed && readingLockLeftSec > 0 && (
+            <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Clock className="h-3.5 w-3.5 shrink-0 text-sky-700" />
+                อ่านโจทย์ให้ครบก่อนเลือกคำตอบ
+              </span>
+              <span className="font-mono font-bold tabular-nums text-sky-800">
+                ปลดล็อกใน {readingLockLeftSec} วิ
+              </span>
+            </div>
+          )}
+          {spamCooldownLeftSec > 0 && (
+            <div className="mt-3 flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  {spamNotice ??
+                    'ตรวจพบการกดตอบเร็วหรือเลือกข้อซ้ำติดต่อกัน — พักอ่านโจทย์สักครู่นะครับ'}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono font-bold tabular-nums text-amber-800">
+                {spamCooldownLeftSec} วิ
+              </span>
+            </div>
+          )}
+
           <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {currentQuestion.choices.map((choice, idx) => {
               const isEliminated = eliminatedChoices.includes(idx);
               const isChosen = revealed?.chosenIndex === idx;
               const isCorrectChoice = revealed?.correctIndex === idx;
               const labelChar = CHOICE_LABELS[idx] ?? String(idx + 1);
+              const isGuardLocked = !revealed && (readingLockLeftSec > 0 || spamCooldownLeftSec > 0);
 
               let btnStyle =
                 'border-slate-200 bg-white text-slate-900 hover:border-sky-400 hover:bg-sky-50/40';
@@ -804,13 +949,15 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
                 }
               } else if (isEliminated) {
                 btnStyle = 'border-slate-200 bg-slate-100 text-slate-400 line-through opacity-50';
+              } else if (isGuardLocked) {
+                btnStyle = 'border-slate-200 bg-slate-50/75 text-slate-500';
               }
 
               return (
                 <button
                   key={idx}
                   type="button"
-                  disabled={Boolean(revealed) || isEliminated || submittingAnswer}
+                  disabled={Boolean(revealed) || isEliminated || submittingAnswer || isGuardLocked}
                   onClick={() => void handleSelectChoice(idx)}
                   className={`flex min-h-[54px] items-start gap-3 rounded-xl border-2 p-3.5 text-left text-sm font-medium transition-colors ${btnStyle}`}
                 >
@@ -848,17 +995,27 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
 
                 <button
                   type="button"
+                  disabled={wrongCooldownLeftSec > 0}
                   onClick={() => void handleAdvanceFloor()}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400 whitespace-nowrap shrink-0 tabular-nums"
                 >
-                  {hearts <= 0
-                    ? 'ดูสรุปรางวัลหอคอย'
-                    : revealed.isCorrect && floor % 5 === 0
-                    ? 'เปิดหีบสมบัติมินิบอส!'
-                    : revealed.isCorrect
-                    ? `ขึ้นชั้นที่ ${floor + 1}`
-                    : 'แก้ตัวข้อถัดไป'}
-                  <ArrowRight className="h-4 w-4" />
+                  {wrongCooldownLeftSec > 0 ? (
+                    <>
+                      <Clock className="h-4 w-4" />
+                      อ่านเฉลยก่อน ({wrongCooldownLeftSec} วิ)
+                    </>
+                  ) : (
+                    <>
+                      {hearts <= 0
+                        ? 'ดูสรุปรางวัลหอคอย'
+                        : revealed.isCorrect && floor % 5 === 0
+                        ? 'เปิดหีบสมบัติมินิบอส!'
+                        : revealed.isCorrect
+                        ? `ขึ้นชั้นที่ ${floor + 1}`
+                        : 'แก้ตัวข้อถัดไป'}
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
                 </button>
               </div>
 

@@ -1,6 +1,7 @@
 import { firebaseAuth } from './firebaseClient';
 import type { GradeLevel, Question, SubjectKey } from '../types/exam';
 import type { EnabledGameModesMap } from './gameModeToggles';
+import type { AntiGuessingPolicy } from './antiGuessingGuard';
 
 export interface GovernanceSettingsDto {
   m1ExamDateP6: string;
@@ -10,6 +11,7 @@ export interface GovernanceSettingsDto {
   curfewEnabled: boolean;
   curfewStartHour: number;
   enabledGameModes?: EnabledGameModesMap;
+  antiGuessingPolicy?: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
