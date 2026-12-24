@@ -258,6 +258,10 @@
         "useCustomGameAccess": { "type": "boolean" },
         "gameArenaEnabled": { "type": "boolean" },
         "allowedGameModes": { "type": "object" },
+        "gameGoal": {
+          "type": "object",
+          "description": "Per-user Study-before-Play exam gate, daily game round/minute quotas, and personal daily game mission targets."
+        },
         "forceCloseGameSeq": { "type": "number" },
         "forceCloseReason": { "type": "string", "maxLength": 300 },
         "activeAlertId": { "type": "string", "maxLength": 80 },

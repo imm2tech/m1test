@@ -42,6 +42,7 @@ export type CoinLedgerSourceType =
   | 'chrono_express'
   | 'deep_sea_reef'
   | 'quest_claim'
+  | 'game_goal_bonus'
   | 'treasure_chest'
   | 'pet_feed'
   | 'shop_accessory'

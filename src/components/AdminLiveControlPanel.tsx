@@ -14,6 +14,7 @@ import {
   Send,
   ShieldAlert,
   Sliders,
+  Target,
   ToggleLeft,
   ToggleRight,
   Unlock,
@@ -31,11 +32,15 @@ import {
 } from '../lib/gameModeToggles';
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
+  DEFAULT_USER_GAME_GOAL,
   GlobalLiveControlRecord,
   UserAlertSeverity,
   UserControlRecord,
+  UserDailyGameGoalProgress,
+  UserGameGoalConfig,
   UserLockScope,
   createDefaultUserControl,
+  normalizeUserGameGoalConfig,
 } from '../lib/userControlTypes';
 import {
   adminFetchAllUserControls,
@@ -88,6 +93,9 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   users,
 }) => {
   const [controlsMap, setControlsMap] = useState<Record<string, UserControlRecord>>({});
+  const [todayProgressMap, setTodayProgressMap] = useState<
+    Record<string, UserDailyGameGoalProgress>
+  >({});
   const [globalControl, setGlobalControl] = useState<GlobalLiveControlRecord>(
     DEFAULT_GLOBAL_LIVE_CONTROL
   );
@@ -109,7 +117,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     'ผู้ดูแลระบบปิดลานเกมทั้งระบบชั่วคราว กรุณากลับไปทำข้อสอบก่อนครับ'
   );
 
-  // Per-user modals: Alert Composer, Lock Modal, Per-User Game Access Modal
+  // Per-user modals: Alert Composer, Lock Modal, Per-User Game Access Modal, Game Goals Modal
   const [alertTargetUser, setAlertTargetUser] = useState<AuthUser | null>(null);
   const [alertTitle, setAlertTitle] = useState('');
   const [alertBody, setAlertBody] = useState('');
@@ -126,6 +134,12 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     ...DEFAULT_ENABLED_GAME_MODES,
   });
 
+  const [gameGoalTargetUser, setGameGoalTargetUser] = useState<AuthUser | null>(null);
+  const [gameGoalDraft, setGameGoalDraft] = useState<UserGameGoalConfig>({
+    ...DEFAULT_USER_GAME_GOAL,
+    focusModes: [],
+  });
+
   const isSuperAdmin = currentAdmin.role === 'SUPER_ADMIN';
 
   const loadOverview = useCallback(async (silent = false) => {
@@ -134,6 +148,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     try {
       const res = await adminFetchAllUserControls();
       setControlsMap(res.controls);
+      setTodayProgressMap(res.todayProgressByUid ?? {});
       setGlobalControl(res.globalControl);
       setOnlineUserIds(res.onlineUserIds);
       if (res.globalControl.globalGameKillReason) {
@@ -440,6 +455,48 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     }
   };
 
+  const openGameGoalModal = (u: AuthUser) => {
+    const ctrl = getControlFor(u.id);
+    setGameGoalTargetUser(u);
+    setGameGoalDraft(normalizeUserGameGoalConfig(ctrl.gameGoal));
+  };
+
+  const toggleGoalFocusMode = (modeKey: GameModeToggleKey) => {
+    setGameGoalDraft((prev) => {
+      const exists = prev.focusModes.includes(modeKey);
+      return {
+        ...prev,
+        focusModes: exists
+          ? prev.focusModes.filter((m) => m !== modeKey)
+          : [...prev.focusModes, modeKey],
+      };
+    });
+  };
+
+  const handleSaveUserGameGoal = async () => {
+    if (!gameGoalTargetUser) return;
+    setBusyKey(`goal_${gameGoalTargetUser.id}`);
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const normalized = normalizeUserGameGoalConfig(gameGoalDraft);
+      const res = await adminUpdateUserControl(gameGoalTargetUser.id, {
+        gameGoal: normalized,
+      });
+      setControlsMap((prev) => ({ ...prev, [gameGoalTargetUser.id]: res.userControl }));
+      setNotice(
+        normalized.enabled
+          ? `บันทึกเป้าหมายและโควตาการเล่นเกมของ ${gameGoalTargetUser.displayName} ทันทีแล้ว (สอบก่อน ${normalized.requireExamQuestionsBeforeGame} ข้อ · โควตา ${normalized.dailyMaxRounds > 0 ? `${normalized.dailyMaxRounds} รอบ` : 'ไม่จำกัดรอบ'} / ${normalized.dailyMaxMinutes > 0 ? `${normalized.dailyMaxMinutes} นาที` : 'ไม่จำกัดเวลา'})`
+          : `ปิดข้อจำกัดเป้าหมายการเล่นเกมของ ${gameGoalTargetUser.displayName} แล้ว`
+      );
+      setGameGoalTargetUser(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'บันทึกเป้าหมายการเล่นเกมไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {errorMsg && (
@@ -673,18 +730,54 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                       </td>
 
                       <td className="px-3 py-3">
-                        {!ctrl.gameArenaEnabled ? (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700">
-                            ปิดลานเกมทั้งหมด
-                          </span>
-                        ) : ctrl.useCustomGameAccess ? (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-semibold text-sky-800">
-                            <Sliders className="h-3 w-3" />
-                            กำหนดเอง {customEnabledCount}/{GAME_MODE_TOGGLE_KEYS.length} โหมด
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">ใช้ค่ามาตรฐานกลางของระบบ</span>
-                        )}
+                        <div className="space-y-1">
+                          <div>
+                            {!ctrl.gameArenaEnabled ? (
+                              <span className="font-semibold text-red-700">ปิดลานเกมทั้งหมด</span>
+                            ) : ctrl.useCustomGameAccess ? (
+                              <span className="font-semibold text-sky-800">
+                                กำหนดเอง {customEnabledCount}/{GAME_MODE_TOGGLE_KEYS.length} โหมด
+                              </span>
+                            ) : (
+                              <span className="text-slate-600">ใช้ค่ามาตรฐานกลางของระบบ</span>
+                            )}
+                          </div>
+                          {ctrl.gameGoal.enabled ? (
+                            <div className="space-y-0.5 text-[11px] text-slate-600 tabular-nums">
+                              <div className="font-semibold text-emerald-800">
+                                เป้าหมายเปิดอยู่:{' '}
+                                {[
+                                  ctrl.gameGoal.requireExamQuestionsBeforeGame > 0
+                                    ? `สอบก่อน ${ctrl.gameGoal.requireExamQuestionsBeforeGame} ข้อ`
+                                    : null,
+                                  ctrl.gameGoal.dailyMaxRounds > 0
+                                    ? `จำกัด ${ctrl.gameGoal.dailyMaxRounds} รอบ/วัน`
+                                    : null,
+                                  ctrl.gameGoal.dailyMaxMinutes > 0
+                                    ? `จำกัด ${ctrl.gameGoal.dailyMaxMinutes} นาที/วัน`
+                                    : null,
+                                  ctrl.gameGoal.targetRounds > 0
+                                    ? `ภารกิจ ${ctrl.gameGoal.targetRounds} รอบ (≥${ctrl.gameGoal.targetMinAccuracyPct}%)`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || 'เปิดใช้เป้าหมาย'}
+                              </div>
+                              {todayProgressMap[u.id] && (
+                                <div className="text-slate-500">
+                                  วันนี้: สอบ {todayProgressMap[u.id].examQuestionsToday} ข้อ · เล่น{' '}
+                                  {todayProgressMap[u.id].gameRoundsToday} รอบ (
+                                  {Math.round(todayProgressMap[u.id].gameActiveSecToday / 60)} นาที)
+                                  {ctrl.gameGoal.targetRounds > 0
+                                    ? ` · ผ่านเป้า ${todayProgressMap[u.id].qualifyingGoalRoundsToday}/${ctrl.gameGoal.targetRounds}`
+                                    : ''}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-400">ยังไม่ได้ตั้งเป้าหมายเกมรายวัน</div>
+                          )}
+                        </div>
                       </td>
 
                       <td className="px-3 py-3">
@@ -733,8 +826,17 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
 
                           <button
                             type="button"
+                            onClick={() => openGameGoalModal(u)}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                          >
+                            <Target className="h-3.5 w-3.5" />
+                            เป้าหมายเกม
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => openGamePermModal(u)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap"
                           >
                             <Sliders className="h-3.5 w-3.5" />
                             สิทธิ์เกม
@@ -1242,6 +1344,416 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   ส่งถึงทุกคนทันที
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL 5: PER-USER GAME GOALS & DAILY QUOTA ==================== */}
+      {gameGoalTargetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <Target className="h-5 w-5 text-emerald-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    ตั้งเป้าหมายและโควตาการเล่นเกม — {gameGoalTargetUser.displayName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    @{gameGoalTargetUser.username} · มีผลกับหน้าลานเกมของนักเรียนทันที (รีเซ็ตรายวันเวลา 00:00 น.)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGameGoalTargetUser(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-5">
+              {/* Master Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                <div>
+                  <div className="text-xs font-bold text-slate-900">
+                    เปิดใช้ระบบเป้าหมายและโควตาเกมรายวัน
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    ควบคุมเงื่อนไขทำข้อสอบก่อนเล่น โควตาต่อวัน และภารกิจโบนัสเฉพาะบัญชีนี้
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGameGoalDraft((prev) => ({ ...prev, enabled: !prev.enabled }))
+                  }
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap ${
+                    gameGoalDraft.enabled
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-slate-300 text-slate-800 hover:bg-slate-400'
+                  }`}
+                >
+                  {gameGoalDraft.enabled ? (
+                    <>
+                      <ToggleRight className="h-4 w-4" /> เปิดใช้งานอยู่
+                    </>
+                  ) : (
+                    <>
+                      <ToggleLeft className="h-4 w-4" /> ปิดอยู่
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Quick Presets */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-700">เลือกแผนเป้าหมายสำเร็จรูป</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGameGoalDraft({
+                        enabled: true,
+                        requireExamQuestionsBeforeGame: 10,
+                        dailyMaxRounds: 5,
+                        dailyMaxMinutes: 30,
+                        targetRounds: 2,
+                        targetMinAccuracyPct: 70,
+                        focusModes: [],
+                        bonusCoins: 80,
+                        noteTh: 'ทำข้อสอบครบ 10 ข้อแล้วค่อยพักเล่นเกม และตั้งใจทำให้แม่นเกิน 70% นะครับ',
+                      })
+                    }
+                    className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-left transition hover:border-emerald-400 hover:bg-emerald-50"
+                  >
+                    <div className="text-xs font-bold text-emerald-950">สมดุลเรียน-เล่น (แนะนำ)</div>
+                    <div className="mt-1 text-[11px] text-emerald-800 tabular-nums">
+                      สอบก่อน 10 ข้อ · โควตา 5 รอบ/30 นาที · เป้า 2 รอบ (≥70%)
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGameGoalDraft({
+                        enabled: true,
+                        requireExamQuestionsBeforeGame: 20,
+                        dailyMaxRounds: 3,
+                        dailyMaxMinutes: 20,
+                        targetRounds: 2,
+                        targetMinAccuracyPct: 80,
+                        focusModes: ['bosses', 'tower', 'match', 'bomb', 'blitz'],
+                        bonusCoins: 120,
+                        noteTh: 'ช่วงโค้งสุดท้ายก่อนสอบ ทำข้อสอบวันละ 20 ข้อก่อน แล้วค่อยทบทวนในเกมโหมดติวสอบครับ',
+                      })
+                    }
+                    className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-left transition hover:border-sky-400 hover:bg-sky-50"
+                  >
+                    <div className="text-xs font-bold text-sky-950">โหมดติวเข้มก่อนสอบ</div>
+                    <div className="mt-1 text-[11px] text-sky-800 tabular-nums">
+                      สอบก่อน 20 ข้อ · โควตา 3 รอบ/20 นาที · เป้า 2 รอบ (≥80%)
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGameGoalDraft({
+                        ...DEFAULT_USER_GAME_GOAL,
+                        enabled: false,
+                        focusModes: [],
+                      })
+                    }
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-slate-300 hover:bg-slate-100"
+                  >
+                    <div className="text-xs font-bold text-slate-900">ไม่จำกัด (ปิดเป้าหมาย)</div>
+                    <div className="mt-1 text-[11px] text-slate-600">
+                      เข้าลานเกมได้อิสระตามสิทธิ์โหมดเกมปกติ ไม่จำกัดรอบและเวลา
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {gameGoalDraft.enabled && (
+                <div className="space-y-5">
+                  {/* Section 1: Study-before-Play Gate */}
+                  <div className="space-y-3 border-t border-slate-200 pt-4">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">
+                        1. เงื่อนไขทำข้อสอบก่อนเข้าลานเกม (Study-before-Play)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        นักเรียนต้องตอบข้อสอบ/แบบฝึกหัดจริงในวันนี้ให้ครบตามจำนวน จึงจะปลดล็อกเข้าเล่นเกมได้ (ตั้ง 0 = ไม่บังคับ)
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        ต้องทำข้อสอบวันนี้ครบ
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={gameGoalDraft.requireExamQuestionsBeforeGame}
+                          onChange={(e) =>
+                            setGameGoalDraft((prev) => ({
+                              ...prev,
+                              requireExamQuestionsBeforeGame: Math.max(
+                                0,
+                                Math.min(100, Number(e.target.value) || 0)
+                              ),
+                            }))
+                          }
+                          className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                        />
+                        ข้อ
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[0, 5, 10, 15, 20].map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                requireExamQuestionsBeforeGame: val,
+                              }))
+                            }
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold tabular-nums ${
+                              gameGoalDraft.requireExamQuestionsBeforeGame === val
+                                ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {val === 0 ? 'ไม่บังคับ' : `${val} ข้อ`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2: Daily Game Quota */}
+                  <div className="space-y-3 border-t border-slate-200 pt-4">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">
+                        2. โควตาการเล่นเกมสูงสุดต่อวัน (Daily Quota)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        เมื่อเล่นครบจำนวนรอบหรือครบเวลาที่กำหนด ลานเกมจะล็อกอัตโนมัติจนถึงวันถัดไป (ตั้ง 0 = ไม่จำกัด)
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          จำกัดจำนวนรอบต่อวัน (0–50 รอบ)
+                        </label>
+                        <div className="mt-2 flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={gameGoalDraft.dailyMaxRounds}
+                            onChange={(e) =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                dailyMaxRounds: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                              }))
+                            }
+                            className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-600">
+                            {gameGoalDraft.dailyMaxRounds === 0 ? 'ไม่จำกัดรอบ' : 'รอบ / วัน'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          จำกัดเวลาเล่นรวมต่อวัน (0–240 นาที)
+                        </label>
+                        <div className="mt-2 flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={240}
+                            value={gameGoalDraft.dailyMaxMinutes}
+                            onChange={(e) =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                dailyMaxMinutes: Math.max(0, Math.min(240, Number(e.target.value) || 0)),
+                              }))
+                            }
+                            className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-600">
+                            {gameGoalDraft.dailyMaxMinutes === 0 ? 'ไม่จำกัดเวลา' : 'นาที / วัน'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 3: Personal Daily Game Mission & Bonus */}
+                  <div className="space-y-3 border-t border-slate-200 pt-4">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">
+                        3. เป้าหมายภารกิจเกมรายวันและรางวัลโบนัส
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        กำหนดจำนวนรอบที่ต้องเล่นให้ผ่านเกณฑ์ความแม่นยำในแต่ละวัน เมื่อทำสำเร็จจะกดรับเหรียญโบนัสได้ 1 ครั้ง/วัน (ตั้ง 0 รอบ = ไม่มีภารกิจ)
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          เป้าหมายผ่านกี่รอบ/วัน
+                        </label>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={20}
+                            value={gameGoalDraft.targetRounds}
+                            onChange={(e) =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                targetRounds: Math.max(0, Math.min(20, Number(e.target.value) || 0)),
+                              }))
+                            }
+                            className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-600">รอบ</span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          ความแม่นยำขั้นต่ำต่อรอบ
+                        </label>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={gameGoalDraft.targetMinAccuracyPct}
+                            onChange={(e) =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                targetMinAccuracyPct: Math.max(
+                                  0,
+                                  Math.min(100, Number(e.target.value) || 0)
+                                ),
+                              }))
+                            }
+                            className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-600">%</span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <label className="block text-[11px] font-bold text-slate-700">
+                          เหรียญโบนัสเมื่อทำสำเร็จ
+                        </label>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={300}
+                            step={10}
+                            value={gameGoalDraft.bonusCoins}
+                            onChange={(e) =>
+                              setGameGoalDraft((prev) => ({
+                                ...prev,
+                                bonusCoins: Math.max(0, Math.min(300, Number(e.target.value) || 0)),
+                              }))
+                            }
+                            className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+                          />
+                          <span className="text-xs text-slate-600">เหรียญ</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {gameGoalDraft.targetRounds > 0 && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            โหมดเกมที่นับเข้าภารกิจ ({gameGoalDraft.focusModes.length === 0 ? 'ทุกโหมดเกม' : `เลือกไว้ ${gameGoalDraft.focusModes.length} โหมด`})
+                          </span>
+                          {gameGoalDraft.focusModes.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setGameGoalDraft((prev) => ({ ...prev, focusModes: [] }))
+                              }
+                              className="text-[11px] font-semibold text-sky-700 hover:underline"
+                            >
+                              ล้างเป็นทุกโหมด
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                          {GAME_MODE_TOGGLE_CATALOG.map((item) => {
+                            const selected = gameGoalDraft.focusModes.includes(item.key);
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                onClick={() => toggleGoalFocusMode(item.key)}
+                                className={`rounded-lg border px-2.5 py-2 text-left text-[11px] font-semibold transition ${
+                                  selected
+                                    ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="truncate">{item.shortLabelTh}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                        ข้อความให้กำลังใจ / คำแนะนำจากผู้ปกครองหรือครู (ไม่บังคับ)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={200}
+                        value={gameGoalDraft.noteTh}
+                        onChange={(e) =>
+                          setGameGoalDraft((prev) => ({ ...prev, noteTh: e.target.value }))
+                        }
+                        placeholder="เช่น ทำข้อสอบเสร็จ 10 ข้อแล้วเล่นเกมให้แม่นเกิน 70% รับโบนัสไปเลยครับ!"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-[#0F4C81]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setGameGoalTargetUser(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === `goal_${gameGoalTargetUser.id}`}
+                onClick={() => void handleSaveUserGameGoal()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                บันทึกเป้าหมายเกมทันที
+              </button>
             </div>
           </div>
         </div>

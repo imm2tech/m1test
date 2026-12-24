@@ -37,6 +37,8 @@ import {
   Telescope,
   TrainFront,
   Waves,
+  Target,
+  BookOpen,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -108,6 +110,7 @@ import {
 import {
   DEFAULT_ENABLED_GAME_MODES,
   EnabledGameModesMap,
+  GAME_MODE_TOGGLE_CATALOG,
   GameModeToggleKey,
   GAME_MODE_TOGGLE_KEYS,
   normalizeEnabledGameModes,
@@ -196,11 +199,20 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../lib/antiGuessingGuard';
 import {
+  DEFAULT_USER_GAME_GOAL,
   GlobalLiveControlRecord,
   UserControlRecord,
+  UserDailyGameGoalProgress,
+  evaluateUserGameGoalStatus,
+  getBangkokDateKeyFromIso,
   mapArenaPhaseToGameModeKey,
+  normalizeUserGameGoalConfig,
   resolveEffectiveGameAccess,
 } from '../lib/userControlTypes';
+import {
+  claimMyGameGoalReward,
+  fetchMyGameGoalProgress,
+} from '../lib/userControlClient';
 import {
   drawNonRepeatingItems,
   markQuestionCompletedInDeck,
@@ -237,7 +249,9 @@ interface GameArenaViewProps {
   liveUserControl?: UserControlRecord | null;
   liveGlobalControl?: GlobalLiveControlRecord | null;
   forceCloseSignal?: { seq: number; reason: string } | null;
+  localExamQuestionsToday?: number;
   onExitToDashboard?: () => void;
+  onGoToExam?: () => void;
   onProfileChange?: (profile: GameArenaProfile) => void;
 }
 
@@ -437,7 +451,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   liveUserControl = null,
   liveGlobalControl = null,
   forceCloseSignal = null,
+  localExamQuestionsToday = 0,
   onExitToDashboard,
+  onGoToExam,
   onProfileChange,
 }) => {
   const [profile, setProfile] = useState<GameArenaProfile>(() => loadArenaProfile(userId));
@@ -493,6 +509,42 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [globalEnabledGameModes, liveGlobalControl, liveUserControl, userRole]
   );
   const enabledGameModes = effectiveGameAccess.enabledModes;
+  const activeGameGoal = useMemo(
+    () => normalizeUserGameGoalConfig(liveUserControl?.gameGoal ?? DEFAULT_USER_GAME_GOAL),
+    [liveUserControl?.gameGoal]
+  );
+  const [serverGoalProgress, setServerGoalProgress] = useState<UserDailyGameGoalProgress>(() => ({
+    dateKey: getBangkokDateKeyFromIso(),
+    examQuestionsToday: 0,
+    gameRoundsToday: 0,
+    gameActiveSecToday: 0,
+    qualifyingGoalRoundsToday: 0,
+    bestAccuracyToday: 0,
+    goalRewardClaimedToday: false,
+  }));
+  const [claimingGoalReward, setClaimingGoalReward] = useState(false);
+
+  const mergedGoalProgress = useMemo<UserDailyGameGoalProgress>(
+    () => ({
+      ...serverGoalProgress,
+      examQuestionsToday: Math.max(
+        serverGoalProgress.examQuestionsToday,
+        Math.max(0, Math.floor(localExamQuestionsToday || 0))
+      ),
+    }),
+    [localExamQuestionsToday, serverGoalProgress]
+  );
+
+  const goalEvaluation = useMemo(
+    () =>
+      evaluateUserGameGoalStatus({
+        role: userRole,
+        goal: activeGameGoal,
+        progress: mergedGoalProgress,
+      }),
+    [activeGameGoal, mergedGoalProgress, userRole]
+  );
+
   const lastForceCloseSeqRef = useRef<number>(forceCloseSignal?.seq ?? 0);
   const [antiGuessingPolicy, setAntiGuessingPolicy] = useState<AntiGuessingPolicy>(
     DEFAULT_ANTI_GUESSING_POLICY
@@ -638,6 +690,33 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     };
   }, [userId]);
 
+  const refreshGameGoalProgress = useCallback(async () => {
+    try {
+      const res = await fetchMyGameGoalProgress();
+      if (res?.progress) {
+        setServerGoalProgress(res.progress);
+      }
+    } catch {
+      // Non-fatal in offline mode
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGameGoalProgress();
+  }, [
+    refreshGameGoalProgress,
+    phase,
+    ledgerRefreshKey,
+    liveUserControl?.updatedAt,
+    localExamQuestionsToday,
+  ]);
+
+  useEffect(() => {
+    const onFocus = () => void refreshGameGoalProgress();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshGameGoalProgress]);
+
   // Immediately force-abort any running game when Admin triggers Force-Close, locks Game Arena, or disables the active game mode
   useEffect(() => {
     const incomingSeq = forceCloseSignal?.seq ?? 0;
@@ -758,6 +837,57 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const triggerConfetti = useCallback(() => {
     setConfettiKey((k) => k + 1);
   }, []);
+
+  const handleClaimPersonalGoalReward = useCallback(async () => {
+    if (claimingGoalReward || !goalEvaluation.missionCanClaimReward) return;
+    setClaimingGoalReward(true);
+    try {
+      const res = await claimMyGameGoalReward();
+      if (res.progress) {
+        setServerGoalProgress(res.progress);
+      }
+      if (!res.alreadyClaimed && res.coinsAwarded > 0) {
+        let nextBalance = profileRef.current.coins + res.coinsAwarded;
+        commitProfile((prev) => {
+          nextBalance = prev.coins + res.coinsAwarded;
+          return {
+            ...prev,
+            coins: nextBalance,
+          };
+        });
+        appendLocalCoinLedger(userId, {
+          sourceType: 'game_goal_bonus',
+          sourceLabel: 'โบนัสเป้าหมายเกมรายวัน',
+          deltaCoins: res.coinsAwarded,
+          deltaXp: 0,
+          balanceAfter: nextBalance,
+          detail: `พิชิตเป้าหมายเกมรายวัน ${mergedGoalProgress.qualifyingGoalRoundsToday}/${activeGameGoal.targetRounds} รอบ (แม่น ≥ ${activeGameGoal.targetMinAccuracyPct}%)`,
+          breakdown: [{ label: 'โบนัสพิชิตเป้าหมายเกมรายวัน', coins: res.coinsAwarded }],
+        });
+        setLedgerRefreshKey((k) => k + 1);
+        playVictoryFanfare();
+        triggerConfetti();
+        setToastMessage(
+          `ยอดเยี่ยม! รับโบนัสพิชิตเป้าหมายเกมรายวัน +${res.coinsAwarded} เหรียญเรียบร้อยแล้ว`
+        );
+      } else {
+        setToastMessage('คุณได้รับเหรียญโบนัสเป้าหมายวันนี้ไปแล้วครับ');
+      }
+    } catch (err) {
+      setToastMessage(err instanceof Error ? err.message : 'รับเหรียญโบนัสเป้าหมายไม่สำเร็จ');
+    } finally {
+      setClaimingGoalReward(false);
+    }
+  }, [
+    activeGameGoal.targetMinAccuracyPct,
+    activeGameGoal.targetRounds,
+    claimingGoalReward,
+    commitProfile,
+    goalEvaluation.missionCanClaimReward,
+    mergedGoalProgress.qualifyingGoalRoundsToday,
+    triggerConfetti,
+    userId,
+  ]);
 
   const toggleSound = () => {
     const next = !soundOn;
@@ -2799,6 +2929,152 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
+  /* ==================== STUDY-BEFORE-PLAY / DAILY QUOTA GATE ==================== */
+  if (phase === 'HUB' && goalEvaluation.arenaBlockedByGoalOrQuota) {
+    const isStudyGate = goalEvaluation.blockKind === 'STUDY_GATE';
+    const examTarget = Math.max(1, activeGameGoal.requireExamQuestionsBeforeGame);
+    const examPct = Math.min(
+      100,
+      Math.round((mergedGoalProgress.examQuestionsToday / examTarget) * 100)
+    );
+    const focusModeLabels = activeGameGoal.focusModes
+      .map((k) => GAME_MODE_TOGGLE_CATALOG.find((c) => c.key === k)?.shortLabelTh)
+      .filter(Boolean);
+
+    return (
+      <div className="mx-auto max-w-2xl py-8">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div
+            className={`flex items-center gap-3 px-6 py-5 text-white ${
+              isStudyGate ? 'bg-[#0F4C81]' : 'bg-emerald-800'
+            }`}
+          >
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/15">
+              {isStudyGate ? <BookOpen className="h-6 w-6" /> : <Target className="h-6 w-6" />}
+            </div>
+            <div>
+              <div className="text-xs font-medium text-white/80">
+                {isStudyGate ? 'เงื่อนไขทำข้อสอบก่อนเข้าลานเกม' : 'โควตาการเล่นเกมประจำวัน'}
+              </div>
+              <h2 className="text-lg font-bold">
+                {isStudyGate
+                  ? `ทำข้อสอบอีก ${goalEvaluation.studyRemainingQuestions} ข้อ เพื่อปลดล็อกลานเกม`
+                  : 'เก่งมาก! เล่นเกมครบโควตาประจำวันนี้แล้ว'}
+              </h2>
+            </div>
+          </div>
+
+          <div className="space-y-5 p-6">
+            {isStudyGate ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-sm font-semibold text-slate-800 tabular-nums">
+                  <span>ความคืบหน้าข้อสอบวันนี้</span>
+                  <span>
+                    {mergedGoalProgress.examQuestionsToday} / {activeGameGoal.requireExamQuestionsBeforeGame} ข้อ ({examPct}%)
+                  </span>
+                </div>
+                <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-[#0F4C81] transition-all duration-300"
+                    style={{ width: `${examPct}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-600">
+                  เมื่อทำข้อสอบหรือแบบฝึกหัดวันนี้ครบตามเป้าหมาย ลานเกมจะปลดล็อกให้เข้าเล่นได้ทันทีโดยอัตโนมัติครับ
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-sm font-medium text-slate-800">
+                  {goalEvaluation.blockReasonTh}
+                </p>
+                <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-[11px] text-slate-500">รอบที่เล่นวันนี้</div>
+                    <div className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                      {mergedGoalProgress.gameRoundsToday}
+                      {activeGameGoal.dailyMaxRounds > 0 ? ` / ${activeGameGoal.dailyMaxRounds}` : ''} รอบ
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-[11px] text-slate-500">เวลาเล่นวันนี้</div>
+                    <div className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                      {Math.round(goalEvaluation.gameMinutesToday)}
+                      {activeGameGoal.dailyMaxMinutes > 0 ? ` / ${activeGameGoal.dailyMaxMinutes}` : ''} นาที
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 col-span-2 sm:col-span-1">
+                    <div className="text-[11px] text-slate-500">ความแม่นยำสูงสุด</div>
+                    <div className="mt-1 font-mono text-base font-bold text-emerald-700 tabular-nums">
+                      {mergedGoalProgress.bestAccuracyToday}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeGameGoal.noteTh && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+                <div className="font-bold text-slate-900">ข้อความจากผู้ดูแล / ผู้ปกครอง</div>
+                <p className="mt-1 leading-relaxed">{activeGameGoal.noteTh}</p>
+              </div>
+            )}
+
+            {goalEvaluation.missionActive && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                <div className="text-xs text-emerald-950">
+                  <div className="font-bold tabular-nums">
+                    ภารกิจเป้าหมายวันนี้: ผ่านเกณฑ์ {mergedGoalProgress.qualifyingGoalRoundsToday} / {activeGameGoal.targetRounds} รอบ (แม่น ≥ {activeGameGoal.targetMinAccuracyPct}%)
+                  </div>
+                  {focusModeLabels.length > 0 && (
+                    <div className="mt-0.5 text-[11px] text-emerald-800">
+                      โหมดที่นับ: {focusModeLabels.join(' · ')}
+                    </div>
+                  )}
+                </div>
+                {goalEvaluation.missionCanClaimReward ? (
+                  <button
+                    type="button"
+                    disabled={claimingGoalReward}
+                    onClick={() => void handleClaimPersonalGoalReward()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Coins className="h-4 w-4" />
+                    รับโบนัส +{activeGameGoal.bonusCoins} เหรียญ
+                  </button>
+                ) : mergedGoalProgress.goalRewardClaimedToday ? (
+                  <span className="text-xs font-bold text-emerald-800">รับโบนัสวันนี้แล้ว</span>
+                ) : null}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {onExitToDashboard && (
+                <button
+                  type="button"
+                  onClick={onExitToDashboard}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  กลับหน้า Dashboard
+                </button>
+              )}
+              {(onGoToExam || onExitToDashboard) && (
+                <button
+                  type="button"
+                  onClick={onGoToExam || onExitToDashboard}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                >
+                  <BookOpen className="h-4 w-4" />
+                  {isStudyGate ? 'ไปทำข้อสอบเพื่อปลดล็อกเกม' : 'ไปทบทวนข้อสอบต่อ'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
   if (phase === 'TOWER_CLIMB') {
     return (
@@ -3697,6 +3973,116 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Personal Daily Game Goal & Quota Strip (shown whenever Admin enables per-user goals) */}
+      {activeGameGoal.enabled && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500">
+                <Target className="h-4 w-4 text-emerald-700" />
+                <span className="text-sm font-bold text-slate-900">เป้าหมายการเล่นเกมวันนี้</span>
+                {activeGameGoal.requireExamQuestionsBeforeGame > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-emerald-700 tabular-nums">
+                      ผ่านเงื่อนไขทำข้อสอบแล้ว ({mergedGoalProgress.examQuestionsToday}/{activeGameGoal.requireExamQuestionsBeforeGame} ข้อ)
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
+                {activeGameGoal.dailyMaxRounds > 0 && (
+                  <span>
+                    โควตารอบวันนี้:{' '}
+                    <strong className="text-slate-900">
+                      {mergedGoalProgress.gameRoundsToday} / {activeGameGoal.dailyMaxRounds} รอบ
+                    </strong>
+                  </span>
+                )}
+                {activeGameGoal.dailyMaxMinutes > 0 && (
+                  <span>
+                    โควตาเวลาวันนี้:{' '}
+                    <strong className="text-slate-900">
+                      {Math.round(goalEvaluation.gameMinutesToday)} / {activeGameGoal.dailyMaxMinutes} นาที
+                    </strong>
+                  </span>
+                )}
+                {goalEvaluation.missionActive && (
+                  <span>
+                    ภารกิจ:{' '}
+                    <strong className="text-emerald-800">
+                      ผ่านเกณฑ์ {mergedGoalProgress.qualifyingGoalRoundsToday} / {activeGameGoal.targetRounds} รอบ (แม่น ≥ {activeGameGoal.targetMinAccuracyPct}%)
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              {activeGameGoal.noteTh && (
+                <p className="text-xs text-slate-600">{activeGameGoal.noteTh}</p>
+              )}
+            </div>
+
+            {goalEvaluation.missionActive && (
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <div className="w-36 sm:w-44">
+                  <div className="flex justify-between text-[11px] font-semibold text-slate-600 tabular-nums">
+                    <span>ความคืบหน้าเป้า</span>
+                    <span>
+                      {Math.min(
+                        100,
+                        Math.round(
+                          (mergedGoalProgress.qualifyingGoalRoundsToday /
+                            Math.max(1, activeGameGoal.targetRounds)) *
+                            100
+                        )
+                      )}
+                      %
+                    </span>
+                  </div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (mergedGoalProgress.qualifyingGoalRoundsToday /
+                              Math.max(1, activeGameGoal.targetRounds)) *
+                              100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {goalEvaluation.missionCanClaimReward ? (
+                  <button
+                    type="button"
+                    disabled={claimingGoalReward}
+                    onClick={() => void handleClaimPersonalGoalReward()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Coins className="h-4 w-4" />
+                    รับโบนัส +{activeGameGoal.bonusCoins} เหรียญ
+                  </button>
+                ) : mergedGoalProgress.goalRewardClaimedToday ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
+                    <Check className="h-4 w-4" />
+                    รับโบนัสวันนี้แล้ว
+                  </span>
+                ) : activeGameGoal.bonusCoins > 0 ? (
+                  <span className="text-xs font-semibold text-amber-800 tabular-nums whitespace-nowrap">
+                    รางวัลเมื่อครบเป้า +{activeGameGoal.bonusCoins} เหรียญ
+                  </span>
+                ) : null}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Organized Interactive Hub Navigation (Dynamically filtered by Admin ON/OFF Toggles) */}
       <div className="space-y-2 rounded-xl bg-slate-100 p-1.5">

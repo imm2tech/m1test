@@ -21,6 +21,56 @@ import type {
 export type UserLockScope = 'NONE' | 'GAME_ONLY' | 'FULL_APP';
 export type UserAlertSeverity = 'info' | 'warning' | 'urgent';
 
+export interface UserGameGoalConfig {
+  enabled: boolean;
+  requireExamQuestionsBeforeGame: number;
+  dailyMaxRounds: number;
+  dailyMaxMinutes: number;
+  targetRounds: number;
+  targetMinAccuracyPct: number;
+  focusModes: GameModeToggleKey[];
+  bonusCoins: number;
+  noteTh: string;
+}
+
+export interface UserDailyGameGoalProgress {
+  dateKey: string;
+  examQuestionsToday: number;
+  gameRoundsToday: number;
+  gameActiveSecToday: number;
+  qualifyingGoalRoundsToday: number;
+  bestAccuracyToday: number;
+  goalRewardClaimedToday: boolean;
+}
+
+export interface UserGameGoalEvaluation {
+  studyGateActive: boolean;
+  studyGateBlocked: boolean;
+  studyRemainingQuestions: number;
+  quotaRoundsBlocked: boolean;
+  quotaMinutesBlocked: boolean;
+  quotaBlocked: boolean;
+  arenaBlockedByGoalOrQuota: boolean;
+  blockKind: 'NONE' | 'STUDY_GATE' | 'QUOTA_ROUNDS' | 'QUOTA_MINUTES';
+  blockReasonTh: string | null;
+  missionActive: boolean;
+  missionCompleted: boolean;
+  missionCanClaimReward: boolean;
+  gameMinutesToday: number;
+}
+
+export const DEFAULT_USER_GAME_GOAL: UserGameGoalConfig = {
+  enabled: false,
+  requireExamQuestionsBeforeGame: 0,
+  dailyMaxRounds: 0,
+  dailyMaxMinutes: 0,
+  targetRounds: 0,
+  targetMinAccuracyPct: 70,
+  focusModes: [],
+  bonusCoins: 80,
+  noteTh: '',
+};
+
 export interface UserControlRecord {
   uid: string;
   lockScope: UserLockScope;
@@ -30,6 +80,7 @@ export interface UserControlRecord {
   useCustomGameAccess: boolean;
   gameArenaEnabled: boolean;
   allowedGameModes: EnabledGameModesMap;
+  gameGoal: UserGameGoalConfig;
   forceCloseGameSeq: number;
   forceCloseReason: string;
   activeAlertId: string;
@@ -84,6 +135,7 @@ export function createDefaultUserControl(uid: string): UserControlRecord {
     useCustomGameAccess: false,
     gameArenaEnabled: true,
     allowedGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+    gameGoal: { ...DEFAULT_USER_GAME_GOAL, focusModes: [] },
     forceCloseGameSeq: 0,
     forceCloseReason: '',
     activeAlertId: '',
@@ -102,6 +154,38 @@ export function createDefaultUserControl(uid: string): UserControlRecord {
 export function sanitizeControlText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function normalizeUserGameGoalConfig(raw: unknown): UserGameGoalConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_USER_GAME_GOAL, focusModes: [] };
+  }
+  const d = raw as Record<string, unknown>;
+  const validModeSet = new Set<string>(GAME_MODE_TOGGLE_KEYS);
+  const rawModes = Array.isArray(d.focusModes) ? d.focusModes : [];
+  const focusModes: GameModeToggleKey[] = Array.from(
+    new Set(
+      rawModes.filter((m): m is GameModeToggleKey => typeof m === 'string' && validModeSet.has(m))
+    )
+  ).slice(0, GAME_MODE_TOGGLE_KEYS.length);
+
+  return {
+    enabled: Boolean(d.enabled),
+    requireExamQuestionsBeforeGame: clampInt(d.requireExamQuestionsBeforeGame, 0, 100, 0),
+    dailyMaxRounds: clampInt(d.dailyMaxRounds, 0, 50, 0),
+    dailyMaxMinutes: clampInt(d.dailyMaxMinutes, 0, 240, 0),
+    targetRounds: clampInt(d.targetRounds, 0, 20, 0),
+    targetMinAccuracyPct: clampInt(d.targetMinAccuracyPct, 0, 100, 70),
+    focusModes,
+    bonusCoins: clampInt(d.bonusCoins, 0, 300, 80),
+    noteTh: sanitizeControlText(d.noteTh, 200),
+  };
 }
 
 export function normalizeLockScope(raw: unknown): UserLockScope {
@@ -130,6 +214,7 @@ export function normalizeUserControlRecord(uid: string, raw: unknown): UserContr
     useCustomGameAccess: Boolean(d.useCustomGameAccess),
     gameArenaEnabled: typeof d.gameArenaEnabled === 'boolean' ? d.gameArenaEnabled : true,
     allowedGameModes: normalizeEnabledGameModes(d.allowedGameModes, DEFAULT_ENABLED_GAME_MODES),
+    gameGoal: normalizeUserGameGoalConfig(d.gameGoal),
     forceCloseGameSeq: Number.isFinite(seqNum) && seqNum >= 0 ? Math.min(9_999_999_999, Math.floor(seqNum)) : 0,
     forceCloseReason: sanitizeControlText(d.forceCloseReason, 300),
     activeAlertId: sanitizeControlText(d.activeAlertId, 80),
@@ -314,3 +399,157 @@ export function mapArenaPhaseToGameModeKey(phase: string): GameModeToggleKey | n
       return null;
   }
 }
+
+/**
+ * Maps logged user_game_runs.game_mode keys to canonical GameModeToggleKey values.
+ */
+export function mapLoggedGameModeToToggleKey(gameMode: string): GameModeToggleKey | null {
+  switch (String(gameMode || '').trim().toLowerCase()) {
+    case 'boss_battle':
+    case 'bosses':
+      return 'bosses';
+    case 'tower_climb':
+    case 'tower':
+      return 'tower';
+    case 'match_blitz':
+    case 'match':
+      return 'match';
+    case 'bomb_defusal':
+    case 'bomb':
+      return 'bomb';
+    case 'speed_blitz':
+    case 'blitz':
+      return 'blitz';
+    case 'castle_defense':
+    case 'castle':
+      return 'castle';
+    case 'scholar_maze':
+    case 'maze_escape':
+    case 'maze':
+      return 'maze';
+    case 'sky_airship':
+    case 'airship_race':
+    case 'airship':
+      return 'airship';
+    case 'alchemy_forge':
+    case 'alchemy':
+      return 'alchemy';
+    case 'treasure_island':
+    case 'island':
+      return 'island';
+    case 'starlight_shield':
+    case 'starlight':
+      return 'starlight';
+    case 'chrono_train':
+    case 'chrono_express':
+    case 'chrono':
+      return 'chrono';
+    case 'deep_sea_reef':
+    case 'reef':
+      return 'reef';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Returns YYYY-MM-DD in Asia/Bangkok (UTC+7) without Intl timezone dependency bugs.
+ */
+export function getBangkokDateKeyFromIso(isoOrDate: string | Date = new Date()): string {
+  const baseMs =
+    isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate);
+  const safeMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const shifted = new Date(safeMs + 7 * 60 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Pure evaluator for Study-before-Play gate, Daily Quotas, and Personal Game Goal completion.
+ * ADMIN / SUPER_ADMIN accounts are never blocked so they can always inspect and test games.
+ */
+export function evaluateUserGameGoalStatus(params: {
+  role?: string;
+  goal: UserGameGoalConfig | null | undefined;
+  progress: UserDailyGameGoalProgress;
+}): UserGameGoalEvaluation {
+  const goal = normalizeUserGameGoalConfig(params.goal);
+  const { progress, role } = params;
+  const isExemptAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+  const gameMinutesToday = Math.max(0, Math.round((progress.gameActiveSecToday / 60) * 10) / 10);
+
+  if (!goal.enabled) {
+    return {
+      studyGateActive: false,
+      studyGateBlocked: false,
+      studyRemainingQuestions: 0,
+      quotaRoundsBlocked: false,
+      quotaMinutesBlocked: false,
+      quotaBlocked: false,
+      arenaBlockedByGoalOrQuota: false,
+      blockKind: 'NONE',
+      blockReasonTh: null,
+      missionActive: false,
+      missionCompleted: false,
+      missionCanClaimReward: false,
+      gameMinutesToday,
+    };
+  }
+
+  const studyGateActive = goal.requireExamQuestionsBeforeGame > 0;
+  const studyRemainingQuestions = Math.max(
+    0,
+    goal.requireExamQuestionsBeforeGame - Math.max(0, Math.floor(progress.examQuestionsToday))
+  );
+  const studyGateBlocked = !isExemptAdmin && studyGateActive && studyRemainingQuestions > 0;
+
+  const quotaRoundsBlocked =
+    !isExemptAdmin &&
+    goal.dailyMaxRounds > 0 &&
+    progress.gameRoundsToday >= goal.dailyMaxRounds;
+
+  const quotaMinutesBlocked =
+    !isExemptAdmin &&
+    goal.dailyMaxMinutes > 0 &&
+    progress.gameActiveSecToday >= goal.dailyMaxMinutes * 60;
+
+  const quotaBlocked = quotaRoundsBlocked || quotaMinutesBlocked;
+
+  let blockKind: UserGameGoalEvaluation['blockKind'] = 'NONE';
+  let blockReasonTh: string | null = null;
+  if (studyGateBlocked) {
+    blockKind = 'STUDY_GATE';
+    blockReasonTh = `ต้องทำข้อสอบวันนี้ให้ครบ ${goal.requireExamQuestionsBeforeGame} ข้อก่อนเข้าลานเกม (ทำไปแล้ว ${progress.examQuestionsToday} ข้อ · เหลืออีก ${studyRemainingQuestions} ข้อ)`;
+  } else if (quotaRoundsBlocked) {
+    blockKind = 'QUOTA_ROUNDS';
+    blockReasonTh = `เล่นเกมครบโควตาวันนี้แล้ว (${progress.gameRoundsToday}/${goal.dailyMaxRounds} รอบ) พักสายตาหรือกลับไปทบทวนข้อสอบก่อน แล้วกลับมาเล่นใหม่พรุ่งนี้นะครับ`;
+  } else if (quotaMinutesBlocked) {
+    blockKind = 'QUOTA_MINUTES';
+    blockReasonTh = `เล่นเกมครบเวลาโควตาวันนี้แล้ว (${Math.floor(gameMinutesToday)}/${goal.dailyMaxMinutes} นาที) พักสายตาหรือทบทวนข้อสอบก่อน แล้วกลับมาลุยต่อพรุ่งนี้นะครับ`;
+  }
+
+  const missionActive = goal.targetRounds > 0;
+  const missionCompleted =
+    missionActive && progress.qualifyingGoalRoundsToday >= goal.targetRounds;
+  const missionCanClaimReward =
+    missionCompleted && goal.bonusCoins > 0 && !progress.goalRewardClaimedToday;
+
+  return {
+    studyGateActive,
+    studyGateBlocked,
+    studyRemainingQuestions,
+    quotaRoundsBlocked,
+    quotaMinutesBlocked,
+    quotaBlocked,
+    arenaBlockedByGoalOrQuota: studyGateBlocked || quotaBlocked,
+    blockKind,
+    blockReasonTh,
+    missionActive,
+    missionCompleted,
+    missionCanClaimReward,
+    gameMinutesToday,
+  };
+}
+

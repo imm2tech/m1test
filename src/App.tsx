@@ -152,6 +152,7 @@ import { AccountSecurityView } from './views/AccountSecurityView';
 import { GameArenaView } from './views/GameArenaView';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
+import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
 import type { GlobalLiveControlRecord, UserControlRecord } from './lib/userControlTypes';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
@@ -2721,7 +2722,40 @@ export default function App() {
                   liveUserControl={liveUserControl}
                   liveGlobalControl={liveGlobalControl}
                   forceCloseSignal={forceCloseSignal}
+                  localExamQuestionsToday={(() => {
+                    const todayKey = getBangkokDateKeyFromIso();
+                    const seenIds = new Set<string>();
+                    let count = 0;
+                    for (const sess of [...db.history, ...db.activeSessions]) {
+                      if (!sess || seenIds.has(sess.id)) continue;
+                      seenIds.add(sess.id);
+                      const title = String(sess.title || '').trim();
+                      if (
+                        title.startsWith('Boss Battle:') ||
+                        title.startsWith('Speed Blitz') ||
+                        title.startsWith('หอคอยนักปราชญ์') ||
+                        title.startsWith('Tower Climb')
+                      ) {
+                        continue;
+                      }
+                      const refDate = sess.completedAt || sess.updatedAt || sess.startedAt;
+                      if (refDate && getBangkokDateKeyFromIso(refDate) === todayKey) {
+                        const attemptList = sess.attempts ? Object.values(sess.attempts) : [];
+                        const answeredCount = attemptList.filter(
+                          (a) =>
+                            (typeof a.selectedIndex === 'number' && a.selectedIndex >= 0) ||
+                            (typeof a.textAnswer === 'string' && a.textAnswer.trim().length > 0) ||
+                            (a.structuredAnswer !== null &&
+                              typeof a.structuredAnswer === 'object' &&
+                              Object.keys(a.structuredAnswer).length > 0)
+                        ).length;
+                        count += answeredCount > 0 ? answeredCount : sess.status === 'completed' ? sess.totalQuestions || 0 : 0;
+                      }
+                    }
+                    return count;
+                  })()}
                   onExitToDashboard={() => setActiveModule('dashboard')}
+                  onGoToExam={() => setActiveModule('exam_center')}
                 />
               )}
 

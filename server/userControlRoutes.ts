@@ -11,15 +11,21 @@ import { normalizeEnabledGameModes } from '../src/lib/gameModeToggles.ts';
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
   createDefaultUserControl,
+  evaluateUserGameGoalStatus,
+  getBangkokDateKeyFromIso,
+  mapLoggedGameModeToToggleKey,
   normalizeAlertSeverity,
   normalizeGlobalLiveControl,
   normalizeLockScope,
   normalizeUserControlRecord,
+  normalizeUserGameGoalConfig,
   sanitizeControlText,
 } from '../src/lib/userControlTypes.ts';
 import type {
   GlobalLiveControlRecord,
   UserControlRecord,
+  UserDailyGameGoalProgress,
+  UserGameGoalConfig,
 } from '../src/lib/userControlTypes.ts';
 
 interface ControlRequest extends Request {
@@ -131,6 +137,157 @@ export function saveGlobalLiveControlToDb(
       updated_at = excluded.updated_at
   `).run(JSON.stringify(normalized), updatedBy, nowIso);
   return normalized;
+}
+
+const GAME_SESSION_TITLE_PREFIXES = [
+  'Boss Battle:',
+  'Speed Blitz',
+  'หอคอยนักปราชญ์',
+  'Tower Climb',
+];
+
+function getBangkokDayWindowUtc(dateKey: string): { startIso: string; endIso: string } {
+  const startMs = Date.parse(`${dateKey}T00:00:00+07:00`);
+  const safeStartMs = Number.isFinite(startMs) ? startMs : Date.now() - 86_400_000;
+  return {
+    startIso: new Date(safeStartMs).toISOString(),
+    endIso: new Date(safeStartMs + 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+export function computeUserDailyGameGoalProgress(
+  db: DatabaseSync,
+  uid: string,
+  goalInput: UserGameGoalConfig,
+  dateKeyInput?: string
+): UserDailyGameGoalProgress {
+  const dateKey = dateKeyInput || getBangkokDateKeyFromIso();
+  if (!VALID_UID_REGEX.test(uid)) {
+    return {
+      dateKey,
+      examQuestionsToday: 0,
+      gameRoundsToday: 0,
+      gameActiveSecToday: 0,
+      qualifyingGoalRoundsToday: 0,
+      bestAccuracyToday: 0,
+      goalRewardClaimedToday: false,
+    };
+  }
+  const goal = normalizeUserGameGoalConfig(goalInput);
+  const { startIso, endIso } = getBangkokDayWindowUtc(dateKey);
+
+  // 1) Count real exam / practice / adaptive / pretest questions answered today (excluding Game Arena runs)
+  let examQuestionsToday = 0;
+  try {
+    const examRows = db
+      .prepare(
+        `SELECT title, attempts_json
+         FROM secure_exam_sessions
+         WHERE owner_user_id = ?
+           AND updated_at >= ?
+           AND updated_at < ?`
+      )
+      .all(uid, startIso, endIso) as Array<{ title: string; attempts_json: string }>;
+
+    for (const row of examRows) {
+      const title = String(row.title || '').trim();
+      if (GAME_SESSION_TITLE_PREFIXES.some((prefix) => title.startsWith(prefix))) {
+        continue;
+      }
+      try {
+        const attempts = JSON.parse(row.attempts_json || '[]') as Array<{
+          selectedIndex?: number | null;
+          textAnswer?: string | null;
+          answeredAt?: string | null;
+        }>;
+        if (Array.isArray(attempts)) {
+          for (const a of attempts) {
+            const hasAnswer =
+              (typeof a?.selectedIndex === 'number' && a.selectedIndex >= 0) ||
+              (typeof a?.textAnswer === 'string' && a.textAnswer.trim().length > 0);
+            if (!hasAnswer) continue;
+            if (a.answeredAt) {
+              if (getBangkokDateKeyFromIso(a.answeredAt) === dateKey) {
+                examQuestionsToday += 1;
+              }
+            } else {
+              examQuestionsToday += 1;
+            }
+          }
+        }
+      } catch {
+        // Skip malformed attempts JSON
+      }
+    }
+  } catch {
+    // Non-fatal if table empty
+  }
+
+  // 2) Count game runs & active seconds today + qualifying rounds for Personal Game Goal
+  let gameRoundsToday = 0;
+  let gameActiveSecToday = 0;
+  let qualifyingGoalRoundsToday = 0;
+  let bestAccuracyToday = 0;
+
+  try {
+    const runRows = db
+      .prepare(
+        `SELECT game_mode, accuracy, active_sec
+         FROM user_game_runs
+         WHERE user_id = ?
+           AND completed_at >= ?
+           AND completed_at < ?`
+      )
+      .all(uid, startIso, endIso) as Array<{
+        game_mode: string;
+        accuracy: number;
+        active_sec: number;
+      }>;
+
+    const focusSet = new Set(goal.focusModes);
+    for (const r of runRows) {
+      gameRoundsToday += 1;
+      const activeSec = Math.max(0, Math.min(7200, Math.round(Number(r.active_sec) || 0)));
+      gameActiveSecToday += activeSec;
+      const acc = Math.max(0, Math.min(100, Number(r.accuracy) || 0));
+      if (acc > bestAccuracyToday) bestAccuracyToday = Math.round(acc);
+
+      const modeKey = mapLoggedGameModeToToggleKey(r.game_mode);
+      const modeMatches = focusSet.size === 0 || (modeKey !== null && focusSet.has(modeKey));
+      if (modeMatches && acc >= goal.targetMinAccuracyPct) {
+        qualifyingGoalRoundsToday += 1;
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 3) Check if today's personal game goal bonus reward has already been claimed
+  let goalRewardClaimedToday = false;
+  try {
+    const claimRow = db
+      .prepare(
+        `SELECT id FROM user_coin_ledger
+         WHERE user_id = ?
+           AND source_type = 'game_goal_bonus'
+           AND related_run_id = ?
+         LIMIT 1`
+      )
+      .get(uid, `game_goal:${dateKey}`) as { id?: string } | undefined;
+    goalRewardClaimedToday = Boolean(claimRow?.id);
+  } catch {
+    goalRewardClaimedToday = false;
+  }
+
+  return {
+    dateKey,
+    examQuestionsToday,
+    gameRoundsToday,
+    gameActiveSecToday,
+    qualifyingGoalRoundsToday,
+    bestAccuracyToday,
+    goalRewardClaimedToday,
+  };
 }
 
 export function createUserControlRouter(
@@ -366,14 +523,169 @@ export function createUserControlRouter(
     return res.json({ ok: true, userControl: current });
   });
 
+  router.get('/live-control/game-goal-progress', requireVerifiedUser, (req: ControlRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const userControl = getUserControlFromDb(db, p.id);
+    const progress = computeUserDailyGameGoalProgress(db, p.id, userControl.gameGoal);
+    const evaluation = evaluateUserGameGoalStatus({
+      role: p.role,
+      goal: userControl.gameGoal,
+      progress,
+    });
+    return res.json({
+      ok: true,
+      dateKey: progress.dateKey,
+      goal: userControl.gameGoal,
+      progress,
+      evaluation,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  router.post('/live-control/claim-game-goal-reward', requireVerifiedUser, (req: ControlRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const userControl = getUserControlFromDb(db, p.id);
+    const goal = userControl.gameGoal;
+    const progress = computeUserDailyGameGoalProgress(db, p.id, goal);
+    const evaluation = evaluateUserGameGoalStatus({
+      role: p.role,
+      goal,
+      progress,
+    });
+
+    if (!goal.enabled || !evaluation.missionActive) {
+      return res.status(400).json({ error: 'ยังไม่ได้ตั้งเป้าหมายเกมรายวันสำหรับบัญชีนี้' });
+    }
+    if (!evaluation.missionCompleted) {
+      return res.status(400).json({
+        error: `ยังไม่ครบเป้าหมายวันนี้ (${progress.qualifyingGoalRoundsToday}/${goal.targetRounds} รอบที่แม่นยำ ≥ ${goal.targetMinAccuracyPct}%)`,
+      });
+    }
+    if (goal.bonusCoins <= 0) {
+      return res.status(400).json({ error: 'เป้าหมายนี้ไม่ได้กำหนดเหรียญโบนัส' });
+    }
+
+    const relatedKey = `game_goal:${progress.dateKey}`;
+    const nowIso = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingClaim = db
+        .prepare(
+          `SELECT id, delta_coins, balance_after
+           FROM user_coin_ledger
+           WHERE user_id = ?
+             AND source_type = 'game_goal_bonus'
+             AND related_run_id = ?
+           LIMIT 1`
+        )
+        .get(p.id, relatedKey) as
+        | { id: string; delta_coins: number; balance_after: number }
+        | undefined;
+
+      if (existingClaim) {
+        db.exec('COMMIT');
+        const nextProgress = { ...progress, goalRewardClaimedToday: true };
+        return res.json({
+          ok: true,
+          alreadyClaimed: true,
+          coinsAwarded: 0,
+          balanceAfter: Number(existingClaim.balance_after || 0),
+          progress: nextProgress,
+          evaluation: evaluateUserGameGoalStatus({
+            role: p.role,
+            goal,
+            progress: nextProgress,
+          }),
+        });
+      }
+
+      const latestLedger = db
+        .prepare(
+          `SELECT balance_after FROM user_coin_ledger
+           WHERE user_id = ?
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(p.id) as { balance_after?: number } | undefined;
+
+      const bonusCoins = Math.max(1, Math.min(300, Math.round(goal.bonusCoins)));
+      const prevBalance = Math.max(0, Number(latestLedger?.balance_after || 0));
+      const balanceAfter = prevBalance + bonusCoins;
+
+      db.prepare(
+        `INSERT INTO user_coin_ledger (
+          id, user_id, display_name, direction, source_type, source_label,
+          delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+        ) VALUES (?, ?, ?, 'EARN', 'game_goal_bonus', ?, ?, 0, ?, ?, ?, ?, ?)`
+      ).run(
+        `goal_${crypto.randomBytes(8).toString('hex')}`,
+        p.id,
+        sanitizeText(p.displayName || p.email || 'นักเรียน', 80),
+        'โบนัสเป้าหมายการเล่นเกมรายวัน',
+        bonusCoins,
+        balanceAfter,
+        `พิชิตเป้าหมาย ${progress.qualifyingGoalRoundsToday}/${goal.targetRounds} รอบ (แม่น ≥ ${goal.targetMinAccuracyPct}%) ประจำวันที่ ${progress.dateKey}`,
+        JSON.stringify([{ label: 'โบนัสพิชิตเป้าหมายเกมรายวัน', coins: bonusCoins }]),
+        relatedKey,
+        nowIso
+      );
+
+      db.exec('COMMIT');
+
+      const nextProgress: UserDailyGameGoalProgress = {
+        ...progress,
+        goalRewardClaimedToday: true,
+      };
+      return res.json({
+        ok: true,
+        alreadyClaimed: false,
+        coinsAwarded: bonusCoins,
+        balanceAfter,
+        progress: nextProgress,
+        evaluation: evaluateUserGameGoalStatus({
+          role: p.role,
+          goal,
+          progress: nextProgress,
+        }),
+      });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'ไม่สามารถบันทึกเหรียญโบนัสเป้าหมายได้',
+      });
+    }
+  });
+
   /* ==================== ADMIN LIVE CONTROLS ==================== */
 
   router.get('/admin/user-controls', requireVerifiedUser, requireAdmin, (_req: ControlRequest, res) => {
     const controls = getAllUserControlsFromDb(db);
     const globalControl = getGlobalLiveControlFromDb(db);
+    const dateKey = getBangkokDateKeyFromIso();
+    const todayProgressByUid: Record<string, UserDailyGameGoalProgress> = {};
+    try {
+      const uidRows = db
+        .prepare('SELECT id FROM users ORDER BY created_at DESC LIMIT 300')
+        .all() as Array<{ id: string }>;
+      const allUids = new Set<string>([
+        ...Object.keys(controls),
+        ...uidRows.map((r) => r.id),
+      ]);
+      for (const uid of allUids) {
+        const ctrl = controls[uid] ?? createDefaultUserControl(uid);
+        todayProgressByUid[uid] = computeUserDailyGameGoalProgress(db, uid, ctrl.gameGoal, dateKey);
+      }
+    } catch {
+      // Non-fatal
+    }
     return res.json({
       controls,
       globalControl,
+      todayProgressByUid,
       onlineUserIds: Array.from(userStreams.keys()),
       serverTime: new Date().toISOString(),
     });
@@ -403,6 +715,7 @@ export function createUserControlRouter(
       useCustomGameAccess?: boolean;
       gameArenaEnabled?: boolean;
       allowedGameModes?: Record<string, boolean>;
+      gameGoal?: Partial<UserGameGoalConfig>;
       triggerForceCloseGame?: boolean;
       forceCloseReason?: string;
       sendAlert?: {
@@ -458,6 +771,12 @@ export function createUserControlRouter(
     if (body.allowedGameModes && typeof body.allowedGameModes === 'object') {
       next.allowedGameModes = normalizeEnabledGameModes(body.allowedGameModes, current.allowedGameModes);
     }
+    if (body.gameGoal && typeof body.gameGoal === 'object') {
+      next.gameGoal = normalizeUserGameGoalConfig({
+        ...current.gameGoal,
+        ...body.gameGoal,
+      });
+    }
 
     if (body.triggerForceCloseGame) {
       next.forceCloseGameSeq = Math.max(current.forceCloseGameSeq + 1, Math.floor(Date.now() / 1000));
@@ -508,7 +827,7 @@ export function createUserControlRouter(
         targetUid,
         String(req.ip || ''),
         sanitizeText(
-          `lock=${saved.lockScope}, customGame=${saved.useCustomGameAccess}, arena=${saved.gameArenaEnabled}, forceCloseSeq=${saved.forceCloseGameSeq}, alert=${saved.activeAlertId ? saved.activeAlertTitle : 'none'}`,
+          `lock=${saved.lockScope}, customGame=${saved.useCustomGameAccess}, arena=${saved.gameArenaEnabled}, goalOn=${saved.gameGoal.enabled}, reqExam=${saved.gameGoal.requireExamQuestionsBeforeGame}, maxR=${saved.gameGoal.dailyMaxRounds}, maxMin=${saved.gameGoal.dailyMaxMinutes}, forceCloseSeq=${saved.forceCloseGameSeq}, alert=${saved.activeAlertId ? saved.activeAlertTitle : 'none'}`,
           400
         )
       );

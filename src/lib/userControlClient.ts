@@ -21,6 +21,9 @@ import {
   GlobalLiveControlRecord,
   UserAlertSeverity,
   UserControlRecord,
+  UserDailyGameGoalProgress,
+  UserGameGoalConfig,
+  UserGameGoalEvaluation,
   UserLockScope,
   createDefaultUserControl,
   normalizeGlobalLiveControl,
@@ -341,23 +344,54 @@ export async function acknowledgeLiveAlert(uid: string, alertId: string): Promis
   await Promise.all(tasks);
 }
 
+export interface MyGameGoalProgressResponse {
+  ok: boolean;
+  dateKey: string;
+  goal: UserGameGoalConfig;
+  progress: UserDailyGameGoalProgress;
+  evaluation: UserGameGoalEvaluation;
+}
+
+export async function fetchMyGameGoalProgress(): Promise<MyGameGoalProgressResponse> {
+  return apiJson<MyGameGoalProgressResponse>('/api/live-control/game-goal-progress');
+}
+
+export interface ClaimGameGoalRewardResponse {
+  ok: boolean;
+  alreadyClaimed: boolean;
+  coinsAwarded: number;
+  balanceAfter: number;
+  progress: UserDailyGameGoalProgress;
+  evaluation: UserGameGoalEvaluation;
+}
+
+export async function claimMyGameGoalReward(): Promise<ClaimGameGoalRewardResponse> {
+  return apiJson<ClaimGameGoalRewardResponse>('/api/live-control/claim-game-goal-reward', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
 /* ==================== ADMIN API + FIRESTORE DUAL-SYNC ==================== */
 
 export interface AdminUserControlsOverview {
   controls: Record<string, UserControlRecord>;
   globalControl: GlobalLiveControlRecord;
+  todayProgressByUid: Record<string, UserDailyGameGoalProgress>;
   onlineUserIds: string[];
 }
 
 export async function adminFetchAllUserControls(): Promise<AdminUserControlsOverview> {
   const controls: Record<string, UserControlRecord> = {};
   let globalControl: GlobalLiveControlRecord = { ...DEFAULT_GLOBAL_LIVE_CONTROL };
+  let todayProgressByUid: Record<string, UserDailyGameGoalProgress> = {};
   let onlineUserIds: string[] = [];
 
   try {
     const apiRes = await apiJson<{
       controls: Record<string, UserControlRecord>;
       globalControl: GlobalLiveControlRecord;
+      todayProgressByUid?: Record<string, UserDailyGameGoalProgress>;
       onlineUserIds: string[];
     }>('/api/admin/user-controls');
     if (apiRes.controls) {
@@ -367,6 +401,9 @@ export async function adminFetchAllUserControls(): Promise<AdminUserControlsOver
     }
     if (apiRes.globalControl) {
       globalControl = normalizeGlobalLiveControl(apiRes.globalControl);
+    }
+    if (apiRes.todayProgressByUid && typeof apiRes.todayProgressByUid === 'object') {
+      todayProgressByUid = apiRes.todayProgressByUid;
     }
     onlineUserIds = Array.isArray(apiRes.onlineUserIds) ? apiRes.onlineUserIds : [];
   } catch {
@@ -393,7 +430,7 @@ export async function adminFetchAllUserControls(): Promise<AdminUserControlsOver
     }
   }
 
-  return { controls, globalControl, onlineUserIds };
+  return { controls, globalControl, todayProgressByUid, onlineUserIds };
 }
 
 export interface AdminUpdateUserControlPatch {
@@ -402,6 +439,7 @@ export interface AdminUpdateUserControlPatch {
   useCustomGameAccess?: boolean;
   gameArenaEnabled?: boolean;
   allowedGameModes?: EnabledGameModesMap;
+  gameGoal?: UserGameGoalConfig;
   triggerForceCloseGame?: boolean;
   forceCloseReason?: string;
   sendAlert?: {
@@ -440,6 +478,7 @@ export async function adminUpdateUserControl(
         useCustomGameAccess: saved.useCustomGameAccess,
         gameArenaEnabled: saved.gameArenaEnabled,
         allowedGameModes: saved.allowedGameModes,
+        gameGoal: saved.gameGoal,
         forceCloseGameSeq: saved.forceCloseGameSeq,
         forceCloseReason: saved.forceCloseReason,
         activeAlertId: saved.activeAlertId,

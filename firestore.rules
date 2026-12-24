@@ -139,6 +139,35 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidUserGameGoal(goal) {
+      return goal is map &&
+        goal.keys().hasAll([
+          'enabled', 'requireExamQuestionsBeforeGame', 'dailyMaxRounds',
+          'dailyMaxMinutes', 'targetRounds', 'targetMinAccuracyPct',
+          'focusModes', 'bonusCoins', 'noteTh'
+        ]) &&
+        goal.keys().hasOnly([
+          'enabled', 'requireExamQuestionsBeforeGame', 'dailyMaxRounds',
+          'dailyMaxMinutes', 'targetRounds', 'targetMinAccuracyPct',
+          'focusModes', 'bonusCoins', 'noteTh'
+        ]) &&
+        goal.enabled is bool &&
+        goal.requireExamQuestionsBeforeGame is number &&
+        goal.requireExamQuestionsBeforeGame >= 0 && goal.requireExamQuestionsBeforeGame <= 100 &&
+        goal.dailyMaxRounds is number &&
+        goal.dailyMaxRounds >= 0 && goal.dailyMaxRounds <= 50 &&
+        goal.dailyMaxMinutes is number &&
+        goal.dailyMaxMinutes >= 0 && goal.dailyMaxMinutes <= 240 &&
+        goal.targetRounds is number &&
+        goal.targetRounds >= 0 && goal.targetRounds <= 20 &&
+        goal.targetMinAccuracyPct is number &&
+        goal.targetMinAccuracyPct >= 0 && goal.targetMinAccuracyPct <= 100 &&
+        goal.focusModes is list && goal.focusModes.size() <= 13 &&
+        goal.bonusCoins is number &&
+        goal.bonusCoins >= 0 && goal.bonusCoins <= 300 &&
+        goal.noteTh is string && goal.noteTh.size() <= 200;
+    }
+
     function isValidUserControl(data, uid) {
       return data.keys().hasAll([
           'uid', 'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
@@ -151,6 +180,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
           'useCustomGameAccess', 'gameArenaEnabled', 'allowedGameModes',
+          'gameGoal',
           'forceCloseGameSeq', 'forceCloseReason',
           'activeAlertId', 'activeAlertTitle', 'activeAlertBody',
           'activeAlertSeverity', 'activeAlertSentAt', 'activeAlertSentByName',
@@ -165,6 +195,7 @@ service cloud.firestore {
         data.useCustomGameAccess is bool &&
         data.gameArenaEnabled is bool &&
         data.allowedGameModes is map &&
+        (!('gameGoal' in data) || isValidUserGameGoal(data.gameGoal)) &&
         data.forceCloseGameSeq is number && data.forceCloseGameSeq >= 0 &&
         data.forceCloseReason is string && data.forceCloseReason.size() <= 300 &&
         data.activeAlertId is string && data.activeAlertId.size() <= 80 &&
@@ -173,8 +204,9 @@ service cloud.firestore {
         data.activeAlertSeverity in ['info', 'warning', 'urgent'] &&
         data.activeAlertSentAt is string && data.activeAlertSentAt.size() <= 64 &&
         data.activeAlertSentByName is string && data.activeAlertSentByName.size() <= 80 &&
-        data.alertAckId is string && data.alertAckId.size() <= 80 &&
-        data.alertAckAt is string && data.alertAckAt.size() <= 64 &&
+        data.alertAckId is string && data.alertAckAt is string &&
+        data.alertAckId.size() <= 80 &&
+        data.alertAckAt.size() <= 64 &&
         isValidId(data.updatedByUid) &&
         data.updatedAt is timestamp;
     }
@@ -489,6 +521,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'lockScope', 'lockReason', 'lockedByUid', 'lockedAt',
               'useCustomGameAccess', 'gameArenaEnabled', 'allowedGameModes',
+              'gameGoal',
               'forceCloseGameSeq', 'forceCloseReason',
               'activeAlertId', 'activeAlertTitle', 'activeAlertBody',
               'activeAlertSeverity', 'activeAlertSentAt', 'activeAlertSentByName',
