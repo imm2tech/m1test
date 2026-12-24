@@ -175,6 +175,12 @@ import {
   createDefaultEnglishFoundationProgress,
   evaluateEnglishFoundationGate,
 } from './lib/englishFunLabTypes';
+import { fetchMyScienceFoundationProgress } from './lib/scienceFunLabClient';
+import {
+  UserScienceFoundationProgress,
+  createDefaultScienceFoundationProgress,
+  evaluateScienceFoundationGate,
+} from './lib/scienceFunLabTypes';
 import { fetchMyLearningSuite } from './lib/learningSuiteClient';
 import {
   createDefaultLearningSuiteProgress,
@@ -185,7 +191,6 @@ import {
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
 
 const MATH_FOUNDATION_LOCKED_MODULES = new Set<ModuleKey>([
-  'science_fun_lab',
   'game_arena',
   'exam_center',
   'daily_pretest',
@@ -209,8 +214,8 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', group: 'หลัก', icon: LayoutDashboard },
   { key: 'math_fun_lab', label: 'คณิตสนุกปูพื้นฐาน', group: 'หลัก', icon: Calculator },
   { key: 'english_fun_lab', label: 'อังกฤษสนุกปูพื้นฐาน', group: 'หลัก', icon: Languages },
+  { key: 'science_fun_lab', label: 'วิทย์สนุกปูพื้นฐาน', group: 'หลัก', icon: FlaskConical },
   { key: 'daily_homework', label: 'การบ้าน & สูตร/คิดเลขเร็ว', group: 'หลัก', icon: ClipboardList },
-  { key: 'science_fun_lab', label: 'วิทยาศาสตร์สนุก (3 ห้องทดลอง)', group: 'หลัก', icon: FlaskConical },
   { key: 'game_arena', label: 'Game Arena · ลานเกม', group: 'หลัก', icon: Gamepad2 },
   { key: 'daily_pretest', label: 'Daily Pretest', group: 'หลัก', icon: Flame },
   { key: 'study_planner', label: '90-Day Planner', group: 'หลัก', icon: Calendar },
@@ -380,24 +385,30 @@ export default function App() {
   const [englishFoundationProgress, setEnglishFoundationProgress] =
     useState<UserEnglishFoundationProgress>(() => createDefaultEnglishFoundationProgress('guest'));
   const [englishFoundationLoaded, setEnglishFoundationLoaded] = useState(false);
+  const [scienceFoundationProgress, setScienceFoundationProgress] =
+    useState<UserScienceFoundationProgress>(() => createDefaultScienceFoundationProgress('guest'));
+  const [scienceFoundationLoaded, setScienceFoundationLoaded] = useState(false);
   const autoRedirectedMathRef = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
 
-  // Load persisted Math & English Foundation progress for current signed-in user
+  // Load persisted Math, English & Science Foundation progress for current signed-in user
   useEffect(() => {
     if (!authUser) {
       setMathFoundationProgress(createDefaultMathFoundationProgress('guest'));
       setMathFoundationLoaded(false);
       setEnglishFoundationProgress(createDefaultEnglishFoundationProgress('guest'));
       setEnglishFoundationLoaded(false);
+      setScienceFoundationProgress(createDefaultScienceFoundationProgress('guest'));
+      setScienceFoundationLoaded(false);
       autoRedirectedMathRef.current = null;
       return;
     }
     let cancelled = false;
     setMathFoundationLoaded(false);
     setEnglishFoundationLoaded(false);
+    setScienceFoundationLoaded(false);
     void fetchMyMathFoundationProgress(authUser.id)
       .then((prog) => {
         if (!cancelled) {
@@ -422,6 +433,19 @@ export default function App() {
         if (!cancelled) {
           setEnglishFoundationProgress(createDefaultEnglishFoundationProgress(authUser.id));
           setEnglishFoundationLoaded(true);
+        }
+      });
+    void fetchMyScienceFoundationProgress(authUser.id)
+      .then((prog) => {
+        if (!cancelled) {
+          setScienceFoundationProgress(prog);
+          setScienceFoundationLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setScienceFoundationProgress(createDefaultScienceFoundationProgress(authUser.id));
+          setScienceFoundationLoaded(true);
         }
       });
     return () => {
@@ -496,14 +520,47 @@ export default function App() {
     ]
   );
 
-  const anyFoundationBlocked = mathFoundationGate.isBlocked || englishFoundationGate.isBlocked;
+  const scienceFoundationGate = useMemo(
+    () =>
+      evaluateScienceFoundationGate({
+        role: authUser?.role,
+        progress: scienceFoundationProgress,
+        mandatoryEnabled: liveGlobalControl?.scienceFoundationMandatory ?? true,
+        mandatoryMessageTh: liveGlobalControl?.scienceFoundationMessageTh,
+      }),
+    [
+      authUser?.role,
+      scienceFoundationProgress,
+      liveGlobalControl?.scienceFoundationMandatory,
+      liveGlobalControl?.scienceFoundationMessageTh,
+    ]
+  );
+
+  const anyFoundationBlocked =
+    mathFoundationGate.isBlocked ||
+    englishFoundationGate.isBlocked ||
+    scienceFoundationGate.isBlocked;
   const nextBlockedFoundationModule: ModuleKey = mathFoundationGate.isBlocked
     ? 'math_fun_lab'
-    : 'english_fun_lab';
+    : englishFoundationGate.isBlocked
+      ? 'english_fun_lab'
+      : 'science_fun_lab';
 
-  // Enforce mandatory Math & English Foundation gates: redirect students straight into the next blocked lab
+  const getNextOtherBlockedFoundation = (
+    current: 'math_fun_lab' | 'english_fun_lab' | 'science_fun_lab'
+  ): { module: ModuleKey; label: string } | null => {
+    const candidates: Array<{ module: 'math_fun_lab' | 'english_fun_lab' | 'science_fun_lab'; label: string; blocked: boolean }> = [
+      { module: 'math_fun_lab', label: 'คณิตสนุกปูพื้นฐาน', blocked: mathFoundationGate.isBlocked },
+      { module: 'english_fun_lab', label: 'อังกฤษสนุกปูพื้นฐาน', blocked: englishFoundationGate.isBlocked },
+      { module: 'science_fun_lab', label: 'วิทย์สนุกปูพื้นฐาน', blocked: scienceFoundationGate.isBlocked },
+    ];
+    const hit = candidates.find((c) => c.module !== current && c.blocked);
+    return hit ? { module: hit.module, label: hit.label } : null;
+  };
+
+  // Enforce mandatory Math, English & Science Foundation gates: redirect students straight into the next blocked lab
   useEffect(() => {
-    if (!authUser || !mathFoundationLoaded || !englishFoundationLoaded) return;
+    if (!authUser || !mathFoundationLoaded || !englishFoundationLoaded || !scienceFoundationLoaded) return;
     if (!anyFoundationBlocked) return;
 
     if (MATH_FOUNDATION_LOCKED_MODULES.has(activeModule)) {
@@ -521,6 +578,7 @@ export default function App() {
     authUser,
     mathFoundationLoaded,
     englishFoundationLoaded,
+    scienceFoundationLoaded,
     anyFoundationBlocked,
     nextBlockedFoundationModule,
     activeModule,
@@ -2527,7 +2585,9 @@ export default function App() {
                                 ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
                                 : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
                                   ? `${item.label} (${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits})`
-                                  : item.label}
+                                  : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
+                                    ? `${item.label} (${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                    : item.label}
                           </span>
                         </span>
                         {lockedByFoundation && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
@@ -2627,7 +2687,9 @@ export default function App() {
                                   ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
                                   : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
                                     ? `${item.label} (${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits})`
-                                    : item.label}
+                                    : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
+                                      ? `${item.label} (${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                      : item.label}
                               </span>
                             </span>
                             {lockedByFoundation && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
@@ -2966,6 +3028,27 @@ export default function App() {
                       </button>
                     </div>
                   )}
+                  {scienceFoundationGate.isBlocked && (
+                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4">
+                      <div className="space-y-1 max-w-2xl">
+                        <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                          <Lock className="h-4 w-4 text-amber-700" />
+                          ด่านบังคับ: ผ่านวิทย์สนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ ({scienceFoundationGate.totalPassedUnits}/{scienceFoundationGate.totalRequiredUnits} ด่าน)
+                        </div>
+                        <p className="text-xs text-amber-900/90 leading-relaxed">
+                          {scienceFoundationGate.blockMessageTh}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('science_fun_lab')}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                      >
+                        <FlaskConical className="h-4 w-4" />
+                        ไปเรียนวิทย์สนุกเลย
+                      </button>
+                    </div>
+                  )}
                   {pendingHomeworkCount > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-sky-50 px-5 py-4">
                       <div className="space-y-1 max-w-2xl">
@@ -3020,37 +3103,43 @@ export default function App() {
                 </div>
               )}
 
-              {activeModule === 'math_fun_lab' && isModuleAllowedForRole('math_fun_lab', authUser.role) && (
-                <MathFunLabView
-                  userId={authUser.id}
-                  userRole={authUser.role}
-                  studentName={db.profile.name}
-                  progress={mathFoundationProgress}
-                  mandatoryEnabled={liveGlobalControl?.mathFoundationMandatory ?? true}
-                  mandatoryMessageTh={liveGlobalControl?.mathFoundationMessageTh ?? ''}
-                  onProgressChange={(next) => setMathFoundationProgress(next)}
-                  englishStillBlocked={englishFoundationGate.isBlocked}
-                  onGoToEnglishLab={() => setActiveModule('english_fun_lab')}
-                  onGoToGameArena={() => handleNavigate('game_arena')}
-                  onGoToExam={() => handleNavigate('exam_center')}
-                />
-              )}
+              {activeModule === 'math_fun_lab' && isModuleAllowedForRole('math_fun_lab', authUser.role) && (() => {
+                const nextBlocked = getNextOtherBlockedFoundation('math_fun_lab');
+                return (
+                  <MathFunLabView
+                    userId={authUser.id}
+                    userRole={authUser.role}
+                    studentName={db.profile.name}
+                    progress={mathFoundationProgress}
+                    mandatoryEnabled={liveGlobalControl?.mathFoundationMandatory ?? true}
+                    mandatoryMessageTh={liveGlobalControl?.mathFoundationMessageTh ?? ''}
+                    onProgressChange={(next) => setMathFoundationProgress(next)}
+                    nextBlockedLabLabel={nextBlocked?.label}
+                    onGoToNextBlockedLab={nextBlocked ? () => setActiveModule(nextBlocked.module) : undefined}
+                    onGoToGameArena={() => handleNavigate('game_arena')}
+                    onGoToExam={() => handleNavigate('exam_center')}
+                  />
+                );
+              })()}
 
-              {activeModule === 'english_fun_lab' && isModuleAllowedForRole('english_fun_lab', authUser.role) && (
-                <EnglishFunLabView
-                  userId={authUser.id}
-                  userRole={authUser.role}
-                  studentName={db.profile.name}
-                  progress={englishFoundationProgress}
-                  mandatoryEnabled={liveGlobalControl?.englishFoundationMandatory ?? true}
-                  mandatoryMessageTh={liveGlobalControl?.englishFoundationMessageTh ?? ''}
-                  onProgressChange={(next) => setEnglishFoundationProgress(next)}
-                  mathStillBlocked={mathFoundationGate.isBlocked}
-                  onGoToMathLab={() => setActiveModule('math_fun_lab')}
-                  onGoToGameArena={() => handleNavigate('game_arena')}
-                  onGoToExam={() => handleNavigate('exam_center')}
-                />
-              )}
+              {activeModule === 'english_fun_lab' && isModuleAllowedForRole('english_fun_lab', authUser.role) && (() => {
+                const nextBlocked = getNextOtherBlockedFoundation('english_fun_lab');
+                return (
+                  <EnglishFunLabView
+                    userId={authUser.id}
+                    userRole={authUser.role}
+                    studentName={db.profile.name}
+                    progress={englishFoundationProgress}
+                    mandatoryEnabled={liveGlobalControl?.englishFoundationMandatory ?? true}
+                    mandatoryMessageTh={liveGlobalControl?.englishFoundationMessageTh ?? ''}
+                    onProgressChange={(next) => setEnglishFoundationProgress(next)}
+                    nextBlockedLabLabel={nextBlocked?.label}
+                    onGoToNextBlockedLab={nextBlocked ? () => setActiveModule(nextBlocked.module) : undefined}
+                    onGoToGameArena={() => handleNavigate('game_arena')}
+                    onGoToExam={() => handleNavigate('exam_center')}
+                  />
+                );
+              })()}
 
               {activeModule === 'daily_homework' && isModuleAllowedForRole('daily_homework', authUser.role) && (
                 <LearningBoosterHubView
@@ -3064,14 +3153,24 @@ export default function App() {
                 />
               )}
 
-              {activeModule === 'science_fun_lab' && isModuleAllowedForRole('science_fun_lab', authUser.role) && (
-                <ScienceFunLabView
-                  userId={authUser.id}
-                  studentName={db.profile.name}
-                  progress={learningSuiteProgress}
-                  onProgressChange={(next) => setLearningSuiteProgress(next)}
-                />
-              )}
+              {activeModule === 'science_fun_lab' && isModuleAllowedForRole('science_fun_lab', authUser.role) && (() => {
+                const nextBlocked = getNextOtherBlockedFoundation('science_fun_lab');
+                return (
+                  <ScienceFunLabView
+                    userId={authUser.id}
+                    userRole={authUser.role}
+                    studentName={db.profile.name}
+                    progress={scienceFoundationProgress}
+                    mandatoryEnabled={liveGlobalControl?.scienceFoundationMandatory ?? true}
+                    mandatoryMessageTh={liveGlobalControl?.scienceFoundationMessageTh ?? ''}
+                    onProgressChange={(next) => setScienceFoundationProgress(next)}
+                    nextBlockedLabLabel={nextBlocked?.label}
+                    onGoToNextBlockedLab={nextBlocked ? () => setActiveModule(nextBlocked.module) : undefined}
+                    onGoToGameArena={() => handleNavigate('game_arena')}
+                    onGoToExam={() => handleNavigate('exam_center')}
+                  />
+                );
+              })()}
 
               {activeModule === 'game_arena' && isModuleAllowedForRole('game_arena', authUser.role) && (
                 <GameArenaView

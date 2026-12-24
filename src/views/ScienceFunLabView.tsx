@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  BookOpen,
   CheckCircle2,
   Coins,
   Droplets,
   FlaskConical,
+  Gamepad2,
+  HelpCircle,
+  Lightbulb,
+  Lock,
   Moon,
+  Play,
+  RotateCcw,
+  Unlock,
   Zap,
 } from 'lucide-react';
 import {
@@ -13,188 +24,805 @@ import {
   DensityScienceLab,
 } from '../components/science/VisualScienceLabs';
 import {
-  SCIENCE_ALL_LABS_BONUS_COINS,
+  SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
+  SCIENCE_QUEST_STAGES,
   SCIENCE_VISUAL_LABS,
-  SCIENCE_VISUAL_LAB_IDS,
-} from '../lib/learningSuiteTypes';
+  evaluateScienceFoundationGate,
+} from '../lib/scienceFunLabTypes';
 import type {
+  ScienceQuestStageId,
+  ScienceQuestStageMeta,
   ScienceVisualLabId,
-  UserLearningSuiteProgress,
-} from '../lib/learningSuiteTypes';
-import { completeScienceVisualLab } from '../lib/learningSuiteClient';
+  UserScienceFoundationProgress,
+} from '../lib/scienceFunLabTypes';
+import {
+  submitScienceQuestStageAnswers,
+  submitScienceVisualLabCompletion,
+} from '../lib/scienceFunLabClient';
+import {
+  playCorrectChime as playCorrectAnswer,
+  playVictoryFanfare,
+  playWrongBuzz as playWrongAnswer,
+} from '../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../lib/gameArenaEngine';
 
 interface ScienceFunLabViewProps {
   userId: string;
+  userRole: string;
   studentName: string;
-  progress: UserLearningSuiteProgress;
-  onProgressChange: (next: UserLearningSuiteProgress) => void;
+  progress: UserScienceFoundationProgress;
+  mandatoryEnabled: boolean;
+  mandatoryMessageTh: string;
+  nextBlockedLabLabel?: string;
+  onGoToNextBlockedLab?: () => void;
+  onProgressChange: (next: UserScienceFoundationProgress) => void;
+  onGoToGameArena?: () => void;
+  onGoToExam?: () => void;
 }
+
+type SectionTab = 'visual_labs' | 'quest_stages';
+
+const CHOICE_LETTERS = ['ก', 'ข', 'ค', 'ง'] as const;
 
 export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   userId,
+  userRole,
   studentName,
   progress,
+  mandatoryEnabled,
+  mandatoryMessageTh,
+  nextBlockedLabLabel,
+  onGoToNextBlockedLab,
   onProgressChange,
+  onGoToGameArena,
+  onGoToExam,
 }) => {
+  const [sectionTab, setSectionTab] = useState<SectionTab>('visual_labs');
   const [activeLabId, setActiveLabId] = useState<ScienceVisualLabId>('circuit_lab');
-  const [saving, setSaving] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [savingLab, setSavingLab] = useState(false);
 
-  const passedCount = SCIENCE_VISUAL_LAB_IDS.filter((id) => progress.scienceLabs[id]?.passed).length;
-  const activeLab = SCIENCE_VISUAL_LABS.find((l) => l.id === activeLabId) ?? SCIENCE_VISUAL_LABS[0];
+  // Active 5-Stage Science Quest runner state
+  const [activeStageId, setActiveStageId] = useState<ScienceQuestStageId | null>(null);
+  const [qIndex, setQIndex] = useState(0);
+  const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
+  const [hintStep, setHintStep] = useState<number>(0);
+  const [hintsUsedCount, setHintsUsedCount] = useState<number>(0);
+  const [checkedState, setCheckedState] = useState<'IDLE' | 'RETRY_HINT' | 'CONFIRMED'>('IDLE');
+  const [stageAnswers, setStageAnswers] = useState<Record<string, number>>({});
+  const [submittingStage, setSubmittingStage] = useState(false);
+  const [stageResult, setStageResult] = useState<{
+    stage: ScienceQuestStageMeta;
+    correctCount: number;
+    totalQuestions: number;
+    passed: boolean;
+    coinsAwarded: number;
+    completionBonusAwarded: number;
+  } | null>(null);
 
-  const handleCompleteLab = async (labId: ScienceVisualLabId, challengesCleared: number) => {
-    setSaving(true);
-    setBanner(null);
+  const [bannerMsg, setBannerMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const gate = useMemo(
+    () =>
+      evaluateScienceFoundationGate({
+        role: userRole,
+        progress,
+        mandatoryEnabled,
+        mandatoryMessageTh,
+      }),
+    [userRole, progress, mandatoryEnabled, mandatoryMessageTh]
+  );
+
+  const activeStage = useMemo(
+    () => SCIENCE_QUEST_STAGES.find((s) => s.id === activeStageId) ?? null,
+    [activeStageId]
+  );
+
+  const activeLab = useMemo(
+    () => SCIENCE_VISUAL_LABS.find((l) => l.id === activeLabId) ?? SCIENCE_VISUAL_LABS[0],
+    [activeLabId]
+  );
+
+  const creditLocalArenaCoins = (coins: number) => {
+    if (coins <= 0) return;
     try {
-      const res = await completeScienceVisualLab(labId, challengesCleared);
-      onProgressChange(res.progress);
-      if (res.coinsAwarded > 0) {
-        try {
-          const cur = loadArenaProfile(userId);
-          saveArenaProfile(userId, {
-            ...cur,
-            coins: cur.coins + res.coinsAwarded,
-            xp: cur.xp + Math.round(res.coinsAwarded * 1.2),
-          });
-        } catch {
-          // ignore local wallet error
-        }
-      }
-      const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId);
-      setBanner({
-        kind: 'success',
-        text:
-          res.allLabsBonusAwarded > 0
-            ? `ยินดีด้วย ${studentName}! ผ่านห้องทดลองวิทยาศาสตร์ครบทั้ง 3 ห้องแล้ว รับโบนัสรวม +${res.coinsAwarded} เหรียญ`
-            : res.coinsAwarded > 0
-              ? `ผ่าน ${labMeta?.titleTh ?? labId} ครบ 3 ภารกิจแล้ว! รับ +${res.coinsAwarded} เหรียญ`
-              : `ทบทวน ${labMeta?.titleTh ?? labId} ครบ 3 ภารกิจสำเร็จ!`,
+      const cur = loadArenaProfile(userId);
+      saveArenaProfile(userId, {
+        ...cur,
+        coins: cur.coins + coins,
+        xp: cur.xp + Math.round(coins * 1.5),
       });
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'บันทึกผลห้องทดลองไม่สำเร็จ',
-      });
-    } finally {
-      setSaving(false);
+    } catch {
+      // Non-fatal
     }
   };
 
+  const handleCompleteVisualLab = async (labId: ScienceVisualLabId, challengesCleared: number) => {
+    setSavingLab(true);
+    setBannerMsg(null);
+    try {
+      const res = await submitScienceVisualLabCompletion(labId, challengesCleared);
+      onProgressChange(res.progress);
+      const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId);
+      if (res.coinsAwarded > 0) {
+        creditLocalArenaCoins(res.coinsAwarded);
+      }
+      setBannerMsg({
+        kind: 'success',
+        text:
+          res.completionBonusAwarded > 0
+            ? `ยินดีด้วย ${studentName}! ผ่านวิทย์สนุกปูพื้นฐานครบทั้ง 8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ)`
+            : res.coinsAwarded > 0
+              ? `ยอดเยี่ยม! ผ่านห้องทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว รับ +${res.coinsAwarded} เหรียญ`
+              : `บันทึกผลการทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว`,
+      });
+    } catch (err) {
+      setBannerMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'บันทึกผลการทดลองไม่สำเร็จ กรุณาลองใหม่',
+      });
+    } finally {
+      setSavingLab(false);
+    }
+  };
+
+  const startStage = (stageId: ScienceQuestStageId) => {
+    setActiveStageId(stageId);
+    setQIndex(0);
+    setSelectedChoice(null);
+    setHintStep(0);
+    setHintsUsedCount(0);
+    setCheckedState('IDLE');
+    setStageAnswers({});
+    setStageResult(null);
+    setBannerMsg(null);
+  };
+
+  const handleRevealNextHint = () => {
+    if (hintStep >= 3) return;
+    setHintStep((prev) => prev + 1);
+    setHintsUsedCount((prev) => prev + 1);
+  };
+
+  const handleCheckCurrentQuestion = () => {
+    if (!activeStage || selectedChoice === null) return;
+    const q = activeStage.questions[qIndex];
+    if (!q) return;
+    const isCorrect = selectedChoice === q.correctIndex;
+
+    if (isCorrect) {
+      playCorrectAnswer();
+      setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
+      setCheckedState('CONFIRMED');
+      return;
+    }
+
+    playWrongAnswer();
+    if (checkedState === 'IDLE') {
+      setCheckedState('RETRY_HINT');
+      setHintStep((prev) => {
+        const next = Math.min(3, prev + 1);
+        if (next > prev) setHintsUsedCount((c) => c + 1);
+        return next;
+      });
+      return;
+    }
+
+    setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
+    setCheckedState('CONFIRMED');
+  };
+
+  const handleNextQuestionOrFinish = async () => {
+    if (!activeStage) return;
+    const q = activeStage.questions[qIndex];
+    const finalAnswers: Record<string, number> = {
+      ...stageAnswers,
+      ...(q && selectedChoice !== null ? { [q.id]: selectedChoice } : {}),
+    };
+
+    if (qIndex < activeStage.questions.length - 1) {
+      setStageAnswers(finalAnswers);
+      setQIndex((prev) => prev + 1);
+      setSelectedChoice(null);
+      setHintStep(0);
+      setCheckedState('IDLE');
+      return;
+    }
+
+    setSubmittingStage(true);
+    setBannerMsg(null);
+    try {
+      const res = await submitScienceQuestStageAnswers(activeStage.id, finalAnswers, hintsUsedCount);
+      onProgressChange(res.progress);
+      if (res.passed) {
+        playVictoryFanfare();
+      }
+      if (res.coinsAwarded > 0) {
+        creditLocalArenaCoins(res.coinsAwarded);
+      }
+      setStageResult({
+        stage: activeStage,
+        correctCount: res.correctCount,
+        totalQuestions: res.totalQuestions,
+        passed: res.passed,
+        coinsAwarded: res.coinsAwarded,
+        completionBonusAwarded: res.completionBonusAwarded,
+      });
+      if (res.completionBonusAwarded > 0) {
+        setBannerMsg({
+          kind: 'success',
+          text: `สุดยอดเลย ${studentName}! ผ่านวิทย์สนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ)`,
+        });
+      }
+    } catch (err) {
+      setBannerMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'ส่งคำตอบตรวจไม่สำเร็จ กรุณาลองอีกครั้ง',
+      });
+    } finally {
+      setSubmittingStage(false);
+    }
+  };
+
+  const renderLabIcon = (labId: ScienceVisualLabId) => {
+    if (labId === 'circuit_lab') return <Zap className="h-4 w-4" />;
+    if (labId === 'density_lab') return <Droplets className="h-4 w-4" />;
+    return <Moon className="h-4 w-4" />;
+  };
+
   return (
-    <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <FlaskConical className="h-6 w-6" />
+    <div className="space-y-6 pb-8">
+      {/* Header Progress Card */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-2 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                <FlaskConical className="h-3.5 w-3.5" />
+                วิทย์สนุกปูพื้นฐาน (Science Fun Lab)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>3 ห้องทดลองภาพจริง</span>
+              <span aria-hidden="true">·</span>
+              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น</span>
             </div>
+
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              {gate.isUnlocked
+                ? gate.isPassed
+                  ? `เก่งมาก ${studentName}! ผ่านพื้นฐานวิทยาศาสตร์ครบทุกด่านแล้ว`
+                  : 'วิทย์สนุกปูพื้นฐาน — เลือกฝึกห้องทดลองหรือด่านที่สนใจได้เลย'
+                : 'ด่านบังคับ: ปูพื้นฐานวิทยาศาสตร์ให้เข้าใจจริงก่อนปลดล็อกลานเกมและห้องสอบ'}
+            </h1>
+
+            <p className="text-sm leading-relaxed text-slate-600">
+              {gate.isBlocked
+                ? gate.blockMessageTh
+                : 'ลงมือทดลองวงจรไฟฟ้า ความหนาแน่น และดาราศาสตร์ด้วยตัวเอง พร้อมฝึกโจทย์ 5 บทหลักแบบไม่จับเวลา มีคำใบ้ทีละขั้นครับ'}
+            </p>
+          </div>
+
+          <div className="w-full lg:w-80 shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700 tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                {gate.isUnlocked ? (
+                  <Unlock className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <Lock className="h-4 w-4 text-amber-600" />
+                )}
+                ความคืบหน้าปลดล็อก
+              </span>
+              <span className="font-mono text-sm font-bold text-emerald-700">
+                {gate.totalPassedUnits} / {gate.totalRequiredUnits} ด่าน ({gate.overallPercent}%)
+              </span>
+            </div>
+
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  gate.isPassed ? 'bg-emerald-600' : 'bg-emerald-700'
+                }`}
+                style={{ width: `${gate.overallPercent}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
+              <span>ห้องทดลองภาพ: {gate.labsPassedCount}/{gate.labsTotal}</span>
+              <span>ด่านไต่ระดับ: {gate.stagesPassedCount}/{gate.stagesTotal}</span>
+            </div>
+
+            {gate.isUnlocked && nextBlockedLabLabel && onGoToNextBlockedLab ? (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] font-semibold text-amber-800">
+                  ผ่านวิทย์แล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
+                </div>
+                <button
+                  type="button"
+                  onClick={onGoToNextBlockedLab}
+                  className="w-full inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  ไปปลดล็อก{nextBlockedLabLabel}
+                </button>
+              </div>
+            ) : gate.isUnlocked && (onGoToGameArena || onGoToExam) ? (
+              <div className="flex items-center gap-2 pt-1">
+                {onGoToGameArena && (
+                  <button
+                    type="button"
+                    onClick={onGoToGameArena}
+                    className="flex-1 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                  >
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                    เข้าลานเกม
+                  </button>
+                )}
+                {onGoToExam && (
+                  <button
+                    type="button"
+                    onClick={onGoToExam}
+                    className="flex-1 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    ไปห้องสอบ
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+                <Coins className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                <span>ผ่านครบ 8 ด่าน รับโบนัสพิเศษ +{SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS} เหรียญทันที</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Main Section Switcher */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+          <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSectionTab('visual_labs');
+                setActiveStageId(null);
+              }}
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                sectionTab === 'visual_labs'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              1. ห้องทดลองวิทย์ภาพ ({gate.labsPassedCount}/{gate.labsTotal})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSectionTab('quest_stages')}
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                sectionTab === 'quest_stages'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              2. บันไดไต่ระดับวิทย์ 5 ขั้น ({gate.stagesPassedCount}/{gate.stagesTotal})
+            </button>
+          </div>
+
+          {progress.adminBypassed && !gate.isPassed && (
+            <span className="text-xs font-semibold text-emerald-700">
+              ผู้ดูแลระบบอนุมัติปลดล็อกสิทธิ์พิเศษให้บัญชีนี้แล้ว (ยังเข้ามาฝึกเพิ่มได้ตลอด)
+            </span>
+          )}
+        </div>
+      </section>
+
+      {bannerMsg && (
+        <div
+          className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+            bannerMsg.kind === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {bannerMsg.kind === 'success' ? (
+            <Award className="h-5 w-5 shrink-0 text-emerald-600" />
+          ) : (
+            <HelpCircle className="h-5 w-5 shrink-0 text-red-600" />
+          )}
+          <span>{bannerMsg.text}</span>
+        </div>
+      )}
+
+      {/* ==================== SECTION 1: 3 VISUAL SCIENCE LABS ==================== */}
+      {sectionTab === 'visual_labs' && (
+        <div className="space-y-5">
+          <div className="grid gap-3 md:grid-cols-3">
+            {SCIENCE_VISUAL_LABS.map((lab) => {
+              const passed = Boolean(progress.labs[lab.id]?.passed);
+              const selected = activeLabId === lab.id;
+              return (
+                <button
+                  key={lab.id}
+                  type="button"
+                  onClick={() => setActiveLabId(lab.id)}
+                  className={`text-left rounded-2xl border p-4 transition-all ${
+                    selected
+                      ? 'border-emerald-600 bg-emerald-50/40 ring-1 ring-emerald-600/20'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                      {renderLabIcon(lab.id)}
+                      ห้องที่ {lab.order}
+                    </span>
+                    <span
+                      className={`text-xs font-bold ${
+                        passed ? 'text-emerald-700' : 'text-slate-500'
+                      }`}
+                    >
+                      {passed ? 'ผ่านแล้ว ✓' : `+${lab.rewardCoins} เหรียญ`}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">{lab.subtitleTh}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+            <strong className="text-slate-900">หัวใจสำคัญ ({activeLab.shortTitleTh}):</strong>{' '}
+            {activeLab.conceptSummaryTh}
+          </div>
+
+          {activeLabId === 'circuit_lab' && (
+            <CircuitScienceLab
+              alreadyPassed={Boolean(progress.labs.circuit_lab?.passed)}
+              saving={savingLab}
+              onCompleteLab={handleCompleteVisualLab}
+            />
+          )}
+          {activeLabId === 'density_lab' && (
+            <DensityScienceLab
+              alreadyPassed={Boolean(progress.labs.density_lab?.passed)}
+              saving={savingLab}
+              onCompleteLab={handleCompleteVisualLab}
+            />
+          )}
+          {activeLabId === 'astronomy_lab' && (
+            <AstronomyScienceLab
+              alreadyPassed={Boolean(progress.labs.astronomy_lab?.passed)}
+              saving={savingLab}
+              onCompleteLab={handleCompleteVisualLab}
+            />
+          )}
+        </div>
+      )}
+
+      {/* ==================== SECTION 2: 5-STAGE SCAFFOLDED SCIENCE QUEST ==================== */}
+      {sectionTab === 'quest_stages' && !activeStage && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h1 className="text-xl font-bold text-slate-900">
-                วิทยาศาสตร์สนุก · 3 ห้องทดลองจำลองภาพจริง
-              </h1>
-              <p className="mt-1 text-xs text-slate-600">
-                ลงมือต่อวงจรไฟฟ้า ปรับความหนาแน่นลอย–จม และหมุนวงโคจรข้างขึ้น–ข้างแรมด้วยตัวเอง เพื่อให้เข้าใจหลักวิทย์ ม.1 โดยไม่ต้องท่องจำ
+              <h2 className="text-base font-bold text-slate-900">
+                เลือกด่านไต่ระดับวิทยาศาสตร์ 5 ขั้น (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
+              </h2>
+              <p className="text-xs text-slate-600">
+                เกณฑ์ผ่านแต่ละด่าน: ตอบถูกอย่างน้อย 4 จาก 5 ข้อ (80%) หากไม่มั่นใจกดขอคำใบ้ทีละขั้นได้ทันที
               </p>
             </div>
           </div>
 
-          <div className="text-right font-mono tabular-nums">
-            <div className="text-xs text-slate-500">ความคืบหน้าห้องทดลอง</div>
-            <div className="text-xl font-bold text-[#0F4C81]">{passedCount}/3 ห้อง</div>
-            <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-amber-700">
-              <Coins className="h-3.5 w-3.5" />
-              ผ่านครบ 3 ห้องรับโบนัสเพิ่ม +{SCIENCE_ALL_LABS_BONUS_COINS} เหรียญ
-            </div>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {SCIENCE_QUEST_STAGES.map((st) => {
+              const rec = progress.stages[st.id];
+              const passed = Boolean(rec?.passed);
+              return (
+                <div
+                  key={st.id}
+                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                      <span>{st.topicTagTh}</span>
+                      <span
+                        className={`font-bold ${passed ? 'text-emerald-700' : 'text-amber-700'}`}
+                      >
+                        {passed ? 'ผ่านด่านแล้ว ✓' : `รางวัล +${st.rewardCoins} เหรียญ`}
+                      </span>
+                    </div>
+
+                    <h3 className="mt-2 text-base font-bold text-slate-900">{st.titleTh}</h3>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{st.descriptionTh}</p>
+
+                    <div className="mt-4 flex items-center gap-3 text-xs text-slate-600 tabular-nums">
+                      <span>
+                        คะแนนสูงสุด: <strong className="text-slate-900">{rec?.bestScore ?? 0}/5</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>ฝึกแล้ว {rec?.attempts ?? 0} ครั้ง</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => startStage(st.id)}
+                    className={`mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                      passed
+                        ? 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                        : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                    }`}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {passed ? 'ฝึกทบทวนด่านนี้อีกครั้ง' : 'เริ่มทำด่านนี้ (5 ข้อ)'}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
+      )}
 
-        {/* Lab Selector Tabs */}
-        <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-3">
-          {SCIENCE_VISUAL_LABS.map((lab) => {
-            const passed = Boolean(progress.scienceLabs[lab.id]?.passed);
-            const isActive = activeLabId === lab.id;
-            const Icon =
-              lab.id === 'circuit_lab' ? Zap : lab.id === 'density_lab' ? Droplets : Moon;
+      {/* ==================== ACTIVE STAGE QUESTION RUNNER ==================== */}
+      {sectionTab === 'quest_stages' && activeStage && !stageResult && (
+        <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+          {(() => {
+            const q = activeStage.questions[qIndex];
+            if (!q) return null;
+            const isCorrectChoice = selectedChoice === q.correctIndex;
             return (
-              <button
-                key={lab.id}
-                type="button"
-                onClick={() => {
-                  setActiveLabId(lab.id);
-                  setBanner(null);
-                }}
-                className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
-                  isActive
-                    ? 'border-[#0F4C81] bg-sky-50/70'
-                    : 'border-slate-200 bg-white hover:bg-slate-50'
-                }`}
-              >
-                <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                    passed
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : isActive
-                        ? 'bg-[#0F4C81] text-white'
-                        : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {passed ? <CheckCircle2 className="h-5 w-5" /> : <Icon className="h-5 w-5" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-slate-900">
-                    {lab.order}. {lab.shortTitleTh}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    {passed ? 'ผ่านครบ 3 ภารกิจแล้ว' : `3 ภารกิจ · +${lab.rewardCoins} เหรียญ`}
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStageId(null)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    กลับหน้ารวม 5 ด่าน
+                  </button>
+
+                  <div className="text-xs font-semibold text-slate-600 tabular-nums">
+                    {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeStage.questions.length}
                   </div>
                 </div>
-              </button>
+
+                {/* Progress Bars */}
+                <div className="grid grid-cols-5 gap-2">
+                  {activeStage.questions.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className={`h-2 rounded-full ${
+                        idx < qIndex
+                          ? 'bg-emerald-500'
+                          : idx === qIndex
+                            ? 'bg-emerald-700'
+                            : 'bg-slate-200'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                {/* Question Prompt & Visual Cue */}
+                <div className="space-y-3">
+                  <h2 className="text-lg sm:text-xl font-bold leading-snug text-slate-900">
+                    {q.promptTh}
+                  </h2>
+                  {q.visualCueTh && (
+                    <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs font-medium text-emerald-950">
+                      <Lightbulb className="h-4 w-4 shrink-0 text-emerald-700 mt-0.5" />
+                      <span>{q.visualCueTh}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Progressive 3-Step Hint Box */}
+                <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-950">
+                      ตัวช่วยคิดทีละขั้น (เปิดได้สูงสุด 3 ขั้น ไม่หักคะแนน!)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={hintStep >= 3}
+                      onClick={handleRevealNextHint}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                      {hintStep === 0
+                        ? 'ขอคำใบ้ขั้นที่ 1 (หลักการสำคัญ)'
+                        : hintStep === 1
+                          ? 'ขอคำใบ้ขั้นที่ 2 (วิเคราะห์ทีละขั้น)'
+                          : hintStep === 2
+                            ? 'ขอคำใบ้ขั้นที่ 3 (ชี้แนวคำตอบ)'
+                            : 'เปิดคำใบ้ครบ 3 ขั้นแล้ว'}
+                    </button>
+                  </div>
+
+                  {hintStep > 0 && (
+                    <ol className="space-y-2 pt-1 text-xs text-amber-950">
+                      {q.hints.slice(0, hintStep).map((hintText, idx) => (
+                        <li
+                          key={idx}
+                          className="rounded-lg border border-amber-200 bg-white px-3 py-2 leading-relaxed"
+                        >
+                          <strong className="text-amber-800">ขั้นที่ {idx + 1}:</strong> {hintText}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+
+                {/* Choices */}
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {q.choices.map((choiceText, idx) => {
+                    const isSelected = selectedChoice === idx;
+                    const showCorrect = checkedState === 'CONFIRMED' && idx === q.correctIndex;
+                    const showWrong =
+                      checkedState === 'CONFIRMED' && isSelected && idx !== q.correctIndex;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={checkedState === 'CONFIRMED'}
+                        onClick={() => setSelectedChoice(idx)}
+                        className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm font-semibold transition-all ${
+                          showCorrect
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                            : showWrong
+                              ? 'border-red-400 bg-red-50 text-red-900'
+                              : isSelected
+                                ? 'border-emerald-600 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-600/30'
+                                : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                            showCorrect
+                              ? 'bg-emerald-600 text-white'
+                              : showWrong
+                                ? 'bg-red-600 text-white'
+                                : isSelected
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {CHOICE_LETTERS[idx]}
+                        </span>
+                        <span>{choiceText}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Feedback Area */}
+                {checkedState === 'RETRY_HINT' && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-950">
+                    ยังไม่ตรงนิดเดียวครับ! ระบบเปิดคำใบ้เพิ่มให้ด้านบนแล้ว ลองอ่านคำใบ้แล้วเลือกคำตอบใหม่อีก 1 ครั้งได้เลย
+                  </div>
+                )}
+
+                {checkedState === 'CONFIRMED' && (
+                  <div
+                    className={`rounded-xl border px-4 py-3.5 text-xs leading-relaxed ${
+                      isCorrectChoice
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                        : 'border-slate-200 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <div className="font-bold mb-1">
+                      {isCorrectChoice
+                        ? 'ถูกต้อง เก่งมากครับ!'
+                        : `คำตอบที่ถูกต้องคือข้อ ${CHOICE_LETTERS[q.correctIndex]}. ${q.choices[q.correctIndex]}`}
+                    </div>
+                    <p>{q.explanationTh}</p>
+                  </div>
+                )}
+
+                {/* Action Footer */}
+                <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+                  {checkedState !== 'CONFIRMED' ? (
+                    <button
+                      type="button"
+                      disabled={selectedChoice === null}
+                      onClick={handleCheckCurrentQuestion}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      ตรวจคำตอบ
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={submittingStage}
+                      onClick={() => void handleNextQuestionOrFinish()}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F4C81] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {submittingStage
+                        ? 'กำลังตรวจและบันทึกผล...'
+                        : qIndex < activeStage.questions.length - 1
+                          ? 'ไปข้อถัดไป'
+                          : 'ส่งผลและสรุปคะแนนด่านนี้'}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </>
             );
-          })}
-        </div>
-      </div>
-
-      {banner && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-xs font-medium ${
-            banner.kind === 'success'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-800'
-          }`}
-        >
-          {banner.text}
+          })()}
         </div>
       )}
 
-      {/* Concept Summary Strip */}
-      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
-        <strong className="text-slate-900">หัวใจสำคัญ ({activeLab.shortTitleTh}):</strong>{' '}
-        {activeLab.conceptSummaryTh}
-      </div>
+      {/* ==================== STAGE RESULT SUMMARY ==================== */}
+      {sectionTab === 'quest_stages' && stageResult && (
+        <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-6 text-center space-y-5">
+          <div
+            className={`mx-auto flex h-14 w-14 items-center justify-center rounded-2xl ${
+              stageResult.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            {stageResult.passed ? <CheckCircle2 className="h-8 w-8" /> : <RotateCcw className="h-7 w-7" />}
+          </div>
 
-      {activeLabId === 'circuit_lab' && (
-        <CircuitScienceLab
-          alreadyPassed={Boolean(progress.scienceLabs.circuit_lab?.passed)}
-          saving={saving}
-          onCompleteLab={handleCompleteLab}
-        />
-      )}
-      {activeLabId === 'density_lab' && (
-        <DensityScienceLab
-          alreadyPassed={Boolean(progress.scienceLabs.density_lab?.passed)}
-          saving={saving}
-          onCompleteLab={handleCompleteLab}
-        />
-      )}
-      {activeLabId === 'astronomy_lab' && (
-        <AstronomyScienceLab
-          alreadyPassed={Boolean(progress.scienceLabs.astronomy_lab?.passed)}
-          saving={saving}
-          onCompleteLab={handleCompleteLab}
-        />
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-slate-500">{stageResult.stage.titleTh}</div>
+            <h2 className="text-2xl font-bold text-slate-900">
+              {stageResult.passed ? 'ผ่านด่านเรียบร้อยแล้ว!' : 'อีกนิดเดียว ลองใหม่อีกรอบนะ!'}
+            </h2>
+            <p className="text-sm text-slate-600 tabular-nums">
+              ทำถูก <strong>{stageResult.correctCount} / {stageResult.totalQuestions} ข้อ</strong>{' '}
+              (เกณฑ์ผ่าน {stageResult.stage.passMinCorrect}/{stageResult.totalQuestions} ข้อ)
+            </p>
+          </div>
+
+          {stageResult.coinsAwarded > 0 && (
+            <div className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-900 tabular-nums">
+              <Coins className="h-4 w-4 text-amber-600" />
+              รับรางวัล +{stageResult.coinsAwarded} เหรียญเข้าบัญชีแล้ว!
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStageResult(null);
+                setActiveStageId(null);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              กลับหน้ารวม 5 ด่าน
+            </button>
+
+            {!stageResult.passed ? (
+              <button
+                type="button"
+                onClick={() => startStage(stageResult.stage.id)}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                ลองทำด่านนี้อีกครั้ง
+              </button>
+            ) : (
+              (() => {
+                const nextStage = SCIENCE_QUEST_STAGES.find(
+                  (s) => s.order === stageResult.stage.order + 1
+                );
+                if (nextStage) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => startStage(nextStage.id)}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      ลุยด่านถัดไป: {nextStage.shortTitleTh}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  );
+                }
+                return null;
+              })()
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

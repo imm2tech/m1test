@@ -33,6 +33,7 @@ import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
 import { createUserControlRouter } from './userControlRoutes.ts';
 import { createMathFoundationRouter } from './mathFoundationRoutes.ts';
 import { createEnglishFoundationRouter } from './englishFoundationRoutes.ts';
+import { createScienceFoundationRouter } from './scienceFoundationRoutes.ts';
 import { createAdminCommandRouter } from './adminCommandRoutes.ts';
 import { createLearningSuiteRouter } from './learningSuiteRoutes.ts';
 import { createMultiplayerHub } from './multiplayerRoutes.ts';
@@ -2551,6 +2552,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // Mandatory English Fun Lab & 5-Stage Scaffolded English Quest (Server-Authoritative Verification & Rewards)
   router.use(
     createEnglishFoundationRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Mandatory Science Fun Lab & 5-Stage Scaffolded Science Quest (Server-Authoritative Verification & Rewards)
+  router.use(
+    createScienceFoundationRouter(db, {
       sessionCookieName: SESSION_COOKIE_NAME,
       googleTokenVerifier: options.googleTokenVerifier,
       firebasePrincipalResolver: options.firebasePrincipalResolver,

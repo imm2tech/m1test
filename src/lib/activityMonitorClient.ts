@@ -45,6 +45,7 @@ export type CoinLedgerSourceType =
   | 'game_goal_bonus'
   | 'math_foundation_bonus'
   | 'english_foundation_bonus'
+  | 'science_foundation_bonus'
   | 'treasure_chest'
   | 'pet_feed'
   | 'shop_accessory'

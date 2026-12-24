@@ -4,6 +4,7 @@ import {
   BellRing,
   Calculator,
   CheckCircle2,
+  FlaskConical,
   Gamepad2,
   Languages,
   Lock,
@@ -72,6 +73,17 @@ import {
   createDefaultEnglishFoundationProgress,
   evaluateEnglishFoundationGate,
 } from '../lib/englishFunLabTypes';
+import {
+  adminFetchScienceFoundationOverview,
+  adminScienceFoundationAction,
+} from '../lib/scienceFunLabClient';
+import {
+  SCIENCE_QUEST_STAGES,
+  SCIENCE_VISUAL_LABS,
+  UserScienceFoundationProgress,
+  createDefaultScienceFoundationProgress,
+  evaluateScienceFoundationGate,
+} from '../lib/scienceFunLabTypes';
 import { formatDateTimeTh } from '../lib/storageEngine';
 
 interface AdminLiveControlPanelProps {
@@ -173,6 +185,10 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     Record<string, UserEnglishFoundationProgress>
   >({});
   const [englishInspectUser, setEnglishInspectUser] = useState<AuthUser | null>(null);
+  const [scienceProgressMap, setScienceProgressMap] = useState<
+    Record<string, UserScienceFoundationProgress>
+  >({});
+  const [scienceInspectUser, setScienceInspectUser] = useState<AuthUser | null>(null);
 
   const isSuperAdmin = currentAdmin.role === 'SUPER_ADMIN';
 
@@ -180,10 +196,11 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
-      const [res, mathRes, englishRes] = await Promise.all([
+      const [res, mathRes, englishRes, scienceRes] = await Promise.all([
         adminFetchAllUserControls(),
         adminFetchMathFoundationOverview().catch(() => null),
         adminFetchEnglishFoundationOverview().catch(() => null),
+        adminFetchScienceFoundationOverview().catch(() => null),
       ]);
       setControlsMap(res.controls);
       setTodayProgressMap(res.todayProgressByUid ?? {});
@@ -194,6 +211,9 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
       }
       if (englishRes?.progressByUid) {
         setEnglishProgressMap(englishRes.progressByUid);
+      }
+      if (scienceRes?.progressByUid) {
+        setScienceProgressMap(scienceRes.progressByUid);
       }
       if (res.globalControl.globalGameKillReason) {
         setGlobalKillReason(res.globalControl.globalGameKillReason);
@@ -633,8 +653,55 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     }
   };
 
+  const handleToggleGlobalScienceMandatory = async () => {
+    const nextMandatory = !(globalControl.scienceFoundationMandatory !== false);
+    setBusyKey('global_science_mandatory');
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await adminUpdateGlobalLiveControl({
+        scienceFoundationMandatory: nextMandatory,
+      });
+      setGlobalControl(res.globalControl);
+      setNotice(
+        nextMandatory
+          ? 'เปิดบังคับ "ทุกคนต้องผ่านวิทย์สนุกปูพื้นฐานก่อน" ทั่วทั้งระบบแล้ว (มีผลทันที)'
+          : 'ปิดการบังคับวิทย์สนุกปูพื้นฐานชั่วคราวแล้ว นักเรียนเข้าเกมและข้อสอบได้ปกติ'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'เปลี่ยนการตั้งค่าบังคับวิทย์พื้นฐานไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAdminScienceAction = async (
+    u: AuthUser,
+    action: 'bypass' | 'unbypass' | 'reset'
+  ) => {
+    setBusyKey(`science_${action}_${u.id}`);
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const updated = await adminScienceFoundationAction(u.id, action);
+      setScienceProgressMap((prev) => ({ ...prev, [u.id]: updated }));
+      setNotice(
+        action === 'bypass'
+          ? `อนุมัติปลดล็อกข้ามด่านวิทย์ปูพื้นฐานให้ ${u.displayName} เรียบร้อยแล้ว`
+          : action === 'unbypass'
+            ? `ยกเลิกการข้ามด่านวิทย์ปูพื้นฐานของ ${u.displayName} แล้ว`
+            : `รีเซ็ตความคืบหน้าวิทย์ปูพื้นฐานของ ${u.displayName} ให้เริ่มเรียนใหม่ทั้งหมดแล้ว`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'อัปเดตสถานะวิทย์พื้นฐานไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const mathMandatoryOn = globalControl.mathFoundationMandatory !== false;
   const englishMandatoryOn = globalControl.englishFoundationMandatory !== false;
+  const scienceMandatoryOn = globalControl.scienceFoundationMandatory !== false;
   const studentUsers = useMemo(() => users.filter((u) => u.role === 'STUDENT'), [users]);
   const mathPassedStudentsCount = useMemo(
     () =>
@@ -651,6 +718,14 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
         return rec.completed || rec.adminBypassed;
       }).length,
     [studentUsers, englishProgressMap]
+  );
+  const sciencePassedStudentsCount = useMemo(
+    () =>
+      studentUsers.filter((u) => {
+        const rec = scienceProgressMap[u.id] ?? createDefaultScienceFoundationProgress(u.id);
+        return rec.completed || rec.adminBypassed;
+      }).length,
+    [studentUsers, scienceProgressMap]
   );
 
   return (
@@ -846,6 +921,51 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
             }`}
           >
             {englishMandatoryOn ? (
+              <>
+                <ToggleRight className="h-4 w-4" />
+                บังคับทุกคน (เปิดอยู่)
+              </>
+            ) : (
+              <>
+                <ToggleLeft className="h-4 w-4" />
+                ปิดการบังคับอยู่ (กดเพื่อเปิด)
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Mandatory Science Foundation Global Policy Bar */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
+            scienceMandatoryOn
+              ? 'border-emerald-600/30 bg-emerald-50/70'
+              : 'border-slate-200 bg-slate-50/70'
+          }`}
+        >
+          <div className="space-y-1 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+              <FlaskConical className="h-4 w-4 text-emerald-700" />
+              <span>ด่านบังคับ: ทุกคนต้องผ่าน "วิทย์สนุกปูพื้นฐาน" (3 ห้องทดลอง + 5 ด่าน) ก่อนเข้าเกมและห้องสอบ</span>
+            </div>
+            <p className="text-[11px] text-slate-600 tabular-nums">
+              สถานะนักเรียนทั้งหมด: ผ่านหรือปลดล็อกแล้ว{' '}
+              <strong className="text-emerald-700">
+                {sciencePassedStudentsCount} / {studentUsers.length} คน
+              </strong>{' '}
+              · นักเรียนที่ยังไม่ผ่านจะถูกพามาเรียนวิทย์สนุกปูพื้นฐานก่อนโดยอัตโนมัติ
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey === 'global_science_mandatory'}
+            onClick={() => void handleToggleGlobalScienceMandatory()}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition whitespace-nowrap ${
+              scienceMandatoryOn
+                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {scienceMandatoryOn ? (
               <>
                 <ToggleRight className="h-4 w-4" />
                 บังคับทุกคน (เปิดอยู่)
@@ -1080,6 +1200,35 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                                 </div>
                               );
                             })()}
+                          {u.role === 'STUDENT' &&
+                            (() => {
+                              const sp =
+                                scienceProgressMap[u.id] ??
+                                createDefaultScienceFoundationProgress(u.id);
+                              const sg = evaluateScienceFoundationGate({
+                                role: u.role,
+                                progress: sp,
+                                mandatoryEnabled: scienceMandatoryOn,
+                              });
+                              return (
+                                <div className="text-[11px] tabular-nums">
+                                  <span
+                                    className={
+                                      sg.isPassed || sp.adminBypassed
+                                        ? 'font-semibold text-emerald-700'
+                                        : 'font-semibold text-emerald-800'
+                                    }
+                                  >
+                                    วิทย์ปูพื้นฐาน:{' '}
+                                    {sg.isPassed
+                                      ? `ผ่านครบ ${sg.totalPassedUnits}/${sg.totalRequiredUnits} ✓`
+                                      : sp.adminBypassed
+                                        ? `ปลดล็อกพิเศษ (${sg.totalPassedUnits}/${sg.totalRequiredUnits})`
+                                        : `กำลังเรียน ${sg.totalPassedUnits}/${sg.totalRequiredUnits} (แล็บ ${sg.labsPassedCount}/3 · ด่าน ${sg.stagesPassedCount}/5)`}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                         </div>
                       </td>
 
@@ -1153,6 +1302,14 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                               >
                                 <Languages className="h-3.5 w-3.5" />
                                 อังกฤษพื้นฐาน
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setScienceInspectUser(u)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                              >
+                                <FlaskConical className="h-3.5 w-3.5" />
+                                วิทย์พื้นฐาน
                               </button>
                             </>
                           )}
@@ -2396,6 +2553,155 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setEnglishInspectUser(null)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* ==================== MODAL 8: SCIENCE FOUNDATION 5-TOPIC PROGRESS & OVERRIDE ==================== */}
+      {scienceInspectUser &&
+        (() => {
+          const sp =
+            scienceProgressMap[scienceInspectUser.id] ??
+            createDefaultScienceFoundationProgress(scienceInspectUser.id);
+          const sg = evaluateScienceFoundationGate({
+            role: scienceInspectUser.role,
+            progress: sp,
+            mandatoryEnabled: scienceMandatoryOn,
+          });
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      พัฒนาการวิทย์สนุกปูพื้นฐาน — {scienceInspectUser.displayName}
+                    </h3>
+                    <p className="text-xs text-slate-500 tabular-nums">
+                      @{scienceInspectUser.username} · ผ่านแล้ว {sg.totalPassedUnits}/{sg.totalRequiredUnits} ด่าน ({sg.overallPercent}%)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScienceInspectUser(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                  {/* 3 Visual Labs */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-900">
+                      ส่วนที่ 1: ห้องทดลองวิทย์ภาพ ({sg.labsPassedCount}/3)
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {SCIENCE_VISUAL_LABS.map((lab) => {
+                        const rec = sp.labs[lab.id];
+                        return (
+                          <div
+                            key={lab.id}
+                            className={`rounded-xl border p-3 ${
+                              rec?.passed
+                                ? 'border-emerald-200 bg-emerald-50/70'
+                                : 'border-slate-200 bg-slate-50'
+                            }`}
+                          >
+                            <div className="font-bold text-slate-900">{lab.shortTitleTh}</div>
+                            <div
+                              className={`mt-1 text-[11px] font-semibold ${
+                                rec?.passed ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {rec?.passed ? 'ผ่านครบ 3 ภารกิจ ✓' : 'ยังไม่ผ่าน'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 5 Quest Stages Breakdown */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-900">
+                      ส่วนที่ 2: บันไดไต่ระดับวิทย์ 5 บทหลัก ({sg.stagesPassedCount}/5)
+                    </div>
+                    <div className="space-y-2">
+                      {SCIENCE_QUEST_STAGES.map((st) => {
+                        const rec = sp.stages[st.id];
+                        return (
+                          <div
+                            key={st.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-900">{st.titleTh}</div>
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                คะแนนสูงสุด {rec?.bestScore ?? 0}/5 · ฝึก {rec?.attempts ?? 0} ครั้ง · ขอคำใบ้รวม {rec?.hintsUsedTotal ?? 0} ครั้ง
+                              </div>
+                            </div>
+                            <span
+                              className={`font-bold ${
+                                rec?.passed ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {rec?.passed ? 'ผ่านแล้ว ✓' : 'ต้องฝึกเพิ่ม'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Admin Override Controls */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
+                    <div className="font-bold text-slate-900">เครื่องมือจัดการของผู้ดูแลระบบ</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!sp.adminBypassed ? (
+                        <button
+                          type="button"
+                          disabled={busyKey === `science_bypass_${scienceInspectUser.id}`}
+                          onClick={() => void handleAdminScienceAction(scienceInspectUser, 'bypass')}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          <Unlock className="h-3.5 w-3.5" />
+                          อนุมัติปลดล็อกข้ามด่าน (Bypass)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyKey === `science_unbypass_${scienceInspectUser.id}`}
+                          onClick={() => void handleAdminScienceAction(scienceInspectUser, 'unbypass')}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          ยกเลิกการข้ามด่าน (กลับไปบังคับ)
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={busyKey === `science_reset_${scienceInspectUser.id}`}
+                        onClick={() => void handleAdminScienceAction(scienceInspectUser, 'reset')}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-800 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        รีเซ็ตให้เรียนใหม่ทั้งหมด
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-slate-100 px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setScienceInspectUser(null)}
                     className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     ปิดหน้าต่าง

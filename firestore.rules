@@ -122,6 +122,7 @@ service cloud.firestore {
           'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
           'globalGameKillReason', 'mathFoundationMandatory', 'mathFoundationMessageTh',
           'englishFoundationMandatory', 'englishFoundationMessageTh',
+          'scienceFoundationMandatory', 'scienceFoundationMessageTh',
           'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
           'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
           'updatedByUid', 'updatedAt'
@@ -134,6 +135,8 @@ service cloud.firestore {
         (!('mathFoundationMessageTh' in data) || (data.mathFoundationMessageTh is string && data.mathFoundationMessageTh.size() <= 300)) &&
         (!('englishFoundationMandatory' in data) || data.englishFoundationMandatory is bool) &&
         (!('englishFoundationMessageTh' in data) || (data.englishFoundationMessageTh is string && data.englishFoundationMessageTh.size() <= 300)) &&
+        (!('scienceFoundationMandatory' in data) || data.scienceFoundationMandatory is bool) &&
+        (!('scienceFoundationMessageTh' in data) || (data.scienceFoundationMessageTh is string && data.scienceFoundationMessageTh.size() <= 300)) &&
         data.globalAlertId is string && data.globalAlertId.size() <= 80 &&
         data.globalAlertTitle is string && data.globalAlertTitle.size() <= 140 &&
         data.globalAlertBody is string && data.globalAlertBody.size() <= 600 &&
@@ -170,6 +173,30 @@ service cloud.firestore {
     }
 
     function isValidEnglishFoundation(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'labs', 'stages', 'completed', 'completedAt',
+          'completionBonusClaimed', 'adminBypassed', 'adminBypassByUid',
+          'adminBypassAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'labs', 'stages', 'completed', 'completedAt',
+          'completionBonusClaimed', 'adminBypassed', 'adminBypassByUid',
+          'adminBypassAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.labs is map &&
+        data.stages is map &&
+        data.completed is bool &&
+        data.completedAt is string && data.completedAt.size() <= 64 &&
+        data.completionBonusClaimed is bool &&
+        data.adminBypassed is bool &&
+        data.adminBypassByUid is string && data.adminBypassByUid.size() <= 128 &&
+        data.adminBypassAt is string && data.adminBypassAt.size() <= 64 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidScienceFoundation(data, uid) {
       return data.keys().hasAll([
           'uid', 'labs', 'stages', 'completed', 'completedAt',
           'completionBonusClaimed', 'adminBypassed', 'adminBypassByUid',
@@ -548,6 +575,7 @@ service cloud.firestore {
             'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
             'globalGameKillReason', 'mathFoundationMandatory', 'mathFoundationMessageTh',
             'englishFoundationMandatory', 'englishFoundationMessageTh',
+            'scienceFoundationMandatory', 'scienceFoundationMessageTh',
             'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
             'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
             'updatedByUid', 'updatedAt'
@@ -609,6 +637,42 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         (
           // Tier 1: Admin can bypass, unbypass, or reset student English foundation state
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'labs', 'stages', 'completed', 'completedAt',
+              'completionBonusClaimed', 'adminBypassed', 'adminBypassByUid',
+              'adminBypassAt', 'updatedAt'
+            ])) ||
+          // Tier 2: Student owner can ONLY sync non-bypass progress fields (cannot self-bypass)
+          (isOwner(uid) && isActiveUser() &&
+            incoming().adminBypassed == existing().adminBypassed &&
+            incoming().adminBypassByUid == existing().adminBypassByUid &&
+            incoming().adminBypassAt == existing().adminBypassAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'labs', 'stages', 'completed', 'completedAt',
+              'completionBonusClaimed', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Per-Student Mandatory Science Fun Lab Progress (Owner syncs own progress; Admin can bypass or reset)
+    match /science_foundation/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isActiveLinkedParent(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isSignedIn() &&
+        isValidScienceFoundation(incoming(), uid) &&
+        (
+          isAdmin() ||
+          (isOwner(uid) && isActiveUser() && incoming().adminBypassed == false && incoming().adminBypassByUid == '' && incoming().adminBypassAt == '')
+        );
+      allow update: if isValidId(uid) &&
+        isSignedIn() &&
+        isValidScienceFoundation(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        (
+          // Tier 1: Admin can bypass, unbypass, or reset student Science foundation state
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'labs', 'stages', 'completed', 'completedAt',

@@ -63,6 +63,7 @@ const SOURCE_LABELS: Record<string, string> = {
   game_goal_bonus: 'โบนัสเป้าหมายเกมรายวัน',
   math_foundation_bonus: 'รางวัลคณิตสนุกปูพื้นฐาน',
   english_foundation_bonus: 'รางวัลอังกฤษสนุกปูพื้นฐาน',
+  science_foundation_bonus: 'รางวัลวิทย์สนุกปูพื้นฐาน',
   treasure_chest: 'หีบสมบัติประจำวัน',
   pet_feed: 'ขนมปลาคู่หู',
   shop_accessory: 'เครื่องแต่งกายคู่หู',

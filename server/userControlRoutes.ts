@@ -853,6 +853,8 @@ export function createUserControlRouter(
       mathFoundationMessageTh?: string;
       englishFoundationMandatory?: boolean;
       englishFoundationMessageTh?: string;
+      scienceFoundationMandatory?: boolean;
+      scienceFoundationMessageTh?: string;
       sendGlobalAlert?: {
         title?: string;
         body?: string;
@@ -880,6 +882,14 @@ export function createUserControlRouter(
       next.englishFoundationMessageTh =
         sanitizeControlText(body.englishFoundationMessageTh, 300) ||
         DEFAULT_GLOBAL_LIVE_CONTROL.englishFoundationMessageTh;
+    }
+    if (typeof body.scienceFoundationMandatory === 'boolean') {
+      next.scienceFoundationMandatory = body.scienceFoundationMandatory;
+    }
+    if (typeof body.scienceFoundationMessageTh === 'string') {
+      next.scienceFoundationMessageTh =
+        sanitizeControlText(body.scienceFoundationMessageTh, 300) ||
+        DEFAULT_GLOBAL_LIVE_CONTROL.scienceFoundationMessageTh;
     }
 
     if (typeof body.globalGameKillSwitch === 'boolean') {

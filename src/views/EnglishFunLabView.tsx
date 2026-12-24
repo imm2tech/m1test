@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Award,
   BookOpen,
-  Calculator,
   CheckCircle2,
   Clock,
   Coins,
@@ -54,9 +53,9 @@ interface EnglishFunLabViewProps {
   progress: UserEnglishFoundationProgress;
   mandatoryEnabled: boolean;
   mandatoryMessageTh: string;
-  mathStillBlocked?: boolean;
+  nextBlockedLabLabel?: string;
+  onGoToNextBlockedLab?: () => void;
   onProgressChange: (next: UserEnglishFoundationProgress) => void;
-  onGoToMathLab?: () => void;
   onGoToGameArena?: () => void;
   onGoToExam?: () => void;
 }
@@ -72,9 +71,9 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
   progress,
   mandatoryEnabled,
   mandatoryMessageTh,
-  mathStillBlocked = false,
+  nextBlockedLabLabel,
+  onGoToNextBlockedLab,
   onProgressChange,
-  onGoToMathLab,
   onGoToGameArena,
   onGoToExam,
 }) => {
@@ -146,8 +145,8 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
         kind: 'success',
         text:
           res.completionBonusAwarded > 0
-            ? mathStillBlocked
-              ? `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) เหลือไปผ่านคณิตสนุกปูพื้นฐานเพื่อปลดล็อกลานเกมและห้องสอบครับ`
+            ? nextBlockedLabLabel
+              ? `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) เหลือไปผ่าน "${nextBlockedLabLabel}" ต่อเพื่อปลดล็อกลานเกมและห้องสอบครับ`
               : `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบทั้ง 8 ด่าน ปลดล็อกลานเกมและห้องสอบแล้ว (+${res.coinsAwarded} เหรียญ)`
             : res.coinsAwarded > 0
               ? `ยอดเยี่ยม! ผ่านห้องทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว รับ +${res.coinsAwarded} เหรียญ`
@@ -251,8 +250,8 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
       if (res.completionBonusAwarded > 0) {
         setBannerMsg({
           kind: 'success',
-          text: mathStillBlocked
-            ? `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) กดไปต่อที่ "คณิตสนุกปูพื้นฐาน" เพื่อปลดล็อกครบทั้ง 2 วิชาได้เลยครับ`
+          text: nextBlockedLabLabel
+            ? `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) กดไปต่อที่ "${nextBlockedLabLabel}" เพื่อปลดล็อกต่อได้เลยครับ`
             : `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว ปลดล็อกลานเกมและห้องสอบเต็มรูปแบบทันที (+${res.coinsAwarded} เหรียญ)`,
         });
       }
@@ -333,16 +332,21 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
               <span>ด่านไต่ระดับ: {gate.stagesPassedCount}/{gate.stagesTotal}</span>
             </div>
 
-            {gate.isUnlocked && mathStillBlocked && onGoToMathLab ? (
-              <button
-                type="button"
-                onClick={onGoToMathLab}
-                className="w-full inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
-              >
-                <Calculator className="h-3.5 w-3.5" />
-                ไปปลดล็อกคณิตสนุกปูพื้นฐานต่อ
-              </button>
-            ) : gate.isUnlocked && !mathStillBlocked && (onGoToGameArena || onGoToExam) ? (
+            {gate.isUnlocked && nextBlockedLabLabel && onGoToNextBlockedLab ? (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] font-semibold text-amber-800">
+                  ผ่านอังกฤษแล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
+                </div>
+                <button
+                  type="button"
+                  onClick={onGoToNextBlockedLab}
+                  className="w-full inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  ไปปลดล็อก{nextBlockedLabLabel}
+                </button>
+              </div>
+            ) : gate.isUnlocked && (onGoToGameArena || onGoToExam) ? (
               <div className="flex items-center gap-2 pt-1">
                 {onGoToGameArena && (
                   <button

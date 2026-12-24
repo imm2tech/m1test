@@ -544,6 +544,14 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_science_foundation (
+      uid TEXT PRIMARY KEY,
+      data_json TEXT NOT NULL,
+      completed INTEGER NOT NULL DEFAULT 0,
+      admin_bypassed INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS daily_assignments (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,

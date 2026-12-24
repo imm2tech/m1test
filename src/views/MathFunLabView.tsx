@@ -10,7 +10,6 @@ import {
   Gamepad2,
   Grid3X3,
   HelpCircle,
-  Languages,
   Lightbulb,
   Lock,
   PieChart,
@@ -55,8 +54,8 @@ interface MathFunLabViewProps {
   mandatoryEnabled: boolean;
   mandatoryMessageTh: string;
   onProgressChange: (next: UserMathFoundationProgress) => void;
-  englishStillBlocked?: boolean;
-  onGoToEnglishLab?: () => void;
+  nextBlockedLabLabel?: string;
+  onGoToNextBlockedLab?: () => void;
   onGoToGameArena?: () => void;
   onGoToExam?: () => void;
 }
@@ -73,8 +72,8 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   mandatoryEnabled,
   mandatoryMessageTh,
   onProgressChange,
-  englishStillBlocked = false,
-  onGoToEnglishLab,
+  nextBlockedLabLabel,
+  onGoToNextBlockedLab,
   onGoToGameArena,
   onGoToExam,
 }) => {
@@ -341,18 +340,18 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               <span>ด่านไต่ระดับ: {gate.stagesPassedCount}/{gate.stagesTotal}</span>
             </div>
 
-            {gate.isUnlocked && englishStillBlocked && onGoToEnglishLab ? (
+            {gate.isUnlocked && nextBlockedLabLabel && onGoToNextBlockedLab ? (
               <div className="space-y-1.5 pt-1">
                 <div className="text-[11px] font-semibold text-amber-800">
-                  ผ่านคณิตแล้ว! เหลือปลดล็อก "อังกฤษสนุกปูพื้นฐาน" อีก 1 วิชา
+                  ผ่านคณิตแล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
                 </div>
                 <button
                   type="button"
-                  onClick={onGoToEnglishLab}
+                  onClick={onGoToNextBlockedLab}
                   className="w-full inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
                 >
-                  <Languages className="h-3.5 w-3.5" />
-                  ไปปลดล็อกอังกฤษสนุกปูพื้นฐานต่อ
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  ไปปลดล็อก{nextBlockedLabLabel}
                 </button>
               </div>
             ) : gate.isUnlocked && (onGoToGameArena || onGoToExam) ? (

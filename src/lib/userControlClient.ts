@@ -513,6 +513,8 @@ export interface AdminUpdateGlobalControlPatch {
   mathFoundationMessageTh?: string;
   englishFoundationMandatory?: boolean;
   englishFoundationMessageTh?: string;
+  scienceFoundationMandatory?: boolean;
+  scienceFoundationMessageTh?: string;
   sendGlobalAlert?: {
     title: string;
     body: string;
@@ -547,6 +549,8 @@ export async function adminUpdateGlobalLiveControl(
         mathFoundationMessageTh: saved.mathFoundationMessageTh,
         englishFoundationMandatory: saved.englishFoundationMandatory,
         englishFoundationMessageTh: saved.englishFoundationMessageTh,
+        scienceFoundationMandatory: saved.scienceFoundationMandatory,
+        scienceFoundationMessageTh: saved.scienceFoundationMessageTh,
         globalAlertId: saved.globalAlertId,
         globalAlertTitle: saved.globalAlertTitle,
         globalAlertBody: saved.globalAlertBody,

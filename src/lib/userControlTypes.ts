@@ -104,6 +104,8 @@ export interface GlobalLiveControlRecord {
   mathFoundationMessageTh: string;
   englishFoundationMandatory: boolean;
   englishFoundationMessageTh: string;
+  scienceFoundationMandatory: boolean;
+  scienceFoundationMessageTh: string;
   globalAlertId: string;
   globalAlertTitle: string;
   globalAlertBody: string;
@@ -125,6 +127,9 @@ export const DEFAULT_GLOBAL_LIVE_CONTROL: GlobalLiveControlRecord = {
   englishFoundationMandatory: true,
   englishFoundationMessageTh:
     'ทุกคนต้องผ่านด่าน "อังกฤษสนุกปูพื้นฐาน" ครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับก่อน จึงจะปลดล็อกลานเกมและห้องสอบเต็มรูปแบบครับ',
+  scienceFoundationMandatory: true,
+  scienceFoundationMessageTh:
+    'ทุกคนต้องผ่านด่าน "วิทย์สนุกปูพื้นฐาน" ครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับก่อน จึงจะปลดล็อกลานเกมและห้องสอบเต็มรูปแบบครับ',
   globalAlertId: '',
   globalAlertTitle: '',
   globalAlertBody: '',
@@ -262,6 +267,11 @@ export function normalizeGlobalLiveControl(raw: unknown): GlobalLiveControlRecor
     englishFoundationMessageTh:
       sanitizeControlText(d.englishFoundationMessageTh, 300) ||
       DEFAULT_GLOBAL_LIVE_CONTROL.englishFoundationMessageTh,
+    scienceFoundationMandatory:
+      typeof d.scienceFoundationMandatory === 'boolean' ? d.scienceFoundationMandatory : true,
+    scienceFoundationMessageTh:
+      sanitizeControlText(d.scienceFoundationMessageTh, 300) ||
+      DEFAULT_GLOBAL_LIVE_CONTROL.scienceFoundationMessageTh,
     globalAlertId: sanitizeControlText(d.globalAlertId, 80),
     globalAlertTitle: sanitizeControlText(d.globalAlertTitle, 140),
     globalAlertBody: sanitizeControlText(d.globalAlertBody, 600),

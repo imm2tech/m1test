@@ -1,0 +1,647 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import type { DbUserRow } from './db.ts';
+import { sanitizeText, sha256Hex } from './authCrypto.ts';
+import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { getGlobalLiveControlFromDb } from './userControlRoutes.ts';
+import {
+  SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
+  SCIENCE_QUEST_STAGES,
+  SCIENCE_QUEST_STAGE_IDS,
+  SCIENCE_VISUAL_LABS,
+  SCIENCE_VISUAL_LAB_IDS,
+  createDefaultScienceFoundationProgress,
+  evaluateScienceFoundationGate,
+  normalizeScienceFoundationProgress,
+} from '../src/lib/scienceFunLabTypes.ts';
+import type {
+  ScienceQuestStageId,
+  ScienceVisualLabId,
+  UserScienceFoundationProgress,
+} from '../src/lib/scienceFunLabTypes.ts';
+
+interface ScienceReq extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
+}
+
+export interface ScienceFoundationRouterOptions {
+  sessionCookieName: string;
+  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export function getScienceFoundationFromDb(
+  db: DatabaseSync,
+  uid: string
+): UserScienceFoundationProgress {
+  if (!VALID_UID_REGEX.test(uid)) return createDefaultScienceFoundationProgress(uid);
+  const row = db
+    .prepare('SELECT data_json FROM user_science_foundation WHERE uid = ?')
+    .get(uid) as { data_json: string } | undefined;
+  if (row?.data_json) {
+    try {
+      return normalizeScienceFoundationProgress(uid, JSON.parse(row.data_json));
+    } catch {
+      return createDefaultScienceFoundationProgress(uid);
+    }
+  }
+  // Carry over any previously passed Science visual labs from legacy user_learning_suite
+  const base = createDefaultScienceFoundationProgress(uid);
+  try {
+    const legacy = db
+      .prepare('SELECT data_json FROM user_learning_suite WHERE uid = ?')
+      .get(uid) as { data_json: string } | undefined;
+    if (legacy?.data_json) {
+      const parsed = JSON.parse(legacy.data_json) as {
+        scienceLabs?: Record<string, { passed?: boolean; challengesCleared?: number; passedAt?: string }>;
+      };
+      if (parsed?.scienceLabs && typeof parsed.scienceLabs === 'object') {
+        for (const labId of SCIENCE_VISUAL_LAB_IDS) {
+          const entry = parsed.scienceLabs[labId];
+          if (entry?.passed) {
+            base.labs[labId] = {
+              passed: true,
+              challengesCleared: Math.max(3, Number(entry.challengesCleared) || 3),
+              passedAt: typeof entry.passedAt === 'string' ? entry.passedAt.slice(0, 64) : '',
+            };
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return base;
+}
+
+export function saveScienceFoundationToDb(
+  db: DatabaseSync,
+  record: UserScienceFoundationProgress
+): UserScienceFoundationProgress {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeScienceFoundationProgress(record.uid, {
+    ...record,
+    updatedAt: nowIso,
+  });
+  if (normalized.completed && !normalized.completedAt) {
+    normalized.completedAt = nowIso;
+  }
+  db.prepare(
+    `INSERT INTO user_science_foundation (uid, data_json, completed, admin_bypassed, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(uid) DO UPDATE SET
+       data_json = excluded.data_json,
+       completed = excluded.completed,
+       admin_bypassed = excluded.admin_bypassed,
+       updated_at = excluded.updated_at`
+  ).run(
+    normalized.uid,
+    JSON.stringify(normalized),
+    normalized.completed ? 1 : 0,
+    normalized.adminBypassed ? 1 : 0,
+    nowIso
+  );
+  return normalized;
+}
+
+function awardOneTimeScienceCoins(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName: string;
+    relatedKey: string;
+    sourceLabel: string;
+    detail: string;
+    coins: number;
+    nowIso: string;
+  }
+): { awarded: number; balanceAfter: number } {
+  const existing = db
+    .prepare(
+      `SELECT id, balance_after FROM user_coin_ledger
+       WHERE user_id = ? AND source_type = 'science_foundation_bonus' AND related_run_id = ?
+       LIMIT 1`
+    )
+    .get(params.userId, params.relatedKey) as { id?: string; balance_after?: number } | undefined;
+
+  if (existing?.id) {
+    return { awarded: 0, balanceAfter: Number(existing.balance_after || 0) };
+  }
+
+  const latest = db
+    .prepare(
+      `SELECT balance_after FROM user_coin_ledger
+       WHERE user_id = ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(params.userId) as { balance_after?: number } | undefined;
+
+  const coins = Math.max(1, Math.min(200, Math.round(params.coins)));
+  const prevBalance = Math.max(0, Number(latest?.balance_after || 0));
+  const balanceAfter = prevBalance + coins;
+
+  db.prepare(
+    `INSERT INTO user_coin_ledger (
+      id, user_id, display_name, direction, source_type, source_label,
+      delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+    ) VALUES (?, ?, ?, 'EARN', 'science_foundation_bonus', ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `sfb_${crypto.randomBytes(8).toString('hex')}`,
+    params.userId,
+    sanitizeText(params.displayName || 'นักเรียน', 80),
+    sanitizeText(params.sourceLabel, 120),
+    coins,
+    Math.round(coins * 1.5),
+    balanceAfter,
+    sanitizeText(params.detail, 280),
+    JSON.stringify([{ label: params.sourceLabel, coins }]),
+    params.relatedKey,
+    params.nowIso
+  );
+
+  return { awarded: coins, balanceAfter };
+}
+
+export function createScienceFoundationRouter(
+  db: DatabaseSync,
+  options: ScienceFoundationRouterOptions
+): Router {
+  const router = express.Router();
+  const resolveFirebasePrincipal =
+    options.firebasePrincipalResolver ??
+    ((token: string, opts?: { bypassCache?: boolean }) =>
+      resolveFirebaseBearerPrincipal(token, {
+        ...opts,
+        tokenVerifier: options.googleTokenVerifier,
+      }));
+
+  const requireCsrfHeader = (req: Request, res: Response, next: NextFunction) => {
+    const xrw = String(req.headers['x-requested-with'] || '').trim();
+    if (xrw === 'SmartM1Client' || xrw === 'SmartM1Exam') {
+      return next();
+    }
+    const origin = String(req.headers.origin || '').trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    if (origin && host) {
+      try {
+        const u = new URL(origin);
+        if (u.host === host) return next();
+      } catch {
+        // invalid origin
+      }
+    }
+    return res.status(403).json({ error: 'Missing required CSRF protection header' });
+  };
+
+  const requireVerifiedUser = async (req: ScienceReq, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    let rawToken = '';
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      rawToken = authHeader.slice(7).trim();
+    } else {
+      const cookies = parseCookies(req.headers.cookie);
+      rawToken = cookies[options.sessionCookieName] || '';
+    }
+    if (!rawToken) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    if (rawToken.split('.').length === 3) {
+      try {
+        const principal = await resolveFirebasePrincipal(rawToken);
+        if (principal.status !== 'ACTIVE') {
+          return res.status(403).json({ error: 'Account is not active' });
+        }
+        req.verifiedPrincipal = principal;
+        return next();
+      } catch {
+        return res.status(401).json({ error: 'Invalid or expired authentication token' });
+      }
+    }
+
+    const tokenHash = sha256Hex(rawToken);
+    const sessionRow = db
+      .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+      .get(tokenHash) as
+      | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+      | undefined;
+
+    if (
+      !sessionRow ||
+      sessionRow.revoked_at ||
+      new Date(sessionRow.expires_at).getTime() <= Date.now()
+    ) {
+      return res.status(401).json({ error: 'Invalid or expired session' });
+    }
+
+    const userRow = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
+
+    if (!userRow || userRow.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'Account is not active' });
+    }
+
+    req.verifiedPrincipal = {
+      id: userRow.id,
+      email: userRow.email,
+      displayName: userRow.display_name,
+      role: userRow.role,
+      status: userRow.status,
+      authSource: 'sqlite_session',
+    };
+    return next();
+  };
+
+  const requireAdmin = (req: ScienceReq, res: Response, next: NextFunction) => {
+    const p = req.verifiedPrincipal;
+    if (!p) return res.status(401).json({ error: 'Authentication required' });
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'Administrator privileges required' });
+    }
+    return next();
+  };
+
+  /* ==================== STUDENT SCIENCE FOUNDATION PROGRESS ==================== */
+
+  router.get('/science-foundation/me', requireVerifiedUser, (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const progress = getScienceFoundationFromDb(db, p.id);
+    const globalControl = getGlobalLiveControlFromDb(db);
+    const gate = evaluateScienceFoundationGate({
+      role: p.role,
+      progress,
+      mandatoryEnabled: globalControl.scienceFoundationMandatory,
+      mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
+    });
+    return res.json({
+      ok: true,
+      progress,
+      gate,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  router.post(
+    '/science-foundation/lab-complete',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: ScienceReq, res) => {
+      const p = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        labId?: string;
+        challengesCleared?: number;
+      };
+      const labId = String(body.labId || '').trim() as ScienceVisualLabId;
+      if (!SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
+        return res.status(400).json({ error: 'Invalid visual Science lab ID' });
+      }
+      const challengesCleared = Math.max(
+        0,
+        Math.min(20, Math.floor(Number(body.challengesCleared) || 0))
+      );
+      if (challengesCleared < 3) {
+        return res.status(400).json({
+          error: 'ต้องผ่านครบทั้ง 3 ภารกิจทดลองในห้องนี้ก่อนจึงจะบันทึกผ่านด่านได้',
+        });
+      }
+
+      const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
+      const nowIso = new Date().toISOString();
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = getScienceFoundationFromDb(db, p.id);
+        const next: UserScienceFoundationProgress = {
+          ...current,
+          labs: {
+            ...current.labs,
+            [labId]: {
+              passed: true,
+              challengesCleared: Math.max(current.labs[labId].challengesCleared, challengesCleared),
+              passedAt: current.labs[labId].passedAt || nowIso,
+            },
+          },
+        };
+
+        const savedBeforeBonus = saveScienceFoundationToDb(db, next);
+
+        let coinsAwarded = 0;
+        const labReward = awardOneTimeScienceCoins(db, {
+          userId: p.id,
+          displayName: p.displayName || p.email || 'นักเรียน',
+          relatedKey: `science_lab:${labId}`,
+          sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
+          detail: `ผ่านครบ ${challengesCleared} ภารกิจใน${labMeta.titleTh}`,
+          coins: labMeta.rewardCoins,
+          nowIso,
+        });
+        coinsAwarded += labReward.awarded;
+
+        let completionBonusAwarded = 0;
+        let finalRecord = savedBeforeBonus;
+        if (savedBeforeBonus.completed && !savedBeforeBonus.completionBonusClaimed) {
+          const bonusRes = awardOneTimeScienceCoins(db, {
+            userId: p.id,
+            displayName: p.displayName || p.email || 'นักเรียน',
+            relatedKey: 'science_foundation:completed',
+            sourceLabel: 'โบนัสผ่านวิทย์สนุกปูพื้นฐานครบทุกด่าน',
+            detail:
+              'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับวิทยาศาสตร์เรียบร้อยแล้ว!',
+            coins: SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
+            nowIso,
+          });
+          completionBonusAwarded = bonusRes.awarded;
+          coinsAwarded += bonusRes.awarded;
+          finalRecord = saveScienceFoundationToDb(db, {
+            ...savedBeforeBonus,
+            completionBonusClaimed: true,
+            completedAt: savedBeforeBonus.completedAt || nowIso,
+          });
+        }
+
+        db.exec('COMMIT');
+
+        const globalControl = getGlobalLiveControlFromDb(db);
+        const gate = evaluateScienceFoundationGate({
+          role: p.role,
+          progress: finalRecord,
+          mandatoryEnabled: globalControl.scienceFoundationMandatory,
+          mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
+        });
+
+        return res.json({
+          ok: true,
+          labId,
+          coinsAwarded,
+          completionBonusAwarded,
+          progress: finalRecord,
+          gate,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกผลการทดลองวิทยาศาสตร์ไม่สำเร็จ',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/science-foundation/stage-complete',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: ScienceReq, res) => {
+      const p = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        stageId?: string;
+        answers?: Record<string, number>;
+        hintsUsed?: number;
+      };
+      const stageId = String(body.stageId || '').trim() as ScienceQuestStageId;
+      if (!SCIENCE_QUEST_STAGE_IDS.includes(stageId)) {
+        return res.status(400).json({ error: 'Invalid Science quest stage ID' });
+      }
+      const stageMeta = SCIENCE_QUEST_STAGES.find((s) => s.id === stageId)!;
+      const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+      const hintsUsed = Math.max(0, Math.min(30, Math.floor(Number(body.hintsUsed) || 0)));
+
+      // Server-authoritative grading against canonical curriculum answer key
+      let correctCount = 0;
+      const questionResults: Record<string, boolean> = {};
+      for (const q of stageMeta.questions) {
+        const submitted = Number(rawAnswers[q.id]);
+        const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
+        questionResults[q.id] = isCorrect;
+        if (isCorrect) correctCount += 1;
+      }
+
+      const totalQuestions = stageMeta.questions.length;
+      const passedNow = correctCount >= stageMeta.passMinCorrect;
+      const nowIso = new Date().toISOString();
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = getScienceFoundationFromDb(db, p.id);
+        const prevStage = current.stages[stageId];
+        const next: UserScienceFoundationProgress = {
+          ...current,
+          stages: {
+            ...current.stages,
+            [stageId]: {
+              passed: prevStage.passed || passedNow,
+              bestScore: Math.max(prevStage.bestScore, correctCount),
+              totalQuestions,
+              attempts: Math.min(999, prevStage.attempts + 1),
+              hintsUsedTotal: Math.min(999, prevStage.hintsUsedTotal + hintsUsed),
+              passedAt: prevStage.passedAt || (passedNow ? nowIso : ''),
+            },
+          },
+        };
+
+        const savedBeforeBonus = saveScienceFoundationToDb(db, next);
+
+        let coinsAwarded = 0;
+        let completionBonusAwarded = 0;
+        let finalRecord = savedBeforeBonus;
+
+        if (passedNow) {
+          const stageReward = awardOneTimeScienceCoins(db, {
+            userId: p.id,
+            displayName: p.displayName || p.email || 'นักเรียน',
+            relatedKey: `science_stage:${stageId}`,
+            sourceLabel: `ผ่านด่านวิทย์: ${stageMeta.shortTitleTh}`,
+            detail: `ทำได้ ${correctCount}/${totalQuestions} ข้อใน${stageMeta.titleTh}`,
+            coins: stageMeta.rewardCoins,
+            nowIso,
+          });
+          coinsAwarded += stageReward.awarded;
+
+          if (savedBeforeBonus.completed && !savedBeforeBonus.completionBonusClaimed) {
+            const bonusRes = awardOneTimeScienceCoins(db, {
+              userId: p.id,
+              displayName: p.displayName || p.email || 'นักเรียน',
+              relatedKey: 'science_foundation:completed',
+              sourceLabel: 'โบนัสผ่านวิทย์สนุกปูพื้นฐานครบทุกด่าน',
+              detail:
+                'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับวิทยาศาสตร์เรียบร้อยแล้ว!',
+              coins: SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
+              nowIso,
+            });
+            completionBonusAwarded = bonusRes.awarded;
+            coinsAwarded += bonusRes.awarded;
+            finalRecord = saveScienceFoundationToDb(db, {
+              ...savedBeforeBonus,
+              completionBonusClaimed: true,
+              completedAt: savedBeforeBonus.completedAt || nowIso,
+            });
+          }
+        }
+
+        db.exec('COMMIT');
+
+        const globalControl = getGlobalLiveControlFromDb(db);
+        const gate = evaluateScienceFoundationGate({
+          role: p.role,
+          progress: finalRecord,
+          mandatoryEnabled: globalControl.scienceFoundationMandatory,
+          mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
+        });
+
+        return res.json({
+          ok: true,
+          stageId,
+          correctCount,
+          totalQuestions,
+          passed: passedNow,
+          questionResults,
+          coinsAwarded,
+          completionBonusAwarded,
+          progress: finalRecord,
+          gate,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านวิทยาศาสตร์ไม่สำเร็จ',
+        });
+      }
+    }
+  );
+
+  /* ==================== ADMIN OVERVIEW & OVERRIDE ==================== */
+
+  router.get(
+    '/admin/science-foundation/overview',
+    requireVerifiedUser,
+    requireAdmin,
+    (_req: ScienceReq, res) => {
+      const rows = db
+        .prepare('SELECT uid, data_json FROM user_science_foundation ORDER BY updated_at DESC LIMIT 500')
+        .all() as Array<{ uid: string; data_json: string }>;
+      const progressByUid: Record<string, UserScienceFoundationProgress> = {};
+      for (const row of rows) {
+        try {
+          progressByUid[row.uid] = normalizeScienceFoundationProgress(
+            row.uid,
+            JSON.parse(row.data_json)
+          );
+        } catch {
+          progressByUid[row.uid] = createDefaultScienceFoundationProgress(row.uid);
+        }
+      }
+      const globalControl = getGlobalLiveControlFromDb(db);
+      return res.json({
+        ok: true,
+        mandatoryEnabled: globalControl.scienceFoundationMandatory,
+        mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
+        progressByUid,
+        serverTime: new Date().toISOString(),
+      });
+    }
+  );
+
+  router.post(
+    '/admin/science-foundation/:targetUid/action',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    requireAdmin,
+    (req: ScienceReq, res) => {
+      const actor = req.verifiedPrincipal!;
+      const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
+      if (!VALID_UID_REGEX.test(targetUid)) {
+        return res.status(400).json({ error: 'Invalid target user ID' });
+      }
+      const body = (req.body ?? {}) as { action?: 'bypass' | 'unbypass' | 'reset' };
+      const action = body.action;
+      if (action !== 'bypass' && action !== 'unbypass' && action !== 'reset') {
+        return res
+          .status(400)
+          .json({ error: 'Invalid action (must be bypass, unbypass, or reset)' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const current = getScienceFoundationFromDb(db, targetUid);
+      let next: UserScienceFoundationProgress;
+
+      if (action === 'reset') {
+        next = createDefaultScienceFoundationProgress(targetUid);
+      } else if (action === 'bypass') {
+        next = {
+          ...current,
+          adminBypassed: true,
+          adminBypassByUid: actor.id,
+          adminBypassAt: nowIso,
+        };
+      } else {
+        next = {
+          ...current,
+          adminBypassed: false,
+          adminBypassByUid: '',
+          adminBypassAt: '',
+        };
+      }
+
+      const saved = saveScienceFoundationToDb(db, next);
+
+      try {
+        db.prepare(
+          `INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, ip_address, status, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?)`
+        ).run(
+          `aud_${crypto.randomBytes(8).toString('hex')}`,
+          nowIso,
+          actor.id,
+          actor.role,
+          'ADMIN_SCIENCE_FOUNDATION_ACTION',
+          targetUid,
+          String(req.ip || ''),
+          `action=${action}`
+        );
+      } catch {
+        // Non-fatal
+      }
+
+      return res.json({
+        ok: true,
+        action,
+        progress: saved,
+      });
+    }
+  );
+
+  return router;
+}
