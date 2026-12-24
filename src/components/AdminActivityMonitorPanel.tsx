@@ -136,6 +136,18 @@ function categoryMeta(category: string): { label: string; className: string } {
 
 function gameModeLabel(mode: string): string {
   switch (mode) {
+    case 'deep_sea_reef':
+      return 'เรือดำน้ำใต้สมุทรความรู้';
+    case 'chrono_express':
+      return 'รถไฟด่วนกาลเวลา ม.1';
+    case 'starlight_shield':
+      return 'หอดูดาวพิทักษ์จักรวาล';
+    case 'treasure_island':
+      return 'เกาะมหาสมบัติความรู้';
+    case 'alchemy_forge':
+      return 'ห้องปรุงยานักปราชญ์';
+    case 'airship_race':
+      return 'เรือเหาะพิชิตฟ้า';
     case 'maze_escape':
       return 'เขาวงกตมหาปราชญ์';
     case 'castle_defense':
@@ -157,6 +169,12 @@ function gameModeLabel(mode: string): string {
 
 function coinSourceLabel(sourceType: string): string {
   const map: Record<string, string> = {
+    deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
+    chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
+    starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
+    treasure_island: 'เกาะมหาสมบัติความรู้',
+    alchemy_forge: 'ห้องปรุงยานักปราชญ์',
+    airship_race: 'เรือเหาะพิชิตฟ้า',
     maze_escape: 'เขาวงกตมหาปราชญ์',
     castle_defense: 'ป้องกันป้อมปราการ',
     boss_battle: 'ดวลบอส',

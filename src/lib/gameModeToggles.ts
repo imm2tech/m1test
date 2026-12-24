@@ -17,7 +17,8 @@ export type GameModeToggleKey =
   | 'alchemy'
   | 'island'
   | 'starlight'
-  | 'chrono';
+  | 'chrono'
+  | 'reef';
 
 export type EnabledGameModesMap = Record<GameModeToggleKey, boolean>;
 
@@ -43,6 +44,7 @@ export const GAME_MODE_TOGGLE_KEYS: readonly GameModeToggleKey[] = [
   'island',
   'starlight',
   'chrono',
+  'reef',
 ] as const;
 
 export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
@@ -137,6 +139,13 @@ export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
     shortLabelTh: 'รถไฟด่วนกาลเวลา',
     descTh: 'เกม 2D สับรางรถไฟ 3 ช่อง 12 สถานี ตอบไวเปิด Golden Express ×2 และเบรกไอน้ำชะลอเวลา',
   },
+  {
+    key: 'reef',
+    group: 'arcade_2d',
+    labelTh: 'เรือดำน้ำสำรวจมหาสมุทรความรู้ (Abyssal Reef Explorer)',
+    shortLabelTh: 'เรือดำน้ำใต้สมุทร',
+    descTh: 'เกม 60fps บังคับเรือดำน้ำลึก 1,200 ม. ยิงคลื่นโซนาร์เก็บสมบัติ 12 ชิ้น พร้อมโหมดเรืองแสง ×2',
+  },
 ] as const;
 
 export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
@@ -153,6 +162,7 @@ export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
   island: true,
   starlight: true,
   chrono: true,
+  reef: true,
 };
 
 export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
@@ -169,6 +179,7 @@ export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
   island: false,
   starlight: false,
   chrono: false,
+  reef: false,
 };
 
 /**

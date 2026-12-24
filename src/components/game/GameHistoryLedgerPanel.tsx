@@ -42,9 +42,11 @@ type ModeFilter =
   | 'alchemy_forge'
   | 'treasure_island'
   | 'starlight_shield'
-  | 'chrono_express';
+  | 'chrono_express'
+  | 'deep_sea_reef';
 
 const SOURCE_LABELS: Record<string, string> = {
+  deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
   chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
   starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
   treasure_island: 'เกาะมหาสมบัติความรู้',
@@ -463,6 +465,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                   { key: 'treasure_island', label: 'เกาะมหาสมบัติ' },
                   { key: 'starlight_shield', label: 'หอดูดาว' },
                   { key: 'chrono_express', label: 'รถไฟด่วนกาลเวลา' },
+                  { key: 'deep_sea_reef', label: 'เรือดำน้ำใต้สมุทร' },
                 ] as const
               ).map((m) => (
                 <button
@@ -621,6 +624,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                   { key: 'treasure_island', label: 'เกาะมหาสมบัติ' },
                   { key: 'starlight_shield', label: 'หอดูดาว' },
                   { key: 'chrono_express', label: 'รถไฟด่วนกาลเวลา' },
+                  { key: 'deep_sea_reef', label: 'เรือดำน้ำใต้สมุทร' },
                 ] as const
               ).map((m) => (
                 <button

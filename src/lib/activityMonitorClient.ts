@@ -24,7 +24,8 @@ export type GameModeKey =
   | 'alchemy_forge'
   | 'treasure_island'
   | 'starlight_shield'
-  | 'chrono_express';
+  | 'chrono_express'
+  | 'deep_sea_reef';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -39,6 +40,7 @@ export type CoinLedgerSourceType =
   | 'treasure_island'
   | 'starlight_shield'
   | 'chrono_express'
+  | 'deep_sea_reef'
   | 'quest_claim'
   | 'treasure_chest'
   | 'pet_feed'

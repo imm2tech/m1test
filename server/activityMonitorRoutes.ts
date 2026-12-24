@@ -49,6 +49,7 @@ const VALID_GAME_MODES = new Set([
   'treasure_island',
   'starlight_shield',
   'chrono_express',
+  'deep_sea_reef',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -68,6 +69,7 @@ const VALID_COIN_SOURCES = new Set([
   'treasure_island',
   'starlight_shield',
   'chrono_express',
+  'deep_sea_reef',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -880,6 +882,7 @@ export function createActivityMonitorRouter(
       treasure_island: 'เกาะมหาสมบัติความรู้',
       starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
       chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
+      deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);

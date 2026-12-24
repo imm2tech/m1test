@@ -308,6 +308,8 @@ export function mapArenaPhaseToGameModeKey(phase: string): GameModeToggleKey | n
       return 'starlight';
     case 'CHRONO_EXPRESS':
       return 'chrono';
+    case 'DEEP_SEA_REEF':
+      return 'reef';
     default:
       return null;
   }

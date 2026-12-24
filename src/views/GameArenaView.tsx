@@ -36,6 +36,7 @@ import {
   Map,
   Telescope,
   TrainFront,
+  Waves,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -61,6 +62,7 @@ import {
   BOMB_DEFUSAL_IMAGE_SRC,
   CASTLE_DEFENSE_IMAGE_SRC,
   CHRONO_EXPRESS_IMAGE_SRC,
+  DEEP_SEA_REEF_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -166,6 +168,12 @@ import {
   ChronoTrainGame,
   ChronoTrainResult,
 } from '../components/game/ChronoTrainGame';
+import {
+  REEF_DECK_META,
+  ReefDeckKey,
+  DeepSeaSubGame,
+  DeepSeaSubResult,
+} from '../components/game/DeepSeaSubGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -208,6 +216,7 @@ type ArenaPhase =
   | 'TREASURE_ISLAND'
   | 'STARLIGHT_SHIELD'
   | 'CHRONO_EXPRESS'
+  | 'DEEP_SEA_REEF'
   | 'SUMMARY';
 type HubTab =
   | GameModeToggleKey
@@ -497,6 +506,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [islandDeckKey, setIslandDeckKey] = useState<IslandDeckKey>('all');
   const [starlightDeckKey, setStarlightDeckKey] = useState<StarlightDeckKey>('all');
   const [chronoDeckKey, setChronoDeckKey] = useState<ChronoDeckKey>('all');
+  const [reefDeckKey, setReefDeckKey] = useState<ReefDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -508,6 +518,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [islandBannerFailed, setIslandBannerFailed] = useState(false);
   const [starlightBannerFailed, setStarlightBannerFailed] = useState(false);
   const [chronoBannerFailed, setChronoBannerFailed] = useState(false);
+  const [reefBannerFailed, setReefBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -547,6 +558,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestIslandScore: p.bestIslandScore,
     bestStarlightScore: p.bestStarlightScore,
     bestChronoScore: p.bestChronoScore,
+    bestReefScore: p.bestReefScore,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -2610,6 +2622,97 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [buildCompactProfileSnapshot, commitProfile, triggerConfetti, userId]
   );
 
+  const handleDeepSeaReefComplete = useCallback(
+    (res: DeepSeaSubResult) => {
+      if (res.victory || res.score >= 600) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const reefGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = reefGate.gatedBonusCoins;
+      const evoCoinBonus = reefGate.gatedEvoBonus;
+      const totalCoins = reefGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = reefGate.blocked
+        ? [{ label: reefGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (reefGate.blocked && reefGate.reasonTh) {
+        showToast(reefGate.reasonTh);
+      }
+      const deckMeta = REEF_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'reef_finish',
+          bonusCoins: finalBonusCoins,
+          bonusXp: res.xpEarned,
+          reefScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'deep_sea_reef',
+        sourceLabel: `เรือดำน้ำใต้สมุทรความรู้: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ดำลึก ${res.maxDepthMeters} ม. · ${res.zonesCleared} โซน · ${res.score} แต้ม · แม่นยำ ${accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'deep_sea_reef',
+        title: `เรือดำน้ำใต้สมุทรความรู้: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.zonesCleared,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          maxDepthMeters: res.maxDepthMeters,
+          relicsFound: res.relicsFound.length,
+          overdriveCount: res.overdriveCount,
+          spamFlags: res.spamFlags,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลเรือดำน้ำใต้สมุทรความรู้ (${res.score} แต้ม · ${res.maxDepthMeters} ม.)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, showToast, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -2814,6 +2917,22 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           deckKey={chronoDeckKey}
           bestScore={profile.bestChronoScore}
           onComplete={handleChronoTrainComplete}
+          onExit={() => setPhase('HUB')}
+        />
+      </>
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: ABYSSAL REEF EXPLORER ==================== */
+  if (phase === 'DEEP_SEA_REEF') {
+    return (
+      <>
+        <ConfettiBurst triggerKey={confettiKey} />
+        <DeepSeaSubGame
+          deckKey={reefDeckKey}
+          bestScore={profile.bestReefScore}
+          antiGuessingPolicy={antiGuessingPolicy}
+          onComplete={handleDeepSeaReefComplete}
           onExit={() => setPhase('HUB')}
         />
       </>
@@ -3553,6 +3672,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 { key: 'island', label: 'เกาะมหาสมบัติ', icon: Map },
                 { key: 'starlight', label: 'หอดูดาวจักรวาล', icon: Telescope },
                 { key: 'chrono', label: 'รถไฟด่วนกาลเวลา', icon: TrainFront },
+                { key: 'reef', label: 'เรือดำน้ำใต้สมุทร', icon: Waves },
               ] as const
             )
               .filter((tab) => enabledGameModes[tab.key])
@@ -4731,6 +4851,76 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <TrainFront className="h-3.5 w-3.5 text-amber-300" />
                     ออกเดินรถไฟด่วน
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: 2D ARCADE — ABYSSAL REEF EXPLORER */}
+      {hubTab === 'reef' && enabledGameModes.reef && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-950 sm:h-56">
+            {!reefBannerFailed && (
+              <img
+                src={DEEP_SEA_REEF_IMAGE_SRC}
+                alt="เรือดำน้ำใต้สมุทรความรู้"
+                referrerPolicy="no-referrer"
+                onError={() => setReefBannerFailed(true)}
+                className="h-full w-full object-cover opacity-85"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-cyan-950/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-cyan-300 tabular-nums">
+                โหมด 2D Deep-Sea Explorer · สถิติสูงสุดของคุณคือ {profile.bestReefScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                เรือดำน้ำใต้สมุทรความรู้ (Abyssal Reef Explorer)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                บังคับเรือดำน้ำสำรวจ 12 โซนความลึก (100–1,200 ม.) ลอดประตูมุกคำตอบที่ถูกต้อง ใช้เรดาร์โซนาร์ตัดตัวลวง เบรกระแสน้ำชะลอเวลา และเก็บสมบัติโบราณใต้บาดาล
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(REEF_DECK_META) as Array<
+                [ReefDeckKey, (typeof REEF_DECK_META)[ReefDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-cyan-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReefDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('DEEP_SEA_REEF');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `เรือดำน้ำใต้สมุทรความรู้: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มภารกิจเรือดำน้ำใต้สมุทร: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Waves className="h-3.5 w-3.5 text-cyan-300" />
+                    เริ่มภารกิจดำน้ำ
                   </button>
                 </div>
               ))}
