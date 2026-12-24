@@ -331,6 +331,14 @@ export default function App() {
   const [completedPreviewSession, setCompletedPreviewSession] = useState<ExamSession | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
+  const [pretestFeedback, setPretestFeedback] = useState<{
+    passed: boolean;
+    score: number;
+    totalQuestions: number;
+    passScoreRequired: number;
+    rewardCoins: number;
+    rewardXp: number;
+  } | null>(null);
   const [pendingShortfall, setPendingShortfall] = useState<{
     params: {
       mode: ExamModeType;
@@ -1947,6 +1955,17 @@ export default function App() {
             });
             mergeSessionQuestionsIntoMemory(res.questions);
             evaluated = res.session;
+            if (res.pretestResult) {
+              setPretestFeedback({
+                passed: res.pretestResult.passed,
+                score: res.pretestResult.score ?? res.session.score,
+                totalQuestions: res.pretestResult.totalQuestions ?? res.session.totalQuestions,
+                passScoreRequired: res.pretestResult.passScoreRequired,
+                rewardCoins: res.pretestResult.rewardCoins,
+                rewardXp: res.pretestResult.rewardXp,
+              });
+              window.dispatchEvent(new CustomEvent('smart-m1:governance-refresh'));
+            }
           } catch (submitErr) {
             const typedErr = submitErr as Error & { status?: number; code?: string };
             // Idempotent recovery: if already submitted (retry after dropped response or other tab),
@@ -1955,6 +1974,9 @@ export default function App() {
               const recovered = await getSecureExamResult(finalRaw.id);
               mergeSessionQuestionsIntoMemory(recovered.questions);
               evaluated = recovered.session;
+              if (recovered.session.mode === 'daily_pretest') {
+                window.dispatchEvent(new CustomEvent('smart-m1:governance-refresh'));
+              }
             } else {
               throw submitErr;
             }
@@ -2045,13 +2067,18 @@ export default function App() {
   );
 
   const handleStartDailyPretest = (count: number) => {
-    const qs = buildDailyPretestQuestions(db, count);
+    setPretestFeedback(null);
+    const useAuthoritativeServer20 = count === 20;
+    const qs = useAuthoritativeServer20 ? [] : buildDailyPretestQuestions(db, count);
     void launchServerExam({
       mode: 'daily_pretest',
-      title: `Daily Pretest ประจำวัน (${count} ข้อ · ครบ 6 วิชา)`,
+      title: useAuthoritativeServer20
+        ? 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
+        : `Daily Pretest ประจำวัน (${count} ข้อ · ครบ 6 วิชา)`,
       subject: 'all',
       count,
-      questionIds: qs.length === count ? qs.map((q) => q.id) : undefined,
+      questionIds:
+        !useAuthoritativeServer20 && qs.length === count ? qs.map((q) => q.id) : undefined,
       timeLimitSec: count * 75,
       perQuestionTargetSec: null,
     });
@@ -2899,7 +2926,11 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           if (rem.kind === 'daily_pretest') {
-                            handleStartDailyPretest(db.dailyPretest.defaultCount || 6);
+                            if (anyFoundationBlocked) {
+                              handleNavigate(nextBlockedFoundationModule);
+                            } else {
+                              handleStartDailyPretest(Math.max(20, db.dailyPretest.defaultCount || 20));
+                            }
                           } else {
                             handleNavigate(rem.targetModule);
                           }
@@ -2945,6 +2976,59 @@ export default function App() {
                   type="button"
                   onClick={() => setCloudSyncError(null)}
                   className="font-semibold underline"
+                >
+                  ปิด
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pretestFeedback && (
+            <div
+              className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:text-sm ${
+                pretestFeedback.passed
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                  : 'border-amber-300 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                {pretestFeedback.passed ? (
+                  <span>
+                    <strong>ผ่าน Daily Pretest วันนี้แล้ว!</strong> ได้ {pretestFeedback.score}/
+                    {pretestFeedback.totalQuestions} ข้อ
+                    {pretestFeedback.rewardCoins > 0 || pretestFeedback.rewardXp > 0
+                      ? ` (+${pretestFeedback.rewardCoins} เหรียญ / +${pretestFeedback.rewardXp} XP)`
+                      : ''}
+                    {anyFoundationBlocked
+                      ? ' — หมายเหตุ: ยังเหลือด่านปูพื้นฐานบังคับ (คณิต/อังกฤษ/วิทย์) ที่ต้องผ่านครบก่อนเข้าลานเกมและข้อสอบ'
+                      : ' — ปลดล็อกข้อสอบและลานเกมสำหรับวันนี้เรียบร้อยแล้ว'}
+                  </span>
+                ) : (
+                  <span>
+                    <strong>ยังไม่ผ่านเกณฑ์ปลดล็อก Daily Pretest วันนี้</strong> (ได้{' '}
+                    {pretestFeedback.score}/{pretestFeedback.totalQuestions} ข้อ · ต้องได้อย่างน้อย{' '}
+                    {pretestFeedback.passScoreRequired}/20 ข้อ
+                    {pretestFeedback.totalQuestions < pretestFeedback.passScoreRequired
+                      ? ' — ชุดที่ทำมีจำนวนข้อน้อยกว่าเกณฑ์ผ่าน กรุณาทำชุดมาตรฐาน 20 ข้อ'
+                      : ''}
+                    )
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!pretestFeedback.passed && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartDailyPretest(20)}
+                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 whitespace-nowrap"
+                  >
+                    ทำชุดมาตรฐาน 20 ข้อทันที
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPretestFeedback(null)}
+                  className="font-semibold underline text-xs"
                 >
                   ปิด
                 </button>
@@ -3075,6 +3159,18 @@ export default function App() {
                     userId={authUser.id}
                     isAdminRole={isAdminRole}
                     onNavigate={handleNavigate}
+                    onStartOfficialDailyPretest={() => handleStartDailyPretest(20)}
+                    additionalLockMessageTh={
+                      anyFoundationBlocked
+                        ? `ยังเหลือด่านปูพื้นฐานบังคับ (${[
+                            mathFoundationGate.isBlocked ? 'คณิต' : null,
+                            englishFoundationGate.isBlocked ? 'อังกฤษ' : null,
+                            scienceFoundationGate.isBlocked ? 'วิทย์' : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' / ')}) ที่ต้องผ่านครบก่อนเข้าลานเกมและข้อสอบ`
+                        : null
+                    }
                     onStartQuickExam={(mode, subject, count) => {
                       if (anyFoundationBlocked) {
                         setActiveModule(nextBlockedFoundationModule);
@@ -3215,6 +3311,7 @@ export default function App() {
                   })()}
                   onExitToDashboard={() => setActiveModule('dashboard')}
                   onGoToExam={() => setActiveModule('exam_center')}
+                  onStartDailyPretest={() => handleStartDailyPretest(20)}
                 />
               )}
 

@@ -252,6 +252,7 @@ interface GameArenaViewProps {
   localExamQuestionsToday?: number;
   onExitToDashboard?: () => void;
   onGoToExam?: () => void;
+  onStartDailyPretest?: () => void;
   onProfileChange?: (profile: GameArenaProfile) => void;
 }
 
@@ -454,6 +455,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   localExamQuestionsToday = 0,
   onExitToDashboard,
   onGoToExam,
+  onStartDailyPretest,
   onProfileChange,
 }) => {
   const [profile, setProfile] = useState<GameArenaProfile>(() => loadArenaProfile(userId));
@@ -3805,7 +3807,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* Central M.1 Countdown, Daily Pretest Gate & Curfew Status */}
-      <GovernanceBanner compact />
+      <GovernanceBanner compact onStartDailyPretest={onStartDailyPretest} />
 
       {/* Hero Companion & Status Strip (Single focal anchor) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">

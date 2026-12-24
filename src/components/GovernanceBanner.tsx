@@ -19,12 +19,14 @@ interface GovernanceBannerProps {
   compact?: boolean;
   onStartDailyPretest?: () => void;
   onStatusLoaded?: (status: GovernanceStatusResponse) => void;
+  additionalLockMessageTh?: string | null;
 }
 
 export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   compact = false,
   onStartDailyPretest,
   onStatusLoaded,
+  additionalLockMessageTh = null,
 }) => {
   const [status, setStatus] = useState<GovernanceStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,7 +48,14 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
     const timer = window.setInterval(() => {
       void loadStatus();
     }, 60_000);
-    return () => window.clearInterval(timer);
+    const onRefresh = () => {
+      void loadStatus();
+    };
+    window.addEventListener('smart-m1:governance-refresh', onRefresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('smart-m1:governance-refresh', onRefresh);
+    };
   }, [loadStatus]);
 
   if (loading || !status) return null;
@@ -156,7 +165,11 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
               ) : (
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               )}
-              <span>{gate.messageTh}</span>
+              <span>
+                {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && gate.pretest.passedToday
+                  ? `ผ่าน Daily Pretest วันนี้แล้ว (${gate.pretest.bestScoreToday ?? 0}/20) แต่ขณะนี้อยู่ในช่วงเคอร์ฟิวหลัง ${String(gate.curfew.startHour).padStart(2, '0')}:00 น. ต้องให้ผู้ปกครองหรือแอดมินปลดล็อกคืนนี้ก่อนเริ่มข้อสอบหรือเกมใหม่`
+                  : gate.messageTh}
+              </span>
             </div>
             {gate.blockReason === 'DAILY_PRETEST_REQUIRED' && onStartDailyPretest && (
               <button
@@ -164,7 +177,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 onClick={onStartDailyPretest}
                 className="rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold px-3 py-1.5"
               >
-                เริ่ม Daily Pretest ทันที
+                เริ่ม Daily Pretest 20 ข้อทันที
               </button>
             )}
             {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && !gate.pretest.passedToday && onStartDailyPretest && (
@@ -173,7 +186,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 onClick={onStartDailyPretest}
                 className="rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold px-3 py-1.5"
               >
-                ทำ Daily Pretest (อนุญาตช่วงเคอร์ฟิว)
+                ทำ Daily Pretest 20 ข้อ (อนุญาตช่วงเคอร์ฟิว)
               </button>
             )}
           </div>
@@ -187,9 +200,13 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
         )}
 
         {!compact && gate.pretest.passedToday && gate.allowed && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span>ปลดล็อกข้อสอบและลานเกมทุกโหมดเรียบร้อยแล้วสำหรับวันนี้ ({gate.bangkokDate})</span>
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
+            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>
+              {additionalLockMessageTh
+                ? `ผ่าน Daily Pretest วันนี้แล้ว (${gate.bangkokDate}) — ${additionalLockMessageTh}`
+                : `ปลดล็อกข้อสอบและลานเกมทุกโหมดเรียบร้อยแล้วสำหรับวันนี้ (${gate.bangkokDate})`}
+            </span>
           </div>
         )}
       </div>

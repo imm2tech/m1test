@@ -60,6 +60,8 @@ import {
 } from '../lib/reminderEngine';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { OfficialExamCalendar2570Card } from '../components/OfficialExamCalendar2570Card';
+import { GovernanceBanner } from '../components/GovernanceBanner';
+import type { GovernanceStatusResponse } from '../lib/governanceClient';
 
 /* ==================== 1. DAILY PRETEST VIEW ==================== */
 interface DailyPretestViewProps {
@@ -75,7 +77,10 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
 }) => {
   const today = getLocalDateKey();
   const dp = db.dailyPretest;
-  const [selectedCount, setSelectedCount] = useState<number>(dp.defaultCount || 6);
+  const [govStatus, setGovStatus] = useState<GovernanceStatusResponse | null>(null);
+  const [selectedCount, setSelectedCount] = useState<number>(() =>
+    dp.defaultCount >= 20 ? dp.defaultCount : 20
+  );
   const [notifPerm, setNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
@@ -88,6 +93,10 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     action: () => void;
   } | null>(null);
   const completedToday = dp.lastCompletedDate === today;
+  const govPretest = govStatus?.gate?.pretest ?? null;
+  const requiredPassScore = govPretest?.passScore ?? 14;
+  const requiredTotalQuestions = govPretest?.totalQuestions ?? 20;
+  const govPassedToday = Boolean(govPretest?.passedToday);
 
   const previewQuestions = useMemo(
     () => buildDailyPretestQuestions(db, selectedCount),
@@ -107,7 +116,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     return map;
   }, [previewQuestions]);
 
-  const presets = [6, 12, 18, 24, 30, 60, 100];
+  const presets = [20, 6, 12, 18, 24, 30, 60, 100];
 
   const handleSavePrefs = (patch: Partial<DailyPretestState>) => {
     onUpdateDailyPretest({ ...dp, ...patch });
@@ -136,36 +145,78 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
 
   return (
     <div className="space-y-6">
+      <GovernanceBanner
+        onStartDailyPretest={() => onStartDailyPretest(requiredTotalQuestions)}
+        onStatusLoaded={setGovStatus}
+      />
+
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
             Daily Pretest ประจำวัน (ครบ 6 วิชา)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            อุ่นเครื่องทุกวัน ค่าเริ่มต้น 6 ข้อ (วิชาละ 1 ข้อ ครบทั้ง 6 วิชา) ปรับเพิ่มได้ตั้งแต่ 6–100 ข้อ พร้อมสะสม Streak รายวัน
+            ชุดมาตรฐานปลดล็อกระบบหลัง {String(govPretest?.startHour ?? 18).padStart(2, '0')}:00 น. คือ{' '}
+            <strong className="text-slate-900">{requiredTotalQuestions} ข้อ</strong> (ต้องได้คะแนนอย่างน้อย{' '}
+            <strong className="text-slate-900">{requiredPassScore}/{requiredTotalQuestions} ข้อ</strong>) หรือเลือกจำนวนข้ออื่นเพื่ออุ่นเครื่องสะสม Streak
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onStartDailyPretest(selectedCount)}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
-        >
-          <Play className="h-4 w-4" />
-          {completedToday
-            ? `ทำ Daily Pretest รอบเสริม (${selectedCount} ข้อ)`
-            : `เริ่ม Daily Pretest วันนี้ (${selectedCount} ข้อ)`}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!govPassedToday && selectedCount < requiredPassScore && (
+            <button
+              type="button"
+              onClick={() => onStartDailyPretest(requiredTotalQuestions)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+            >
+              <Play className="h-4 w-4" />
+              ทำชุดมาตรฐานปลดล็อก ({requiredTotalQuestions} ข้อ)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onStartDailyPretest(selectedCount)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+          >
+            <Play className="h-4 w-4" />
+            {govPassedToday
+              ? `ทำ Daily Pretest รอบเสริม (${selectedCount} ข้อ)`
+              : `เริ่ม Daily Pretest วันนี้ (${selectedCount} ข้อ)`}
+          </button>
+        </div>
       </div>
+
+      {!govPassedToday && selectedCount < requiredPassScore && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>หมายเหตุเกณฑ์ปลดล็อก:</strong> ชุด {selectedCount} ข้อมีคะแนนเต็มไม่ถึงเกณฑ์ผ่าน ({requiredPassScore}/{requiredTotalQuestions} ข้อ) จึงใช้นับ Streak อุ่นเครื่องเท่านั้น — หากต้องการปลดล็อกข้อสอบและลานเกม กรุณาเลือกชุด{' '}
+              <strong>{requiredTotalQuestions} ข้อ</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedCount(requiredTotalQuestions)}
+            className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 whitespace-nowrap"
+          >
+            สลับเป็น {requiredTotalQuestions} ข้อ
+          </button>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-white p-5 lg:grid-cols-4">
         <div>
           <div className="text-xs text-slate-500">สถานะวันนี้ ({today})</div>
           <div className="mt-1 flex items-center gap-1.5 text-base font-bold">
-            {completedToday ? (
+            {govPassedToday ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                <CheckCircle2 className="h-5 w-5" /> ทำครบแล้ววันนี้
+                <CheckCircle2 className="h-5 w-5" /> ผ่านเกณฑ์ปลดล็อกแล้ว ({govPretest?.bestScoreToday ?? 0}/{requiredTotalQuestions})
+              </span>
+            ) : completedToday ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-700">
+                <AlertTriangle className="h-5 w-5" /> อุ่นเครื่องแล้ว (รอผ่าน {requiredPassScore}/{requiredTotalQuestions} เพื่อปลดล็อก)
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-amber-700">
@@ -230,7 +281,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {n} ข้อ{n === 6 ? ' (เริ่มต้น)' : ''}
+                {n} ข้อ{n === 20 ? ' (มาตรฐานปลดล็อก)' : n === 6 ? ' (อุ่นเครื่อง)' : ''}
               </button>
             ))}
             {selectedCount !== dp.defaultCount && (

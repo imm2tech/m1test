@@ -104,7 +104,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     initialMode === 'full_mock'
       ? 100
       : initialMode === 'daily_pretest'
-        ? 6
+        ? 20
         : initialMode === 'exam'
           ? 25
           : 10
@@ -1374,7 +1374,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   setExamMinutes(120);
                 } else if (card.key === 'daily_pretest') {
                   setSubject('all');
-                  setCount(db.dailyPretest.defaultCount || 6);
+                  setCount(Math.max(20, db.dailyPretest.defaultCount || 20));
                 } else if (card.key === 'adaptive') {
                   setCount(15);
                 } else if (card.key === 'exam') {
@@ -1507,7 +1507,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   จำนวนข้อสอบ (พร้อมใช้งานสูงสุด {availableQuestions.length} ข้อ)
                 </label>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {(mode === 'daily_pretest' ? [6, 12, 18, 24, 30, 60] : [10, 20, 25, 30, 50, 100]).map((n) => {
+                  {(mode === 'daily_pretest' ? [20, 6, 12, 18, 24, 30, 60] : [10, 20, 25, 30, 50, 100]).map((n) => {
                     const disabled = n > availableQuestions.length;
                     return (
                       <button

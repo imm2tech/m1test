@@ -318,9 +318,39 @@ export function evaluateAccessGate(
     )
     .all(params.userId, clock.bangkokDate) as Array<{ score: number; passed: number }>;
 
-  const passedToday = pretestRows.some((r) => r.passed === 1);
-  const bestScoreToday =
+  let passedToday = pretestRows.some((r) => r.passed === 1);
+  let bestScoreToday =
     pretestRows.length > 0 ? Math.max(...pretestRows.map((r) => r.score)) : null;
+
+  // Fallback check: also recognize any completed daily_pretest session today in secure_exam_sessions
+  if (!passedToday) {
+    const startUtcIso = new Date(`${clock.bangkokDate}T00:00:00.000+07:00`).toISOString();
+    const nextDayYmd = addDaysToYmd(clock.bangkokDate, 1);
+    const endUtcIso = new Date(`${nextDayYmd}T00:00:00.000+07:00`).toISOString();
+    const sessionRows = db
+      .prepare(
+        `SELECT score, total_questions
+         FROM secure_exam_sessions
+         WHERE owner_user_id = ?
+           AND mode = 'daily_pretest'
+           AND status = 'completed'
+           AND completed_at >= ?
+           AND completed_at < ?`
+      )
+      .all(params.userId, startUtcIso, endUtcIso) as Array<{
+      score: number;
+      total_questions: number;
+    }>;
+    for (const sr of sessionRows) {
+      const sScore = Number(sr.score) || 0;
+      if (bestScoreToday === null || sScore > bestScoreToday) {
+        bestScoreToday = sScore;
+      }
+      if (sScore >= settings.pretestPassScore && Number(sr.total_questions) >= 1) {
+        passedToday = true;
+      }
+    }
+  }
 
   const unlockRow = db
     .prepare(
@@ -543,6 +573,8 @@ export function recordDailyPretestCompletion(
   rewardCoins: number;
   rewardXp: number;
   passScoreRequired: number;
+  score: number;
+  totalQuestions: number;
 } {
   const now = params.now ?? new Date();
   const bangkokDate = getBangkokDateKey(now);
@@ -603,6 +635,8 @@ export function recordDailyPretestCompletion(
     rewardCoins,
     rewardXp,
     passScoreRequired,
+    score: params.score,
+    totalQuestions: params.totalQuestions,
   };
 }
 

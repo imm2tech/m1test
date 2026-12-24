@@ -77,6 +77,8 @@ interface DashboardViewProps {
   userId?: string;
   isAdminRole?: boolean;
   onNavigate: (mod: ModuleKey) => void;
+  onStartOfficialDailyPretest?: () => void;
+  additionalLockMessageTh?: string | null;
   onStartQuickExam: (
     mode: 'exam' | 'practice' | 'speed',
     subject: SubjectKey | 'all',
@@ -125,6 +127,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   userId = 'guest',
   isAdminRole = false,
   onNavigate,
+  onStartOfficialDailyPretest,
+  additionalLockMessageTh = null,
   onStartQuickExam,
   onStartFilteredExam,
   onStartTargetedDrill,
@@ -418,7 +422,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* System Announcements, M.1 Countdown, Daily Pretest Gate & Curfew Status */}
-      <GovernanceBanner onStartDailyPretest={() => onNavigate('daily_pretest')} />
+      <GovernanceBanner
+        onStartDailyPretest={onStartOfficialDailyPretest ?? (() => onNavigate('daily_pretest'))}
+        additionalLockMessageTh={additionalLockMessageTh}
+      />
 
       {/* Game Arena & Study Pet Companion Quick-Launch Strip */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 px-5 py-4 text-slate-100">

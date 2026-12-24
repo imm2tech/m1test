@@ -593,6 +593,15 @@ export async function submitSecureExamSession(
   session: ExamSession;
   questions: Question[];
   revealedAnswers: Record<string, RevealedAnswerDetail>;
+  pretestResult?: {
+    passed: boolean;
+    firstPassToday: boolean;
+    rewardCoins: number;
+    rewardXp: number;
+    passScoreRequired: number;
+    score?: number;
+    totalQuestions?: number;
+  };
 }> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/submit`, {
     method: 'POST',

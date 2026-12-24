@@ -147,13 +147,18 @@ export function computeUserDailyGameGoalProgress(
   try {
     const examRows = db
       .prepare(
-        `SELECT title, attempts_json
+        `SELECT title, status, total_questions, attempts_json
          FROM secure_exam_sessions
          WHERE owner_user_id = ?
            AND updated_at >= ?
            AND updated_at < ?`
       )
-      .all(uid, startIso, endIso) as Array<{ title: string; attempts_json: string }>;
+      .all(uid, startIso, endIso) as Array<{
+      title: string;
+      status: string;
+      total_questions: number;
+      attempts_json: string;
+    }>;
 
     for (const row of examRows) {
       const title = String(row.title || '').trim();
@@ -161,25 +166,39 @@ export function computeUserDailyGameGoalProgress(
         continue;
       }
       try {
-        const attempts = JSON.parse(row.attempts_json || '[]') as Array<{
+        const parsed = JSON.parse(row.attempts_json || '{}') as unknown;
+        const attemptList: Array<{
           selectedIndex?: number | null;
           textAnswer?: string | null;
+          structuredAnswer?: Record<string, unknown> | null;
           answeredAt?: string | null;
-        }>;
-        if (Array.isArray(attempts)) {
-          for (const a of attempts) {
-            const hasAnswer =
-              (typeof a?.selectedIndex === 'number' && a.selectedIndex >= 0) ||
-              (typeof a?.textAnswer === 'string' && a.textAnswer.trim().length > 0);
-            if (!hasAnswer) continue;
-            if (a.answeredAt) {
-              if (getBangkokDateKeyFromIso(a.answeredAt) === dateKey) {
-                examQuestionsToday += 1;
-              }
-            } else {
-              examQuestionsToday += 1;
+        }> = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object'
+            ? Object.values(parsed as Record<string, Record<string, unknown>>)
+            : [];
+
+        let sessionAnsweredToday = 0;
+        for (const a of attemptList) {
+          const hasAnswer =
+            (typeof a?.selectedIndex === 'number' && a.selectedIndex >= 0) ||
+            (typeof a?.textAnswer === 'string' && a.textAnswer.trim().length > 0) ||
+            (a?.structuredAnswer !== null &&
+              typeof a?.structuredAnswer === 'object' &&
+              Object.keys(a.structuredAnswer).length > 0);
+          if (!hasAnswer) continue;
+          if (a.answeredAt) {
+            if (getBangkokDateKeyFromIso(a.answeredAt) === dateKey) {
+              sessionAnsweredToday += 1;
             }
+          } else {
+            sessionAnsweredToday += 1;
           }
+        }
+        if (sessionAnsweredToday > 0) {
+          examQuestionsToday += sessionAnsweredToday;
+        } else if (row.status === 'completed' && Number(row.total_questions) > 0) {
+          examQuestionsToday += Math.max(0, Math.floor(Number(row.total_questions)));
         }
       } catch {
         // Skip malformed attempts JSON
