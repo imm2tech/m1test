@@ -48,6 +48,7 @@ import {
   getProtectedQuestionById,
   getProtectedQuestionsByIds,
   getQuestionBankAggregateStats,
+  getStudentQuestionExposureMap,
   getStudentSeenQuestionIds,
   listQuestionMetadataIndex,
   pickNextAdaptiveQuestion,
@@ -196,16 +197,45 @@ function isSafeToShuffleChoices(q: ProtectedQuestion): boolean {
   return !q.choices.some((c) => POSITIONAL_CHOICE_PATTERN.test(c));
 }
 
-function generateChoicePermutation(q: ProtectedQuestion, shouldShuffle: boolean): ChoicePermutation {
+function generateChoicePermutation(
+  q: ProtectedQuestion,
+  shouldShuffle: boolean,
+  avoidDisplayedCorrectIndex?: number
+): ChoicePermutation {
   const perm: ChoicePermutation = [0, 1, 2, 3];
   if (!shouldShuffle || !isSafeToShuffleChoices(q)) return perm;
-  for (let i = perm.length - 1; i > 0; i -= 1) {
-    const j = crypto.randomInt(0, i + 1);
-    const tmp = perm[i];
-    perm[i] = perm[j];
-    perm[j] = tmp;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate: ChoicePermutation = [0, 1, 2, 3];
+    for (let i = candidate.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      const tmp = candidate[i];
+      candidate[i] = candidate[j];
+      candidate[j] = tmp;
+    }
+    const displayedCorrect = candidate.indexOf(q.correctIndex);
+    if (
+      avoidDisplayedCorrectIndex === undefined ||
+      displayedCorrect !== avoidDisplayedCorrectIndex
+    ) {
+      return candidate;
+    }
   }
-  return perm;
+  // Deterministic fallback swap so displayed correct index is strictly different from last cycle
+  const fallback: ChoicePermutation = [0, 1, 2, 3];
+  for (let i = fallback.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = fallback[i];
+    fallback[i] = fallback[j];
+    fallback[j] = tmp;
+  }
+  const curIdx = fallback.indexOf(q.correctIndex);
+  if (avoidDisplayedCorrectIndex !== undefined && curIdx === avoidDisplayedCorrectIndex) {
+    const swapWith = (curIdx + 1 + crypto.randomInt(0, 3)) % 4;
+    const tmp = fallback[curIdx];
+    fallback[curIdx] = fallback[swapWith];
+    fallback[swapWith] = tmp;
+  }
+  return fallback;
 }
 
 function isValidChoicePermutation(val: unknown): val is ChoicePermutation {
@@ -1971,7 +2001,8 @@ export function createSecureExamRouter(
             }
           : undefined;
 
-      const seenQuestionIds = getStudentSeenQuestionIds(db, principal.id, clientSeenQuestionIds);
+      const exposureMap = getStudentQuestionExposureMap(db, principal.id, clientSeenQuestionIds);
+      const seenQuestionIds = new Set(exposureMap.keys());
 
       let selected: ProtectedQuestion[] = [];
       let unseenShortfall: UnseenShortfallNotice | undefined;
@@ -1992,6 +2023,7 @@ export function createSecureExamRouter(
           gradeLevel,
           excludeIds: new Set<string>(),
           seenQuestionIds,
+          exposureMap,
         });
         if (!firstQ) {
           return res.status(400).json({ error: 'No active questions matched the requested adaptive criteria' });
@@ -2035,6 +2067,7 @@ export function createSecureExamRouter(
           count,
           requestedQuestionIds,
           seenQuestionIds,
+          exposureMap,
           shortfallResolution,
         });
 
@@ -2107,7 +2140,13 @@ export function createSecureExamRouter(
       const questionIds = selected.map((q) => q.id);
       const choiceOrders: ChoiceOrdersMap = {};
       for (const q of selected) {
-        choiceOrders[q.id] = generateChoicePermutation(q, secureMode);
+        const prevPerm = exposureMap.get(q.id)?.lastChoicePerm;
+        const prevDisplayedCorrect = prevPerm
+          ? getDisplayedCorrectIndex(q.correctIndex, prevPerm)
+          : undefined;
+        // Always shuffle MCQ choices across ALL exam, practice, adaptive, and game sessions
+        // and guarantee a different displayed slot when a question returns in a later cycle.
+        choiceOrders[q.id] = generateChoicePermutation(q, true, prevDisplayedCorrect);
       }
       const initialIntegrity = createInitialIntegrity(secureMode);
       const integrityJson = serializeIntegrityWithMeta(
@@ -2942,7 +2981,8 @@ export function createSecureExamRouter(
 
         // Dynamically pick and append the next unseen adaptive question if target not yet reached
         if (questionIds.length < existingAdaptive.targetCount) {
-          const seenIds = getStudentSeenQuestionIds(db, principal.id);
+          const adaptiveExposureMap = getStudentQuestionExposureMap(db, principal.id);
+          const seenIds = new Set(adaptiveExposureMap.keys());
           const excludeIds = new Set(questionIds);
           const nextQ = pickNextAdaptiveQuestion(db, {
             targetDifficulty: nextDifficulty,
@@ -2951,6 +2991,7 @@ export function createSecureExamRouter(
             gradeLevel: existingAdaptive.gradeLevel ?? 'all',
             excludeIds,
             seenQuestionIds: seenIds,
+            exposureMap: adaptiveExposureMap,
           });
           if (nextQ) {
             questionIds.push(nextQ.id);
@@ -2965,7 +3006,11 @@ export function createSecureExamRouter(
               flagged: false,
               answeredAt: null,
             };
-            const nextPerm = generateChoicePermutation(nextQ, false);
+            const prevPerm = adaptiveExposureMap.get(nextQ.id)?.lastChoicePerm;
+            const prevDisplayedCorrect = prevPerm
+              ? getDisplayedCorrectIndex(nextQ.correctIndex, prevPerm)
+              : undefined;
+            const nextPerm = generateChoicePermutation(nextQ, true, prevDisplayedCorrect);
             choiceOrders[nextQ.id] = nextPerm;
             nextQuestionPayload = applyChoicePermutation(
               toSanitizedPublicQuestion(nextQ, { includeHint: true }),

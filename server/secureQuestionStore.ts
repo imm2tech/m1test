@@ -51,6 +51,7 @@ import { ONET_P6_MATH_80 } from './questionBank/onetP6Math80.ts';
 import { ONET_P6_THAI_80 } from './questionBank/onetP6Thai80.ts';
 import { ONET_P6_SCIENCE_80 } from './questionBank/onetP6Science80.ts';
 import { ONET_P6_ENGLISH_80 } from './questionBank/onetP6English80.ts';
+import { CURATED_M1_EXPANSION_120 } from './questionBank/curatedM1Expansion120.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1206,6 +1207,72 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent v3.4.0 migration: expand curated M.1 & O-NET bank by +120 original items
+  // (+20 Math, +20 Science, +20 English, +20 Thai, +20 Social, +20 Aptitude -> 3,200 total verified items)
+  const v340CuratedApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('V3_4_1_CURATED_M1_EXPANSION_120') as { key: string } | undefined;
+
+  if (!v340CuratedApplied) {
+    const nowIso = new Date().toISOString();
+    const insertV340Stmt = db.prepare(`
+      INSERT OR REPLACE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of CURATED_M1_EXPANSION_120) {
+        insertV340Stmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Curated M.1 & O-NET P.6 v3.4.0 expansion (verified answer key)']),
+          q.sourceTag ?? 'M1_CURATED_V340',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_4_1_CURATED_M1_EXPANSION_120',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -1683,6 +1750,88 @@ function fetchEligibleQuestions(
   return rows.map(rowToProtectedQuestion);
 }
 
+export interface StudentQuestionExposure {
+  seenCount: number;
+  lastSeenOrder: number;
+  lastChoicePerm?: [number, number, number, number];
+}
+
+/**
+ * Collects chronological exposure count, recency sequence, and last displayed choice permutation
+ * for every question previously served to a student across all exam and arena sessions.
+ * Enables strict exhaust-before-cycle selection and anti-guessing choice rotation.
+ */
+export function getStudentQuestionExposureMap(
+  db: DatabaseSync,
+  ownerUserId: string,
+  extraSeenIds?: string[]
+): Map<string, StudentQuestionExposure> {
+  const map = new Map<string, StudentQuestionExposure>();
+  const rows = db
+    .prepare(
+      'SELECT question_ids_json, choice_orders_json FROM secure_exam_sessions WHERE owner_user_id = ? ORDER BY started_at ASC, rowid ASC'
+    )
+    .all(ownerUserId) as Array<{ question_ids_json: string; choice_orders_json: string | null }>;
+
+  let orderSeq = 0;
+  for (const row of rows) {
+    let choiceOrders: Record<string, unknown> = {};
+    if (row.choice_orders_json) {
+      try {
+        const parsedOrders = JSON.parse(row.choice_orders_json) as unknown;
+        if (parsedOrders && typeof parsedOrders === 'object') {
+          choiceOrders = parsedOrders as Record<string, unknown>;
+        }
+      } catch {
+        // ignore malformed legacy JSON
+      }
+    }
+
+    try {
+      const ids = JSON.parse(row.question_ids_json) as unknown;
+      if (Array.isArray(ids)) {
+        for (const rawId of ids) {
+          if (typeof rawId !== 'string') continue;
+          const id = rawId.trim();
+          if (!id) continue;
+          orderSeq += 1;
+          const prev = map.get(id);
+          const rawPerm = choiceOrders[id];
+          const validPerm =
+            Array.isArray(rawPerm) &&
+            rawPerm.length === 4 &&
+            rawPerm.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 3)
+              ? (rawPerm as [number, number, number, number])
+              : prev?.lastChoicePerm;
+          map.set(id, {
+            seenCount: (prev?.seenCount ?? 0) + 1,
+            lastSeenOrder: orderSeq,
+            lastChoicePerm: validPerm,
+          });
+        }
+      }
+    } catch {
+      // ignore malformed historical JSON
+    }
+  }
+
+  if (Array.isArray(extraSeenIds)) {
+    for (const rawId of extraSeenIds.slice(0, 3000)) {
+      if (typeof rawId !== 'string') continue;
+      const id = rawId.trim();
+      if (!id) continue;
+      if (!map.has(id)) {
+        map.set(id, {
+          seenCount: 1,
+          lastSeenOrder: 0,
+        });
+      }
+    }
+  }
+
+  return map;
+}
+
 /**
  * WP-03: Collects all question IDs previously seen by a student across their server exam sessions,
  * merged with optional client-reported seen IDs (for cross-restart Firestore history awareness).
@@ -1692,31 +1841,8 @@ export function getStudentSeenQuestionIds(
   ownerUserId: string,
   extraSeenIds?: string[]
 ): Set<string> {
-  const seen = new Set<string>();
-  const rows = db
-    .prepare('SELECT question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ?')
-    .all(ownerUserId) as Array<{ question_ids_json: string }>;
-
-  for (const row of rows) {
-    try {
-      const ids = JSON.parse(row.question_ids_json) as unknown;
-      if (Array.isArray(ids)) {
-        for (const id of ids) {
-          if (typeof id === 'string' && id.trim()) seen.add(id.trim());
-        }
-      }
-    } catch {
-      // ignore malformed historical JSON
-    }
-  }
-
-  if (Array.isArray(extraSeenIds)) {
-    for (const id of extraSeenIds.slice(0, 2000)) {
-      if (typeof id === 'string' && id.trim()) seen.add(id.trim());
-    }
-  }
-
-  return seen;
+  const exposure = getStudentQuestionExposureMap(db, ownerUserId, extraSeenIds);
+  return new Set(exposure.keys());
 }
 
 export interface QuestionSelectionAnalysisResult {
@@ -1750,6 +1876,7 @@ export function selectQuestionsWithShortfallAnalysis(
     count: number;
     requestedQuestionIds?: string[];
     seenQuestionIds?: ReadonlySet<string>;
+    exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
     shortfallResolution?: UnseenShortfallResolution;
   }
 ): QuestionSelectionAnalysisResult {
@@ -1896,7 +2023,8 @@ export function selectQuestionsWithShortfallAnalysis(
   }
 
   // resolution === 'include_review_repeats':
-  // Pick ALL unseen first (balanced), then top up with seen review items (balanced), never pretending they are new!
+  // Pick ALL unseen first (balanced), then exhaust seen items STRICTLY by lowest seenCount cycle
+  // and oldest lastSeenOrder first so recently tested items NEVER bounce back immediately.
   const excludeIds = new Set<string>();
   const pickedUnseen = pickBalancedFromPool(unseenPool, {
     subject: params.subject,
@@ -1906,13 +2034,76 @@ export function selectQuestionsWithShortfallAnalysis(
     excludeIds,
   });
   const remainingNeeded = Math.max(0, maxPossibleWithRepeats - pickedUnseen.length);
-  const pickedRepeats = pickBalancedFromPool(seenPool, {
-    subject: params.subject,
-    subjects: activeSubjects,
-    examTrack: track,
-    targetCount: remainingNeeded,
-    excludeIds,
-  });
+  const pickedRepeats: ProtectedQuestion[] = [];
+
+  if (remainingNeeded > 0 && seenPool.length > 0) {
+    const exposureMap = params.exposureMap;
+    if (exposureMap && exposureMap.size > 0) {
+      // Group seen items by cycle count (lowest seenCount first)
+      const bySeenCount = new Map<number, ProtectedQuestion[]>();
+      for (const q of seenPool) {
+        if (excludeIds.has(q.id)) continue;
+        const cnt = exposureMap.get(q.id)?.seenCount ?? 1;
+        const arr = bySeenCount.get(cnt) ?? [];
+        arr.push(q);
+        bySeenCount.set(cnt, arr);
+      }
+      const sortedCounts = Array.from(bySeenCount.keys()).sort((a, b) => a - b);
+      for (const cnt of sortedCounts) {
+        const stillNeed = remainingNeeded - pickedRepeats.length;
+        if (stillNeed <= 0) break;
+        const tier = bySeenCount.get(cnt) ?? [];
+        if (tier.length === 0) continue;
+
+        // Sort oldest-seen first within the cycle tier so boundary items from the last run wait
+        tier.sort((a, b) => {
+          const orderA = exposureMap.get(a.id)?.lastSeenOrder ?? 0;
+          const orderB = exposureMap.get(b.id)?.lastSeenOrder ?? 0;
+          return orderA - orderB;
+        });
+
+        // Pick from the oldest eligible window first (at least 60% of tier or 2x needed) to prevent immediate repeat
+        const oldestWindowSize = Math.min(
+          tier.length,
+          Math.max(stillNeed, Math.min(tier.length, Math.max(stillNeed * 2, Math.ceil(tier.length * 0.65))))
+        );
+        const oldestWindow = tier.slice(0, oldestWindowSize);
+        const pickedFromTier = pickBalancedFromPool(oldestWindow, {
+          subject: params.subject,
+          subjects: activeSubjects,
+          examTrack: track,
+          targetCount: stillNeed,
+          excludeIds,
+        });
+        pickedRepeats.push(...pickedFromTier);
+
+        // If oldest window fell slightly short due to subject balancing, top up from remainder of same cycle tier
+        if (pickedRepeats.length < remainingNeeded && oldestWindowSize < tier.length) {
+          const remainder = tier.slice(oldestWindowSize);
+          pickedRepeats.push(
+            ...pickBalancedFromPool(remainder, {
+              subject: params.subject,
+              subjects: activeSubjects,
+              examTrack: track,
+              targetCount: remainingNeeded - pickedRepeats.length,
+              excludeIds,
+            })
+          );
+        }
+      }
+    } else {
+      pickedRepeats.push(
+        ...pickBalancedFromPool(seenPool, {
+          subject: params.subject,
+          subjects: activeSubjects,
+          examTrack: track,
+          targetCount: remainingNeeded,
+          excludeIds,
+        })
+      );
+    }
+  }
+
   const combined = shuffleArrayInPlace([...pickedUnseen, ...pickedRepeats]);
 
   return {
@@ -1943,6 +2134,7 @@ export function pickNextAdaptiveQuestion(
     gradeLevel?: GradeLevel | 'all';
     excludeIds: ReadonlySet<string>;
     seenQuestionIds?: ReadonlySet<string>;
+    exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
   }
 ): ProtectedQuestion | null {
   ensureProtectedQuestionBankSeeded(db);
@@ -1954,6 +2146,7 @@ export function pickNextAdaptiveQuestion(
       ? Array.from(new Set(params.subjects))
       : undefined;
   const seenSet = params.seenQuestionIds ?? new Set<string>();
+  const exposureMap = params.exposureMap;
 
   const targetIdx = Math.max(0, DIFFICULTY_ORDER.indexOf(params.targetDifficulty));
   const tierSearchOrder: Difficulty[] = [params.targetDifficulty];
@@ -1977,8 +2170,30 @@ export function pickNextAdaptiveQuestion(
 
     if (pool.length === 0) continue;
     const unseen = pool.filter((q) => !seenSet.has(q.id));
-    const candidates = unseen.length > 0 ? unseen : pool;
-    const picked = shuffleArrayInPlace([...candidates])[0];
+    if (unseen.length > 0) {
+      const picked = shuffleArrayInPlace([...unseen])[0];
+      if (picked) return picked;
+    }
+
+    // All in this tier seen -> strictly exhaust lowest seenCount & oldest-seen window first
+    if (exposureMap && exposureMap.size > 0) {
+      let minCount = Infinity;
+      for (const q of pool) {
+        const cnt = exposureMap.get(q.id)?.seenCount ?? 1;
+        if (cnt < minCount) minCount = cnt;
+      }
+      const lowestTier = pool.filter((q) => (exposureMap.get(q.id)?.seenCount ?? 1) === minCount);
+      lowestTier.sort((a, b) => {
+        const orderA = exposureMap.get(a.id)?.lastSeenOrder ?? 0;
+        const orderB = exposureMap.get(b.id)?.lastSeenOrder ?? 0;
+        return orderA - orderB;
+      });
+      const oldestHalf = lowestTier.slice(0, Math.max(1, Math.ceil(lowestTier.length * 0.5)));
+      const picked = shuffleArrayInPlace([...oldestHalf])[0];
+      if (picked) return picked;
+    }
+
+    const picked = shuffleArrayInPlace([...pool])[0];
     if (picked) return picked;
   }
 

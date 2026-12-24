@@ -20,6 +20,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type AirshipDeckKey = 'all' | 'stem' | 'lang_social';
 
@@ -68,6 +73,7 @@ export interface SkyAirshipRaceResult {
 }
 
 interface SkyAirshipRaceGameProps {
+  userId?: string;
   initialDeck: AirshipDeckKey;
   bestAirshipScore: number;
   petName: string;
@@ -113,16 +119,8 @@ const AIRSHIP_QUESTIONS: AirshipQuestion[] = [
 const RACE_DISTANCE = 1000;
 const STORM_GATES = [300, 600, 850];
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
+  userId,
   initialDeck,
   bestAirshipScore,
   petName,
@@ -135,13 +133,35 @@ export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
     [initialDeck]
   );
 
-  const questions = useMemo(() => {
-    const filtered =
+  const deckPool = useMemo(
+    () =>
       initialDeck === 'all'
         ? AIRSHIP_QUESTIONS
-        : AIRSHIP_QUESTIONS.filter((q) => q.group === initialDeck);
-    return shuffle(filtered);
-  }, [initialDeck]);
+        : AIRSHIP_QUESTIONS.filter((q) => q.group === initialDeck),
+    [initialDeck]
+  );
+
+  const questions = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'airship_race',
+      deckKey: initialDeck,
+      pool: deckPool,
+      getId: (q) => q.id,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteFourOptions(
+        q.choices,
+        q.correctIndex as 0 | 1 | 2 | 3,
+        drawn.getLastChoiceSlot(q.id)
+      );
+      return {
+        ...q,
+        choices: permuted.options,
+        correctIndex: permuted.correctIndex,
+      };
+    });
+  }, [deckPool, initialDeck, userId]);
 
   const [playerDist, setPlayerDist] = useState(0);
   const [aiDists, setAiDists] = useState<[number, number, number]>([0, 0, 0]);
@@ -304,6 +324,14 @@ export const SkyAirshipRaceGame: React.FC<SkyAirshipRaceGameProps> = ({
   const handleAnswer = useCallback(
     (choiceIdx: number) => {
       if (paused || finished || !currentQuestion) return;
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'airship_race',
+        deckKey: initialDeck,
+        questionId: currentQuestion.id,
+        poolSize: deckPool.length,
+        displayedCorrectIndex: currentQuestion.correctIndex,
+      });
       const isCorrect = choiceIdx === currentQuestion.correctIndex;
       setTotalAttempted((n) => n + 1);
       setQIndex((i) => i + 1);

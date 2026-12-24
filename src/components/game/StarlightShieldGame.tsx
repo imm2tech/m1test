@@ -22,6 +22,11 @@ import {
   playStarShatter,
   playVictoryFanfare,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteThreeOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type StarlightDeckKey = 'all' | 'stem_space' | 'lang_logic';
 
@@ -64,6 +69,7 @@ export interface StarlightShieldResult {
 }
 
 interface StarlightShieldGameProps {
+  userId?: string;
   deckKey: StarlightDeckKey;
   bestScore?: number;
   onExit: () => void;
@@ -121,29 +127,39 @@ const METEOR_QUESTIONS: MeteorQuestion[] = [
 const TOTAL_WAVES = 12;
 const MAX_SHIELD_HP = 5;
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export const StarlightShieldGame: React.FC<StarlightShieldGameProps> = ({
+  userId,
   deckKey,
   bestScore = 0,
   onExit,
   onComplete,
 }) => {
   const deckMeta = STARLIGHT_DECK_META[deckKey];
-  const waveDeck = useMemo(() => {
-    const pool =
+  const deckPool = useMemo(
+    () =>
       deckKey === 'all'
         ? METEOR_QUESTIONS
-        : METEOR_QUESTIONS.filter((q) => q.deckGroup === deckKey);
-    return shuffle(pool);
-  }, [deckKey]);
+        : METEOR_QUESTIONS.filter((q) => q.deckGroup === deckKey),
+    [deckKey]
+  );
+  const waveDeck = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'starlight_shield',
+      deckKey,
+      pool: deckPool,
+      getId: (q) => q.id,
+      count: TOTAL_WAVES,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteThreeOptions(q.lanes, q.correctLane, drawn.getLastChoiceSlot(q.id));
+      return {
+        ...q,
+        lanes: permuted.options,
+        correctLane: permuted.correctIndex,
+      };
+    });
+  }, [deckKey, deckPool, userId]);
 
   const [wave, setWave] = useState(1);
   const [shieldHp, setShieldHp] = useState(MAX_SHIELD_HP);
@@ -316,6 +332,14 @@ export const StarlightShieldGame: React.FC<StarlightShieldGameProps> = ({
       window.setTimeout(() => setLaserLane(null), 220);
 
       setAnsweredCount((a) => a + 1);
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'starlight_shield',
+        deckKey,
+        questionId: currentQuestion.id,
+        poolSize: deckPool.length,
+        displayedCorrectIndex: currentQuestion.correctLane,
+      });
       const isCorrect = laneIdx === currentQuestion.correctLane;
 
       if (isCorrect) {

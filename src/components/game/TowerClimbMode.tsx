@@ -48,6 +48,11 @@ import {
   evaluateCoinAccuracyGate,
 } from '../../lib/antiGuessingGuard';
 import { logUserActivityEvent } from '../../lib/activityMonitorClient';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type TowerSubjectFilter = 'onet' | 'all' | 'math' | 'science' | 'english' | 'thai';
 
@@ -65,6 +70,7 @@ export interface TowerRunSummary {
 }
 
 interface TowerClimbModeProps {
+  userId?: string;
   currentGrade: GradeLevel;
   subjectFilter: TowerSubjectFilter;
   bestTowerFloor: number;
@@ -105,17 +111,49 @@ function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; i
   return { zoneTh: 'ยอดปราสาทสอบเข้า ม.1', tierLabel: 'ระดับเซียน', isMiniBoss };
 }
 
-function getFallbackTowerQuestions(filter: TowerSubjectFilter): Question[] {
+function getFallbackTowerQuestions(
+  filter: TowerSubjectFilter,
+  userId?: string
+): Question[] {
   const pool = OFFLINE_PRACTICE_POOL.filter((q) => {
     if (filter === 'onet') return ['math', 'thai', 'science', 'english'].includes(q.subject);
     if (filter !== 'all' && q.subject !== filter) return false;
     return true;
   });
   const base = pool.length >= 10 ? pool : OFFLINE_PRACTICE_POOL;
-  return [...base].sort(() => Math.random() - 0.5).slice(0, 24);
+  const drawn = drawNonRepeatingItems({
+    userId,
+    modeKey: 'tower_climb_offline',
+    deckKey: filter,
+    pool: base,
+    getId: (q) => q.id,
+    count: Math.min(24, base.length),
+  });
+  return drawn.items.map((q) => {
+    if (!Array.isArray(q.choices) || q.choices.length !== 4 || q.correctIndex === undefined) return q;
+    const permuted = permuteFourOptions(
+      q.choices,
+      q.correctIndex as 0 | 1 | 2 | 3,
+      drawn.getLastChoiceSlot(q.id)
+    );
+    markQuestionCompletedInDeck({
+      userId,
+      modeKey: 'tower_climb_offline',
+      deckKey: filter,
+      questionId: q.id,
+      poolSize: base.length,
+      displayedCorrectIndex: permuted.correctIndex,
+    });
+    return {
+      ...q,
+      choices: permuted.options,
+      correctIndex: permuted.correctIndex,
+    };
+  });
 }
 
 export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
+  userId,
   currentGrade,
   subjectFilter,
   bestTowerFloor,
@@ -200,10 +238,10 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       return {
         nextSessionId: null,
         offline: true,
-        nextQuestions: getFallbackTowerQuestions(subjectFilter),
+        nextQuestions: getFallbackTowerQuestions(subjectFilter, userId),
       };
     }
-  }, [currentGrade, subjectFilter]);
+  }, [currentGrade, subjectFilter, userId]);
 
   const loadTowerSession = useCallback(async () => {
     setPhase('LOADING');

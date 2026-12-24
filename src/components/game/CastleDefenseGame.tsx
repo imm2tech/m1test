@@ -23,6 +23,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type CastleDeckKey = 'all' | 'stem' | 'lang_social';
 
@@ -67,6 +72,7 @@ export interface CastleDefenseResult {
 }
 
 interface CastleDefenseGameProps {
+  userId?: string;
   initialDeck: CastleDeckKey;
   bestCastleWave: number;
   onComplete: (result: CastleDefenseResult) => void;
@@ -130,15 +136,6 @@ const CASTLE_QUESTIONS: CastleQuestion[] = [
 const TOTAL_WAVES = 5;
 const MAX_CASTLE_HP = 100;
 
-function shuffleArray<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 function spawnWaveMonsters(wave: number): LaneMonster[] {
   const monsters: LaneMonster[] = [];
   const count = 2 + wave; // Wave 1: 3, Wave 5: 7
@@ -161,6 +158,7 @@ function spawnWaveMonsters(wave: number): LaneMonster[] {
 }
 
 export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
+  userId,
   initialDeck,
   bestCastleWave,
   onComplete,
@@ -171,13 +169,35 @@ export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
     [initialDeck]
   );
 
-  const deckQuestions = useMemo(() => {
-    const filtered =
+  const deckPool = useMemo(
+    () =>
       initialDeck === 'all'
         ? CASTLE_QUESTIONS
-        : CASTLE_QUESTIONS.filter((q) => q.group === initialDeck);
-    return shuffleArray(filtered);
-  }, [initialDeck]);
+        : CASTLE_QUESTIONS.filter((q) => q.group === initialDeck),
+    [initialDeck]
+  );
+
+  const deckQuestions = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'castle_defense',
+      deckKey: initialDeck,
+      pool: deckPool,
+      getId: (q) => q.id,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteFourOptions(
+        q.choices,
+        q.correctIndex as 0 | 1 | 2 | 3,
+        drawn.getLastChoiceSlot(q.id)
+      );
+      return {
+        ...q,
+        choices: permuted.options,
+        correctIndex: permuted.correctIndex,
+      };
+    });
+  }, [deckPool, initialDeck, userId]);
 
   const [gameState, setGameState] = useState<'PLAYING' | 'PAUSED' | 'SUMMARY'>('PLAYING');
   const [wave, setWave] = useState(1);
@@ -323,6 +343,14 @@ export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
   const handleAnswer = useCallback(
     (choiceIdx: number) => {
       if (gameState !== 'PLAYING' || !currentQuestion) return;
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'castle_defense',
+        deckKey: initialDeck,
+        questionId: currentQuestion.id,
+        poolSize: deckPool.length,
+        displayedCorrectIndex: currentQuestion.correctIndex,
+      });
       const isCorrect = choiceIdx === currentQuestion.correctIndex;
       setTotalAttempted((n) => n + 1);
       setQIndex((i) => i + 1);

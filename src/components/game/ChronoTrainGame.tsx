@@ -27,6 +27,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteThreeOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type ChronoDeckKey = 'all' | 'math_sci' | 'thai_eng_soc';
 
@@ -69,6 +74,7 @@ export interface ChronoTrainResult {
 }
 
 interface ChronoTrainGameProps {
+  userId?: string;
   deckKey: ChronoDeckKey;
   bestScore?: number;
   onExit: () => void;
@@ -419,16 +425,8 @@ const TOTAL_STATIONS = 12;
 const MAX_CARRIAGES = 4;
 const TRACK_LABELS: readonly ['ราง A', 'ราง B', 'ราง C'] = ['ราง A', 'ราง B', 'ราง C'];
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export const ChronoTrainGame: React.FC<ChronoTrainGameProps> = ({
+  userId,
   deckKey,
   bestScore = 0,
   onExit,
@@ -436,14 +434,32 @@ export const ChronoTrainGame: React.FC<ChronoTrainGameProps> = ({
 }) => {
   const deckMeta = CHRONO_DECK_META[deckKey];
   const [runSeed, setRunSeed] = useState(0);
-  const stationDeck = useMemo(() => {
-    const pool =
+  const deckPool = useMemo(
+    () =>
       deckKey === 'all'
         ? RAIL_QUESTIONS
-        : RAIL_QUESTIONS.filter((q) => q.deckGroup === deckKey);
-    return shuffle(pool);
+        : RAIL_QUESTIONS.filter((q) => q.deckGroup === deckKey),
+    [deckKey]
+  );
+  const stationDeck = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'chrono_express',
+      deckKey,
+      pool: deckPool,
+      getId: (q) => q.id,
+      count: TOTAL_STATIONS,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteThreeOptions(q.tracks, q.correctTrack, drawn.getLastChoiceSlot(q.id));
+      return {
+        ...q,
+        tracks: permuted.options,
+        correctTrack: permuted.correctIndex,
+      };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deckKey, runSeed]);
+  }, [deckKey, deckPool, runSeed, userId]);
 
   const [station, setStation] = useState(1);
   const [carriages, setCarriages] = useState(MAX_CARRIAGES);
@@ -601,6 +617,14 @@ export const ChronoTrainGame: React.FC<ChronoTrainGameProps> = ({
       resolvingRef.current = true;
 
       const snap = stateRef.current;
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'chrono_express',
+        deckKey,
+        questionId: currentQuestion.id,
+        poolSize: deckPool.length,
+        displayedCorrectIndex: currentQuestion.correctTrack,
+      });
       const isCorrect = chosenTrack === currentQuestion.correctTrack;
       const nextAnswered = snap.answeredCount + 1;
       const turboNow = snap.turboStationsLeft > 0;

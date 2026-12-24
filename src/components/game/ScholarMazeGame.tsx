@@ -23,6 +23,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type MazeDeckKey = 'all' | 'stem' | 'lang_social';
 
@@ -67,6 +72,7 @@ export interface ScholarMazeResult {
 }
 
 interface ScholarMazeGameProps {
+  userId?: string;
   initialDeck: MazeDeckKey;
   bestMazeFloor: number;
   petName: string;
@@ -158,16 +164,8 @@ const MAZE_QUESTIONS: MazeQuestion[] = [
   { id: 'mz-22', group: 'lang_social', subjectTh: 'สังคม', prompt: 'วันรัฐธรรมนูญของประเทศไทยตรงกับวันที่เท่าไร', choices: ['5 ธันวาคม', '10 ธันวาคม', '23 ตุลาคม', '6 เมษายน'], correctIndex: 1, explanation: '10 ธันวาคม พ.ศ. 2475 เป็นวันพระราชทานรัฐธรรมนูญฉบับถาวรฉบับแรก' },
 ];
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
+  userId,
   initialDeck,
   bestMazeFloor,
   petName,
@@ -179,13 +177,35 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
     [initialDeck]
   );
 
-  const questions = useMemo(() => {
-    const filtered =
+  const deckPool = useMemo(
+    () =>
       initialDeck === 'all'
         ? MAZE_QUESTIONS
-        : MAZE_QUESTIONS.filter((q) => q.group === initialDeck);
-    return shuffle(filtered);
-  }, [initialDeck]);
+        : MAZE_QUESTIONS.filter((q) => q.group === initialDeck),
+    [initialDeck]
+  );
+
+  const questions = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'maze_escape',
+      deckKey: initialDeck,
+      pool: deckPool,
+      getId: (q) => q.id,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteFourOptions(
+        q.choices,
+        q.correctIndex as 0 | 1 | 2 | 3,
+        drawn.getLastChoiceSlot(q.id)
+      );
+      return {
+        ...q,
+        choices: permuted.options,
+        correctIndex: permuted.correctIndex,
+      };
+    });
+  }, [deckPool, initialDeck, userId]);
 
   const [floorIdx, setFloorIdx] = useState(0);
   const [pos, setPos] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
@@ -319,6 +339,14 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
 
   const handleGateAnswer = (choiceIdx: number) => {
     if (!pendingGate || !activeQuestion) return;
+    markQuestionCompletedInDeck({
+      userId,
+      modeKey: 'maze_escape',
+      deckKey: initialDeck,
+      questionId: activeQuestion.id,
+      poolSize: deckPool.length,
+      displayedCorrectIndex: activeQuestion.correctIndex,
+    });
     const isCorrect = choiceIdx === activeQuestion.correctIndex;
     setTotalAttempted((n) => n + 1);
     setQIndex((i) => i + 1);

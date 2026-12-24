@@ -18,6 +18,11 @@ import {
   playVialDrop,
   playVictoryFanfare,
 } from '../../lib/gameSoundFx';
+import {
+  cryptoShuffle,
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type AlchemyDeckKey = 'all' | 'math' | 'science' | 'english';
 
@@ -68,6 +73,7 @@ export interface AlchemyForgeResult {
 }
 
 interface AlchemyForgeGameProps {
+  userId?: string;
   initialDeck: AlchemyDeckKey;
   bestAlchemyScore: number;
   petName: string;
@@ -108,16 +114,20 @@ const ALCHEMY_RECIPES: AlchemyRecipe[] = [
 
 const START_SECONDS = 90;
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
+function shuffleRecipeVials(recipe: AlchemyRecipe): AlchemyRecipe {
+  const order = cryptoShuffle(recipe.vials.map((_, idx) => idx));
+  const nextVials = order.map((origIdx) => recipe.vials[origIdx]);
+  const nextReqA = order.indexOf(recipe.requiredIndices[0]);
+  const nextReqB = order.indexOf(recipe.requiredIndices[1]);
+  return {
+    ...recipe,
+    vials: nextVials,
+    requiredIndices: [nextReqA, nextReqB],
+  };
 }
 
 export const AlchemyForgeGame: React.FC<AlchemyForgeGameProps> = ({
+  userId,
   initialDeck,
   bestAlchemyScore,
   petName,
@@ -129,13 +139,26 @@ export const AlchemyForgeGame: React.FC<AlchemyForgeGameProps> = ({
     [initialDeck]
   );
 
-  const recipes = useMemo(() => {
-    const filtered =
+  const deckPool = useMemo(
+    () =>
       initialDeck === 'all'
         ? ALCHEMY_RECIPES
-        : ALCHEMY_RECIPES.filter((r) => r.deck === initialDeck);
-    return shuffle(filtered);
-  }, [initialDeck]);
+        : ALCHEMY_RECIPES.filter((r) => r.deck === initialDeck),
+    [initialDeck]
+  );
+
+  const [runSeed, setRunSeed] = useState(0);
+  const recipes = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'alchemy_forge',
+      deckKey: initialDeck,
+      pool: deckPool,
+      getId: (r) => r.id,
+    });
+    return drawn.items.map(shuffleRecipeVials);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckPool, initialDeck, runSeed, userId]);
 
   const [timeLeft, setTimeLeft] = useState(START_SECONDS);
   const [rIndex, setRIndex] = useState(0);
@@ -250,6 +273,14 @@ export const AlchemyForgeGame: React.FC<AlchemyForgeGameProps> = ({
     const [reqA, reqB] = currentRecipe.requiredIndices;
     const isMatch = (a === reqA && b === reqB) || (a === reqB && b === reqA);
 
+    markQuestionCompletedInDeck({
+      userId,
+      modeKey: 'alchemy_forge',
+      deckKey: initialDeck,
+      questionId: currentRecipe.id,
+      poolSize: deckPool.length,
+    });
+
     setTotalAttempted((n) => n + 1);
     setSelectedVials([]);
     setRIndex((i) => i + 1);
@@ -288,6 +319,7 @@ export const AlchemyForgeGame: React.FC<AlchemyForgeGameProps> = ({
     completedRef.current = false;
     activeSecRef.current = 0;
     pausedSecRef.current = 0;
+    setRunSeed((s) => s + 1);
     setTimeLeft(START_SECONDS);
     setRIndex(0);
     setSelectedVials([]);

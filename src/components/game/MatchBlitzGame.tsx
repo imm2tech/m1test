@@ -18,6 +18,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  cryptoShuffle,
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+} from '../../lib/noRepeatQuestionDeck';
 
 interface BoardCard {
   uid: string;
@@ -40,6 +45,7 @@ export interface MatchBlitzResult {
 }
 
 interface MatchBlitzGameProps {
+  userId?: string;
   initialDeckId: MatchDeckId;
   bestMatchScore: number;
   onComplete: (result: MatchBlitzResult) => void;
@@ -50,24 +56,19 @@ const INITIAL_TIME_SEC = 45;
 const PAIRS_PER_WAVE = 6;
 const WAVE_CLEAR_BONUS_SEC = 8;
 
-function shuffleArray<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: BoardCard[]; nextUsed: Set<string> } {
-  let pool = deck.pairs.filter((p) => !usedIds.has(p.id));
-  let nextUsed = new Set(usedIds);
-  if (pool.length < PAIRS_PER_WAVE) {
-    pool = [...deck.pairs];
-    nextUsed = new Set<string>();
-  }
-  const chosen: MatchPairCard[] = shuffleArray(pool).slice(0, PAIRS_PER_WAVE);
-  chosen.forEach((p) => nextUsed.add(p.id));
+function dealWaveCards(
+  deck: MatchDeckConfig,
+  userId?: string
+): { cards: BoardCard[] } {
+  const drawn = drawNonRepeatingItems({
+    userId,
+    modeKey: 'match_blitz',
+    deckKey: deck.id,
+    pool: deck.pairs,
+    getId: (p) => p.id,
+    count: PAIRS_PER_WAVE,
+  });
+  const chosen: MatchPairCard[] = drawn.items;
 
   const leftCards: BoardCard[] = chosen.map((pair) => ({
     uid: `${pair.id}-L-${Math.random().toString(36).slice(2, 6)}`,
@@ -88,12 +89,12 @@ function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: Bo
   }));
 
   return {
-    cards: shuffleArray([...leftCards, ...rightCards]),
-    nextUsed,
+    cards: cryptoShuffle([...leftCards, ...rightCards]),
   };
 }
 
 export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
+  userId,
   initialDeckId,
   bestMatchScore,
   onComplete,
@@ -119,7 +120,6 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   const [bannerNote, setBannerNote] = useState<string>('แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!');
   const [finalResult, setFinalResult] = useState<MatchBlitzResult | null>(null);
 
-  const usedPairIdsRef = useRef<Set<string>>(new Set());
   const finishedRef = useRef<boolean>(false);
   const wrongTimerRef = useRef<number | null>(null);
   const waveTimerRef = useRef<number | null>(null);
@@ -145,9 +145,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     (targetDeck: MatchDeckConfig) => {
       clearTimers();
       finishedRef.current = false;
-      usedPairIdsRef.current = new Set();
-      const firstWave = dealWaveCards(targetDeck, usedPairIdsRef.current);
-      usedPairIdsRef.current = firstWave.nextUsed;
+      const firstWave = dealWaveCards(targetDeck, userId);
       setCards(firstWave.cards);
       setSelectedUid(null);
       setWrongPairUids([]);
@@ -162,7 +160,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       setFinalResult(null);
       setGameState('PLAYING');
     },
-    [clearTimers]
+    [clearTimers, userId]
   );
 
   // Initialize on mount or deck change
@@ -249,6 +247,13 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
 
     // Check pair match!
     if (firstCard.pairId === card.pairId) {
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'match_blitz',
+        deckKey: deck.id,
+        questionId: firstCard.pairId,
+        poolSize: deck.pairs.length,
+      });
       const nextCombo = combo + 1;
       const pointsGain = 20 + Math.min(nextCombo, 10) * 5;
       playMatchCombo(nextCombo);
@@ -279,8 +284,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         playVictoryFanfare();
 
         waveTimerRef.current = window.setTimeout(() => {
-          const nextWave = dealWaveCards(deck, usedPairIdsRef.current);
-          usedPairIdsRef.current = nextWave.nextUsed;
+          const nextWave = dealWaveCards(deck, userId);
           setCards(nextWave.cards);
           setFlashSuccessUids([]);
         }, 340);

@@ -33,6 +33,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteThreeOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type ReefDeckKey = 'all' | 'math_sci' | 'lang_soc';
 
@@ -77,6 +82,7 @@ export interface DeepSeaSubResult {
 }
 
 interface DeepSeaSubGameProps {
+  userId?: string;
   deckKey: ReefDeckKey;
   bestScore?: number;
   antiGuessingPolicy?: AntiGuessingPolicy;
@@ -483,18 +489,8 @@ const LANE_RATIOS = [0.24, 0.52, 0.80] as const;
 const GATE_LABELS = ['A', 'B', 'C'] as const;
 const DEPTH_LABELS = ['ระดับตื้น', 'ระดับกลาง', 'ระดับลึก'] as const;
 
-function shuffleQuestions(list: ReefQuestion[]): ReefQuestion[] {
-  const copy = [...list];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = copy[i];
-    copy[i] = copy[j];
-    copy[j] = tmp;
-  }
-  return copy;
-}
-
 export const DeepSeaSubGame: React.FC<DeepSeaSubGameProps> = ({
+  userId,
   deckKey,
   bestScore = 0,
   antiGuessingPolicy = DEFAULT_ANTI_GUESSING_POLICY,
@@ -752,7 +748,22 @@ export const DeepSeaSubGame: React.FC<DeepSeaSubGameProps> = ({
   );
 
   const startDive = useCallback(() => {
-    const picked = shuffleQuestions(deckQuestionsPool).slice(0, TOTAL_ZONES);
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'deep_sea_reef',
+      deckKey,
+      pool: deckQuestionsPool,
+      getId: (q) => q.id,
+      count: TOTAL_ZONES,
+    });
+    const picked: ReefQuestion[] = drawn.items.map((q) => {
+      const permuted = permuteThreeOptions(q.gates, q.correctGate, drawn.getLastChoiceSlot(q.id));
+      return {
+        ...q,
+        gates: permuted.options,
+        correctGate: permuted.correctIndex,
+      };
+    });
     completedCallbackSentRef.current = false;
     startMsRef.current = Date.now();
     recentChoicesRef.current = [];
@@ -779,7 +790,7 @@ export const DeepSeaSubGame: React.FC<DeepSeaSubGameProps> = ({
     setupQuestionTiming(picked[0] ?? null);
     setGameState('PLAYING');
     playTrackSwitchClick();
-  }, [deckQuestionsPool, initWorldEntities, setupQuestionTiming]);
+  }, [deckKey, deckQuestionsPool, initWorldEntities, setupQuestionTiming, userId]);
 
   const spawnBurst = useCallback((laneIdx: number, color: string, count: number) => {
     const w = worldRef.current;
@@ -833,6 +844,15 @@ export const DeepSeaSubGame: React.FC<DeepSeaSubGameProps> = ({
 
       setSelectedLane(lane);
       worldRef.current.targetLane = lane;
+
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'deep_sea_reef',
+        deckKey,
+        questionId: q.id,
+        poolSize: deckQuestionsPool.length,
+        displayedCorrectIndex: q.correctGate,
+      });
 
       const isCorrect = !timedOut && lane === q.correctGate;
       const nextAnswered = snap.answeredCount + 1;

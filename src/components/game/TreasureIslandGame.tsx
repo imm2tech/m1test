@@ -22,6 +22,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type IslandDeckKey = 'all' | 'math_aptitude' | 'lang_social';
 
@@ -64,6 +69,7 @@ export interface TreasureIslandResult {
 }
 
 interface TreasureIslandGameProps {
+  userId?: string;
   deckKey: IslandDeckKey;
   onComplete: (result: TreasureIslandResult) => void;
   onExit: () => void;
@@ -118,28 +124,41 @@ const ISLAND_QUESTIONS: IslandQuestion[] = [
 
 const MAX_TURNS = 20;
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export const TreasureIslandGame: React.FC<TreasureIslandGameProps> = ({
+  userId,
   deckKey,
   onComplete,
   onExit,
 }) => {
   const deckMeta = ISLAND_DECK_META[deckKey];
-  const questions = useMemo(() => {
-    const filtered =
+  const deckPool = useMemo(
+    () =>
       deckKey === 'all'
         ? ISLAND_QUESTIONS
-        : ISLAND_QUESTIONS.filter((q) => q.group === deckKey);
-    return shuffle(filtered);
-  }, [deckKey]);
+        : ISLAND_QUESTIONS.filter((q) => q.group === deckKey),
+    [deckKey]
+  );
+  const questions = useMemo(() => {
+    const drawn = drawNonRepeatingItems({
+      userId,
+      modeKey: 'treasure_island',
+      deckKey,
+      pool: deckPool,
+      getId: (q) => q.id,
+    });
+    return drawn.items.map((q) => {
+      const permuted = permuteFourOptions(
+        q.choices,
+        q.correctIndex as 0 | 1 | 2 | 3,
+        drawn.getLastChoiceSlot(q.id)
+      );
+      return {
+        ...q,
+        choices: permuted.options,
+        correctIndex: permuted.correctIndex,
+      };
+    });
+  }, [deckKey, deckPool, userId]);
 
   const [tilePos, setTilePos] = useState(1);
   const [turnsUsed, setTurnsUsed] = useState(0);
@@ -267,6 +286,14 @@ export const TreasureIslandGame: React.FC<TreasureIslandGameProps> = ({
 
   const handleAnswerTile = (choiceIdx: number) => {
     if (!activeTileChallenge || !currentQuestion) return;
+    markQuestionCompletedInDeck({
+      userId,
+      modeKey: 'treasure_island',
+      deckKey,
+      questionId: currentQuestion.id,
+      poolSize: deckPool.length,
+      displayedCorrectIndex: currentQuestion.correctIndex,
+    });
     const isCorrect = choiceIdx === currentQuestion.correctIndex;
     const nextAns = answeredCount + 1;
     setAnsweredCount(nextAns);

@@ -201,6 +201,11 @@ import {
   mapArenaPhaseToGameModeKey,
   resolveEffectiveGameAccess,
 } from '../lib/userControlTypes';
+import {
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+  permuteFourOptions,
+} from '../lib/noRepeatQuestionDeck';
 
 type ArenaPhase =
   | 'HUB'
@@ -1003,10 +1008,39 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           ? OFFLINE_PRACTICE_POOL
           : OFFLINE_PRACTICE_POOL.filter((q) => q.subject === subject);
       const pool = filtered.length >= 4 ? filtered : OFFLINE_PRACTICE_POOL;
-      const shuffled = [...pool].sort(() => Math.random() - 0.5);
-      return shuffled.slice(0, Math.min(count, shuffled.length));
+      const drawn = drawNonRepeatingItems({
+        userId,
+        modeKey: 'arena_offline_mcq',
+        deckKey: subject,
+        pool,
+        getId: (q) => q.id,
+        count: Math.min(count, pool.length),
+      });
+      return drawn.items.map((q) => {
+        if (!Array.isArray(q.choices) || q.choices.length !== 4 || q.correctIndex === undefined) {
+          return q;
+        }
+        const permuted = permuteFourOptions(
+          q.choices,
+          q.correctIndex as 0 | 1 | 2 | 3,
+          drawn.getLastChoiceSlot(q.id)
+        );
+        markQuestionCompletedInDeck({
+          userId,
+          modeKey: 'arena_offline_mcq',
+          deckKey: subject,
+          questionId: q.id,
+          poolSize: pool.length,
+          displayedCorrectIndex: permuted.correctIndex,
+        });
+        return {
+          ...q,
+          choices: permuted.options,
+          correctIndex: permuted.correctIndex,
+        };
+      });
     },
-    []
+    [userId]
   );
 
   const startBossBattle = useCallback(
@@ -2771,6 +2805,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <TowerClimbMode
+          userId={userId}
           currentGrade={currentGrade}
           subjectFilter={towerSubject}
           bestTowerFloor={profile.bestTowerFloor}
@@ -2791,6 +2826,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <MatchBlitzGame
+          userId={userId}
           initialDeckId={matchDeckId}
           bestMatchScore={profile.bestMatchScore}
           onComplete={handleMatchBlitzComplete}
@@ -2806,6 +2842,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <BombDefusalGame
+          userId={userId}
           initialDeck={bombDeckKey}
           bestBombScore={profile.bestBombScore}
           onComplete={handleBombDefusalComplete}
@@ -2821,6 +2858,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <CastleDefenseGame
+          userId={userId}
           initialDeck={castleDeckKey}
           bestCastleWave={profile.bestCastleWave}
           onComplete={handleCastleDefenseComplete}
@@ -2836,6 +2874,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <ScholarMazeGame
+          userId={userId}
           initialDeck={mazeDeckKey}
           bestMazeFloor={profile.bestMazeFloor}
           petName={profile.petName}
@@ -2852,6 +2891,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <SkyAirshipRaceGame
+          userId={userId}
           initialDeck={airshipDeckKey}
           bestAirshipScore={profile.bestAirshipScore}
           petName={profile.petName}
@@ -2869,6 +2909,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <AlchemyForgeGame
+          userId={userId}
           initialDeck={alchemyDeckKey}
           bestAlchemyScore={profile.bestAlchemyScore}
           petName={profile.petName}
@@ -2885,6 +2926,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <TreasureIslandGame
+          userId={userId}
           deckKey={islandDeckKey}
           onComplete={handleTreasureIslandComplete}
           onExit={() => setPhase('HUB')}
@@ -2899,6 +2941,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <StarlightShieldGame
+          userId={userId}
           deckKey={starlightDeckKey}
           bestScore={profile.bestStarlightScore}
           onComplete={handleStarlightShieldComplete}
@@ -2914,6 +2957,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <ChronoTrainGame
+          userId={userId}
           deckKey={chronoDeckKey}
           bestScore={profile.bestChronoScore}
           onComplete={handleChronoTrainComplete}
@@ -2929,6 +2973,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <>
         <ConfettiBurst triggerKey={confettiKey} />
         <DeepSeaSubGame
+          userId={userId}
           deckKey={reefDeckKey}
           bestScore={profile.bestReefScore}
           antiGuessingPolicy={antiGuessingPolicy}

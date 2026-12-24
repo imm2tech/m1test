@@ -20,6 +20,11 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import {
+  breakBooleanStreaks,
+  drawNonRepeatingItems,
+  markQuestionCompletedInDeck,
+} from '../../lib/noRepeatQuestionDeck';
 
 export type BombDeckKey = 'all' | 'math' | 'science' | 'lang';
 
@@ -47,6 +52,7 @@ export interface BombDefusalResult {
 }
 
 interface BombDefusalGameProps {
+  userId?: string;
   initialDeck: BombDeckKey;
   bestBombScore: number;
   onComplete: (result: BombDefusalResult) => void;
@@ -455,16 +461,26 @@ function getFuseDurationForBomb(bombNumber: number): number {
   return Math.max(6.5, Number((12 - Math.floor((bombNumber - 1) / 3) * 0.8).toFixed(1)));
 }
 
-function shuffleArray<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
+function drawNonRepeatingBombs(
+  userId: string | undefined,
+  targetDeck: BombDeckKey
+): BombStatement[] {
+  const pool =
+    targetDeck === 'all'
+      ? BOMB_STATEMENTS
+      : BOMB_STATEMENTS.filter((b) => b.deck === targetDeck);
+  const drawn = drawNonRepeatingItems({
+    userId,
+    modeKey: 'bomb_defusal',
+    deckKey: targetDeck,
+    pool,
+    getId: (b) => b.id,
+  });
+  return breakBooleanStreaks(drawn.items, (b) => b.isTrue, 2);
 }
 
 export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
+  userId,
   initialDeck,
   bestBombScore,
   onComplete,
@@ -473,11 +489,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   const [deckKey, setDeckKey] = useState<BombDeckKey>(initialDeck);
   const [gameState, setGameState] = useState<'TITLE_MENU' | 'PLAYING' | 'GAME_OVER'>('PLAYING');
   const [queue, setQueue] = useState<BombStatement[]>(() =>
-    shuffleArray(
-      initialDeck === 'all'
-        ? BOMB_STATEMENTS
-        : BOMB_STATEMENTS.filter((b) => b.deck === initialDeck)
-    )
+    drawNonRepeatingBombs(userId, initialDeck)
   );
   const [qIdx, setQIdx] = useState(0);
   const [shields, setShields] = useState(MAX_SHIELDS);
@@ -515,12 +527,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   const currentBomb = queue[qIdx] ?? null;
 
   const startFreshRun = useCallback((targetDeck: BombDeckKey) => {
-    const pool =
-      targetDeck === 'all'
-        ? BOMB_STATEMENTS
-        : BOMB_STATEMENTS.filter((b) => b.deck === targetDeck);
     setDeckKey(targetDeck);
-    setQueue(shuffleArray(pool));
+    setQueue(drawNonRepeatingBombs(userId, targetDeck));
     setQIdx(0);
     setShields(MAX_SHIELDS);
     setDefusedCount(0);
@@ -542,7 +550,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     submittedRef.current = false;
     playPowerUpSound();
     setGameState('PLAYING');
-  }, []);
+  }, [userId]);
 
   const finishRun = useCallback(
     (snapshot: {
@@ -617,6 +625,17 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
       if (gameState !== 'PLAYING' || !currentBomb || feedback) return;
 
       const isTimeout = pickedTrue === 'TIMEOUT';
+      const activePoolSize =
+        deckKey === 'all'
+          ? BOMB_STATEMENTS.length
+          : BOMB_STATEMENTS.filter((b) => b.deck === deckKey).length;
+      markQuestionCompletedInDeck({
+        userId,
+        modeKey: 'bomb_defusal',
+        deckKey,
+        questionId: currentBomb.id,
+        poolSize: activePoolSize,
+      });
       const isCorrect = !isTimeout && pickedTrue === currentBomb.isTrue;
       const nextAttempted = attemptedCount + 1;
       setAttemptedCount(nextAttempted);
@@ -718,12 +737,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 
     const nextIdx = qIdx + 1;
     if (nextIdx >= queue.length) {
-      // Loop shuffled deck for endless survival or conclude if player already cleared 25+
-      const pool =
-        deckKey === 'all'
-          ? BOMB_STATEMENTS
-          : BOMB_STATEMENTS.filter((b) => b.deck === deckKey);
-      setQueue(shuffleArray(pool));
+      // Exhausted current non-repeating queue -> draw next cycle with boundary anti-repeat
+      setQueue(drawNonRepeatingBombs(userId, deckKey));
       setQIdx(0);
     } else {
       setQIdx(nextIdx);
