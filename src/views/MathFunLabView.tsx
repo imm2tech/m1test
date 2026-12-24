@@ -10,6 +10,7 @@ import {
   Gamepad2,
   Grid3X3,
   HelpCircle,
+  Languages,
   Lightbulb,
   Lock,
   PieChart,
@@ -54,6 +55,8 @@ interface MathFunLabViewProps {
   mandatoryEnabled: boolean;
   mandatoryMessageTh: string;
   onProgressChange: (next: UserMathFoundationProgress) => void;
+  englishStillBlocked?: boolean;
+  onGoToEnglishLab?: () => void;
   onGoToGameArena?: () => void;
   onGoToExam?: () => void;
 }
@@ -70,6 +73,8 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   mandatoryEnabled,
   mandatoryMessageTh,
   onProgressChange,
+  englishStillBlocked = false,
+  onGoToEnglishLab,
   onGoToGameArena,
   onGoToExam,
 }) => {
@@ -336,7 +341,21 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               <span>ด่านไต่ระดับ: {gate.stagesPassedCount}/{gate.stagesTotal}</span>
             </div>
 
-            {gate.isUnlocked && (onGoToGameArena || onGoToExam) ? (
+            {gate.isUnlocked && englishStillBlocked && onGoToEnglishLab ? (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] font-semibold text-amber-800">
+                  ผ่านคณิตแล้ว! เหลือปลดล็อก "อังกฤษสนุกปูพื้นฐาน" อีก 1 วิชา
+                </div>
+                <button
+                  type="button"
+                  onClick={onGoToEnglishLab}
+                  className="w-full inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                >
+                  <Languages className="h-3.5 w-3.5" />
+                  ไปปลดล็อกอังกฤษสนุกปูพื้นฐานต่อ
+                </button>
+              </div>
+            ) : gate.isUnlocked && (onGoToGameArena || onGoToExam) ? (
               <div className="flex items-center gap-2 pt-1">
                 {onGoToGameArena && (
                   <button

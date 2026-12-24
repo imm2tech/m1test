@@ -309,6 +309,8 @@
         "globalGameKillReason": { "type": "string", "maxLength": 300 },
         "mathFoundationMandatory": { "type": "boolean" },
         "mathFoundationMessageTh": { "type": "string", "maxLength": 300 },
+        "englishFoundationMandatory": { "type": "boolean" },
+        "englishFoundationMessageTh": { "type": "string", "maxLength": 300 },
         "globalAlertId": { "type": "string", "maxLength": 80 },
         "globalAlertTitle": { "type": "string", "maxLength": 140 },
         "globalAlertBody": { "type": "string", "maxLength": 600 },
@@ -361,6 +363,35 @@
         "adminBypassAt",
         "updatedAt"
       ]
+    },
+    "EnglishFoundationProgress": {
+      "title": "EnglishFoundationProgress",
+      "description": "Per-student English Fun Lab progress tracking 3 interactive Visual English Labs, 5 scaffolded English Quest stages, completion status, and admin bypass state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "labs": { "type": "object" },
+        "stages": { "type": "object" },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "completionBonusClaimed": { "type": "boolean" },
+        "adminBypassed": { "type": "boolean" },
+        "adminBypassByUid": { "type": "string", "maxLength": 128 },
+        "adminBypassAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "labs",
+        "stages",
+        "completed",
+        "completedAt",
+        "completionBonusClaimed",
+        "adminBypassed",
+        "adminBypassByUid",
+        "adminBypassAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -375,6 +406,10 @@
     "/math_foundation/{uid}": {
       "schema": { "$ref": "#/entities/MathFoundationProgress" },
       "description": "Per-student Math Fun Lab & 5-Stage Scaffolded Math Quest mastery progress and mandatory gate completion record."
+    },
+    "/english_foundation/{uid}": {
+      "schema": { "$ref": "#/entities/EnglishFoundationProgress" },
+      "description": "Per-student English Fun Lab & 5-Stage Scaffolded English Quest mastery progress and mandatory gate completion record."
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/SystemAnnouncement" },

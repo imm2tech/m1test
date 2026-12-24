@@ -511,6 +511,8 @@ export interface AdminUpdateGlobalControlPatch {
   globalGameKillReason?: string;
   mathFoundationMandatory?: boolean;
   mathFoundationMessageTh?: string;
+  englishFoundationMandatory?: boolean;
+  englishFoundationMessageTh?: string;
   sendGlobalAlert?: {
     title: string;
     body: string;
@@ -543,6 +545,8 @@ export async function adminUpdateGlobalLiveControl(
         globalGameKillReason: saved.globalGameKillReason,
         mathFoundationMandatory: saved.mathFoundationMandatory,
         mathFoundationMessageTh: saved.mathFoundationMessageTh,
+        englishFoundationMandatory: saved.englishFoundationMandatory,
+        englishFoundationMessageTh: saved.englishFoundationMessageTh,
         globalAlertId: saved.globalAlertId,
         globalAlertTitle: saved.globalAlertTitle,
         globalAlertBody: saved.globalAlertBody,

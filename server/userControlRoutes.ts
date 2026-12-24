@@ -851,6 +851,8 @@ export function createUserControlRouter(
       globalGameKillReason?: string;
       mathFoundationMandatory?: boolean;
       mathFoundationMessageTh?: string;
+      englishFoundationMandatory?: boolean;
+      englishFoundationMessageTh?: string;
       sendGlobalAlert?: {
         title?: string;
         body?: string;
@@ -870,6 +872,14 @@ export function createUserControlRouter(
       next.mathFoundationMessageTh =
         sanitizeControlText(body.mathFoundationMessageTh, 300) ||
         DEFAULT_GLOBAL_LIVE_CONTROL.mathFoundationMessageTh;
+    }
+    if (typeof body.englishFoundationMandatory === 'boolean') {
+      next.englishFoundationMandatory = body.englishFoundationMandatory;
+    }
+    if (typeof body.englishFoundationMessageTh === 'string') {
+      next.englishFoundationMessageTh =
+        sanitizeControlText(body.englishFoundationMessageTh, 300) ||
+        DEFAULT_GLOBAL_LIVE_CONTROL.englishFoundationMessageTh;
     }
 
     if (typeof body.globalGameKillSwitch === 'boolean') {
