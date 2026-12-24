@@ -171,6 +171,7 @@ import {
   ChronoTrainGame,
   ChronoTrainResult,
 } from '../components/game/ChronoTrainGame';
+import { MathScratchpad, ScratchpadToggleButton } from '../components/MathScratchpad';
 import {
   REEF_DECK_META,
   ReefDeckKey,
@@ -492,6 +493,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [revealed, setRevealed] = useState<RevealedStepState | null>(null);
   const [eliminatedIndices, setEliminatedIndices] = useState<number[]>([]);
   const [hintRevealed, setHintRevealed] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [bossShaking, setBossShaking] = useState(false);
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
@@ -3077,188 +3079,238 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
+  const renderMiniGameWithScratchpad = (
+    gameNode: React.ReactNode,
+    gameKey: string,
+    subject: string = 'math'
+  ) => (
+    <div className="space-y-4">
+      <ConfettiBurst triggerKey={confettiKey} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <ScratchpadToggleButton
+          open={scratchpadOpen}
+          onToggle={() => setScratchpadOpen((prev) => !prev)}
+          questionKey={`arena_mini:${gameKey}`}
+          subject={subject}
+          compact
+        />
+      </div>
+      {scratchpadOpen && (
+        <MathScratchpad
+          questionKey={`arena_mini:${gameKey}`}
+          subject={subject}
+          compact
+          onClose={() => setScratchpadOpen(false)}
+        />
+      )}
+      {gameNode}
+    </div>
+  );
+
   /* ==================== NEW MODE: TOWER CLIMB ==================== */
   if (phase === 'TOWER_CLIMB') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <TowerClimbMode
-          userId={userId}
-          currentGrade={currentGrade}
-          subjectFilter={towerSubject}
-          bestTowerFloor={profile.bestTowerFloor}
-          powerUps={profile.powerUps}
-          antiGuessingPolicy={antiGuessingPolicy}
-          onConsumePowerUp={handleConsumePowerUpForTower}
-          onAnswerProgress={handleTowerAnswerProgress}
-          onFinish={handleTowerFinish}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <TowerClimbMode
+        userId={userId}
+        currentGrade={currentGrade}
+        subjectFilter={towerSubject}
+        bestTowerFloor={profile.bestTowerFloor}
+        powerUps={profile.powerUps}
+        antiGuessingPolicy={antiGuessingPolicy}
+        onConsumePowerUp={handleConsumePowerUpForTower}
+        onAnswerProgress={handleTowerAnswerProgress}
+        onFinish={handleTowerFinish}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `tower:${towerSubject}`,
+      towerSubject === 'all' ? 'math' : towerSubject
     );
   }
 
   /* ==================== NEW MODE: MATCH-PAIR BLITZ ==================== */
   if (phase === 'MATCH_BLITZ') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <MatchBlitzGame
-          userId={userId}
-          initialDeckId={matchDeckId}
-          bestMatchScore={profile.bestMatchScore}
-          onComplete={handleMatchBlitzComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <MatchBlitzGame
+        userId={userId}
+        initialDeckId={matchDeckId}
+        bestMatchScore={profile.bestMatchScore}
+        onComplete={handleMatchBlitzComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `match:${matchDeckId}`,
+      'math'
     );
   }
 
   /* ==================== NEW MODE: BOMB DEFUSAL TRUE/FALSE ==================== */
   if (phase === 'BOMB_DEFUSAL') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <BombDefusalGame
-          userId={userId}
-          initialDeck={bombDeckKey}
-          bestBombScore={profile.bestBombScore}
-          onComplete={handleBombDefusalComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <BombDefusalGame
+        userId={userId}
+        initialDeck={bombDeckKey}
+        bestBombScore={profile.bestBombScore}
+        onComplete={handleBombDefusalComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `bomb:${bombDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: CASTLE DEFENSE ==================== */
   if (phase === 'CASTLE_DEFENSE') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <CastleDefenseGame
-          userId={userId}
-          initialDeck={castleDeckKey}
-          bestCastleWave={profile.bestCastleWave}
-          onComplete={handleCastleDefenseComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <CastleDefenseGame
+        userId={userId}
+        initialDeck={castleDeckKey}
+        bestCastleWave={profile.bestCastleWave}
+        onComplete={handleCastleDefenseComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `castle:${castleDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: SCHOLAR MAZE ==================== */
   if (phase === 'MAZE_ESCAPE') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <ScholarMazeGame
-          userId={userId}
-          initialDeck={mazeDeckKey}
-          bestMazeFloor={profile.bestMazeFloor}
-          petName={profile.petName}
-          onComplete={handleScholarMazeComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <ScholarMazeGame
+        userId={userId}
+        initialDeck={mazeDeckKey}
+        bestMazeFloor={profile.bestMazeFloor}
+        petName={profile.petName}
+        onComplete={handleScholarMazeComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `maze:${mazeDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: SKY AIRSHIP RACE ==================== */
   if (phase === 'AIRSHIP_RACE') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <SkyAirshipRaceGame
-          userId={userId}
-          initialDeck={airshipDeckKey}
-          bestAirshipScore={profile.bestAirshipScore}
-          petName={profile.petName}
-          studentName={studentName}
-          onComplete={handleSkyAirshipComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <SkyAirshipRaceGame
+        userId={userId}
+        initialDeck={airshipDeckKey}
+        bestAirshipScore={profile.bestAirshipScore}
+        petName={profile.petName}
+        studentName={studentName}
+        onComplete={handleSkyAirshipComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `airship:${airshipDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: ALCHEMY FORGE ==================== */
   if (phase === 'ALCHEMY_FORGE') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <AlchemyForgeGame
-          userId={userId}
-          initialDeck={alchemyDeckKey}
-          bestAlchemyScore={profile.bestAlchemyScore}
-          petName={profile.petName}
-          onComplete={handleAlchemyForgeComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <AlchemyForgeGame
+        userId={userId}
+        initialDeck={alchemyDeckKey}
+        bestAlchemyScore={profile.bestAlchemyScore}
+        petName={profile.petName}
+        onComplete={handleAlchemyForgeComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `alchemy:${alchemyDeckKey}`,
+      'science'
     );
   }
 
   /* ==================== 2D ARCADE MODE: TREASURE ISLAND ==================== */
   if (phase === 'TREASURE_ISLAND') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <TreasureIslandGame
-          userId={userId}
-          deckKey={islandDeckKey}
-          onComplete={handleTreasureIslandComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <TreasureIslandGame
+        userId={userId}
+        deckKey={islandDeckKey}
+        onComplete={handleTreasureIslandComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `island:${islandDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: STARLIGHT SHIELD ==================== */
   if (phase === 'STARLIGHT_SHIELD') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <StarlightShieldGame
-          userId={userId}
-          deckKey={starlightDeckKey}
-          bestScore={profile.bestStarlightScore}
-          onComplete={handleStarlightShieldComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <StarlightShieldGame
+        userId={userId}
+        deckKey={starlightDeckKey}
+        bestScore={profile.bestStarlightScore}
+        onComplete={handleStarlightShieldComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `starlight:${starlightDeckKey}`,
+      'science'
     );
   }
 
   /* ==================== 2D ARCADE MODE: CHRONO EXPRESS RAILWAY ==================== */
   if (phase === 'CHRONO_EXPRESS') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <ChronoTrainGame
-          userId={userId}
-          deckKey={chronoDeckKey}
-          bestScore={profile.bestChronoScore}
-          onComplete={handleChronoTrainComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <ChronoTrainGame
+        userId={userId}
+        deckKey={chronoDeckKey}
+        bestScore={profile.bestChronoScore}
+        onComplete={handleChronoTrainComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `chrono:${chronoDeckKey}`,
+      'math'
     );
   }
 
   /* ==================== 2D ARCADE MODE: ABYSSAL REEF EXPLORER ==================== */
   if (phase === 'DEEP_SEA_REEF') {
-    return (
-      <>
-        <ConfettiBurst triggerKey={confettiKey} />
-        <DeepSeaSubGame
-          userId={userId}
-          deckKey={reefDeckKey}
-          bestScore={profile.bestReefScore}
-          antiGuessingPolicy={antiGuessingPolicy}
-          onComplete={handleDeepSeaReefComplete}
-          onExit={() => setPhase('HUB')}
-        />
-      </>
+    return renderMiniGameWithScratchpad(
+      <DeepSeaSubGame
+        userId={userId}
+        deckKey={reefDeckKey}
+        bestScore={profile.bestReefScore}
+        antiGuessingPolicy={antiGuessingPolicy}
+        onComplete={handleDeepSeaReefComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `reef:${reefDeckKey}`,
+      'science'
     );
   }
 
@@ -3454,20 +3506,30 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         {/* Question Card */}
         {currentQuestion && (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-semibold text-slate-800">
-                {subjMeta?.nameTh ?? currentQuestion.subject}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{currentQuestion.topic}</span>
-              {currentQuestion.gradeLevel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>ระดับ {GRADE_LEVEL_LABELS[currentQuestion.gradeLevel]}</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{currentQuestion.code}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <span className="font-semibold text-slate-800">
+                  {subjMeta?.nameTh ?? currentQuestion.subject}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{currentQuestion.topic}</span>
+                {currentQuestion.gradeLevel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>ระดับ {GRADE_LEVEL_LABELS[currentQuestion.gradeLevel]}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{currentQuestion.code}</span>
+              </div>
+
+              <ScratchpadToggleButton
+                open={scratchpadOpen}
+                onToggle={() => setScratchpadOpen((prev) => !prev)}
+                questionKey={`arena:${currentQuestion.id}`}
+                subject={currentQuestion.subject}
+                compact
+              />
             </div>
 
             <div className="mt-3 whitespace-pre-line text-base font-semibold leading-relaxed text-slate-900 sm:text-lg">
@@ -3480,6 +3542,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   type={currentQuestion.illustration_type}
                   data={currentQuestion.illustration_data}
                   compact
+                />
+              </div>
+            )}
+
+            {scratchpadOpen && (
+              <div className="mt-4">
+                <MathScratchpad
+                  questionKey={`arena:${currentQuestion.id}`}
+                  subject={currentQuestion.subject}
+                  compact
+                  onClose={() => setScratchpadOpen(false)}
                 />
               </div>
             )}

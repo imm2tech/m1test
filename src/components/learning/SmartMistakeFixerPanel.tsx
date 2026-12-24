@@ -22,6 +22,7 @@ import {
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
+import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 
 interface SmartMistakeFixerPanelProps {
   userId: string;
@@ -46,6 +47,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
   const [answered, setAnswered] = useState(false);
   const [sessionResults, setSessionResults] = useState<Array<{ questionId: string; correct: boolean }>>([]);
   const [saving, setSaving] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [summary, setSummary] = useState<{
     correctCount: number;
     total: number;
@@ -277,14 +279,31 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
               <Target className="h-4 w-4" />
               ข้อที่ {qIdx + 1} / {missionQueue.length} · {currentItem.topic}
             </span>
-            <span className="font-mono text-slate-500 tabular-nums">
-              สะสมถูกติดกัน: {progress.mistakeProgress[currentItem.questionId]?.consecutiveCorrect ?? 0}/2 รอบ
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-slate-500 tabular-nums">
+                สะสมถูกติดกัน: {progress.mistakeProgress[currentItem.questionId]?.consecutiveCorrect ?? 0}/2 รอบ
+              </span>
+              <ScratchpadToggleButton
+                open={scratchpadOpen}
+                onToggle={() => setScratchpadOpen((prev) => !prev)}
+                questionKey={`fixer:${currentItem.questionId}`}
+                subject={currentItem.subject}
+                compact
+              />
+            </div>
           </div>
 
           <div className="text-base font-bold text-slate-900 leading-relaxed">
             {currentItem.questionText}
           </div>
+
+          {scratchpadOpen && (
+            <MathScratchpad
+              questionKey={`fixer:${currentItem.questionId}`}
+              subject={currentItem.subject}
+              onClose={() => setScratchpadOpen(false)}
+            />
+          )}
 
           {/* Progressive 2-step Hints */}
           <div className="space-y-2">

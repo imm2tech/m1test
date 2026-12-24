@@ -34,6 +34,7 @@ import {
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
+import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 
 interface FormulaAndSprintPanelProps {
   userId: string;
@@ -76,6 +77,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
   const [maxStreak, setMaxStreak] = useState(0);
   const [lastTrick, setLastTrick] = useState<{ ok: boolean; text: string } | null>(null);
   const [sprintReward, setSprintReward] = useState<number>(0);
+  const [sprintScratchpadOpen, setSprintScratchpadOpen] = useState(false);
 
   const filteredCards = useMemo(() => {
     if (categoryFilter === 'all') return FORMULA_FLASHCARDS;
@@ -472,13 +474,22 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                     ต่อเนื่อง {streak}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={finishEarly}
-                  className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  จบและสรุปคะแนน
-                </button>
+                <div className="flex items-center gap-2">
+                  <ScratchpadToggleButton
+                    open={sprintScratchpadOpen}
+                    onToggle={() => setSprintScratchpadOpen((prev) => !prev)}
+                    questionKey={`sprint:${currentQ.id}`}
+                    subject="math"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={finishEarly}
+                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    จบและสรุปคะแนน
+                  </button>
+                </div>
               </div>
 
               {/* Prompt */}
@@ -488,6 +499,15 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                   {currentQ.prompt}
                 </div>
               </div>
+
+              {sprintScratchpadOpen && (
+                <MathScratchpad
+                  questionKey={`sprint:${currentQ.id}`}
+                  subject="math"
+                  compact
+                  onClose={() => setSprintScratchpadOpen(false)}
+                />
+              )}
 
               {/* 4 Choices */}
               <div className="grid grid-cols-2 gap-3">

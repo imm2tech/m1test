@@ -21,6 +21,7 @@ import {
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
+import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 
 interface StudentAssignmentsPanelProps {
   userId: string;
@@ -42,6 +43,7 @@ const CHOICE_LETTERS = ['ก', 'ข', 'ค', 'ง'] as const;
 
 interface HomeworkQuizQuestion {
   id: string;
+  subject: string;
   topic: string;
   questionText: string;
   choices: string[];
@@ -105,6 +107,7 @@ function buildHomeworkQuestions(
   const shuffled = [...matched].sort(() => Math.random() - 0.5);
   const out: HomeworkQuizQuestion[] = shuffled.slice(0, assignment.targetQuestions).map((q) => ({
     id: q.id,
+    subject: q.subject || (assignment.subject === 'all' ? 'math' : assignment.subject),
     topic: q.topic || SUBJECT_LABELS[assignment.subject],
     questionText: q.question,
     choices: q.choices.slice(0, 4),
@@ -118,6 +121,7 @@ function buildHomeworkQuestions(
       if (out.length >= assignment.targetQuestions) break;
       out.push({
         id: trap.questionId,
+        subject: trap.subject,
         topic: trap.topic,
         questionText: trap.questionText,
         choices: [...trap.choices],
@@ -142,6 +146,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const [checked, setChecked] = useState(false);
   const [correctCount, setCorrectCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [resultBanner, setResultBanner] = useState<{
     title: string;
     score: number;
@@ -228,12 +233,29 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
               {SUBJECT_LABELS[activeHomework.subject]} · เกณฑ์ผ่าน {activeHomework.targetMinAccuracyPct}%
             </div>
           </div>
-          <div className="font-mono font-semibold text-[#0F4C81] tabular-nums">
-            ข้อที่ {qIdx + 1} / {questions.length} · ถูกแล้ว {correctCount}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="font-mono font-semibold text-[#0F4C81] tabular-nums">
+              ข้อที่ {qIdx + 1} / {questions.length} · ถูกแล้ว {correctCount}
+            </div>
+            <ScratchpadToggleButton
+              open={scratchpadOpen}
+              onToggle={() => setScratchpadOpen((prev) => !prev)}
+              questionKey={`hw:${activeHomework.id}:${q.id}`}
+              subject={q.subject}
+              compact
+            />
           </div>
         </div>
 
         <div className="text-base font-bold text-slate-900 leading-relaxed">{q.questionText}</div>
+
+        {scratchpadOpen && (
+          <MathScratchpad
+            questionKey={`hw:${activeHomework.id}:${q.id}`}
+            subject={q.subject}
+            onClose={() => setScratchpadOpen(false)}
+          />
+        )}
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {q.choices.map((ch, idx) => {

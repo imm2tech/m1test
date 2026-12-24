@@ -65,6 +65,7 @@ import {
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import { MathScratchpad, ScratchpadToggleButton } from './MathScratchpad';
 import { playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
 import {
   AntiGuessingPolicy,
@@ -181,6 +182,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [wrongCooldownLeftSec, setWrongCooldownLeftSec] = useState<number>(0);
   const [spamCooldownLeftSec, setSpamCooldownLeftSec] = useState<number>(0);
   const [spamNoticeMsg, setSpamNoticeMsg] = useState<string | null>(null);
+  const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
   const readingLockUntilMsRef = useRef<number>(0);
   const wrongCooldownUntilMsRef = useRef<number>(0);
   const spamCooldownUntilMsRef = useRef<number>(0);
@@ -2699,7 +2701,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ScratchpadToggleButton
+                    open={scratchpadOpen}
+                    onToggle={() => {
+                      resetIdleTimer();
+                      setScratchpadOpen((prev) => !prev);
+                    }}
+                    questionKey={`exam:${session.id}:${currentQId}`}
+                    subject={currentQuestion.subject}
+                  />
                   {isPracticeInstant && (
                     <button
                       type="button"
@@ -2777,6 +2788,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         {hintText}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {scratchpadOpen && (
+                  <div className="mt-4" onPointerDown={resetIdleTimer} onKeyDown={resetIdleTimer}>
+                    <MathScratchpad
+                      questionKey={`exam:${session.id}:${currentQId}`}
+                      subject={currentQuestion.subject}
+                      onClose={() => setScratchpadOpen(false)}
+                    />
                   </div>
                 )}
               </div>

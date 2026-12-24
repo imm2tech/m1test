@@ -45,6 +45,7 @@ import {
   playWrongBuzz as playWrongAnswer,
 } from '../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../lib/gameArenaEngine';
+import { MathScratchpad, ScratchpadToggleButton } from '../components/MathScratchpad';
 
 interface EnglishFunLabViewProps {
   userId: string;
@@ -90,6 +91,7 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
   const [checkedState, setCheckedState] = useState<'IDLE' | 'RETRY_HINT' | 'CONFIRMED'>('IDLE');
   const [stageAnswers, setStageAnswers] = useState<Record<string, number>>({});
   const [submittingStage, setSubmittingStage] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [stageResult, setStageResult] = useState<{
     stage: EnglishQuestStageMeta;
     correctCount: number;
@@ -580,8 +582,17 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
                     กลับหน้ารวม 5 ด่าน
                   </button>
 
-                  <div className="text-xs font-semibold text-slate-600 tabular-nums">
-                    {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeStage.questions.length} · ระดับ{q.levelTag}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="text-xs font-semibold text-slate-600 tabular-nums">
+                      {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeStage.questions.length} · ระดับ{q.levelTag}
+                    </div>
+                    <ScratchpadToggleButton
+                      open={scratchpadOpen}
+                      onToggle={() => setScratchpadOpen((prev) => !prev)}
+                      questionKey={`english_lab:${activeStage.id}:${q.id}`}
+                      subject="english"
+                      compact
+                    />
                   </div>
                 </div>
 
@@ -611,6 +622,14 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
                     <span>{q.visualCueTh}</span>
                   </div>
                 </div>
+
+                {scratchpadOpen && (
+                  <MathScratchpad
+                    questionKey={`english_lab:${activeStage.id}:${q.id}`}
+                    subject="english"
+                    onClose={() => setScratchpadOpen(false)}
+                  />
+                )}
 
                 {/* Progressive 3-Step Hint Box */}
                 <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-2.5">
