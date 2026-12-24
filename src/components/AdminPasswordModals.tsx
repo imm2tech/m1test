@@ -24,6 +24,7 @@ import {
 interface CreateUserWithPasswordModalProps {
   open: boolean;
   isSuperAdmin: boolean;
+  initialRole?: 'STUDENT' | 'PARENT' | 'ADMIN';
   onClose: () => void;
   onCreated: (user: AuthUser, message: string) => void;
 }
@@ -31,13 +32,14 @@ interface CreateUserWithPasswordModalProps {
 export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalProps> = ({
   open,
   isSuperAdmin,
+  initialRole = 'STUDENT',
   onClose,
   onCreated,
 }) => {
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'STUDENT' | 'PARENT' | 'ADMIN'>('STUDENT');
+  const [role, setRole] = useState<'STUDENT' | 'PARENT' | 'ADMIN'>(initialRole);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -52,7 +54,9 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
   } | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setRole(isSuperAdmin ? initialRole : initialRole === 'ADMIN' ? 'STUDENT' : initialRole);
+    } else {
       setDisplayName('');
       setUsername('');
       setEmail('');
@@ -64,7 +68,7 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
       setError(null);
       setCreatedReceipt(null);
     }
-  }, [open]);
+  }, [initialRole, isSuperAdmin, open]);
 
   if (!open) return null;
 
@@ -191,6 +195,11 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
                 <div>ชื่อผู้ใช้: <strong>@{createdReceipt.username}</strong> ({createdReceipt.role})</div>
                 <div>รหัสผ่านเริ่มต้น: <strong className="text-[#0F4C81]">{createdReceipt.initialPassword}</strong></div>
               </div>
+              {createdReceipt.role === 'ADMIN' && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  <strong>สำคัญสำหรับแอดมินรอง:</strong> ระบบได้ส่งลิงก์ยืนยันอีเมลไปยัง {createdReceipt.email} แล้ว — แอดมินรองต้องกดยืนยันอีเมล (หรือเข้าสู่ระบบด้วย Google) ก่อนจึงจะเปิดใช้งานสิทธิ์แอดมินได้ และคุณสามารถกำหนดสิทธิ์ย่อย 6 รายการได้ทันทีในแท็บ "แอดมินหลัก & แอดมินรอง"
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

@@ -89,7 +89,15 @@ import { formatDateTimeTh } from '../lib/storageEngine';
 interface AdminLiveControlPanelProps {
   currentAdmin: AuthUser;
   users: AuthUser[];
+  canToggleSystemLock?: boolean;
+  canManageLiveControl?: boolean;
 }
+
+const SYSTEM_LOCK_PRESETS = [
+  'ปิดระบบชั่วคราว (นอกเวลาเรียน / พักผ่อน)',
+  'ปิดปรับปรุงระบบชั่วคราว กรุณารอสักครู่ครับ',
+  'หยุดพักการสอบชั่วคราว รอคำสั่งเปิดระบบจากครู/ผู้ปกครอง',
+];
 
 type UserFilterMode = 'ALL' | 'ONLINE' | 'LOCKED' | 'CUSTOM_GAMES';
 
@@ -128,6 +136,8 @@ const QUICK_ALERT_PRESETS: Array<{
 export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   currentAdmin,
   users,
+  canToggleSystemLock = true,
+  canManageLiveControl = true,
 }) => {
   const [controlsMap, setControlsMap] = useState<Record<string, UserControlRecord>>({});
   const [todayProgressMap, setTodayProgressMap] = useState<
@@ -150,6 +160,10 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   const [globalAlertTitle, setGlobalAlertTitle] = useState('');
   const [globalAlertBody, setGlobalAlertBody] = useState('');
   const [globalAlertSeverity, setGlobalAlertSeverity] = useState<UserAlertSeverity>('warning');
+  const [systemLockReasonDraft, setSystemLockReasonDraft] = useState(
+    'ปิดระบบชั่วคราว (นอกเวลาเรียน / พักผ่อน)'
+  );
+  const [confirmSystemLockOpen, setConfirmSystemLockOpen] = useState(false);
   const [globalKillReason, setGlobalKillReason] = useState(
     'ผู้ดูแลระบบปิดลานเกมทั้งระบบชั่วคราว กรุณากลับไปทำข้อสอบก่อนครับ'
   );
@@ -215,6 +229,9 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
       if (scienceRes?.progressByUid) {
         setScienceProgressMap(scienceRes.progressByUid);
       }
+      if (res.globalControl.systemLockReason) {
+        setSystemLockReasonDraft(res.globalControl.systemLockReason);
+      }
       if (res.globalControl.globalGameKillReason) {
         setGlobalKillReason(res.globalControl.globalGameKillReason);
       }
@@ -240,7 +257,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   const controllableUsers = useMemo(() => {
     return users.filter((u) => {
       if (u.id === currentAdmin.id) return false;
-      if (u.role === 'SUPER_ADMIN' && !isSuperAdmin) return false;
+      if ((u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') && !isSuperAdmin) return false;
       return true;
     });
   }, [currentAdmin.id, isSuperAdmin, users]);
@@ -288,6 +305,36 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   }, [controllableUsers, getControlFor, onlineSet]);
 
   /* ==================== GLOBAL ACTIONS ==================== */
+
+  const handleSetSystemLocked = async (nextLocked: boolean) => {
+    if (!canToggleSystemLock) {
+      setErrorMsg('บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์เปิด/ปิดล็อกทั้งระบบจากแอดมินหลัก');
+      return;
+    }
+    setBusyKey('global_system_lock');
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await adminUpdateGlobalLiveControl({
+        systemLocked: nextLocked,
+        systemLockReason: nextLocked
+          ? systemLockReasonDraft.trim() ||
+            'ระบบถูกปิดล็อกชั่วคราวโดยผู้ดูแลระบบ กรุณารอผู้ดูแลระบบเปิดใช้งานอีกครั้งครับ'
+          : '',
+      });
+      setGlobalControl(res.globalControl);
+      setConfirmSystemLockOpen(false);
+      setNotice(
+        nextLocked
+          ? `สั่งปิดล็อกทั้งระบบเรียบร้อยแล้ว — นักเรียนและผู้ปกครองทุกคนถูกแสดงหน้าจอล็อกทันที (ส่งคำสั่งสดถึง ${res.connectedUsersCount} บัญชี; แอดมินยังเข้าใช้งานได้ปกติ)`
+          : `สั่งเปิดระบบเรียบร้อยแล้ว — นักเรียนและผู้ปกครองทุกคนกลับมาใช้งานได้ทันที (อัปเดตสดถึง ${res.connectedUsersCount} บัญชี)`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'เปลี่ยนสถานะเปิด/ปิดล็อกระบบไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleGlobalForceCloseAllGames = async () => {
     setBusyKey('global_force_close');
@@ -771,6 +818,152 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {/* MASTER SYSTEM ON/OFF LOCK CARD */}
+        <div
+          className={`rounded-2xl border-2 p-4 sm:p-5 transition ${
+            globalControl.systemLocked
+              ? 'border-red-400 bg-gradient-to-r from-red-50 via-rose-50 to-white'
+              : 'border-emerald-300 bg-gradient-to-r from-emerald-50/70 via-white to-white'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5 max-w-2xl">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                    globalControl.systemLocked
+                      ? 'bg-red-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {globalControl.systemLocked ? 'ระบบถูกล็อกปิดชั่วคราว (LOCKED)' : 'ระบบเปิดใช้งานปกติ (ONLINE)'}
+                </span>
+                <h3 className="text-sm font-bold text-slate-900">
+                  สวิตช์หลักเปิด / ปิดล็อกทั้งระบบ (Master System ON/OFF)
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600">
+                {globalControl.systemLocked
+                  ? 'นักเรียนและผู้ปกครองทุกคนไม่สามารถเข้าใช้งาน ทำข้อสอบ หรือเล่นเกมได้ในขณะนี้ (ยกเว้นแอดมินหลักและแอดมินรองที่ยังเข้าควบคุมและสั่งเปิดระบบได้ตลอดเวลา)'
+                  : 'เมื่อสั่งปิดล็อกระบบ หน้าจอนักเรียนและผู้ปกครองทุกคนจะถูกล็อกทันทีแบบเรียลไทม์ พร้อมปิดเกมที่เล่นอยู่โดยอัตโนมัติ และป้องกันการเริ่มข้อสอบ/เกมใหม่ที่ฝั่งเซิร์ฟเวอร์ด้วย'}
+              </p>
+              {globalControl.systemLocked && (globalControl.systemLockedByName || globalControl.systemLockedAt) && (
+                <div className="text-[11px] font-medium text-red-700">
+                  สั่งปิดล่าสุดโดย: <strong>{globalControl.systemLockedByName || 'ผู้ดูแลระบบ'}</strong>
+                  {globalControl.systemLockedAt ? ` · เมื่อ ${formatDateTimeTh(globalControl.systemLockedAt)}` : ''}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col items-stretch sm:items-end gap-2">
+              {globalControl.systemLocked ? (
+                <button
+                  type="button"
+                  disabled={busyKey === 'global_system_lock' || !canToggleSystemLock}
+                  onClick={() => void handleSetSystemLocked(false)}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Unlock className="h-4 w-4" />
+                  {busyKey === 'global_system_lock' ? 'กำลังเปิดระบบ...' : 'เปิดระบบให้ทุกคนใช้งานทันที'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyKey === 'global_system_lock' || !canToggleSystemLock}
+                  onClick={() => setConfirmSystemLockOpen(true)}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Lock className="h-4 w-4" />
+                  {busyKey === 'global_system_lock' ? 'กำลังปิดล็อกระบบ...' : 'สั่งปิดล็อกทั้งระบบทันที'}
+                </button>
+              )}
+              {!canToggleSystemLock && (
+                <span className="text-[11px] font-medium text-amber-800">
+                  สิทธิ์แอดมินรองของคุณไม่ได้เปิดให้สั่งเปิด/ปิดล็อกทั้งระบบ
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-600">ข้อความด่วน:</span>
+              {SYSTEM_LOCK_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={!canToggleSystemLock}
+                  onClick={() => setSystemLockReasonDraft(preset)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#0F4C81] hover:text-[#0F4C81] disabled:opacity-50"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                disabled={!canToggleSystemLock}
+                value={systemLockReasonDraft}
+                onChange={(e) => setSystemLockReasonDraft(e.target.value)}
+                maxLength={300}
+                placeholder="กรอกข้อความแจ้งนักเรียนและผู้ปกครองขณะปิดล็อกระบบ..."
+                className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-[#0F4C81] disabled:bg-slate-100"
+              />
+              {globalControl.systemLocked && canToggleSystemLock && (
+                <button
+                  type="button"
+                  disabled={busyKey === 'global_system_lock'}
+                  onClick={() => void handleSetSystemLocked(true)}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-red-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  อัปเดตข้อความล็อก
+                </button>
+              )}
+            </div>
+          </div>
+
+          {confirmSystemLockOpen && !globalControl.systemLocked && (
+            <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3.5 text-xs text-red-950">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-red-900">
+                    ยืนยันการสั่งปิดล็อกทั้งระบบทันทีใช่หรือไม่?
+                  </div>
+                  <div className="text-red-800">
+                    นักเรียนและผู้ปกครองที่ออนไลน์อยู่จะเห็นหน้าจอล็อกทันที และเกมที่เปิดอยู่จะถูกปิดอัตโนมัติ (แอดมินยังใช้งานได้ปกติ)
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSystemLockOpen(false)}
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'global_system_lock'}
+                    onClick={() => void handleSetSystemLocked(true)}
+                    className="min-h-[36px] rounded-lg bg-red-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    ยืนยันปิดล็อกทั้งระบบ
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {!canManageLiveControl && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            หมายเหตุ: สิทธิ์แอดมินรองของคุณไม่ได้เปิดให้แก้ไขการควบคุมผู้ใช้สดรายบุคคล / ปิดเกม / ส่งประกาศด่วน (ดูสถานะได้เท่านั้น)
+          </div>
+        )}
 
         {/* Global Kill Switch + Force Close All + Broadcast Alert */}
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">

@@ -33,6 +33,9 @@ import {
   Sparkles,
   UserPlus,
   Clock,
+  Crown,
+  Power,
+  Shield,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -93,6 +96,19 @@ import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import { AdminGovernancePanel } from '../components/AdminGovernancePanel';
 import { AdminLiveControlPanel } from '../components/AdminLiveControlPanel';
+import { AdminSubAdminsPanel } from '../components/AdminSubAdminsPanel';
+import {
+  adminListSecondaryAdminPermissions,
+  adminUpdateSecondaryAdminPermissions,
+  fetchMyAdminPermissions,
+} from '../lib/userControlClient';
+import {
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
+  FULL_SUPER_ADMIN_PERMISSIONS,
+  type SecondaryAdminPermissions,
+  type SecondaryAdminRecord,
+} from '../lib/secondaryAdminTypes';
+import type { GlobalLiveControlRecord } from '../lib/userControlTypes';
 import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
 import { AdminAssignmentsPanel } from '../components/AdminAssignmentsPanel';
 import {
@@ -136,6 +152,7 @@ interface AdminCenterViewProps {
   onRunWatchdog: () => void;
   onUpdateAdminSecurity?: (next: AdminSecurityState) => void;
   onQuestionsImported?: (importedCount: number) => void;
+  globalLiveControl?: GlobalLiveControlRecord | null;
   onAddLog: (level: 'INFO' | 'SUCCESS' | 'WARN' | 'ERROR', module: string, action: string, message: string) => void;
 }
 
@@ -143,6 +160,7 @@ type AdminTab =
   | 'overview'
   | 'assignments'
   | 'live_control'
+  | 'sub_admins'
   | 'monitor'
   | 'governance'
   | 'users'
@@ -172,6 +190,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   onRunWatchdog,
   onUpdateAdminSecurity,
   onQuestionsImported,
+  globalLiveControl,
   onAddLog,
 }) => {
   const isPrivilegedRole = authUser.role === 'ADMIN' || authUser.role === 'SUPER_ADMIN';
@@ -218,9 +237,17 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [importModalMode, setImportModalMode] = useState<'spreadsheet' | 'media'>('media');
   const [qcRefreshKey, setQcRefreshKey] = useState(0);
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
+  const [createUserInitialRole, setCreateUserInitialRole] = useState<'STUDENT' | 'PARENT' | 'ADMIN'>('STUDENT');
   const [myPasswordModalOpen, setMyPasswordModalOpen] = useState(false);
   const [passwordActionUser, setPasswordActionUser] = useState<AuthUser | null>(null);
   const [systemVersionInfo, setSystemVersionInfo] = useState<ServerSystemVersionInfo | null>(null);
+  const [myAdminPermissions, setMyAdminPermissions] = useState<SecondaryAdminPermissions>(() =>
+    isSuperAdmin ? { ...FULL_SUPER_ADMIN_PERMISSIONS } : { ...DEFAULT_SECONDARY_ADMIN_PERMISSIONS }
+  );
+  const [myAdminLabel, setMyAdminLabel] = useState<string>(
+    isSuperAdmin ? 'แอดมินหลัก (SUPER_ADMIN)' : 'แอดมินรอง (ADMIN)'
+  );
+  const [subAdminRecords, setSubAdminRecords] = useState<Record<string, SecondaryAdminRecord>>({});
 
   React.useEffect(() => {
     const unsub = subscribeFirestoreUsage(() => {
@@ -243,18 +270,28 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminBusy(true);
     setAdminErr(null);
     try {
-      const [usersRes, secRes, logsRes, linksRes, versionRes] = await Promise.all([
-        adminListUsers(),
-        adminGetSecuritySummary(),
-        adminGetAuditLogs(),
-        adminListParentLinks(),
-        fetchServerSystemVersion(),
-      ]);
+      const [usersRes, secRes, logsRes, linksRes, versionRes, myPermRes, subAdminsRes] =
+        await Promise.all([
+          adminListUsers(),
+          adminGetSecuritySummary(),
+          adminGetAuditLogs(),
+          adminListParentLinks(),
+          fetchServerSystemVersion(),
+          fetchMyAdminPermissions().catch(() => null),
+          adminListSecondaryAdminPermissions().catch(() => ({})),
+        ]);
       setManagedUsers(usersRes.users);
       setSecurityData(secRes);
       setAuditLogs(logsRes.logs);
       setParentLinks(linksRes.links);
       if (versionRes) setSystemVersionInfo(versionRes);
+      if (myPermRes) {
+        setMyAdminPermissions(
+          isSuperAdmin ? { ...FULL_SUPER_ADMIN_PERMISSIONS } : myPermRes.permissions
+        );
+        setMyAdminLabel(myPermRes.adminLabel);
+      }
+      setSubAdminRecords(subAdminsRes);
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'โหลดข้อมูลความปลอดภัยไม่สำเร็จ');
     } finally {
@@ -357,6 +394,58 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       void refreshAdminServerData();
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'เปลี่ยนบทบาทไม่สำเร็จ (ต้องเป็น SUPER_ADMIN)');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleSaveSubAdminPermissions = async (
+    targetUid: string,
+    adminLabel: string,
+    permissions: SecondaryAdminPermissions
+  ) => {
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const res = await adminUpdateSecondaryAdminPermissions(targetUid, {
+        adminLabel,
+        permissions,
+      });
+      setSubAdminRecords((prev) => ({ ...prev, [targetUid]: res.record }));
+      setAdminMsg(`บันทึกสิทธิ์แอดมินรอง (${res.record.adminLabel || 'แอดมินรอง'}) เรียบร้อยแล้ว`);
+      onAddLog(
+        'SUCCESS',
+        'SubAdminPermissions',
+        'UPDATE_PERMISSIONS',
+        `อัปเดตสิทธิ์แอดมินรอง ${targetUid}`
+      );
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'บันทึกสิทธิ์แอดมินรองไม่สำเร็จ');
+    }
+  };
+
+  const handlePromoteToSubAdmin = async (
+    user: AuthUser,
+    adminLabel: string,
+    permissions: SecondaryAdminPermissions
+  ) => {
+    setAdminBusy(true);
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const roleRes = await adminSetUserRole(user.id, 'ADMIN');
+      setManagedUsers((prev) => prev.map((u) => (u.id === user.id ? roleRes.user : u)));
+      const permRes = await adminUpdateSecondaryAdminPermissions(user.id, {
+        adminLabel,
+        permissions,
+      });
+      setSubAdminRecords((prev) => ({ ...prev, [user.id]: permRes.record }));
+      setAdminMsg(
+        `แต่งตั้ง ${user.displayName} (@${user.username}) เป็นแอดมินรอง (${adminLabel}) เรียบร้อยแล้ว`
+      );
+      void refreshAdminServerData();
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'แต่งตั้งแอดมินรองไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -839,11 +928,36 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            ศูนย์ผู้ดูแลระบบและระบบติดตั้งอัตโนมัติ (Admin Center {APP_VERSION_TAG})
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-slate-900">
+              ศูนย์ผู้ดูแลระบบและระบบติดตั้งอัตโนมัติ (Admin Center {APP_VERSION_TAG})
+            </h1>
+            {isSuperAdmin ? (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white">
+                <Crown className="h-3.5 w-3.5" />
+                แอดมินหลัก (SUPER_ADMIN)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-sky-100 px-2.5 py-1 text-xs font-bold text-[#0F4C81]">
+                <Shield className="h-3.5 w-3.5" />
+                แอดมินรอง (ADMIN{myAdminLabel && myAdminLabel !== 'แอดมินรอง (ADMIN)' ? ` · ${myAdminLabel}` : ''})
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setTab('live_control')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                globalLiveControl?.systemLocked
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              <Power className="h-3.5 w-3.5" />
+              {globalLiveControl?.systemLocked ? 'ระบบปิดล็อกอยู่ (กดเปิด)' : 'ระบบเปิดใช้งานปกติ'}
+            </button>
+          </div>
           <p className="mt-1 text-sm text-slate-600">
-            ติดตั้งและซิงก์ Google Drive / Google Sheets อัตโนมัติ, ดาวน์โหลด Source Code ZIP, ทดสอบ QA จริง, สำรองข้อมูล และกู้คืนระบบ
+            เปิด/ปิดล็อกทั้งระบบ, จัดการแอดมินรอง, ควบคุมผู้ใช้สด, สั่งการบ้านรายวัน, สำรองข้อมูล และจัดการข้อสอบ
           </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
@@ -880,17 +994,19 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setImportModalMode('media');
-              setImportModalOpen(true);
-            }}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
-          >
-            <FileUp className="h-4 w-4" />
-            นำเข้าข้อสอบ PDF / รูปภาพ
-          </button>
+          {(isSuperAdmin || myAdminPermissions.canManageQuestions) && (
+            <button
+              type="button"
+              onClick={() => {
+                setImportModalMode('media');
+                setImportModalOpen(true);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 whitespace-nowrap"
+            >
+              <FileUp className="h-4 w-4" />
+              นำเข้าข้อสอบ PDF / รูปภาพ
+            </button>
+          )}
           {db.adminSecurity?.pinRequired && (
             <button
               type="button"
@@ -935,7 +1051,15 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             },
             {
               key: 'live_control',
-              label: 'ควบคุมผู้ใช้สด (ปิดเกม · ล็อก · เตือนทันที)',
+              label: globalLiveControl?.systemLocked
+                ? 'เปิด/ปิดระบบ (กำลังล็อก!) · ควบคุมสด'
+                : 'เปิด/ปิดระบบ & ควบคุมผู้ใช้สด',
+            },
+            {
+              key: 'sub_admins',
+              label: isSuperAdmin
+                ? `แอดมินหลัก & แอดมินรอง (${managedUsers.filter((u) => u.role === 'ADMIN').length})`
+                : 'สิทธิ์แอดมินรองของคุณ',
             },
             {
               key: 'monitor',
@@ -1002,23 +1126,89 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
-      {tab === 'assignments' && <AdminAssignmentsPanel users={managedUsers} />}
+      {tab === 'assignments' &&
+        (isSuperAdmin || myAdminPermissions.canManageHomework ? (
+          <AdminAssignmentsPanel users={managedUsers} />
+        ) : (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+            บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "สั่งการบ้านรายวัน & ตรวจส่งงาน" จากแอดมินหลัก
+          </div>
+        ))}
 
-      {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER ==================== */}
+      {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER & SYSTEM ON/OFF ==================== */}
       {tab === 'live_control' && (
-        <AdminLiveControlPanel currentAdmin={authUser} users={managedUsers} />
+        <AdminLiveControlPanel
+          currentAdmin={authUser}
+          users={managedUsers}
+          canToggleSystemLock={isSuperAdmin || myAdminPermissions.canToggleSystemLock}
+          canManageLiveControl={isSuperAdmin || myAdminPermissions.canManageLiveControl}
+        />
+      )}
+
+      {/* ==================== TAB 00.5: PRIMARY & SECONDARY ADMIN MANAGEMENT ==================== */}
+      {tab === 'sub_admins' && (
+        <AdminSubAdminsPanel
+          currentAdmin={authUser}
+          users={managedUsers}
+          records={subAdminRecords}
+          myAdminLabel={myAdminLabel}
+          myPermissions={myAdminPermissions}
+          busy={adminBusy}
+          onSavePermissions={handleSaveSubAdminPermissions}
+          onPromoteToSubAdmin={handlePromoteToSubAdmin}
+          onDemoteSubAdmin={(target, nextRole) => {
+            setConfirmAction({
+              title: `ยืนยันถอดสิทธิ์แอดมินรองของ ${target.displayName}`,
+              description: `คุณต้องการลดบทบาท @${target.username} จาก ADMIN เป็น ${nextRole} ใช่หรือไม่?`,
+              details: [
+                `User ID: ${target.id}`,
+                `บทบาทใหม่: ${nextRole}`,
+                'สิทธิ์ผู้ดูแลระบบทั้งหมดของบัญชีนี้จะถูกยกเลิกทันที',
+              ],
+              danger: true,
+              confirmLabel: `ยืนยันถอดเป็น ${nextRole}`,
+              action: () => handleChangeUserRole(target, nextRole),
+            });
+          }}
+          onToggleSubAdminStatus={(target, nextStatus) => {
+            setConfirmAction({
+              title:
+                nextStatus === 'SUSPENDED'
+                  ? `ยืนยันระงับแอดมินรอง @${target.username}`
+                  : `เปิดใช้งานแอดมินรอง @${target.username}`,
+              description:
+                nextStatus === 'SUSPENDED'
+                  ? `บัญชีแอดมินรอง ${target.displayName} จะถูกระงับการใช้งานทันทีจนกว่าแอดมินหลักจะเปิดให้ใหม่`
+                  : `เปิดใช้งานบัญชีแอดมินรอง ${target.displayName} อีกครั้ง`,
+              details: [`User ID: ${target.id}`, `สถานะใหม่: ${nextStatus}`],
+              danger: nextStatus === 'SUSPENDED',
+              confirmLabel: nextStatus === 'SUSPENDED' ? 'ยืนยันระงับ' : 'เปิดใช้งาน',
+              action: () => handleToggleUserStatus(target, nextStatus),
+            });
+          }}
+          onOpenCreateSubAdminModal={() => {
+            setCreateUserInitialRole('ADMIN');
+            setCreateUserModalOpen(true);
+          }}
+          onRefresh={refreshAdminServerData}
+        />
       )}
 
       {/* ==================== TAB 0: LIVE MONITOR, ACTIVITY & SCREEN SNAPSHOTS ==================== */}
       {tab === 'monitor' && <AdminActivityMonitorPanel managedUsers={managedUsers} />}
 
       {/* ==================== TAB 0.2: GOVERNANCE, EXAM DATE, PRETEST, CURFEW & CSV ==================== */}
-      {tab === 'governance' && (
-        <AdminGovernancePanel
-          users={managedUsers}
-          onRefreshUsers={() => void refreshAdminServerData()}
-        />
-      )}
+      {tab === 'governance' &&
+        (isSuperAdmin || myAdminPermissions.canManageGovernance ? (
+          <AdminGovernancePanel
+            users={managedUsers}
+            onRefreshUsers={() => void refreshAdminServerData()}
+          />
+        ) : (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+            บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "ตั้งค่าวันสอบ ม.1 · Pretest · เคอร์ฟิว" จากแอดมินหลัก
+          </div>
+        ))}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
       {tab === 'mastery_policy' && (
@@ -1193,7 +1383,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                 <button
                   type="button"
                   disabled={adminBusy}
-                  onClick={() => setCreateUserModalOpen(true)}
+                  onClick={() => {
+                    setCreateUserInitialRole('STUDENT');
+                    setCreateUserModalOpen(true);
+                  }}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
@@ -2822,6 +3015,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       <CreateUserWithPasswordModal
         open={createUserModalOpen}
         isSuperAdmin={isSuperAdmin}
+        initialRole={createUserInitialRole}
         onClose={() => setCreateUserModalOpen(false)}
         onCreated={(createdUser, msg) => {
           setManagedUsers((prev) => [createdUser, ...prev.filter((u) => u.id !== createdUser.id)]);

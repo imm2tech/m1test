@@ -7,6 +7,7 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { checkAdminPermission } from './secondaryAdminService.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
   FORMULA_FLASHCARDS,
@@ -1019,6 +1020,10 @@ export function createLearningSuiteRouter(
     requireAdmin,
     (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
+      const hwPerm = checkAdminPermission(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
       const body = (req.body ?? {}) as {
         title?: unknown;
         subject?: unknown;
@@ -1127,6 +1132,10 @@ export function createLearningSuiteRouter(
     requireAdmin,
     (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
+      const hwPerm = checkAdminPermission(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
       const id = (req.params.id || '').trim();
       if (!VALID_ID_REGEX.test(id)) {
         return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });

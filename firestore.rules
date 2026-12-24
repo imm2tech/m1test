@@ -111,6 +111,15 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function adminCanToggleSystemLock() {
+      return isSuperAdmin() || (
+        isAdmin() &&
+        (!('permissions' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+         !('canToggleSystemLock' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions) ||
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions.canToggleSystemLock == true)
+      );
+    }
+
     function isValidLiveControlGlobal(data) {
       return data.keys().hasAll([
           'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
@@ -119,6 +128,7 @@ service cloud.firestore {
           'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
+          'systemLocked', 'systemLockReason', 'systemLockedAt', 'systemLockedByName',
           'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
           'globalGameKillReason', 'mathFoundationMandatory', 'mathFoundationMessageTh',
           'englishFoundationMandatory', 'englishFoundationMessageTh',
@@ -127,6 +137,10 @@ service cloud.firestore {
           'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
           'updatedByUid', 'updatedAt'
         ]) &&
+        (!('systemLocked' in data) || data.systemLocked is bool) &&
+        (!('systemLockReason' in data) || (data.systemLockReason is string && data.systemLockReason.size() <= 300)) &&
+        (!('systemLockedAt' in data) || (data.systemLockedAt is string && data.systemLockedAt.size() <= 64)) &&
+        (!('systemLockedByName' in data) || (data.systemLockedByName is string && data.systemLockedByName.size() <= 80)) &&
         data.forceCloseAllGamesSeq is number && data.forceCloseAllGamesSeq >= 0 &&
         data.forceCloseAllReason is string && data.forceCloseAllReason.size() <= 300 &&
         data.globalGameKillSwitch is bool &&
@@ -331,14 +345,30 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
+    function isValidAdminPermissionsMap(perms) {
+      return perms is map &&
+        perms.keys().hasOnly([
+          'canToggleSystemLock', 'canManageLiveControl', 'canManageHomework',
+          'canManageGovernance', 'canManageUsers', 'canManageQuestions'
+        ]) &&
+        (!('canToggleSystemLock' in perms) || perms.canToggleSystemLock is bool) &&
+        (!('canManageLiveControl' in perms) || perms.canManageLiveControl is bool) &&
+        (!('canManageHomework' in perms) || perms.canManageHomework is bool) &&
+        (!('canManageGovernance' in perms) || perms.canManageGovernance is bool) &&
+        (!('canManageUsers' in perms) || perms.canManageUsers is bool) &&
+        (!('canManageQuestions' in perms) || perms.canManageQuestions is bool);
+    }
+
     function isValidAdminRecord(data, uid) {
       return data.keys().hasAll(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'status', 'grantedBy', 'adminLabel', 'permissions', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.uid == uid &&
         data.role in ['ADMIN', 'SUPER_ADMIN'] &&
         data.status in ['ACTIVE', 'SUSPENDED'] &&
         isValidId(data.grantedBy) &&
+        (!('adminLabel' in data) || (data.adminLabel is string && data.adminLabel.size() <= 80)) &&
+        (!('permissions' in data) || isValidAdminPermissionsMap(data.permissions)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -556,7 +586,8 @@ service cloud.firestore {
         ) || (
           configId == 'live_control' &&
           isAdmin() &&
-          isValidLiveControlGlobal(incoming())
+          isValidLiveControlGlobal(incoming()) &&
+          (!('systemLocked' in incoming()) || incoming().systemLocked == false || adminCanToggleSystemLock())
         );
       allow update: if (
           configId == 'settings' &&
@@ -572,6 +603,7 @@ service cloud.firestore {
           isAdmin() &&
           isValidLiveControlGlobal(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
+            'systemLocked', 'systemLockReason', 'systemLockedAt', 'systemLockedByName',
             'forceCloseAllGamesSeq', 'forceCloseAllReason', 'globalGameKillSwitch',
             'globalGameKillReason', 'mathFoundationMandatory', 'mathFoundationMessageTh',
             'englishFoundationMandatory', 'englishFoundationMessageTh',
@@ -579,7 +611,11 @@ service cloud.firestore {
             'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
             'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
             'updatedByUid', 'updatedAt'
-          ])
+          ]) &&
+          (
+            !incoming().diff(existing()).affectedKeys().hasAny(['systemLocked', 'systemLockReason', 'systemLockedAt', 'systemLockedByName']) ||
+            adminCanToggleSystemLock()
+          )
         );
       allow delete: if false;
     }
@@ -785,7 +821,7 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'grantedBy', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'grantedBy', 'adminLabel', 'permissions', 'updatedAt']);
       allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
     }
 

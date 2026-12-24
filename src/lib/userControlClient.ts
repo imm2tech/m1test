@@ -30,6 +30,13 @@ import {
   normalizeUserControlRecord,
 } from './userControlTypes';
 import type { EnabledGameModesMap } from './gameModeToggles';
+import {
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
+  normalizeSecondaryAdminPermissions,
+  sanitizeAdminLabel,
+  type SecondaryAdminPermissions,
+  type SecondaryAdminRecord,
+} from './secondaryAdminTypes';
 
 function toIsoString(val: unknown): string {
   if (!val) return '';
@@ -505,6 +512,8 @@ export async function adminUpdateUserControl(
 }
 
 export interface AdminUpdateGlobalControlPatch {
+  systemLocked?: boolean;
+  systemLockReason?: string;
   triggerForceCloseAllGames?: boolean;
   forceCloseAllReason?: string;
   globalGameKillSwitch?: boolean;
@@ -541,6 +550,10 @@ export async function adminUpdateGlobalLiveControl(
     try {
       const fbUid = firebaseAuth.currentUser.uid;
       await setDoc(doc(firestoreDb, 'system_config', 'live_control'), {
+        systemLocked: saved.systemLocked,
+        systemLockReason: saved.systemLockReason,
+        systemLockedAt: saved.systemLockedAt,
+        systemLockedByName: saved.systemLockedByName,
         forceCloseAllGamesSeq: saved.forceCloseAllGamesSeq,
         forceCloseAllReason: saved.forceCloseAllReason,
         globalGameKillSwitch: saved.globalGameKillSwitch,
@@ -570,4 +583,111 @@ export async function adminUpdateGlobalLiveControl(
     globalControl: saved,
     connectedUsersCount: Number(apiRes.connectedUsersCount || 0),
   };
+}
+
+/* ==================== SECONDARY ADMIN PERMISSIONS API ==================== */
+
+export interface MyAdminPermissionsResponse {
+  ok: boolean;
+  uid: string;
+  role: string;
+  adminLabel: string;
+  permissions: SecondaryAdminPermissions;
+}
+
+export async function fetchMyAdminPermissions(): Promise<MyAdminPermissionsResponse> {
+  const res = await apiJson<MyAdminPermissionsResponse>('/api/admin/secondary-admins/me');
+  return {
+    ...res,
+    adminLabel: sanitizeAdminLabel(res.adminLabel),
+    permissions: normalizeSecondaryAdminPermissions(
+      res.permissions,
+      DEFAULT_SECONDARY_ADMIN_PERMISSIONS
+    ),
+  };
+}
+
+export async function adminListSecondaryAdminPermissions(): Promise<
+  Record<string, SecondaryAdminRecord>
+> {
+  const records: Record<string, SecondaryAdminRecord> = {};
+  try {
+    const res = await apiJson<{ ok: boolean; records: Record<string, SecondaryAdminRecord> }>(
+      '/api/admin/secondary-admins'
+    );
+    if (res.records && typeof res.records === 'object') {
+      for (const [uid, rec] of Object.entries(res.records)) {
+        records[uid] = {
+          uid,
+          adminLabel: sanitizeAdminLabel(rec.adminLabel),
+          permissions: normalizeSecondaryAdminPermissions(
+            rec.permissions,
+            DEFAULT_SECONDARY_ADMIN_PERMISSIONS
+          ),
+          updatedByUid: String(rec.updatedByUid || ''),
+          updatedAt: String(rec.updatedAt || ''),
+        };
+      }
+    }
+  } catch {
+    // Fallback to Firestore /admins below
+  }
+
+  if (firebaseAuth.currentUser) {
+    try {
+      const snap = await getDocs(query(collection(firestoreDb, 'admins'), limit(100)));
+      recordFirestoreRead(Math.max(1, snap.size));
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        if (!records[docSnap.id] && (d.adminLabel || d.permissions)) {
+          records[docSnap.id] = {
+            uid: docSnap.id,
+            adminLabel: sanitizeAdminLabel(d.adminLabel),
+            permissions: normalizeSecondaryAdminPermissions(
+              d.permissions,
+              DEFAULT_SECONDARY_ADMIN_PERMISSIONS
+            ),
+            updatedByUid: typeof d.grantedBy === 'string' ? d.grantedBy : '',
+            updatedAt: '',
+          };
+        }
+      });
+    } catch {
+      // Non-fatal (e.g. non-SUPER_ADMIN cannot list /admins)
+    }
+  }
+
+  return records;
+}
+
+export async function adminUpdateSecondaryAdminPermissions(
+  targetUid: string,
+  payload: {
+    adminLabel?: string;
+    permissions: Partial<SecondaryAdminPermissions>;
+  }
+): Promise<{ ok: boolean; record: SecondaryAdminRecord }> {
+  const apiRes = await apiJson<{ ok: boolean; record: SecondaryAdminRecord }>(
+    `/api/admin/secondary-admins/${encodeURIComponent(targetUid)}/permissions`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+
+  // Mirror label & permissions onto Firestore /admins/{targetUid} for cross-deploy persistence
+  if (firebaseAuth.currentUser && firebaseAuth.currentUser.uid !== targetUid) {
+    try {
+      await updateDoc(doc(firestoreDb, 'admins', targetUid), {
+        adminLabel: apiRes.record.adminLabel,
+        permissions: apiRes.record.permissions,
+        updatedAt: serverTimestamp(),
+      });
+      recordFirestoreWrite(1);
+    } catch (err) {
+      console.warn('[secondary-admin] Firestore /admins mirror failed:', err);
+    }
+  }
+
+  return apiRes;
 }

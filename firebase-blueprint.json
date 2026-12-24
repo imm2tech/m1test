@@ -20,6 +20,11 @@
         "role": { "type": "string", "enum": ["ADMIN", "SUPER_ADMIN"] },
         "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
         "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminLabel": { "type": "string", "maxLength": 80 },
+        "permissions": {
+          "type": "object",
+          "description": "Granular secondary admin permissions controlled exclusively by SUPER_ADMIN."
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -303,6 +308,10 @@
       "description": "Admin-managed global real-time game kill-switch, force-close all games command, and instant broadcast alert.",
       "type": "object",
       "properties": {
+        "systemLocked": { "type": "boolean" },
+        "systemLockReason": { "type": "string", "maxLength": 300 },
+        "systemLockedAt": { "type": "string", "maxLength": 64 },
+        "systemLockedByName": { "type": "string", "maxLength": 80 },
         "forceCloseAllGamesSeq": { "type": "number" },
         "forceCloseAllReason": { "type": "string", "maxLength": 300 },
         "globalGameKillSwitch": { "type": "boolean" },

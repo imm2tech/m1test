@@ -2597,6 +2597,16 @@ export async function adminCreateUserWithPasswordFirestore(payload: {
       // Non-fatal
     }
 
+    let adminVerificationSent = false;
+    if (payload.role === 'ADMIN') {
+      try {
+        await sendEmailVerification(cred.user);
+        adminVerificationSent = true;
+      } catch {
+        // Non-fatal — admin can also sign in with Google or request resend
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const baseUserDoc = {
       uid: newUid,
@@ -2682,10 +2692,17 @@ export async function adminCreateUserWithPasswordFirestore(payload: {
       lastLoginAt: nowIso,
     };
 
+    const verifyNote =
+      payload.role === 'ADMIN'
+        ? adminVerificationSent
+          ? ' (ส่งลิงก์ยืนยันอีเมลแล้ว — แอดมินรองต้องกดยืนยันอีเมลก่อนเข้าใช้งานสิทธิ์แอดมิน)'
+          : ' (แอดมินรองต้องยืนยันอีเมลก่อนเข้าใช้งานสิทธิ์แอดมิน)'
+        : '';
+
     return {
       ok: true,
       user: createdUser,
-      message: `สร้างบัญชี ${cleanDisplayName} (${normalizedEmail}) พร้อมกำหนดรหัสผ่านเรียบร้อยแล้ว`,
+      message: `สร้างบัญชี ${cleanDisplayName} (${normalizedEmail}) พร้อมกำหนดรหัสผ่านเรียบร้อยแล้ว${verifyNote}`,
     };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? '';

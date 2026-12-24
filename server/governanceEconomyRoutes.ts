@@ -7,6 +7,7 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { checkAdminPermission } from './secondaryAdminService.ts';
 import {
   SERVER_SHOP_CATALOG,
   claimServerDailyQuest,
@@ -280,6 +281,10 @@ export function createGovernanceEconomyRouter(
 
   router.put('/governance/settings', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
+    const perm = checkAdminPermission(db, p, 'canManageGovernance');
+    if (!perm.allowed) {
+      return res.status(403).json({ error: perm.error });
+    }
     const body = (req.body ?? {}) as Partial<{
       m1ExamDateP6: string;
       pretestEnabled: boolean;
@@ -319,6 +324,10 @@ export function createGovernanceEconomyRouter(
 
   router.post('/governance/announcements', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
+    const perm = checkAdminPermission(db, p, 'canManageGovernance');
+    if (!perm.allowed) {
+      return res.status(403).json({ error: perm.error });
+    }
     const body = (req.body ?? {}) as {
       id?: string;
       title?: string;
@@ -350,13 +359,23 @@ export function createGovernanceEconomyRouter(
     return res.status(201).json({ ok: true, id });
   });
 
-  router.delete('/governance/announcements/:id', requireVerifiedUser, requireAdmin, (req, res) => {
+  router.delete('/governance/announcements/:id', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const perm = checkAdminPermission(db, p, 'canManageGovernance');
+    if (!perm.allowed) {
+      return res.status(403).json({ error: perm.error });
+    }
     const id = sanitizeText(req.params.id || '', 80);
     db.prepare('DELETE FROM system_announcements WHERE id = ?').run(id);
     res.json({ ok: true });
   });
 
-  router.post('/governance/admin/reset-pretest', requireVerifiedUser, requireAdmin, (req, res) => {
+  router.post('/governance/admin/reset-pretest', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const perm = checkAdminPermission(db, p, 'canManageGovernance');
+    if (!perm.allowed) {
+      return res.status(403).json({ error: perm.error });
+    }
     const body = (req.body ?? {}) as { studentUserId?: string };
     const studentUserId = sanitizeText(body.studentUserId || '', 128);
     if (!studentUserId) {

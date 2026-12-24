@@ -260,7 +260,7 @@ export function setStudentGradeRecord(
 
 export interface AccessGateEvaluation {
   allowed: boolean;
-  blockReason: 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
+  blockReason: 'SYSTEM_LOCKED' | 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
   messageTh: string | null;
   bangkokDate: string;
   bangkokHour: number;
@@ -370,12 +370,42 @@ export function evaluateAccessGate(
     clock.hour >= settings.curfewStartHour &&
     !unlockedTonight;
 
+  const isAdminRole = params.role === 'ADMIN' || params.role === 'SUPER_ADMIN';
+  let systemLockedNow = false;
+  let systemLockReasonTh = '';
+  if (!isAdminRole) {
+    try {
+      const liveRow = db
+        .prepare("SELECT value_json FROM system_settings WHERE key = 'live_control'")
+        .get() as { value_json?: string } | undefined;
+      if (liveRow?.value_json) {
+        const parsedLive = JSON.parse(liveRow.value_json) as {
+          systemLocked?: unknown;
+          systemLockReason?: unknown;
+        };
+        if (parsedLive.systemLocked === true) {
+          systemLockedNow = true;
+          systemLockReasonTh =
+            typeof parsedLive.systemLockReason === 'string' && parsedLive.systemLockReason.trim()
+              ? parsedLive.systemLockReason.trim()
+              : 'ระบบถูกปิดล็อกชั่วคราวโดยผู้ดูแลระบบ กรุณารอผู้ดูแลระบบเปิดใช้งานอีกครั้งครับ';
+        }
+      }
+    } catch {
+      // ignore malformed live_control json
+    }
+  }
+
   let allowed = true;
   let blockReason: AccessGateEvaluation['blockReason'] = null;
   let messageTh: string | null = null;
 
   const action = params.targetAction ?? 'status';
-  if (action !== 'daily_pretest' && action !== 'status') {
+  if (systemLockedNow && action !== 'status') {
+    allowed = false;
+    blockReason = 'SYSTEM_LOCKED';
+    messageTh = systemLockReasonTh;
+  } else if (action !== 'daily_pretest' && action !== 'status') {
     if (curfewActiveNow) {
       allowed = false;
       blockReason = 'WEEKDAY_CURFEW_ACTIVE';

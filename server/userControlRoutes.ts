@@ -27,6 +27,13 @@ import type {
   UserDailyGameGoalProgress,
   UserGameGoalConfig,
 } from '../src/lib/userControlTypes.ts';
+import {
+  checkAdminPermission,
+  getEffectivePermissionsForPrincipal,
+  listSecondaryAdminRecords,
+  saveSecondaryAdminRecord,
+} from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissions } from '../src/lib/secondaryAdminTypes.ts';
 
 interface ControlRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -720,12 +727,20 @@ export function createUserControlRouter(
       return res.status(400).json({ error: 'ไม่สามารถล็อกหรือบังคับปิดเกมบัญชีของตัวคุณเองได้' });
     }
 
-    // Protect SUPER_ADMIN accounts from being locked by regular ADMIN
+    const permCheck = checkAdminPermission(db, actor, 'canManageLiveControl');
+    if (!permCheck.allowed) {
+      return res.status(403).json({ error: permCheck.error });
+    }
+
+    // Protect SUPER_ADMIN and other ADMIN accounts from being locked by regular ADMIN
     const targetDbUser = db
       .prepare('SELECT role FROM users WHERE id = ?')
       .get(targetUid) as { role?: string } | undefined;
-    if (targetDbUser?.role === 'SUPER_ADMIN' && actor.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ error: 'ไม่สามารถควบคุมบัญชี SUPER_ADMIN ได้' });
+    if (
+      (targetDbUser?.role === 'SUPER_ADMIN' || targetDbUser?.role === 'ADMIN') &&
+      actor.role !== 'SUPER_ADMIN'
+    ) {
+      return res.status(403).json({ error: 'แอดมินรองไม่สามารถล็อกหรือควบคุมบัญชีแอดมินด้วยกันได้' });
     }
 
     const body = (req.body ?? {}) as {
@@ -864,6 +879,8 @@ export function createUserControlRouter(
   router.post('/admin/user-controls/global', requireVerifiedUser, requireAdmin, (req: ControlRequest, res) => {
     const actor = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
+      systemLocked?: boolean;
+      systemLockReason?: string;
       triggerForceCloseAllGames?: boolean;
       forceCloseAllReason?: string;
       globalGameKillSwitch?: boolean;
@@ -882,9 +899,64 @@ export function createUserControlRouter(
       clearGlobalAlert?: boolean;
     };
 
+    const touchesSystemLock =
+      typeof body.systemLocked === 'boolean' || typeof body.systemLockReason === 'string';
+    const touchesOtherLiveControl =
+      typeof body.globalGameKillSwitch === 'boolean' ||
+      Boolean(body.triggerForceCloseAllGames) ||
+      Boolean(body.sendGlobalAlert) ||
+      Boolean(body.clearGlobalAlert) ||
+      typeof body.mathFoundationMandatory === 'boolean' ||
+      typeof body.mathFoundationMessageTh === 'string' ||
+      typeof body.englishFoundationMandatory === 'boolean' ||
+      typeof body.englishFoundationMessageTh === 'string' ||
+      typeof body.scienceFoundationMandatory === 'boolean' ||
+      typeof body.scienceFoundationMessageTh === 'string';
+
+    if (touchesSystemLock) {
+      const lockPerm = checkAdminPermission(db, actor, 'canToggleSystemLock');
+      if (!lockPerm.allowed) {
+        return res.status(403).json({ error: lockPerm.error });
+      }
+    }
+    if (touchesOtherLiveControl) {
+      const livePerm = checkAdminPermission(db, actor, 'canManageLiveControl');
+      if (!livePerm.allowed) {
+        return res.status(403).json({ error: livePerm.error });
+      }
+    }
+
     const current = getGlobalLiveControlFromDb(db);
     const nowIso = new Date().toISOString();
     const next: GlobalLiveControlRecord = { ...current };
+
+    if (typeof body.systemLocked === 'boolean') {
+      next.systemLocked = body.systemLocked;
+      if (body.systemLocked) {
+        next.systemLockReason = sanitizeControlText(
+          body.systemLockReason ||
+            'ระบบถูกปิดล็อกชั่วคราวโดยผู้ดูแลระบบ กรุณารอผู้ดูแลระบบเปิดใช้งานอีกครั้งครับ',
+          300
+        );
+        next.systemLockedAt = nowIso;
+        next.systemLockedByName = sanitizeControlText(
+          actor.displayName || actor.email || 'ผู้ดูแลระบบ',
+          80
+        );
+        // Immediately eject any active games when the whole system is locked
+        next.forceCloseAllGamesSeq = Math.max(
+          current.forceCloseAllGamesSeq + 1,
+          Math.floor(Date.now() / 1000)
+        );
+        next.forceCloseAllReason = next.systemLockReason;
+      } else {
+        next.systemLockReason = '';
+        next.systemLockedAt = '';
+        next.systemLockedByName = '';
+      }
+    } else if (typeof body.systemLockReason === 'string' && next.systemLocked) {
+      next.systemLockReason = sanitizeControlText(body.systemLockReason, 300);
+    }
 
     if (typeof body.mathFoundationMandatory === 'boolean') {
       next.mathFoundationMandatory = body.mathFoundationMandatory;
@@ -962,12 +1034,131 @@ export function createUserControlRouter(
     const saved = saveGlobalLiveControlToDb(db, next, actor.id);
     pushGlobalControlUpdate(saved);
 
+    // Record audit trail for global system lock / live control changes
+    try {
+      db.prepare(`
+        INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, ip_address, status, detail)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?)
+      `).run(
+        `aud_${crypto.randomBytes(8).toString('hex')}`,
+        nowIso,
+        actor.id,
+        actor.role,
+        touchesSystemLock ? 'ADMIN_SYSTEM_LOCK_TOGGLED' : 'ADMIN_GLOBAL_LIVE_CONTROL',
+        'system_global',
+        String(req.ip || ''),
+        sanitizeText(
+          `systemLocked=${saved.systemLocked}, reason="${saved.systemLockReason}", gameKill=${saved.globalGameKillSwitch}`,
+          400
+        )
+      );
+    } catch {
+      // Non-fatal
+    }
+
     return res.json({
       ok: true,
       globalControl: saved,
       connectedUsersCount: userStreams.size,
     });
   });
+
+  /* ==================== SECONDARY ADMIN PERMISSIONS MANAGEMENT ==================== */
+
+  router.get('/admin/secondary-admins/me', requireVerifiedUser, requireAdmin, (req: ControlRequest, res) => {
+    const actor = req.verifiedPrincipal!;
+    const effective = getEffectivePermissionsForPrincipal(db, actor);
+    return res.json({
+      ok: true,
+      uid: actor.id,
+      role: actor.role,
+      adminLabel: effective.adminLabel,
+      permissions: effective.permissions,
+    });
+  });
+
+  router.get('/admin/secondary-admins', requireVerifiedUser, requireAdmin, (req: ControlRequest, res) => {
+    const actor = req.verifiedPrincipal!;
+    if (actor.role === 'SUPER_ADMIN') {
+      return res.json({
+        ok: true,
+        records: listSecondaryAdminRecords(db),
+      });
+    }
+    const mine = getEffectivePermissionsForPrincipal(db, actor);
+    return res.json({
+      ok: true,
+      records: {
+        [actor.id]: {
+          uid: actor.id,
+          adminLabel: mine.adminLabel,
+          permissions: mine.permissions,
+          updatedByUid: '',
+          updatedAt: '',
+        },
+      },
+    });
+  });
+
+  router.put(
+    '/admin/secondary-admins/:targetUid/permissions',
+    requireVerifiedUser,
+    requireAdmin,
+    (req: ControlRequest, res) => {
+      const actor = req.verifiedPrincipal!;
+      if (actor.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({
+          error: 'เฉพาะแอดมินหลัก (SUPER_ADMIN) เท่านั้นที่สามารถกำหนดสิทธิ์แอดมินรองได้',
+        });
+      }
+      const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
+      if (!VALID_UID_REGEX.test(targetUid)) {
+        return res.status(400).json({ error: 'รหัสผู้ใช้แอดมินรองไม่ถูกต้อง' });
+      }
+      if (targetUid === actor.id) {
+        return res.status(400).json({ error: 'ไม่สามารถแก้ไขสิทธิ์แอดมินรองของบัญชีแอดมินหลักตนเองได้' });
+      }
+
+      const body = (req.body ?? {}) as {
+        adminLabel?: string;
+        permissions?: Partial<SecondaryAdminPermissions>;
+      };
+
+      const saved = saveSecondaryAdminRecord(db, {
+        uid: targetUid,
+        adminLabel: typeof body.adminLabel === 'string' ? body.adminLabel : undefined,
+        permissions: body.permissions && typeof body.permissions === 'object' ? body.permissions : {},
+        updatedByUid: actor.id,
+      });
+
+      const nowIso = new Date().toISOString();
+      try {
+        db.prepare(`
+          INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, ip_address, status, detail)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?)
+        `).run(
+          `aud_${crypto.randomBytes(8).toString('hex')}`,
+          nowIso,
+          actor.id,
+          actor.role,
+          'SUPER_ADMIN_UPDATE_SUB_ADMIN_PERMISSIONS',
+          targetUid,
+          String(req.ip || ''),
+          sanitizeText(
+            `label="${saved.adminLabel}", perms=${JSON.stringify(saved.permissions)}`,
+            400
+          )
+        );
+      } catch {
+        // Non-fatal
+      }
+
+      return res.json({
+        ok: true,
+        record: saved,
+      });
+    }
+  );
 
   return router;
 }

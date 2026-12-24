@@ -7,6 +7,7 @@ import {
   Info,
   Lock,
   LogOut,
+  Power,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
@@ -75,6 +76,7 @@ function playGentleAlertChime(severity: UserAlertSeverity) {
 export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
   isExemptAdmin,
   userControl,
+  globalControl,
   activeAlert,
   forceCloseNotice,
   onAcknowledgeAlert,
@@ -90,7 +92,8 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
     playGentleAlertChime(activeAlert.severity);
   }, [activeAlert]);
 
-  const isFullLocked = !isExemptAdmin && userControl?.lockScope === 'FULL_APP';
+  const isSystemLocked = !isExemptAdmin && Boolean(globalControl?.systemLocked);
+  const isFullLocked = !isExemptAdmin && !isSystemLocked && userControl?.lockScope === 'FULL_APP';
 
   const severityStyles: Record<
     UserAlertSeverity,
@@ -135,6 +138,65 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
 
   return (
     <>
+      {/* 0. GLOBAL SYSTEM ON/OFF LOCK OVERLAY (Whole-app lock controlled by Admin) */}
+      {isSystemLocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[92] flex items-center justify-center bg-slate-950/92 p-4 backdrop-blur-md"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-rose-400/40 bg-white shadow-2xl">
+            <div className="bg-gradient-to-r from-slate-900 via-rose-800 to-red-700 px-6 py-5 text-white">
+              <div className="flex items-center gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                  <Power className="h-6 w-6" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wider text-rose-100">
+                    System Locked by Administrator
+                  </div>
+                  <h2 className="text-lg font-bold">ระบบถูกปิดล็อกชั่วคราวโดยผู้ดูแลระบบ</h2>
+                </div>
+              </div>
+            </div>
+            <div className="space-y-4 p-6">
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
+                <div className="text-xs font-semibold text-rose-800">ข้อความแจ้งจากผู้ดูแลระบบ</div>
+                <p className="mt-1 whitespace-pre-wrap text-sm font-medium text-rose-950">
+                  {globalControl?.systemLockReason ||
+                    'ขณะนี้ผู้ดูแลระบบได้สั่งปิดล็อกระบบชั่วคราว กรุณารอจนกว่าผู้ดูแลระบบจะเปิดใช้งานอีกครั้งครับ'}
+                </p>
+                {(globalControl?.systemLockedByName || globalControl?.systemLockedAt) && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-rose-700">
+                    {globalControl?.systemLockedByName && (
+                      <span>สั่งปิดโดย: {globalControl.systemLockedByName}</span>
+                    )}
+                    {globalControl?.systemLockedAt && (
+                      <span>เวลา: {formatDateTimeTh(globalControl.systemLockedAt)}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                หน้าจอนี้เชื่อมต่อแบบเรียลไทม์ — เมื่อผู้ดูแลระบบสั่งเปิดระบบอีกครั้ง หน้าจอจะปลดล็อกและกลับมาใช้งานได้ทันทีอัตโนมัติครับ
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <LogOut className="h-4 w-4" />
+                  ออกจากระบบ
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 1. FULL-APP INSTANT ACCOUNT LOCK OVERLAY */}
       {isFullLocked && (
         <div
@@ -242,7 +304,7 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
       )}
 
       {/* 3. INSTANT FORCE-CLOSE GAME NOTICE (When not shadowed by full lock or active alert) */}
-      {!isFullLocked && !activeAlert && forceCloseNotice && (
+      {!isSystemLocked && !isFullLocked && !activeAlert && forceCloseNotice && (
         <div
           role="alertdialog"
           aria-modal="true"

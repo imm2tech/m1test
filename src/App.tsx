@@ -3036,6 +3036,30 @@ export default function App() {
             </div>
           )}
 
+          {isAdminRole && liveGlobalControl?.systemLocked && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-red-400 bg-red-50 px-4 py-3 text-xs text-red-950 shadow-xs">
+              <div className="flex items-center gap-2.5">
+                <Lock className="h-4 w-4 shrink-0 text-red-600" />
+                <div>
+                  <span className="font-bold text-red-800">
+                    ขณะนี้ระบบกำลังถูกปิดล็อกทั้งแอป (LOCKED)
+                  </span>{' '}
+                  — นักเรียนและผู้ปกครองทุกคนถูกบล็อกการใช้งานชั่วคราว
+                  {liveGlobalControl.systemLockReason ? ` · "${liveGlobalControl.systemLockReason}"` : ''}
+                </div>
+              </div>
+              {activeModule !== 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('admin')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 whitespace-nowrap"
+                >
+                  ไปที่ Admin Center เพื่อเปิดระบบ
+                </button>
+              )}
+            </div>
+          )}
+
           {examErrorBanner && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
               <span>{examErrorBanner}</span>
@@ -3469,6 +3493,7 @@ export default function App() {
                   onRunWatchdog={handleRunWatchdog}
                   onUpdateAdminSecurity={handleUpdateAdminSecurity}
                   onQuestionsImported={() => void handleRefreshQuestionMetadata()}
+                  globalLiveControl={liveGlobalControl}
                   onAddLog={appendLog}
                 />
               )}

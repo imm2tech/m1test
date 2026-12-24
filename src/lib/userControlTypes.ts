@@ -96,6 +96,10 @@ export interface UserControlRecord {
 }
 
 export interface GlobalLiveControlRecord {
+  systemLocked: boolean;
+  systemLockReason: string;
+  systemLockedAt: string;
+  systemLockedByName: string;
   forceCloseAllGamesSeq: number;
   forceCloseAllReason: string;
   globalGameKillSwitch: boolean;
@@ -117,6 +121,10 @@ export interface GlobalLiveControlRecord {
 }
 
 export const DEFAULT_GLOBAL_LIVE_CONTROL: GlobalLiveControlRecord = {
+  systemLocked: false,
+  systemLockReason: '',
+  systemLockedAt: '',
+  systemLockedByName: '',
   forceCloseAllGamesSeq: 0,
   forceCloseAllReason: '',
   globalGameKillSwitch: false,
@@ -252,6 +260,10 @@ export function normalizeGlobalLiveControl(raw: unknown): GlobalLiveControlRecor
   const d = raw as Record<string, unknown>;
   const seqNum = Number(d.forceCloseAllGamesSeq);
   return {
+    systemLocked: Boolean(d.systemLocked),
+    systemLockReason: sanitizeControlText(d.systemLockReason, 300),
+    systemLockedAt: sanitizeControlText(d.systemLockedAt, 64),
+    systemLockedByName: sanitizeControlText(d.systemLockedByName, 80),
     forceCloseAllGamesSeq:
       Number.isFinite(seqNum) && seqNum >= 0 ? Math.min(9_999_999_999, Math.floor(seqNum)) : 0,
     forceCloseAllReason: sanitizeControlText(d.forceCloseAllReason, 300),
@@ -312,6 +324,22 @@ export function resolveEffectiveGameAccess(params: {
       blockReasonTh: null,
       enabledModes: normalizedGlobal,
       enabledCount: GAME_MODE_TOGGLE_KEYS.filter((k) => normalizedGlobal[k]).length,
+      isCustomOverride: false,
+    };
+  }
+
+  if (globalControl?.systemLocked) {
+    const allOff = GAME_MODE_TOGGLE_KEYS.reduce((acc, k) => {
+      acc[k] = false;
+      return acc;
+    }, {} as EnabledGameModesMap);
+    return {
+      gameArenaAllowed: false,
+      blockReasonTh:
+        globalControl.systemLockReason ||
+        'ระบบถูกปิดล็อกชั่วคราวโดยผู้ดูแลระบบ กรุณารอผู้ดูแลระบบเปิดใช้งานอีกครั้งครับ',
+      enabledModes: allOff,
+      enabledCount: 0,
       isCustomOverride: false,
     };
   }
