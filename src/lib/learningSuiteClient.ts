@@ -1,0 +1,171 @@
+import { firebaseAuth } from './firebaseClient';
+import type {
+  AssignmentSubmissionRecord,
+  DailyAssignmentRecord,
+  LearningSubjectFilter,
+  ScienceVisualLabId,
+  StudentAssignmentView,
+  UserLearningSuiteProgress,
+} from './learningSuiteTypes';
+
+export interface MyLearningSuiteResponse {
+  progress: UserLearningSuiteProgress;
+  assignments: StudentAssignmentView[];
+}
+
+export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
+  totalAssigned: number;
+  submittedCount: number;
+  passedCount: number;
+  submissions: AssignmentSubmissionRecord[];
+  pendingStudents: Array<{ id: string; displayName: string; username: string }>;
+}
+
+export interface AdminAssignmentsOverviewResponse {
+  assignments: AdminAssignmentWithStats[];
+  students: Array<{ id: string; username: string; displayName: string }>;
+}
+
+async function getHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'SmartM1Client',
+  };
+  try {
+    const current = firebaseAuth?.currentUser;
+    if (current) {
+      const token = await current.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Fallback to session cookie
+  }
+  return headers;
+}
+
+async function suiteFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await getHeaders();
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...headers,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { raw: text };
+  }
+  if (!res.ok) {
+    const msg =
+      parsed && typeof parsed === 'object' && 'error' in parsed
+        ? String((parsed as { error: unknown }).error ?? '')
+        : '';
+    throw new Error(msg.trim() || `HTTP ${res.status}`);
+  }
+  return parsed as T;
+}
+
+export async function fetchMyLearningSuite(): Promise<MyLearningSuiteResponse> {
+  return suiteFetch<MyLearningSuiteResponse>('/api/learning-suite/me', { method: 'GET' });
+}
+
+export async function saveMasteredFlashcards(
+  masteredCardIds: string[]
+): Promise<{ ok: boolean; progress: UserLearningSuiteProgress; coinsAwarded: number }> {
+  return suiteFetch('/api/learning-suite/flashcards/save', {
+    method: 'POST',
+    body: JSON.stringify({ masteredCardIds }),
+  });
+}
+
+export async function finishMentalMathSprint(payload: {
+  correctCount: number;
+  attemptedCount: number;
+  maxStreak: number;
+  level: number;
+}): Promise<{ ok: boolean; progress: UserLearningSuiteProgress; coinsAwarded: number }> {
+  return suiteFetch('/api/learning-suite/mental-math/finish', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function recordMistakeFixerResults(
+  results: Array<{ questionId: string; correct: boolean }>
+): Promise<{
+  ok: boolean;
+  progress: UserLearningSuiteProgress;
+  newlyGraduatedCount: number;
+  coinsAwarded: number;
+}> {
+  return suiteFetch('/api/learning-suite/mistake-fixer/record', {
+    method: 'POST',
+    body: JSON.stringify({ results }),
+  });
+}
+
+export async function completeScienceVisualLab(
+  labId: ScienceVisualLabId,
+  challengesCleared: number
+): Promise<{
+  ok: boolean;
+  progress: UserLearningSuiteProgress;
+  coinsAwarded: number;
+  allLabsBonusAwarded: number;
+}> {
+  return suiteFetch('/api/learning-suite/science-lab/complete', {
+    method: 'POST',
+    body: JSON.stringify({ labId, challengesCleared }),
+  });
+}
+
+export async function submitStudentAssignment(
+  assignmentId: string,
+  payload: { score: number; totalQuestions: number }
+): Promise<{
+  ok: boolean;
+  score: number;
+  totalQuestions: number;
+  accuracyPct: number;
+  passed: boolean;
+  coinsAwarded: number;
+}> {
+  return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/submit`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminFetchAssignments(): Promise<AdminAssignmentsOverviewResponse> {
+  return suiteFetch<AdminAssignmentsOverviewResponse>('/api/admin/assignments', {
+    method: 'GET',
+  });
+}
+
+export async function adminCreateAssignment(payload: {
+  title: string;
+  subject: LearningSubjectFilter;
+  topic: string;
+  targetQuestions: number;
+  targetMinAccuracyPct: number;
+  rewardCoins: number;
+  dueAt: string;
+  targetStudentIds: string[];
+  noteTh: string;
+}): Promise<{ ok: boolean; assignment: DailyAssignmentRecord }> {
+  return suiteFetch('/api/admin/assignments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminArchiveAssignment(id: string): Promise<{ ok: boolean }> {
+  return suiteFetch(`/api/admin/assignments/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}

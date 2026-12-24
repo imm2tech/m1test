@@ -1,0 +1,1085 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Droplets,
+  Lightbulb,
+  Moon,
+  RotateCcw,
+  Zap,
+} from 'lucide-react';
+import {
+  playCoinCollect,
+  playCorrectChime,
+  playVictoryFanfare,
+  playWrongBuzz,
+} from '../../lib/gameSoundFx';
+import type { ScienceVisualLabId } from '../../lib/learningSuiteTypes';
+
+interface SingleScienceLabProps {
+  alreadyPassed: boolean;
+  saving: boolean;
+  onCompleteLab: (labId: ScienceVisualLabId, challengesCleared: number) => Promise<void>;
+}
+
+/* ============================================================================
+ * LAB 1: SERIES VS PARALLEL ELECTRIC CIRCUIT LAB (ห้องทดลองวงจรไฟฟ้า)
+ * ============================================================================ */
+
+const CIRCUIT_MISSIONS = [
+  {
+    id: 1,
+    titleTh: 'ภารกิจที่ 1/3 · ต่อวงจรอนุกรมและเปิดสวิตช์',
+    goalTh: 'เลือก “วงจรอนุกรม” ตั้งถ่าน 6V ใส่หลอดไฟครบ 2 ดวง แล้วกดเปิดสวิตช์ไฟ',
+    tipTh: 'สังเกตว่าในวงจรอนุกรม แรงดัน 6V จะถูกแบ่งให้หลอดทั้ง 2 ดวงเท่าๆ กัน (ดวงละ 3V) จึงสว่างระดับกลาง',
+  },
+  {
+    id: 2,
+    titleTh: 'ภารกิจที่ 2/3 · เปลี่ยนเป็นวงจรขนานเพื่อความสว่างเต็มที่',
+    goalTh: 'สลับเป็น “วงจรขนาน” ด้วยถ่าน 6V ใส่หลอดครบ 2 ดวง และเปิดสวิตช์ไฟ',
+    tipTh: 'ในวงจรขนาน ทุกหลอดได้รับแรงดันเต็ม 6V เท่ากัน ทำให้สว่างกว่าวงจรอนุกรมอย่างชัดเจน',
+  },
+  {
+    id: 3,
+    titleTh: 'ภารกิจที่ 3/3 · พิสูจน์ข้อดีของวงจรขนานเมื่อหลอดขาด',
+    goalTh: 'ยังคงอยู่ที่ “วงจรขนาน” เปิดสวิตช์อยู่ แล้วกด “ถอดหลอดที่ 1 ออก” เพื่อให้หลอดที่ 2 ยังสว่างอยู่',
+    tipTh: 'หากเป็นวงจรอนุกรมการถอด 1 หลอดจะทำให้ดับหมด แต่วงจรขนานยังมีทางเดินกระแสแยกให้หลอดที่ 2 ติดอยู่ได้!',
+  },
+];
+
+export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [missionIdx, setMissionIdx] = useState(0);
+  const [mode, setMode] = useState<'series' | 'parallel'>('series');
+  const [voltage, setVoltage] = useState<3 | 6 | 9>(6);
+  const [switchClosed, setSwitchClosed] = useState(false);
+  const [bulb1Present, setBulb1Present] = useState(true);
+  const [bulb2Present, setBulb2Present] = useState(true);
+  const [cleared, setCleared] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
+
+  const mission = CIRCUIT_MISSIONS[missionIdx];
+
+  // Simple realistic physics (each bulb R = 6 Ohm)
+  const physics = useMemo(() => {
+    if (!switchClosed) {
+      return { bulb1Lit: false, bulb2Lit: false, bulb1V: 0, bulb2V: 0, totalCurrentA: 0, brightnessPct: 0 };
+    }
+    if (mode === 'series') {
+      if (!bulb1Present || !bulb2Present) {
+        return { bulb1Lit: false, bulb2Lit: false, bulb1V: 0, bulb2V: 0, totalCurrentA: 0, brightnessPct: 0 };
+      }
+      const eachV = voltage / 2;
+      const current = voltage / 12; // 6 + 6 Ohm
+      const bright = Math.min(100, Math.round((eachV / 6) * 100));
+      return { bulb1Lit: true, bulb2Lit: true, bulb1V: eachV, bulb2V: eachV, totalCurrentA: current, brightnessPct: bright };
+    }
+    // Parallel
+    const b1Lit = bulb1Present;
+    const b2Lit = bulb2Present;
+    const activeCount = (b1Lit ? 1 : 0) + (b2Lit ? 1 : 0);
+    const current = activeCount * (voltage / 6);
+    const bright = activeCount > 0 ? Math.min(100, Math.round((voltage / 6) * 100)) : 0;
+    return {
+      bulb1Lit: b1Lit,
+      bulb2Lit: b2Lit,
+      bulb1V: b1Lit ? voltage : 0,
+      bulb2V: b2Lit ? voltage : 0,
+      totalCurrentA: current,
+      brightnessPct: bright,
+    };
+  }, [mode, voltage, switchClosed, bulb1Present, bulb2Present]);
+
+  const handleCheckMission = () => {
+    let ok = false;
+    if (mission.id === 1) {
+      ok = mode === 'series' && voltage === 6 && switchClosed && bulb1Present && bulb2Present;
+    } else if (mission.id === 2) {
+      ok = mode === 'parallel' && voltage === 6 && switchClosed && bulb1Present && bulb2Present;
+    } else if (mission.id === 3) {
+      ok = mode === 'parallel' && switchClosed && !bulb1Present && bulb2Present && physics.bulb2Lit;
+    }
+
+    if (!ok) {
+      playWrongBuzz();
+      setFeedback({
+        kind: 'warn',
+        text: `ยังไม่ตรงเงื่อนไขภารกิจที่ ${mission.id} ลองอ่านคำแนะนำแล้วปรับวงจรดูอีกครั้งครับ`,
+      });
+      return;
+    }
+
+    playCorrectChime(mission.id);
+    const nextCleared = Array.from(new Set([...cleared, mission.id]));
+    setCleared(nextCleared);
+    setFeedback({
+      kind: 'success',
+      text:
+        mission.id === 3
+          ? 'ยอดเยี่ยม! พิสูจน์ได้ชัดเจนว่าวงจรขนานช่วยให้หลอดที่เหลือยังสว่างเมื่อหลอดหนึ่งขาด'
+          : `ผ่านภารกิจที่ ${mission.id}/3 แล้ว! กดไปภารกิจถัดไปได้เลย`,
+    });
+
+    if (nextCleared.length >= 3) {
+      playVictoryFanfare();
+      void onCompleteLab('circuit_lab', nextCleared.length);
+    } else if (missionIdx < CIRCUIT_MISSIONS.length - 1) {
+      setTimeout(() => {
+        setMissionIdx((prev) => Math.min(CIRCUIT_MISSIONS.length - 1, prev + 1));
+      }, 900);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Mission Bar */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {CIRCUIT_MISSIONS.map((m, idx) => {
+              const done = cleared.includes(m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setMissionIdx(idx);
+                    setFeedback(null);
+                  }}
+                  className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                    missionIdx === idx
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : done
+                        ? 'text-emerald-700'
+                        : 'text-slate-600'
+                  }`}
+                >
+                  ข้อ {m.id} {done ? '✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-slate-600">
+          <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span>{mission.tipTh}</span>
+        </p>
+      </div>
+
+      {/* Two-Zone Sandbox */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left: Interactive SVG Stage */}
+        <div className="rounded-xl border border-slate-200 bg-slate-950 p-5 text-white lg:col-span-7">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span className="font-semibold text-white">
+              แผนภาพวงจร: {mode === 'series' ? 'แบบอนุกรม (Series)' : 'แบบขนาน (Parallel)'}
+            </span>
+            <span className="font-mono tabular-nums">
+              กระแสรวม: <strong className="text-sky-300">{physics.totalCurrentA.toFixed(2)} A</strong> ·
+              สวิตช์: <strong className={switchClosed ? 'text-emerald-400' : 'text-amber-400'}>{switchClosed ? 'ปิดวงจร (ON)' : 'เปิดวงจร (OFF)'}</strong>
+            </span>
+          </div>
+
+          <div className="mt-4 flex items-center justify-center">
+            <svg viewBox="0 0 460 250" className="w-full max-w-[500px] h-auto" role="img" aria-label="แบบจำลองวงจรไฟฟ้า">
+              {/* Outer Wire Loop */}
+              <rect
+                x="55"
+                y="40"
+                width="350"
+                height="170"
+                rx="14"
+                fill="none"
+                stroke={physics.totalCurrentA > 0 ? '#38BDF8' : '#475569'}
+                strokeWidth="4"
+              />
+              {/* Parallel middle branch */}
+              {mode === 'parallel' && (
+                <line
+                  x1="150"
+                  y1="125"
+                  x2="395"
+                  y2="125"
+                  stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'}
+                  strokeWidth="4"
+                />
+              )}
+              {mode === 'parallel' && (
+                <>
+                  <line x1="150" y1="40" x2="150" y2="125" stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'} strokeWidth="4" />
+                  <line x1="395" y1="40" x2="395" y2="125" stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'} strokeWidth="4" />
+                </>
+              )}
+
+              {/* Battery on left */}
+              <g transform="translate(28, 95)">
+                <rect x="0" y="0" width="54" height="60" rx="8" fill="#1E293B" stroke="#94A3B8" strokeWidth="2" />
+                <text x="27" y="25" textAnchor="middle" fill="#F8FAFC" fontSize="13" fontWeight="700" fontFamily="monospace">
+                  {voltage}V
+                </text>
+                <text x="27" y="45" textAnchor="middle" fill="#38BDF8" fontSize="10">
+                  + ถ่าน −
+                </text>
+              </g>
+
+              {/* Master Switch on bottom */}
+              <g transform="translate(185, 194)" onClick={() => { playCoinCollect(); setSwitchClosed((s) => !s); }} className="cursor-pointer">
+                <rect x="0" y="0" width="90" height="32" rx="8" fill={switchClosed ? '#065F46' : '#7C2D12'} stroke="#CBD5E1" strokeWidth="1.5" />
+                <text x="45" y="20" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="700">
+                  {switchClosed ? 'สวิตช์: ON' : 'สวิตช์: OFF'}
+                </text>
+              </g>
+
+              {/* Bulb 1 */}
+              {(() => {
+                const cx = mode === 'series' ? 185 : 272;
+                const cy = 40;
+                const glowOpacity = physics.bulb1Lit ? Math.max(0.35, physics.brightnessPct / 100) : 0;
+                return (
+                  <g transform={`translate(${cx}, ${cy})`}>
+                    {physics.bulb1Lit && (
+                      <circle cx="0" cy="0" r="34" fill="#FACC15" opacity={glowOpacity * 0.45} />
+                    )}
+                    <circle
+                      cx="0"
+                      cy="0"
+                      r="20"
+                      fill={!bulb1Present ? '#0F172A' : physics.bulb1Lit ? '#FDE047' : '#334155'}
+                      stroke={!bulb1Present ? '#EF4444' : physics.bulb1Lit ? '#FEF08A' : '#94A3B8'}
+                      strokeWidth="2.5"
+                      strokeDasharray={!bulb1Present ? '4 3' : undefined}
+                    />
+                    <text x="0" y="4" textAnchor="middle" fill={!bulb1Present ? '#FCA5A5' : physics.bulb1Lit ? '#0F172A' : '#E2E8F0'} fontSize="10" fontWeight="700">
+                      {!bulb1Present ? 'ขาด' : 'หลอด 1'}
+                    </text>
+                    <text x="0" y="-26" textAnchor="middle" fill="#CBD5E1" fontSize="10" fontFamily="monospace">
+                      {physics.bulb1V.toFixed(1)}V
+                    </text>
+                  </g>
+                );
+              })()}
+
+              {/* Bulb 2 */}
+              {(() => {
+                const cx = mode === 'series' ? 315 : 272;
+                const cy = mode === 'series' ? 40 : 125;
+                const glowOpacity = physics.bulb2Lit ? Math.max(0.35, physics.brightnessPct / 100) : 0;
+                return (
+                  <g transform={`translate(${cx}, ${cy})`}>
+                    {physics.bulb2Lit && (
+                      <circle cx="0" cy="0" r="34" fill="#FACC15" opacity={glowOpacity * 0.45} />
+                    )}
+                    <circle
+                      cx="0"
+                      cy="0"
+                      r="20"
+                      fill={!bulb2Present ? '#0F172A' : physics.bulb2Lit ? '#FDE047' : '#334155'}
+                      stroke={!bulb2Present ? '#EF4444' : physics.bulb2Lit ? '#FEF08A' : '#94A3B8'}
+                      strokeWidth="2.5"
+                      strokeDasharray={!bulb2Present ? '4 3' : undefined}
+                    />
+                    <text x="0" y="4" textAnchor="middle" fill={!bulb2Present ? '#FCA5A5' : physics.bulb2Lit ? '#0F172A' : '#E2E8F0'} fontSize="10" fontWeight="700">
+                      {!bulb2Present ? 'ขาด' : 'หลอด 2'}
+                    </text>
+                    <text x="0" y={mode === 'series' ? -26 : 34} textAnchor="middle" fill="#CBD5E1" fontSize="10" fontFamily="monospace">
+                      {physics.bulb2V.toFixed(1)}V
+                    </text>
+                  </g>
+                );
+              })()}
+            </svg>
+          </div>
+
+          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-800 pt-3 text-center text-xs font-mono tabular-nums">
+            <div>
+              <div className="text-slate-400">หลอดที่ 1</div>
+              <div className={`mt-0.5 font-bold ${physics.bulb1Lit ? 'text-amber-300' : 'text-slate-400'}`}>
+                {!bulb1Present ? 'ถอดออก/ขาด' : physics.bulb1Lit ? `สว่าง (${physics.bulb1V}V)` : 'ดับ'}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400">หลอดที่ 2</div>
+              <div className={`mt-0.5 font-bold ${physics.bulb2Lit ? 'text-amber-300' : 'text-slate-400'}`}>
+                {!bulb2Present ? 'ถอดออก/ขาด' : physics.bulb2Lit ? `สว่าง (${physics.bulb2V}V)` : 'ดับ'}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400">ระดับความสว่าง</div>
+              <div className="mt-0.5 font-bold text-sky-300">{physics.brightnessPct}%</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Control Deck */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
+          <div>
+            <div className="text-xs font-semibold text-slate-700">1. รูปแบบการต่อวงจร</div>
+            <div className="mt-1.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setMode('series')}
+                className={`min-h-[40px] rounded-lg border px-3 py-2 text-xs font-semibold ${
+                  mode === 'series'
+                    ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                วงจรอนุกรม (Series)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('parallel')}
+                className={`min-h-[40px] rounded-lg border px-3 py-2 text-xs font-semibold ${
+                  mode === 'parallel'
+                    ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                วงจรขนาน (Parallel)
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-slate-700">
+              2. แรงดันไฟจากถ่าน: <span className="font-mono text-[#0F4C81]">{voltage} โวลต์ (V)</span>
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {([3, 6, 9] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setVoltage(v)}
+                  className={`min-h-[38px] rounded-lg border font-mono text-xs font-semibold ${
+                    voltage === v
+                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {v}V
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-slate-700">3. ควบคุมสวิตช์และหลอดไฟ</div>
+            <div className="mt-1.5 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  playCoinCollect();
+                  setSwitchClosed((s) => !s);
+                }}
+                className={`min-h-[40px] w-full rounded-lg px-4 py-2 text-xs font-semibold text-white ${
+                  switchClosed ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-slate-800 hover:bg-slate-900'
+                }`}
+              >
+                {switchClosed ? 'สวิตช์กำลังเปิดไฟอยู่ (กดเพื่อปิด)' : 'กดเปิดสวิตช์ไฟ (ปิดวงจร)'}
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulb1Present((b) => !b)}
+                  className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                    bulb1Present
+                      ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'border-red-300 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {bulb1Present ? 'ถอดหลอดที่ 1 ออก' : 'ใส่หลอดที่ 1 กลับ'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulb2Present((b) => !b)}
+                  className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                    bulb2Present
+                      ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'border-red-300 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {bulb2Present ? 'ถอดหลอดที่ 2 ออก' : 'ใส่หลอดที่ 2 กลับ'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleCheckMission}
+              className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+            >
+              <Zap className="h-4 w-4" />
+              ตรวจคำตอบภารกิจที่ {mission.id}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('series');
+                setVoltage(6);
+                setSwitchClosed(false);
+                setBulb1Present(true);
+                setBulb2Present(true);
+                setFeedback(null);
+              }}
+              className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-slate-600 hover:bg-slate-50"
+              aria-label="รีเซ็ตวงจร"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          </div>
+
+          {alreadyPassed && (
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="h-4 w-4" />
+              ผ่านห้องทดลองวงจรไฟฟ้าแล้ว
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * LAB 2: DENSITY & BUOYANCY TANK LAB (ห้องทดลองความหนาแน่น ลอย–จม)
+ * ============================================================================ */
+
+const LIQUIDS = [
+  { id: 'oil', labelTh: 'น้ำมันพืช', density: 0.8, color: '#FEF08A', stroke: '#CA8A04' },
+  { id: 'water', labelTh: 'น้ำจืดบริสุทธิ์', density: 1.0, color: '#BAE6FD', stroke: '#0284C7' },
+  { id: 'saltwater', labelTh: 'น้ำเกลือเข้มข้น', density: 1.25, color: '#99F6E4', stroke: '#0D9488' },
+] as const;
+
+const DENSITY_MISSIONS = [
+  {
+    id: 1,
+    titleTh: 'ภารกิจที่ 1/3 · ทำให้วัตถุลอยในน้ำจืด',
+    goalTh: 'เลือก “น้ำจืดบริสุทธิ์ (1.0 g/cm³)” แล้วปรับมวลและปริมาตรให้วัตถุมีความหนาแน่นน้อยกว่า 1.0 g/cm³ เพื่อให้ลอยน้ำ',
+    tipTh: 'ลดมวล (m) หรือเพิ่มปริมาตร (V) เพื่อให้ค่า D = m ÷ V น้อยกว่า 1.0',
+  },
+  {
+    id: 2,
+    titleTh: 'ภารกิจที่ 2/3 · เปลี่ยนน้ำจืดเป็นน้ำเกลือเพื่อให้ไข่/วัตถุที่จมลอยขึ้น!',
+    goalTh: 'ตั้งความหนาแน่นวัตถุให้อยู่ระหว่าง 1.05 – 1.20 g/cm³ (เช่น มวล 110 g, ปริมาตร 100 cm³) แล้วเลือก “น้ำเกลือเข้มข้น (1.25 g/cm³)”',
+    tipTh: 'วัตถุที่มี D = 1.10 จะจมในน้ำจืด (1.00) แต่จะลอยในน้ำเกลือเข้มข้น (1.25)!',
+  },
+  {
+    id: 3,
+    titleTh: 'ภารกิจที่ 3/3 · สร้างโลหะที่มีความหนาแน่นพอดี 2.00 g/cm³',
+    goalTh: 'ปรับมวล (m) และปริมาตร (V) ให้ได้ค่า D = 2.00 g/cm³ พอดี (เช่น มวล 120 g ÷ ปริมาตร 60 cm³)',
+    tipTh: 'ให้ค่ามวลเป็น 2 เท่าของปริมาตรพอดี แล้วกดตรวจคำตอบ',
+  },
+];
+
+export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [missionIdx, setMissionIdx] = useState(0);
+  const [liquidId, setLiquidId] = useState<'oil' | 'water' | 'saltwater'>('water');
+  const [massG, setMassG] = useState(80);
+  const [volumeCm3, setVolumeCm3] = useState(100);
+  const [cleared, setCleared] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
+
+  const mission = DENSITY_MISSIONS[missionIdx];
+  const liquid = LIQUIDS.find((l) => l.id === liquidId) ?? LIQUIDS[1];
+  const density = Math.round((massG / volumeCm3) * 100) / 100;
+  const floats = density < liquid.density;
+  const neutral = Math.abs(density - liquid.density) < 0.02;
+
+  // Vertical position in tank SVG (water surface at y=72, bottom at y=200)
+  const blockY = useMemo(() => {
+    if (neutral) return 126;
+    if (floats) {
+      const submergedFraction = Math.max(0.18, Math.min(0.92, density / liquid.density));
+      return Math.round(72 - 52 * (1 - submergedFraction));
+    }
+    return 154; // resting at bottom
+  }, [density, liquid.density, floats, neutral]);
+
+  const handleCheck = () => {
+    let ok = false;
+    if (mission.id === 1) {
+      ok = liquidId === 'water' && density < 1.0;
+    } else if (mission.id === 2) {
+      ok = liquidId === 'saltwater' && density >= 1.05 && density <= 1.2 && floats;
+    } else if (mission.id === 3) {
+      ok = Math.abs(density - 2.0) < 0.015;
+    }
+
+    if (!ok) {
+      playWrongBuzz();
+      setFeedback({
+        kind: 'warn',
+        text: `ตอนนี้ D = ${density.toFixed(2)} g/cm³ ใน${liquid.labelTh} (${liquid.density} g/cm³) ยังไม่ตรงเงื่อนไขภารกิจที่ ${mission.id}`,
+      });
+      return;
+    }
+
+    playCorrectChime(mission.id);
+    const nextCleared = Array.from(new Set([...cleared, mission.id]));
+    setCleared(nextCleared);
+    setFeedback({
+      kind: 'success',
+      text: `ถูกต้อง! D = ${massG} ÷ ${volumeCm3} = ${density.toFixed(2)} g/cm³ (${floats ? 'ลอย' : 'จม'}ใน${liquid.labelTh})`,
+    });
+
+    if (nextCleared.length >= 3) {
+      playVictoryFanfare();
+      void onCompleteLab('density_lab', nextCleared.length);
+    } else if (missionIdx < DENSITY_MISSIONS.length - 1) {
+      setTimeout(() => {
+        setMissionIdx((prev) => Math.min(DENSITY_MISSIONS.length - 1, prev + 1));
+      }, 900);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {DENSITY_MISSIONS.map((m, idx) => {
+              const done = cleared.includes(m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setMissionIdx(idx);
+                    setFeedback(null);
+                  }}
+                  className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                    missionIdx === idx
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : done
+                        ? 'text-emerald-700'
+                        : 'text-slate-600'
+                  }`}
+                >
+                  ข้อ {m.id} {done ? '✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-slate-600">
+          <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span>{mission.tipTh}</span>
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left: Beaker Simulation */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-900">
+              ถังทดลอง: {liquid.labelTh} ({liquid.density.toFixed(2)} g/cm³)
+            </span>
+            <span
+              className={`font-mono font-bold tabular-nums ${
+                floats ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              สถานะ: {neutral ? 'ลอยปริ่มน้ำ (D = ของเหลว)' : floats ? 'ลอยตัว (D < ของเหลว)' : 'จมลงก้นถัง (D > ของเหลว)'}
+            </span>
+          </div>
+
+          <div className="mt-3 flex items-center justify-center">
+            <svg viewBox="0 0 380 240" className="w-full max-w-[420px] h-auto" role="img" aria-label="ถังทดลองความหนาแน่น ลอยและจม">
+              {/* Liquid fill */}
+              <rect x="75" y="72" width="230" height="140" rx="6" fill={liquid.color} opacity="0.82" />
+              {/* Liquid surface line */}
+              <line x1="75" y1="72" x2="305" y2="72" stroke={liquid.stroke} strokeWidth="2.5" />
+
+              {/* Test Object Block */}
+              <g style={{ transform: `translate(160px, ${blockY}px)`, transition: 'transform 380ms cubic-bezier(0.16, 1, 0.3, 1)' }}>
+                <rect
+                  x="0"
+                  y="0"
+                  width="60"
+                  height="52"
+                  rx="8"
+                  fill={floats ? '#0F4C81' : '#334155'}
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
+                />
+                <text x="30" y="24" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="700" fontFamily="monospace">
+                  {density.toFixed(2)}
+                </text>
+                <text x="30" y="40" textAnchor="middle" fill="#CBD5E1" fontSize="9">
+                  g/cm³
+                </text>
+              </g>
+
+              {/* Beaker Glass Outline */}
+              <path
+                d="M72 34 L72 214 Q72 220 78 220 L302 220 Q308 220 308 214 L308 34"
+                fill="none"
+                stroke="#334155"
+                strokeWidth="3.5"
+              />
+              {/* Measurement ticks */}
+              {[100, 140, 180].map((y, idx) => (
+                <g key={y}>
+                  <line x1="74" y1={y} x2="88" y2={y} stroke="#475569" strokeWidth="1.5" />
+                  <text x="58" y={y + 3} textAnchor="end" fill="#64748B" fontSize="9" fontFamily="monospace">
+                    {(3 - idx) * 100}mL
+                  </text>
+                </g>
+              ))}
+            </svg>
+          </div>
+
+          <div className="mt-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
+            D = m ÷ V = {massG} g ÷ {volumeCm3} cm³ ={' '}
+            <span className="text-[#0F4C81]">{density.toFixed(2)} g/cm³</span>
+          </div>
+        </div>
+
+        {/* Right: Controls */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
+          <div>
+            <div className="text-xs font-semibold text-slate-700">1. เลือกของเหลวในถังทดลอง</div>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {LIQUIDS.map((liq) => (
+                <button
+                  key={liq.id}
+                  type="button"
+                  onClick={() => setLiquidId(liq.id)}
+                  className={`min-h-[42px] rounded-lg border px-2 py-1.5 text-center text-xs font-semibold ${
+                    liquidId === liq.id
+                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <div>{liq.labelTh}</div>
+                  <div className="font-mono text-[10px] font-normal text-slate-500 tabular-nums">
+                    {liq.density} g/cm³
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <label htmlFor="density-mass-slider">2. มวลของวัตถุ (m)</label>
+              <span className="font-mono text-[#0F4C81] tabular-nums">{massG} กรัม (g)</span>
+            </div>
+            <input
+              id="density-mass-slider"
+              type="range"
+              min={20}
+              max={240}
+              step={10}
+              value={massG}
+              onChange={(e) => setMassG(Number(e.target.value))}
+              className="mt-2 w-full accent-[#0F4C81]"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <label htmlFor="density-vol-slider">3. ปริมาตรของวัตถุ (V)</label>
+              <span className="font-mono text-[#0F4C81] tabular-nums">{volumeCm3} ลบ.ซม. (cm³)</span>
+            </div>
+            <input
+              id="density-vol-slider"
+              type="range"
+              min={20}
+              max={200}
+              step={10}
+              value={volumeCm3}
+              onChange={(e) => setVolumeCm3(Number(e.target.value))}
+              className="mt-2 w-full accent-[#0F4C81]"
+            />
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-slate-700">ตัวอย่างวัตถุสำเร็จรูป</div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {[
+                { name: 'ไม้ (0.6)', m: 60, v: 100 },
+                { name: 'น้ำแข็ง (0.9)', m: 90, v: 100 },
+                { name: 'ไข่ไก่ (1.1)', m: 110, v: 100 },
+                { name: 'โลหะ (2.0)', m: 120, v: 60 },
+              ].map((p) => (
+                <button
+                  key={p.name}
+                  type="button"
+                  onClick={() => {
+                    setMassG(p.m);
+                    setVolumeCm3(p.v);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleCheck}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+          >
+            <Droplets className="h-4 w-4" />
+            ตรวจคำตอบภารกิจที่ {mission.id}
+          </button>
+
+          {alreadyPassed && (
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="h-4 w-4" />
+              ผ่านห้องทดลองความหนาแน่นแล้ว
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * LAB 3: MOON PHASES & ECLIPSE ORBIT LAB (ห้องทดลองข้างขึ้น–ข้างแรม)
+ * ============================================================================ */
+
+const ASTRO_MISSIONS = [
+  {
+    id: 1,
+    titleTh: 'ภารกิจที่ 1/3 · ค้นหาตำแหน่ง “วันเพ็ญ (ขึ้น 15 ค่ำ)”',
+    goalTh: 'เลื่อนมุมโคจรดวงจันทร์ไปที่ 180° (โลกอยู่ตรงกลางระหว่างดวงอาทิตย์กับดวงจันทร์) เพื่อเห็นจันทร์เต็มดวง',
+    tipTh: 'คืนวันเพ็ญ (ขึ้น 15 ค่ำ) คือตำแหน่งเดียวที่อาจเกิด “จันทรุปราคา” ได้',
+  },
+  {
+    id: 2,
+    titleTh: 'ภารกิจที่ 2/3 · ค้นหาตำแหน่ง “วันเดือนดับ (แรม 15 ค่ำ)”',
+    goalTh: 'เลื่อนดวงจันทร์ไปอยู่ระหว่างดวงอาทิตย์กับโลก (0° หรือ 360°) เพื่อจำลองวันเดือนดับและสุริยุปราคา',
+    tipTh: 'เมื่อดวงจันทร์บังดวงอาทิตย์ในเวลากลางวัน จะเกิด “สุริยุปราคา” เฉพาะวันแรม 15 ค่ำเท่านั้น',
+  },
+  {
+    id: 3,
+    titleTh: 'ภารกิจที่ 3/3 · หาตำแหน่ง “ขึ้น 8 ค่ำ” (สว่างครึ่งดวง)',
+    goalTh: 'เลื่อนมุมโคจรดวงจันทร์ไปที่ 90° (ทำมุมฉากกับดวงอาทิตย์และโลก) เพื่อเห็นดวงจันทร์สว่างครึ่งดวง',
+    tipTh: 'มุม 90° คือวันขึ้น 8 ค่ำ ส่วนมุม 270° คือวันแรม 8 ค่ำ',
+  },
+];
+
+function describeMoonPhase(angleDeg: number): {
+  thaiName: string;
+  litPct: number;
+  eclipseNote: string;
+} {
+  const a = ((angleDeg % 360) + 360) % 360;
+  const litPct = Math.round(((1 - Math.cos((a * Math.PI) / 180)) / 2) * 100);
+  if (a <= 15 || a >= 345) {
+    return {
+      thaiName: 'แรม 15 ค่ำ (วันเดือนดับ · New Moon)',
+      litPct,
+      eclipseNote: 'เรียงตัวแนวเดียวกับสุริยุปราคา (อาทิตย์ — จันทร์ — โลก)',
+    };
+  }
+  if (a < 75) return { thaiName: 'ข้างขึ้น (เสี้ยวแรก · ขึ้น 3–6 ค่ำ)', litPct, eclipseNote: 'ยังไม่เรียงตัวเกิดอุปราคา' };
+  if (a <= 105) return { thaiName: 'ขึ้น 8 ค่ำ (สว่างครึ่งดวง · First Quarter)', litPct, eclipseNote: 'ทำมุมฉาก 90° (น้ำตาย)' };
+  if (a < 165) return { thaiName: 'ข้างขึ้น (ค่อนดวง · ขึ้น 11–13 ค่ำ)', litPct, eclipseNote: 'ยังไม่เรียงตัวเกิดอุปราคา' };
+  if (a <= 195) {
+    return {
+      thaiName: 'ขึ้น 15 ค่ำ (วันเพ็ญเต็มดวง · Full Moon)',
+      litPct,
+      eclipseNote: 'เรียงตัวแนวเดียวกับจันทรุปราคา (อาทิตย์ — โลก — จันทร์)',
+    };
+  }
+  if (a < 255) return { thaiName: 'ข้างแรม (ค่อนดวง · แรม 3–6 ค่ำ)', litPct, eclipseNote: 'ยังไม่เรียงตัวเกิดอุปราคา' };
+  if (a <= 285) return { thaiName: 'แรม 8 ค่ำ (สว่างครึ่งดวง · Last Quarter)', litPct, eclipseNote: 'ทำมุมฉาก 270° (น้ำตาย)' };
+  return { thaiName: 'ข้างแรม (เสี้ยวท้าย · แรม 11–13 ค่ำ)', litPct, eclipseNote: 'ยังไม่เรียงตัวเกิดอุปราคา' };
+}
+
+export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [missionIdx, setMissionIdx] = useState(0);
+  const [angleDeg, setAngleDeg] = useState(45);
+  const [cleared, setCleared] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
+
+  const mission = ASTRO_MISSIONS[missionIdx];
+  const phase = useMemo(() => describeMoonPhase(angleDeg), [angleDeg]);
+
+  // Earth center at (270, 125), Sun on left at x=45, orbit radius = 78
+  // Angle 0 deg -> Moon between Sun and Earth (x = 270 - 78 = 192, y = 125)
+  const rad = (angleDeg * Math.PI) / 180;
+  const moonX = 270 - Math.cos(rad) * 78;
+  const moonY = 125 - Math.sin(rad) * 78;
+
+  const handleCheck = () => {
+    const norm = ((angleDeg % 360) + 360) % 360;
+    let ok = false;
+    if (mission.id === 1) {
+      ok = norm >= 170 && norm <= 190;
+    } else if (mission.id === 2) {
+      ok = norm <= 10 || norm >= 350;
+    } else if (mission.id === 3) {
+      ok = norm >= 80 && norm <= 100;
+    }
+
+    if (!ok) {
+      playWrongBuzz();
+      setFeedback({
+        kind: 'warn',
+        text: `ตอนนี้มุม ${angleDeg}° (${phase.thaiName}) ยังไม่ตรงเป้าหมายภารกิจที่ ${mission.id} ลองเลื่อนสไลเดอร์อีกครั้งครับ`,
+      });
+      return;
+    }
+
+    playCorrectChime(mission.id);
+    const nextCleared = Array.from(new Set([...cleared, mission.id]));
+    setCleared(nextCleared);
+    setFeedback({
+      kind: 'success',
+      text: `ถูกต้อง! มุม ${angleDeg}° คือ ${phase.thaiName} — ${phase.eclipseNote}`,
+    });
+
+    if (nextCleared.length >= 3) {
+      playVictoryFanfare();
+      void onCompleteLab('astronomy_lab', nextCleared.length);
+    } else if (missionIdx < ASTRO_MISSIONS.length - 1) {
+      setTimeout(() => {
+        setMissionIdx((prev) => Math.min(ASTRO_MISSIONS.length - 1, prev + 1));
+      }, 900);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {ASTRO_MISSIONS.map((m, idx) => {
+              const done = cleared.includes(m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setMissionIdx(idx);
+                    setFeedback(null);
+                  }}
+                  className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                    missionIdx === idx
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : done
+                        ? 'text-emerald-700'
+                        : 'text-slate-600'
+                  }`}
+                >
+                  ข้อ {m.id} {done ? '✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-slate-600">
+          <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span>{mission.tipTh}</span>
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left: Space Orbit Diagram */}
+        <div className="rounded-xl border border-slate-200 bg-slate-950 p-5 text-white lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-white">แบบจำลองวงโคจร (มุมมองด้านบน)</span>
+            <span className="font-mono text-amber-300 tabular-nums">
+              มุมโคจร {angleDeg}° · ความสว่างที่เห็น {phase.litPct}%
+            </span>
+          </div>
+
+          <div className="mt-3 flex items-center justify-center">
+            <svg viewBox="0 0 430 250" className="w-full max-w-[480px] h-auto" role="img" aria-label="แบบจำลองวงโคจรดวงจันทร์รอบโลก">
+              {/* Sun Rays */}
+              {[50, 90, 125, 160, 200].map((y) => (
+                <line key={y} x1="78" y1={y} x2="155" y2={y} stroke="#FDE047" strokeWidth="1" strokeDasharray="4 4" opacity="0.4" />
+              ))}
+              {/* Sun */}
+              <circle cx="38" cy="125" r="34" fill="#F59E0B" />
+              <circle cx="38" cy="125" r="28" fill="#FDE047" />
+              <text x="38" y="129" textAnchor="middle" fill="#451A03" fontSize="11" fontWeight="700">
+                ดวงอาทิตย์
+              </text>
+
+              {/* Orbit Circle */}
+              <circle cx="270" cy="125" r="78" fill="none" stroke="#334155" strokeWidth="1.5" strokeDasharray="5 5" />
+
+              {/* Earth */}
+              <circle cx="270" cy="125" r="22" fill="#0284C7" stroke="#38BDF8" strokeWidth="1.5" />
+              {/* Earth Night Hemisphere (right half) */}
+              <path d="M 270 103 A 22 22 0 0 1 270 147 Z" fill="#0F172A" opacity="0.72" />
+              <text x="270" y="160" textAnchor="middle" fill="#CBD5E1" fontSize="10" fontWeight="600">
+                โลก
+              </text>
+
+              {/* Moon */}
+              <g transform={`translate(${moonX}, ${moonY})`}>
+                <circle cx="0" cy="0" r="13" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1.5" />
+                {/* Dark side of Moon always faces away from Sun (right half) */}
+                <path d="M 0 -13 A 13 13 0 0 1 0 13 Z" fill="#1E293B" />
+                <text x="0" y="-18" textAnchor="middle" fill="#FDE047" fontSize="10" fontWeight="700">
+                  จันทร์
+                </text>
+              </g>
+
+              {/* Key Angle Markers */}
+              <text x="172" y="129" textAnchor="end" fill="#94A3B8" fontSize="9" fontFamily="monospace">0°</text>
+              <text x="270" y="38" textAnchor="middle" fill="#94A3B8" fontSize="9" fontFamily="monospace">90°</text>
+              <text x="364" y="129" textAnchor="start" fill="#94A3B8" fontSize="9" fontFamily="monospace">180°</text>
+              <text x="270" y="220" textAnchor="middle" fill="#94A3B8" fontSize="9" fontFamily="monospace">270°</text>
+            </svg>
+          </div>
+
+          <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-xs">
+            <div className="font-bold text-amber-300">{phase.thaiName}</div>
+            <div className="mt-0.5 text-slate-300">{phase.eclipseNote}</div>
+          </div>
+        </div>
+
+        {/* Right: Controls + Earth View Preview */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
+          {/* Earth View of Moon */}
+          <div className="flex items-center gap-4 rounded-lg border border-slate-200 bg-slate-950 p-4 text-white">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-700 bg-slate-900">
+              <div
+                className="h-full bg-amber-200 transition-all"
+                style={{
+                  width: `${phase.litPct}%`,
+                  marginLeft: angleDeg <= 180 ? 'auto' : '0',
+                  marginRight: angleDeg > 180 ? 'auto' : '0',
+                }}
+              />
+            </div>
+            <div className="text-xs">
+              <div className="text-slate-400">ภาพดวงจันทร์ที่มองเห็นจากโลก</div>
+              <div className="mt-0.5 font-bold text-white">{phase.thaiName}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-amber-300 tabular-nums">
+                สว่าง {phase.litPct}%
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <label htmlFor="moon-angle-slider">มุมวงโคจรดวงจันทร์ (องศา)</label>
+              <span className="font-mono text-[#0F4C81] tabular-nums">{angleDeg}°</span>
+            </div>
+            <input
+              id="moon-angle-slider"
+              type="range"
+              min={0}
+              max={360}
+              step={5}
+              value={angleDeg}
+              onChange={(e) => setAngleDeg(Number(e.target.value))}
+              className="mt-2 w-full accent-[#0F4C81]"
+            />
+            <div className="mt-2 grid grid-cols-4 gap-1.5">
+              {[
+                { label: 'แรม 15 (0°)', deg: 0 },
+                { label: 'ขึ้น 8 (90°)', deg: 90 },
+                { label: 'ขึ้น 15 (180°)', deg: 180 },
+                { label: 'แรม 8 (270°)', deg: 270 },
+              ].map((pt) => (
+                <button
+                  key={pt.deg}
+                  type="button"
+                  onClick={() => setAngleDeg(pt.deg)}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
+                    angleDeg === pt.deg
+                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {pt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleCheck}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+          >
+            <Moon className="h-4 w-4" />
+            ตรวจคำตอบภารกิจที่ {mission.id}
+          </button>
+
+          {alreadyPassed && (
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="h-4 w-4" />
+              ผ่านห้องทดลองข้างขึ้น–ข้างแรมแล้ว
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

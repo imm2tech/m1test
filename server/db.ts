@@ -536,6 +536,43 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS daily_assignments (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      subject TEXT NOT NULL DEFAULT 'math',
+      topic TEXT NOT NULL DEFAULT '',
+      target_questions INTEGER NOT NULL DEFAULT 10,
+      target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
+      reward_coins INTEGER NOT NULL DEFAULT 40,
+      due_at TEXT NOT NULL DEFAULT '',
+      target_student_ids_json TEXT NOT NULL DEFAULT '[]',
+      note_th TEXT NOT NULL DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1,
+      created_by_uid TEXT NOT NULL,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS assignment_submissions (
+      id TEXT PRIMARY KEY,
+      assignment_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      total_questions INTEGER NOT NULL DEFAULT 0,
+      accuracy_pct REAL NOT NULL DEFAULT 0,
+      passed INTEGER NOT NULL DEFAULT 0,
+      coins_awarded INTEGER NOT NULL DEFAULT 0,
+      submitted_at TEXT NOT NULL,
+      UNIQUE(assignment_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS user_learning_suite (
+      uid TEXT PRIMARY KEY,
+      data_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);
@@ -557,6 +594,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_anti_speed_user_ts ON anti_speed_alerts(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_server_game_sessions_user ON server_game_sessions(user_id, status, started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_mp_lb_points ON multiplayer_leaderboard(pvp_points DESC, pvp_wins DESC);
+    CREATE INDEX IF NOT EXISTS idx_assignments_active_created ON daily_assignments(active, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_assignment_subs_assignment ON assignment_submissions(assignment_id);
+    CREATE INDEX IF NOT EXISTS idx_assignment_subs_student ON assignment_submissions(student_id);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables

@@ -25,6 +25,8 @@ import {
   Gamepad2,
   Calculator,
   Lock,
+  ClipboardList,
+  FlaskConical,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -153,6 +155,8 @@ import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
 import { GameArenaView } from './views/GameArenaView';
 import { MathFunLabView } from './views/MathFunLabView';
+import { LearningBoosterHubView } from './views/LearningBoosterHubView';
+import { ScienceFunLabView } from './views/ScienceFunLabView';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
@@ -163,10 +167,17 @@ import {
   createDefaultMathFoundationProgress,
   evaluateMathFoundationGate,
 } from './lib/mathFunLabTypes';
+import { fetchMyLearningSuite } from './lib/learningSuiteClient';
+import {
+  createDefaultLearningSuiteProgress,
+  type StudentAssignmentView,
+  type UserLearningSuiteProgress,
+} from './lib/learningSuiteTypes';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
 
 const MATH_FOUNDATION_LOCKED_MODULES = new Set<ModuleKey>([
+  'science_fun_lab',
   'game_arena',
   'exam_center',
   'daily_pretest',
@@ -189,6 +200,8 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', group: 'หลัก', icon: LayoutDashboard },
   { key: 'math_fun_lab', label: 'คณิตสนุกปูพื้นฐาน', group: 'หลัก', icon: Calculator },
+  { key: 'daily_homework', label: 'การบ้าน & สูตร/คิดเลขเร็ว', group: 'หลัก', icon: ClipboardList },
+  { key: 'science_fun_lab', label: 'วิทยาศาสตร์สนุก (3 ห้องทดลอง)', group: 'หลัก', icon: FlaskConical },
   { key: 'game_arena', label: 'Game Arena · ลานเกม', group: 'หลัก', icon: Gamepad2 },
   { key: 'daily_pretest', label: 'Daily Pretest', group: 'หลัก', icon: Flame },
   { key: 'study_planner', label: '90-Day Planner', group: 'หลัก', icon: Calendar },
@@ -387,6 +400,41 @@ export default function App() {
       cancelled = true;
     };
   }, [authUser?.id]);
+
+  // Daily Homework, Formula Flashcards, Mental Math Sprint, Smart Mistake Fixer & Science Visual Labs state
+  const [learningSuiteProgress, setLearningSuiteProgress] = useState<UserLearningSuiteProgress>(() =>
+    createDefaultLearningSuiteProgress('')
+  );
+  const [studentAssignments, setStudentAssignments] = useState<StudentAssignmentView[]>([]);
+  const [learningSuiteLoading, setLearningSuiteLoading] = useState(false);
+
+  const refreshLearningSuite = useCallback(async () => {
+    if (!authUser?.id || authUser.role === 'PARENT') return;
+    setLearningSuiteLoading(true);
+    try {
+      const res = await fetchMyLearningSuite();
+      setLearningSuiteProgress(res.progress);
+      setStudentAssignments(res.assignments);
+    } catch {
+      // keep current state on transient failure
+    } finally {
+      setLearningSuiteLoading(false);
+    }
+  }, [authUser?.id, authUser?.role]);
+
+  useEffect(() => {
+    if (!authUser?.id || authUser.role === 'PARENT') {
+      setLearningSuiteProgress(createDefaultLearningSuiteProgress(''));
+      setStudentAssignments([]);
+      return;
+    }
+    void refreshLearningSuite();
+  }, [authUser?.id, authUser?.role, refreshLearningSuite]);
+
+  const pendingHomeworkCount = useMemo(
+    () => studentAssignments.filter((a) => !a.submission?.passed).length,
+    [studentAssignments]
+  );
 
   const mathFoundationGate = useMemo(
     () =>
@@ -2837,6 +2885,27 @@ export default function App() {
                       </button>
                     </div>
                   )}
+                  {pendingHomeworkCount > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-sky-50 px-5 py-4">
+                      <div className="space-y-1 max-w-2xl">
+                        <div className="flex items-center gap-2 text-xs font-bold text-sky-950">
+                          <ClipboardList className="h-4 w-4 text-[#0F4C81]" />
+                          มีการบ้านรายวันรอส่งอยู่ {pendingHomeworkCount} ชิ้น
+                        </div>
+                        <p className="text-xs text-sky-900/90 leading-relaxed">
+                          ทำส่งให้ผ่านเกณฑ์เพื่อรับเหรียญรางวัลโบนัส พร้อมฝึกการ์ดสูตร คิดเลขเร็ว 2 นาที และติวซ่อมข้อผิดได้ในหน้าเดียว
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('daily_homework')}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        <ClipboardList className="h-4 w-4" />
+                        ไปทำการบ้านเลย
+                      </button>
+                    </div>
+                  )}
                   <DashboardView
                     db={db}
                     userId={authUser.id}
@@ -2881,6 +2950,27 @@ export default function App() {
                   onProgressChange={(next) => setMathFoundationProgress(next)}
                   onGoToGameArena={() => handleNavigate('game_arena')}
                   onGoToExam={() => handleNavigate('exam_center')}
+                />
+              )}
+
+              {activeModule === 'daily_homework' && isModuleAllowedForRole('daily_homework', authUser.role) && (
+                <LearningBoosterHubView
+                  userId={authUser.id}
+                  db={db}
+                  progress={learningSuiteProgress}
+                  assignments={studentAssignments}
+                  loading={learningSuiteLoading}
+                  onProgressChange={(next) => setLearningSuiteProgress(next)}
+                  onRefreshSuite={refreshLearningSuite}
+                />
+              )}
+
+              {activeModule === 'science_fun_lab' && isModuleAllowedForRole('science_fun_lab', authUser.role) && (
+                <ScienceFunLabView
+                  userId={authUser.id}
+                  studentName={db.profile.name}
+                  progress={learningSuiteProgress}
+                  onProgressChange={(next) => setLearningSuiteProgress(next)}
                 />
               )}
 

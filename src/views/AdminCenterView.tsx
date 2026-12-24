@@ -94,6 +94,7 @@ import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPan
 import { AdminGovernancePanel } from '../components/AdminGovernancePanel';
 import { AdminLiveControlPanel } from '../components/AdminLiveControlPanel';
 import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
+import { AdminAssignmentsPanel } from '../components/AdminAssignmentsPanel';
 import {
   adminBatchApprovePendingUsers,
   adminCreateDirectParentLink,
@@ -140,6 +141,7 @@ interface AdminCenterViewProps {
 
 type AdminTab =
   | 'overview'
+  | 'assignments'
   | 'live_control'
   | 'monitor'
   | 'governance'
@@ -928,6 +930,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               label: 'ภาพรวม & วิเคราะห์ผลรวม',
             },
             {
+              key: 'assignments',
+              label: 'สั่งการบ้านรายวัน & ตรวจส่งงาน',
+            },
+            {
               key: 'live_control',
               label: 'ควบคุมผู้ใช้สด (ปิดเกม · ล็อก · เตือนทันที)',
             },
@@ -994,6 +1000,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           }}
         />
       )}
+
+      {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
+      {tab === 'assignments' && <AdminAssignmentsPanel />}
 
       {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER ==================== */}
       {tab === 'live_control' && (

@@ -1,0 +1,1080 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import type { DbUserRow } from './db.ts';
+import { sanitizeText, sha256Hex } from './authCrypto.ts';
+import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import {
+  FORMULA_FLASHCARDS,
+  SCIENCE_ALL_LABS_BONUS_COINS,
+  SCIENCE_LAB_REWARD_COINS,
+  SCIENCE_VISUAL_LABS,
+  SCIENCE_VISUAL_LAB_IDS,
+  createDefaultLearningSuiteProgress,
+  normalizeLearningSuiteProgress,
+} from '../src/lib/learningSuiteTypes.ts';
+import type {
+  AssignmentSubmissionRecord,
+  DailyAssignmentRecord,
+  LearningSubjectFilter,
+  ScienceVisualLabId,
+  StudentAssignmentView,
+  UserLearningSuiteProgress,
+} from '../src/lib/learningSuiteTypes.ts';
+
+interface SuiteReq extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
+}
+
+export interface LearningSuiteRouterOptions {
+  sessionCookieName: string;
+  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const ALLOWED_SUBJECTS = new Set<LearningSubjectFilter>([
+  'math',
+  'science',
+  'english',
+  'thai',
+  'social',
+  'all',
+]);
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function getUserSuiteProgress(db: DatabaseSync, uid: string): UserLearningSuiteProgress {
+  const row = db
+    .prepare('SELECT data_json FROM user_learning_suite WHERE uid = ?')
+    .get(uid) as { data_json: string } | undefined;
+  if (!row?.data_json) return createDefaultLearningSuiteProgress(uid);
+  try {
+    return normalizeLearningSuiteProgress(uid, JSON.parse(row.data_json));
+  } catch {
+    return createDefaultLearningSuiteProgress(uid);
+  }
+}
+
+function saveUserSuiteProgress(
+  db: DatabaseSync,
+  progress: UserLearningSuiteProgress
+): UserLearningSuiteProgress {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeLearningSuiteProgress(progress.uid, {
+    ...progress,
+    updatedAt: nowIso,
+  });
+  db.prepare(
+    `INSERT INTO user_learning_suite (uid, data_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(uid) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`
+  ).run(normalized.uid, JSON.stringify(normalized), nowIso);
+  return normalized;
+}
+
+function creditWalletAndLedger(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName: string;
+    coins: number;
+    sourceLabel: string;
+    detail: string;
+    relatedRunId: string;
+    nowIso: string;
+  }
+): { awarded: number; balanceAfter: number } {
+  const coins = Math.max(0, Math.min(500, Math.round(params.coins)));
+  if (coins <= 0) {
+    const cur = db
+      .prepare('SELECT coins FROM user_wallets WHERE user_id = ?')
+      .get(params.userId) as { coins?: number } | undefined;
+    return { awarded: 0, balanceAfter: Number(cur?.coins ?? 0) };
+  }
+
+  // Idempotency guard via related_run_id
+  const dup = db
+    .prepare(
+      `SELECT id, balance_after FROM user_coin_ledger
+       WHERE user_id = ? AND related_run_id = ? LIMIT 1`
+    )
+    .get(params.userId, params.relatedRunId) as { id?: string; balance_after?: number } | undefined;
+  if (dup?.id) {
+    return { awarded: 0, balanceAfter: Number(dup.balance_after ?? 0) };
+  }
+
+  const existingWallet = db
+    .prepare('SELECT coins, xp, level FROM user_wallets WHERE user_id = ?')
+    .get(params.userId) as { coins: number; xp: number; level: number } | undefined;
+
+  const xpGain = Math.round(coins * 1.2);
+  const nextCoins = Number(existingWallet?.coins ?? 0) + coins;
+  const nextXp = Number(existingWallet?.xp ?? 0) + xpGain;
+  const nextLevel = Math.max(1, Math.floor(nextXp / 250) + 1);
+
+  if (existingWallet) {
+    db.prepare(
+      `UPDATE user_wallets SET coins = ?, xp = ?, level = ?, updated_at = ? WHERE user_id = ?`
+    ).run(nextCoins, nextXp, nextLevel, params.nowIso, params.userId);
+  } else {
+    db.prepare(
+      `INSERT INTO user_wallets (user_id, coins, xp, level, updated_at) VALUES (?, ?, ?, ?, ?)`
+    ).run(params.userId, nextCoins, nextXp, nextLevel, params.nowIso);
+  }
+
+  db.prepare(
+    `INSERT INTO user_coin_ledger
+      (id, user_id, display_name, direction, source_type, source_label, delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at)
+     VALUES (?, ?, ?, 'EARN', 'system_reward', ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `ls_${crypto.randomBytes(8).toString('hex')}`,
+    params.userId,
+    sanitizeText(params.displayName || 'นักเรียน', 80),
+    sanitizeText(params.sourceLabel, 120),
+    coins,
+    xpGain,
+    nextCoins,
+    sanitizeText(params.detail, 280),
+    JSON.stringify([{ label: params.sourceLabel, coins }]),
+    params.relatedRunId,
+    params.nowIso
+  );
+
+  return { awarded: coins, balanceAfter: nextCoins };
+}
+
+interface RawAssignmentRow {
+  id: string;
+  title: string;
+  subject: string;
+  topic: string;
+  target_questions: number;
+  target_min_accuracy_pct: number;
+  reward_coins: number;
+  due_at: string;
+  target_student_ids_json: string;
+  note_th: string;
+  active: number;
+  created_by_uid: string;
+  created_by_name: string;
+  created_at: string;
+}
+
+function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
+  let targetIds: string[] = [];
+  try {
+    const parsed = JSON.parse(row.target_student_ids_json);
+    if (Array.isArray(parsed)) {
+      targetIds = parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    }
+  } catch {
+    targetIds = [];
+  }
+  const subj = ALLOWED_SUBJECTS.has(row.subject as LearningSubjectFilter)
+    ? (row.subject as LearningSubjectFilter)
+    : 'math';
+  return {
+    id: row.id,
+    title: row.title,
+    subject: subj,
+    topic: row.topic,
+    targetQuestions: Number(row.target_questions || 10),
+    targetMinAccuracyPct: Number(row.target_min_accuracy_pct || 70),
+    rewardCoins: Number(row.reward_coins || 40),
+    dueAt: row.due_at || '',
+    targetStudentIds: targetIds,
+    noteTh: row.note_th || '',
+    active: Boolean(row.active),
+    createdByUid: row.created_by_uid,
+    createdByName: row.created_by_name || 'ผู้ดูแลระบบ',
+    createdAt: row.created_at,
+  };
+}
+
+export function createLearningSuiteRouter(
+  db: DatabaseSync,
+  options: LearningSuiteRouterOptions
+): Router {
+  const router = express.Router();
+  const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
+  const resolveFbPrincipal = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
+
+  const logAudit = (params: {
+    actorUserId?: string | null;
+    actorRole?: string | null;
+    eventType: string;
+    targetId?: string | null;
+    status: 'SUCCESS' | 'FAILURE' | 'BLOCKED';
+    ipAddress?: string;
+    detail: string;
+  }) => {
+    try {
+      db.prepare(
+        `INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, status, ip_address, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `aud_${crypto.randomUUID()}`,
+        new Date().toISOString(),
+        params.actorUserId ?? null,
+        params.actorRole ?? null,
+        params.eventType,
+        params.targetId ?? null,
+        params.status,
+        params.ipAddress ?? 'unknown',
+        params.detail.slice(0, 400)
+      );
+    } catch {
+      // ignore audit errors
+    }
+  };
+
+  const requireCsrfHeader = (req: Request, res: Response, next: NextFunction) => {
+    const xrw = req.headers['x-requested-with'];
+    const origin = req.headers.origin;
+    const host = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+    if (typeof xrw === 'string' && xrw.trim().length > 0) return next();
+    if (typeof origin === 'string' && host) {
+      try {
+        if (new URL(origin).host === host) return next();
+      } catch {
+        // ignore
+      }
+    }
+    return res.status(403).json({ error: 'ไม่ผ่านการตรวจสอบความปลอดภัยคำขอ (CSRF protection)' });
+  };
+
+  const requireVerifiedUser = async (req: SuiteReq, res: Response, next: NextFunction) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawSid = cookies[options.sessionCookieName];
+    if (rawSid && rawSid.length >= 16) {
+      const tokenHash = sha256Hex(rawSid);
+      const sess = db
+        .prepare(
+          `SELECT s.expires_at, s.revoked_at, u.*
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ?`
+        )
+        .get(tokenHash) as (DbUserRow & { expires_at: string; revoked_at: string | null }) | undefined;
+      if (sess && !sess.revoked_at && sess.expires_at > new Date().toISOString() && sess.status === 'ACTIVE') {
+        req.verifiedPrincipal = {
+          id: sess.id,
+          email: sess.email,
+          displayName: sess.display_name,
+          role: sess.role,
+          status: sess.status,
+          authSource: 'sqlite_session',
+        };
+        return next();
+      }
+    }
+
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const idToken = authHeader.slice(7).trim();
+      if (idToken) {
+        try {
+          const principal = await resolveFbPrincipal(idToken, {
+            tokenVerifier: verifyGoogleToken,
+          });
+          if (principal && principal.status === 'ACTIVE') {
+            req.verifiedPrincipal = principal;
+            return next();
+          }
+        } catch {
+          // fall through
+        }
+      }
+    }
+
+    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ' });
+  };
+
+  const requireAdmin = (req: SuiteReq, res: Response, next: NextFunction) => {
+    const p = req.verifiedPrincipal;
+    if (!p) return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อน' });
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบ (ADMIN / SUPER_ADMIN) เท่านั้น' });
+    }
+    return next();
+  };
+
+  /* ==========================================================================
+   * STUDENT: GET /api/learning-suite/me
+   * ========================================================================== */
+  router.get('/learning-suite/me', requireVerifiedUser, (req: SuiteReq, res: Response) => {
+    const user = req.verifiedPrincipal!;
+    const progress = getUserSuiteProgress(db, user.id);
+
+    const assignmentRows = db
+      .prepare('SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 50')
+      .all() as unknown as RawAssignmentRow[];
+
+    const subRows = db
+      .prepare('SELECT * FROM assignment_submissions WHERE student_id = ?')
+      .all(user.id) as Array<{
+      id: string;
+      assignment_id: string;
+      student_id: string;
+      score: number;
+      total_questions: number;
+      accuracy_pct: number;
+      passed: number;
+      coins_awarded: number;
+      submitted_at: string;
+    }>;
+    const subMap = new Map<string, AssignmentSubmissionRecord>(
+      subRows.map((s) => [
+        s.assignment_id,
+        {
+          id: s.id,
+          assignmentId: s.assignment_id,
+          studentId: s.student_id,
+          score: Number(s.score || 0),
+          totalQuestions: Number(s.total_questions || 0),
+          accuracyPct: Number(s.accuracy_pct || 0),
+          passed: Boolean(s.passed),
+          coinsAwarded: Number(s.coins_awarded || 0),
+          submittedAt: s.submitted_at,
+        },
+      ])
+    );
+
+    const assignments: StudentAssignmentView[] = [];
+    for (const row of assignmentRows) {
+      const a = rowToAssignment(row);
+      const appliesToUser =
+        a.targetStudentIds.length === 0 ||
+        a.targetStudentIds.includes(user.id) ||
+        user.role === 'ADMIN' ||
+        user.role === 'SUPER_ADMIN';
+      if (!appliesToUser) continue;
+      assignments.push({
+        ...a,
+        submission: subMap.get(a.id) ?? null,
+      });
+    }
+
+    return res.json({
+      progress,
+      assignments,
+    });
+  });
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/flashcards/save
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/flashcards/save',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { masteredCardIds?: unknown };
+      if (!Array.isArray(body.masteredCardIds)) {
+        return res.status(400).json({ error: 'รูปแบบรายการการ์ดไม่ถูกต้อง' });
+      }
+      const validIds = new Set(FORMULA_FLASHCARDS.map((c) => c.id));
+      const cleanIds = Array.from(
+        new Set(
+          body.masteredCardIds.filter((x): x is string => typeof x === 'string' && validIds.has(x))
+        )
+      );
+
+      const nowIso = new Date().toISOString();
+      let coinsAwarded = 0;
+      let nextProgress: UserLearningSuiteProgress;
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const claimed = new Set(current.flashcardMilestonesClaimed);
+
+        if (cleanIds.length >= 12 && !claimed.has(12)) {
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: 30,
+            sourceLabel: 'จำสูตรคณิต–วิทย์ครบ 12 การ์ด',
+            detail: 'โบนัสทบทวนการ์ดสูตรสำคัญ ม.1 ครบครึ่งทาง (12/24 การ์ด)',
+            relatedRunId: 'fc_milestone_12',
+            nowIso,
+          });
+          coinsAwarded += r.awarded;
+          claimed.add(12);
+        }
+
+        if (cleanIds.length >= FORMULA_FLASHCARDS.length && !claimed.has(24)) {
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: 50,
+            sourceLabel: 'จำสูตรคณิต–วิทย์ครบทั้ง 24 การ์ด',
+            detail: 'โบนัสความสำเร็จทบทวนการ์ดสูตร ม.1 ครบทุกใบ!',
+            relatedRunId: 'fc_milestone_24',
+            nowIso,
+          });
+          coinsAwarded += r.awarded;
+          claimed.add(24);
+        }
+
+        nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          masteredFlashcardIds: cleanIds,
+          flashcardMilestonesClaimed: Array.from(claimed),
+        });
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกความคืบหน้าการ์ดสูตรไม่สำเร็จ',
+        });
+      }
+
+      return res.json({ ok: true, progress: nextProgress, coinsAwarded });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/mental-math/finish
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/mental-math/finish',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        correctCount?: unknown;
+        attemptedCount?: unknown;
+        maxStreak?: unknown;
+        level?: unknown;
+      };
+
+      const correctCount = Math.max(0, Math.min(120, Math.round(Number(body.correctCount) || 0)));
+      const attemptedCount = Math.max(
+        correctCount,
+        Math.min(150, Math.round(Number(body.attemptedCount) || 0))
+      );
+      const maxStreak = Math.max(0, Math.min(correctCount, Math.round(Number(body.maxStreak) || 0)));
+      const level = Math.max(1, Math.min(4, Math.round(Number(body.level) || 1)));
+
+      const nowIso = new Date().toISOString();
+      const todayKey = getBangkokDateKey(new Date());
+      let coinsAwarded = 0;
+      let nextProgress: UserLearningSuiteProgress;
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const runsToday =
+          current.mentalMathRewardedDate === todayKey ? current.mentalMathRewardedRunsToday : 0;
+
+        // Reward up to 3 sprint sessions per day, capped at 30 coins per run
+        if (correctCount >= 5 && runsToday < 3) {
+          const calcCoins = Math.min(30, Math.max(10, Math.round(correctCount * 1.5 + maxStreak * 0.5)));
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: calcCoins,
+            sourceLabel: `คิดเลขเร็ว 2 นาที (ระดับ ${level})`,
+            detail: `ตอบถูก ${correctCount}/${attemptedCount} ข้อ · ต่อเนื่องสูงสุด ${maxStreak} ข้อ`,
+            relatedRunId: `mm_${todayKey}_${runsToday + 1}_${crypto.randomBytes(3).toString('hex')}`,
+            nowIso,
+          });
+          coinsAwarded = r.awarded;
+        }
+
+        nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          mentalMathBestScore: Math.max(current.mentalMathBestScore, correctCount),
+          mentalMathTotalRuns: current.mentalMathTotalRuns + 1,
+          mentalMathRewardedDate: todayKey,
+          mentalMathRewardedRunsToday: coinsAwarded > 0 ? runsToday + 1 : runsToday,
+        });
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกผลคิดเลขเร็วไม่สำเร็จ',
+        });
+      }
+
+      return res.json({ ok: true, progress: nextProgress, coinsAwarded });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/mistake-fixer/record
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/mistake-fixer/record',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        results?: Array<{ questionId?: unknown; correct?: unknown }>;
+      };
+
+      if (!Array.isArray(body.results) || body.results.length === 0 || body.results.length > 20) {
+        return res.status(400).json({ error: 'รายการผลติวซ่อมไม่ถูกต้อง' });
+      }
+
+      const nowIso = new Date().toISOString();
+      let newlyGraduatedCount = 0;
+      let coinsAwarded = 0;
+      let nextProgress: UserLearningSuiteProgress;
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const mp = { ...current.mistakeProgress };
+        const gradSet = new Set(current.graduatedMistakeIds);
+
+        for (const item of body.results) {
+          const qid = typeof item.questionId === 'string' ? item.questionId.trim().slice(0, 120) : '';
+          if (!qid) continue;
+          const isCorrect = Boolean(item.correct);
+          const prev = mp[qid] ?? {
+            consecutiveCorrect: 0,
+            totalAttempts: 0,
+            graduated: gradSet.has(qid),
+            lastPracticedAt: '',
+          };
+          const nextConsec = isCorrect ? prev.consecutiveCorrect + 1 : 0;
+          const wasGrad = prev.graduated || gradSet.has(qid);
+          const nowGrad = wasGrad || nextConsec >= 2;
+          if (nowGrad && !wasGrad) {
+            newlyGraduatedCount++;
+            gradSet.add(qid);
+          }
+          mp[qid] = {
+            consecutiveCorrect: nextConsec,
+            totalAttempts: prev.totalAttempts + 1,
+            graduated: nowGrad,
+            lastPracticedAt: nowIso,
+          };
+        }
+
+        if (newlyGraduatedCount > 0) {
+          const grant = Math.min(60, newlyGraduatedCount * 15);
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: grant,
+            sourceLabel: 'ติวซ่อมข้อผิดปิดจุดอ่อนสำเร็จ',
+            detail: `แก้ข้อผิดถูกติดกัน 2 รอบและปิดจุดอ่อนได้เพิ่ม ${newlyGraduatedCount} ข้อ`,
+            relatedRunId: `mf_${crypto.randomBytes(6).toString('hex')}`,
+            nowIso,
+          });
+          coinsAwarded = r.awarded;
+        }
+
+        nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          mistakeProgress: mp,
+          graduatedMistakeIds: Array.from(gradSet),
+        });
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกผลติวซ่อมข้อผิดไม่สำเร็จ',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        progress: nextProgress,
+        newlyGraduatedCount,
+        coinsAwarded,
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/science-lab/complete
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/science-lab/complete',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { labId?: unknown; challengesCleared?: unknown };
+      const labId = typeof body.labId === 'string' ? (body.labId.trim() as ScienceVisualLabId) : null;
+      const challengesCleared = Math.round(Number(body.challengesCleared) || 0);
+
+      if (!labId || !SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
+        return res.status(400).json({ error: 'รหัสห้องทดลองวิทยาศาสตร์ไม่ถูกต้อง' });
+      }
+      if (challengesCleared < 3) {
+        return res.status(400).json({ error: 'ต้องทำภารกิจครบทั้ง 3 ข้อในห้องทดลองก่อน' });
+      }
+
+      const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
+      const nowIso = new Date().toISOString();
+      let coinsAwarded = 0;
+      let allLabsBonusAwarded = 0;
+      let nextProgress: UserLearningSuiteProgress;
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const alreadyPassed = current.scienceLabs[labId].passed;
+
+        if (!alreadyPassed) {
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: SCIENCE_LAB_REWARD_COINS,
+            sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
+            detail: `ทำภารกิจครบ 3/3 ใน ${labMeta.titleTh}`,
+            relatedRunId: `scilab_${labId}`,
+            nowIso,
+          });
+          coinsAwarded += r.awarded;
+        }
+
+        const nextScienceLabs = {
+          ...current.scienceLabs,
+          [labId]: {
+            passed: true,
+            challengesCleared: Math.max(current.scienceLabs[labId].challengesCleared, challengesCleared),
+            passedAt: current.scienceLabs[labId].passedAt || nowIso,
+          },
+        };
+
+        const allCleared = SCIENCE_VISUAL_LAB_IDS.every((id) => nextScienceLabs[id].passed);
+        let bonusClaimed = current.scienceAllCompletedBonusClaimed;
+        if (allCleared && !bonusClaimed) {
+          const rBonus = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: SCIENCE_ALL_LABS_BONUS_COINS,
+            sourceLabel: 'โบนัสผ่านวิทยาศาสตร์สนุกครบ 3 ห้องทดลอง',
+            detail: 'ผ่านครบวงจรไฟฟ้า ความหนาแน่น และข้างขึ้น-ข้างแรมแล้ว!',
+            relatedRunId: 'scilab_all_bonus',
+            nowIso,
+          });
+          allLabsBonusAwarded = rBonus.awarded;
+          coinsAwarded += rBonus.awarded;
+          bonusClaimed = true;
+        }
+
+        nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          scienceLabs: nextScienceLabs,
+          scienceAllCompletedBonusClaimed: bonusClaimed,
+        });
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกผลห้องทดลองวิทยาศาสตร์ไม่สำเร็จ',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        progress: nextProgress,
+        coinsAwarded,
+        allLabsBonusAwarded,
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/assignments/:id/submit
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/assignments/:id/submit',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const assignmentId = (req.params.id || '').trim();
+      if (!VALID_ID_REGEX.test(assignmentId)) {
+        return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
+      }
+
+      const row = db
+        .prepare('SELECT * FROM daily_assignments WHERE id = ? AND active = 1')
+        .get(assignmentId) as unknown as RawAssignmentRow | undefined;
+      if (!row) {
+        return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
+      }
+
+      const assignment = rowToAssignment(row);
+      if (
+        assignment.targetStudentIds.length > 0 &&
+        !assignment.targetStudentIds.includes(user.id) &&
+        user.role === 'STUDENT'
+      ) {
+        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      }
+
+      const body = (req.body ?? {}) as { score?: unknown; totalQuestions?: unknown };
+      const totalQuestions = Math.max(1, Math.min(50, Math.round(Number(body.totalQuestions) || 0)));
+      const score = Math.max(0, Math.min(totalQuestions, Math.round(Number(body.score) || 0)));
+      const accuracyPct = Math.round((score / totalQuestions) * 1000) / 10;
+      const passed =
+        totalQuestions >= assignment.targetQuestions &&
+        accuracyPct >= assignment.targetMinAccuracyPct;
+
+      const nowIso = new Date().toISOString();
+      let coinsAwarded = 0;
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const prevSub = db
+          .prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_id = ?')
+          .get(assignmentId, user.id) as
+          | { id: string; score: number; passed: number; coins_awarded: number }
+          | undefined;
+
+        if (passed && (!prevSub || Number(prevSub.coins_awarded || 0) === 0)) {
+          const r = creditWalletAndLedger(db, {
+            userId: user.id,
+            displayName: user.displayName,
+            coins: assignment.rewardCoins,
+            sourceLabel: `ส่งการบ้านผ่านเกณฑ์: ${assignment.title}`,
+            detail: `ทำได้ ${score}/${totalQuestions} ข้อ (${accuracyPct}%)`,
+            relatedRunId: `hw_${assignmentId}`,
+            nowIso,
+          });
+          coinsAwarded = r.awarded;
+        }
+
+        const bestPassed = passed || Boolean(prevSub?.passed);
+        const totalCoinsRecorded = Math.max(Number(prevSub?.coins_awarded || 0), coinsAwarded);
+
+        if (prevSub) {
+          db.prepare(
+            `UPDATE assignment_submissions
+             SET score = ?, total_questions = ?, accuracy_pct = ?, passed = ?, coins_awarded = ?, submitted_at = ?
+             WHERE id = ?`
+          ).run(
+            Math.max(Number(prevSub.score || 0), score),
+            totalQuestions,
+            accuracyPct,
+            bestPassed ? 1 : 0,
+            totalCoinsRecorded,
+            nowIso,
+            prevSub.id
+          );
+        } else {
+          db.prepare(
+            `INSERT INTO assignment_submissions
+              (id, assignment_id, student_id, score, total_questions, accuracy_pct, passed, coins_awarded, submitted_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            `hws_${crypto.randomUUID()}`,
+            assignmentId,
+            user.id,
+            score,
+            totalQuestions,
+            accuracyPct,
+            bestPassed ? 1 : 0,
+            totalCoinsRecorded,
+            nowIso
+          );
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกการส่งการบ้านไม่สำเร็จ',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        score,
+        totalQuestions,
+        accuracyPct,
+        passed,
+        coinsAwarded,
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * ADMIN: GET /api/admin/assignments
+   * ========================================================================== */
+  router.get('/admin/assignments', requireVerifiedUser, requireAdmin, (_req: SuiteReq, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60')
+      .all() as unknown as RawAssignmentRow[];
+
+    const activeStudents = db
+      .prepare(`SELECT id, username, display_name FROM users WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`)
+      .all() as Array<{ id: string; username: string; display_name: string }>;
+
+    const subs = db
+      .prepare(
+        `SELECT s.*, u.display_name, u.username
+         FROM assignment_submissions s
+         JOIN users u ON u.id = s.student_id
+         ORDER BY s.submitted_at DESC`
+      )
+      .all() as Array<{
+      id: string;
+      assignment_id: string;
+      student_id: string;
+      display_name: string;
+      username: string;
+      score: number;
+      total_questions: number;
+      accuracy_pct: number;
+      passed: number;
+      coins_awarded: number;
+      submitted_at: string;
+    }>;
+
+    const subsByAssignment = new Map<string, AssignmentSubmissionRecord[]>();
+    for (const s of subs) {
+      const arr = subsByAssignment.get(s.assignment_id) ?? [];
+      arr.push({
+        id: s.id,
+        assignmentId: s.assignment_id,
+        studentId: s.student_id,
+        studentName: s.display_name,
+        studentUsername: s.username,
+        score: Number(s.score || 0),
+        totalQuestions: Number(s.total_questions || 0),
+        accuracyPct: Number(s.accuracy_pct || 0),
+        passed: Boolean(s.passed),
+        coinsAwarded: Number(s.coins_awarded || 0),
+        submittedAt: s.submitted_at,
+      });
+      subsByAssignment.set(s.assignment_id, arr);
+    }
+
+    const assignments = rows.map((r) => {
+      const a = rowToAssignment(r);
+      const targetPool =
+        a.targetStudentIds.length > 0
+          ? activeStudents.filter((st) => a.targetStudentIds.includes(st.id))
+          : activeStudents;
+      const submissions = subsByAssignment.get(a.id) ?? [];
+      const submittedIdSet = new Set(submissions.map((s) => s.studentId));
+      const pendingStudents = targetPool
+        .filter((st) => !submittedIdSet.has(st.id))
+        .map((st) => ({ id: st.id, displayName: st.display_name, username: st.username }));
+
+      return {
+        ...a,
+        totalAssigned: targetPool.length,
+        submittedCount: submissions.length,
+        passedCount: submissions.filter((s) => s.passed).length,
+        submissions,
+        pendingStudents,
+      };
+    });
+
+    return res.json({
+      assignments,
+      students: activeStudents.map((s) => ({
+        id: s.id,
+        username: s.username,
+        displayName: s.display_name,
+      })),
+    });
+  });
+
+  /* ==========================================================================
+   * ADMIN: POST /api/admin/assignments
+   * ========================================================================== */
+  router.post(
+    '/admin/assignments',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    requireAdmin,
+    (req: SuiteReq, res: Response) => {
+      const admin = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        title?: unknown;
+        subject?: unknown;
+        topic?: unknown;
+        targetQuestions?: unknown;
+        targetMinAccuracyPct?: unknown;
+        rewardCoins?: unknown;
+        dueAt?: unknown;
+        targetStudentIds?: unknown;
+        noteTh?: unknown;
+      };
+
+      const title = sanitizeText(typeof body.title === 'string' ? body.title : '', 140).trim();
+      if (title.length < 3) {
+        return res.status(400).json({ error: 'กรุณากรอกชื่อการบ้านอย่างน้อย 3 ตัวอักษร' });
+      }
+
+      const subjectRaw = typeof body.subject === 'string' ? body.subject.trim() : 'math';
+      const subject: LearningSubjectFilter = ALLOWED_SUBJECTS.has(subjectRaw as LearningSubjectFilter)
+        ? (subjectRaw as LearningSubjectFilter)
+        : 'math';
+      const topic = sanitizeText(typeof body.topic === 'string' ? body.topic : '', 100).trim();
+      const targetQuestions = Math.max(3, Math.min(30, Math.round(Number(body.targetQuestions) || 10)));
+      const targetMinAccuracyPct = Math.max(
+        50,
+        Math.min(100, Math.round(Number(body.targetMinAccuracyPct) || 70))
+      );
+      const rewardCoins = Math.max(10, Math.min(300, Math.round(Number(body.rewardCoins) || 40)));
+      const dueAt = sanitizeText(typeof body.dueAt === 'string' ? body.dueAt : '', 40).trim();
+      const noteTh = sanitizeText(typeof body.noteTh === 'string' ? body.noteTh : '', 300).trim();
+
+      const targetStudentIds = Array.isArray(body.targetStudentIds)
+        ? Array.from(
+            new Set(
+              body.targetStudentIds
+                .filter((x): x is string => typeof x === 'string' && VALID_ID_REGEX.test(x.trim()))
+                .map((x) => x.trim())
+                .slice(0, 100)
+            )
+          )
+        : [];
+
+      const id = `hw_${crypto.randomUUID()}`;
+      const nowIso = new Date().toISOString();
+
+      db.prepare(
+        `INSERT INTO daily_assignments
+          (id, title, subject, topic, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+      ).run(
+        id,
+        title,
+        subject,
+        topic,
+        targetQuestions,
+        targetMinAccuracyPct,
+        rewardCoins,
+        dueAt,
+        JSON.stringify(targetStudentIds),
+        noteTh,
+        admin.id,
+        admin.displayName,
+        nowIso,
+        nowIso
+      );
+
+      logAudit({
+        actorUserId: admin.id,
+        actorRole: admin.role,
+        eventType: 'ADMIN_CREATE_ASSIGNMENT',
+        targetId: id,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Created daily assignment "${title}" (${subject}, ${targetQuestions}Q, +${rewardCoins} coins)`,
+      });
+
+      return res.status(201).json({
+        ok: true,
+        assignment: {
+          id,
+          title,
+          subject,
+          topic,
+          targetQuestions,
+          targetMinAccuracyPct,
+          rewardCoins,
+          dueAt,
+          targetStudentIds,
+          noteTh,
+          active: true,
+          createdByUid: admin.id,
+          createdByName: admin.displayName,
+          createdAt: nowIso,
+        },
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * ADMIN: DELETE /api/admin/assignments/:id (Deactivate / Archive)
+   * ========================================================================== */
+  router.delete(
+    '/admin/assignments/:id',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    requireAdmin,
+    (req: SuiteReq, res: Response) => {
+      const admin = req.verifiedPrincipal!;
+      const id = (req.params.id || '').trim();
+      if (!VALID_ID_REGEX.test(id)) {
+        return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
+      }
+      const nowIso = new Date().toISOString();
+      const r = db
+        .prepare('UPDATE daily_assignments SET active = 0, updated_at = ? WHERE id = ?')
+        .run(nowIso, id);
+      if (Number(r.changes || 0) === 0) {
+        return res.status(404).json({ error: 'ไม่พบการบ้านที่ต้องการปิด' });
+      }
+      logAudit({
+        actorUserId: admin.id,
+        actorRole: admin.role,
+        eventType: 'ADMIN_ARCHIVE_ASSIGNMENT',
+        targetId: id,
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Archived assignment ${id}`,
+      });
+      return res.json({ ok: true });
+    }
+  );
+
+  return router;
+}
