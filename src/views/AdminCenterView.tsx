@@ -93,6 +93,11 @@ import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import { AdminGovernancePanel } from '../components/AdminGovernancePanel';
 import { AdminLiveControlPanel } from '../components/AdminLiveControlPanel';
+import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
+import {
+  adminBatchApprovePendingUsers,
+  adminCreateDirectParentLink,
+} from '../lib/adminCommandClient';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -134,6 +139,7 @@ interface AdminCenterViewProps {
 }
 
 type AdminTab =
+  | 'overview'
   | 'live_control'
   | 'monitor'
   | 'governance'
@@ -176,7 +182,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [confirmNewPin, setConfirmNewPin] = useState('');
   const [pinChangeMsg, setPinChangeMsg] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<AdminTab>('users');
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [linkParentId, setLinkParentId] = useState('');
+  const [linkStudentId, setLinkStudentId] = useState('');
   const [provisionSteps, setProvisionSteps] = useState<ProvisionProgress[]>([]);
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [provisionError, setProvisionError] = useState<string | null>(null);
@@ -260,6 +268,57 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     () => managedUsers.filter((u) => u.status === 'PENDING_APPROVAL'),
     [managedUsers]
   );
+
+  const parentUsersList = React.useMemo(
+    () => managedUsers.filter((u) => u.role === 'PARENT'),
+    [managedUsers]
+  );
+
+  const studentUsersList = React.useMemo(
+    () => managedUsers.filter((u) => u.role === 'STUDENT'),
+    [managedUsers]
+  );
+
+  const handleBatchApproveAllPending = async () => {
+    setAdminBusy(true);
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const res = await adminBatchApprovePendingUsers();
+      setAdminMsg(`อนุมัติบัญชีที่รออนุมัติทั้งหมด ${res.approvedCount} บัญชีเรียบร้อยแล้ว`);
+      await refreshAdminServerData();
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'อนุมัติบัญชีแบบกลุ่มไม่สำเร็จ');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleDirectLinkParentStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkParentId || !linkStudentId) {
+      setAdminErr('กรุณาเลือกทั้งบัญชีผู้ปกครองและบัญชีนักเรียน');
+      return;
+    }
+    setAdminBusy(true);
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const res = await adminCreateDirectParentLink(linkParentId, linkStudentId);
+      setAdminMsg(
+        res.reactivated
+          ? `เปิดการเชื่อมต่อระหว่าง ${res.parentName} และ ${res.studentName} อีกครั้งเรียบร้อยแล้ว`
+          : `เชื่อมต่อผู้ปกครอง ${res.parentName} กับนักเรียน ${res.studentName} เรียบร้อยแล้ว`
+      );
+      setLinkParentId('');
+      setLinkStudentId('');
+      await refreshAdminServerData();
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'เชื่อมผู้ปกครอง–นักเรียนไม่สำเร็จ');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
 
   const handleToggleUserStatus = async (target: AuthUser, explicitStatus?: AccountStatus) => {
     const nextStatus: AccountStatus =
@@ -865,6 +924,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         {(
           [
             {
+              key: 'overview',
+              label: 'ภาพรวม & วิเคราะห์ผลรวม',
+            },
+            {
               key: 'live_control',
               label: 'ควบคุมผู้ใช้สด (ปิดเกม · ล็อก · เตือนทันที)',
             },
@@ -915,6 +978,21 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
           {adminMsg}
         </div>
+      )}
+
+      {/* ==================== TAB 000: EXECUTIVE OVERVIEW & COHORT ANALYTICS ==================== */}
+      {tab === 'overview' && (
+        <AdminExecutiveOverviewPanel
+          onJumpToTab={(nextTab) => setTab(nextTab)}
+          onInspectStudentById={(uid) => {
+            const target = managedUsers.find((u) => u.id === uid);
+            if (target) {
+              void handleOpenStudentInsight(target);
+            } else {
+              setTab('users');
+            }
+          }}
+        />
       )}
 
       {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER ==================== */}
@@ -1005,9 +1083,33 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                     บัญชีใหม่รออนุมัติเข้าใช้งาน ({pendingApprovalUsers.length} รายการ)
                   </h2>
                 </div>
-                <span className="text-xs text-amber-800">
-                  กด "อนุมัติเข้าใช้งาน" เพื่อเปิดสิทธิ์ให้นักเรียน/ผู้ปกครองเข้าสู่ระบบได้ทันทีโดยไม่ต้องรอยืนยันอีเมล
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-amber-800">
+                    เปิดสิทธิ์เข้าใช้งานได้ทันทีโดยไม่ต้องรอยืนยันอีเมล
+                  </span>
+                  {pendingApprovalUsers.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={adminBusy}
+                      onClick={() =>
+                        setConfirmAction({
+                          title: `อนุมัติบัญชีที่รออยู่ทั้งหมด (${pendingApprovalUsers.length} บัญชี)`,
+                          description:
+                            'บัญชีนักเรียนและผู้ปกครองที่อยู่ในคิวทั้งหมดจะถูกเปิดสิทธิ์ ACTIVE พร้อมเข้าสู่ระบบได้ทันที',
+                          details: pendingApprovalUsers.map(
+                            (u) => `${u.displayName} (@${u.username} · ${u.role})`
+                          ),
+                          confirmLabel: `อนุมัติทั้งหมด (${pendingApprovalUsers.length})`,
+                          action: () => handleBatchApproveAllPending(),
+                        })
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      อนุมัติทั้งหมดในคิว ({pendingApprovalUsers.length})
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="divide-y divide-amber-200/80 rounded-lg border border-amber-200 bg-white">
                 {pendingApprovalUsers.map((pu) => (
@@ -1374,10 +1476,59 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   </h2>
                 </div>
                 <p className="mt-1 text-xs text-slate-600">
-                  ตรวจสอบความสัมพันธ์ระหว่างบัญชีผู้ปกครองกับนักเรียน และยกเลิกหรือเปิดการเชื่อมใหม่ได้ทันทีเมื่อมีปัญหา
+                  เชื่อมบัญชีผู้ปกครองกับนักเรียนได้โดยตรงโดยไม่ต้องรอโค้ดเชิญ รวมถึงยกเลิกหรือเปิดการเชื่อมใหม่ได้ทันที
                 </p>
               </div>
             </div>
+
+            {/* Direct Admin Parent-Student Link Form */}
+            <form
+              onSubmit={handleDirectLinkParentStudent}
+              className="mt-4 flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4"
+            >
+              <div className="min-w-[220px] flex-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  เลือกบัญชีผู้ปกครอง (PARENT)
+                </label>
+                <select
+                  value={linkParentId}
+                  onChange={(e) => setLinkParentId(e.target.value)}
+                  className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-[#0F4C81]"
+                >
+                  <option value="">-- เลือกผู้ปกครอง ({parentUsersList.length} บัญชี) --</option>
+                  {parentUsersList.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.displayName} (@{p.username} · {p.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-[220px] flex-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  เลือกบัญชีนักเรียน (STUDENT)
+                </label>
+                <select
+                  value={linkStudentId}
+                  onChange={(e) => setLinkStudentId(e.target.value)}
+                  className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-[#0F4C81]"
+                >
+                  <option value="">-- เลือกนักเรียน ({studentUsersList.length} บัญชี) --</option>
+                  {studentUsersList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.displayName} (@{s.username})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={adminBusy || !linkParentId || !linkStudentId}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                เชื่อมต่อทันที
+              </button>
+            </form>
 
             {parentLinks.length === 0 ? (
               <div className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
