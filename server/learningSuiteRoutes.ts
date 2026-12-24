@@ -858,23 +858,95 @@ export function createLearningSuiteRouter(
       .prepare('SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60')
       .all() as unknown as RawAssignmentRow[];
 
-    const activeStudents = db
+    const sqliteStudents = db
       .prepare(`SELECT id, username, display_name FROM users WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`)
       .all() as Array<{ id: string; username: string; display_name: string }>;
 
+    const presenceRows = db
+      .prepare(
+        `SELECT user_id, email, display_name, role, current_label, last_seen_at
+         FROM user_presence
+         ORDER BY last_seen_at DESC
+         LIMIT 250`
+      )
+      .all() as Array<{
+      user_id: string;
+      email: string | null;
+      display_name: string | null;
+      role: string | null;
+      current_label: string | null;
+      last_seen_at: string | null;
+    }>;
+
+    const nowMs = Date.now();
+    const ONLINE_WINDOW_MS = 90_000;
+
+    const presenceByUid = new Map(presenceRows.map((p) => [p.user_id, p]));
+    const studentMap = new Map<
+      string,
+      {
+        id: string;
+        username: string;
+        display_name: string;
+        isOnline: boolean;
+        currentLabel?: string;
+        lastSeenAt?: string;
+      }
+    >();
+
+    for (const s of sqliteStudents) {
+      const p = presenceByUid.get(s.id);
+      const lastSeenMs = p?.last_seen_at ? Date.parse(p.last_seen_at) : NaN;
+      const isOnline = Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ONLINE_WINDOW_MS;
+      studentMap.set(s.id, {
+        id: s.id,
+        username: s.username,
+        display_name: s.display_name,
+        isOnline,
+        currentLabel: p?.current_label || undefined,
+        lastSeenAt: p?.last_seen_at || undefined,
+      });
+    }
+
+    // Include Firebase-authenticated students present in user_presence (not stored in local SQLite users table)
+    for (const p of presenceRows) {
+      const normalizedRole = String(p.role || 'STUDENT').toUpperCase();
+      if (normalizedRole !== 'STUDENT') continue;
+      if (studentMap.has(p.user_id)) continue;
+      const lastSeenMs = p.last_seen_at ? Date.parse(p.last_seen_at) : NaN;
+      const isOnline = Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ONLINE_WINDOW_MS;
+      const emailLocal = p.email && p.email.includes('@') ? p.email.split('@')[0] : p.email || p.user_id.slice(0, 10);
+      studentMap.set(p.user_id, {
+        id: p.user_id,
+        username: emailLocal,
+        display_name: (p.display_name || '').trim() || emailLocal,
+        isOnline,
+        currentLabel: p.current_label || undefined,
+        lastSeenAt: p.last_seen_at || undefined,
+      });
+    }
+
+    const activeStudents = Array.from(studentMap.values()).sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return a.display_name.localeCompare(b.display_name, 'th');
+    });
+
     const subs = db
       .prepare(
-        `SELECT s.*, u.display_name, u.username
+        `SELECT s.*,
+                COALESCE(u.display_name, p.display_name, s.student_id) AS resolved_display_name,
+                COALESCE(u.username, p.email, s.student_id) AS resolved_username
          FROM assignment_submissions s
-         JOIN users u ON u.id = s.student_id
+         LEFT JOIN users u ON u.id = s.student_id
+         LEFT JOIN user_presence p ON p.user_id = s.student_id
          ORDER BY s.submitted_at DESC`
       )
       .all() as Array<{
       id: string;
       assignment_id: string;
       student_id: string;
-      display_name: string;
-      username: string;
+      resolved_display_name: string;
+      resolved_username: string;
       score: number;
       total_questions: number;
       accuracy_pct: number;
@@ -890,8 +962,8 @@ export function createLearningSuiteRouter(
         id: s.id,
         assignmentId: s.assignment_id,
         studentId: s.student_id,
-        studentName: s.display_name,
-        studentUsername: s.username,
+        studentName: s.resolved_display_name,
+        studentUsername: s.resolved_username,
         score: Number(s.score || 0),
         totalQuestions: Number(s.total_questions || 0),
         accuracyPct: Number(s.accuracy_pct || 0),
@@ -930,6 +1002,9 @@ export function createLearningSuiteRouter(
         id: s.id,
         username: s.username,
         displayName: s.display_name,
+        isOnline: s.isOnline,
+        currentLabel: s.currentLabel,
+        lastSeenAt: s.lastSeenAt,
       })),
     });
   });

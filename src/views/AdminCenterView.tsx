@@ -1002,7 +1002,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
-      {tab === 'assignments' && <AdminAssignmentsPanel />}
+      {tab === 'assignments' && <AdminAssignmentsPanel users={managedUsers} />}
 
       {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER ==================== */}
       {tab === 'live_control' && (

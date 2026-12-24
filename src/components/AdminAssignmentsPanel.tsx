@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
   ClipboardPlus,
   Coins,
+  Radio,
   RefreshCw,
   Users,
 } from 'lucide-react';
@@ -13,7 +14,9 @@ import {
   adminCreateAssignment,
   adminFetchAssignments,
 } from '../lib/learningSuiteClient';
+import { adminFetchAllUserControls } from '../lib/userControlClient';
 import type { LearningSubjectFilter } from '../lib/learningSuiteTypes';
+import type { AuthUser } from '../types/auth';
 import { formatDateTimeTh } from '../lib/storageEngine';
 
 const SUBJECT_LABELS: Record<LearningSubjectFilter, string> = {
@@ -77,8 +80,22 @@ const QUICK_PRESETS: Array<{
   },
 ];
 
-export const AdminAssignmentsPanel: React.FC = () => {
+interface AdminAssignmentsPanelProps {
+  users?: AuthUser[];
+}
+
+interface MergedStudentItem {
+  id: string;
+  username: string;
+  displayName: string;
+  isOnline: boolean;
+  currentLabel?: string;
+  lastSeenAt?: string;
+}
+
+export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ users = [] }) => {
   const [data, setData] = useState<AdminAssignmentsOverviewResponse | null>(null);
+  const [sseOnlineIds, setSseOnlineIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,22 +117,130 @@ export const AdminAssignmentsPanel: React.FC = () => {
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [noteTh, setNoteTh] = useState('ตั้งใจทำทีละข้อ ไม่ต้องรีบ ถ้าผ่านเกณฑ์รับเหรียญทันที');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
-      const res = await adminFetchAssignments();
+      const [res, liveRes] = await Promise.all([
+        adminFetchAssignments(),
+        adminFetchAllUserControls().catch(() => null),
+      ]);
       setData(res);
+      if (liveRes?.onlineUserIds) {
+        setSseOnlineIds(liveRes.onlineUserIds);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'โหลดรายการการบ้านไม่สำเร็จ');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'โหลดรายการการบ้านไม่สำเร็จ');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadData();
+    void loadData(false);
+    const interval = window.setInterval(() => {
+      void loadData(true);
+    }, 15_000);
+    return () => window.clearInterval(interval);
   }, [loadData]);
+
+  // Merge Firestore active students + SQLite/user_presence students + live SSE onlineUserIds
+  const mergedStudents = useMemo<MergedStudentItem[]>(() => {
+    const sseSet = new Set(sseOnlineIds);
+    const map = new Map<string, MergedStudentItem>();
+
+    // 1. Seed from server response (SQLite users + user_presence)
+    for (const s of data?.students ?? []) {
+      map.set(s.id, {
+        id: s.id,
+        username: s.username || s.id.slice(0, 10),
+        displayName: s.displayName || s.username || s.id,
+        isOnline: Boolean(s.isOnline || sseSet.has(s.id)),
+        currentLabel: s.currentLabel,
+        lastSeenAt: s.lastSeenAt,
+      });
+    }
+
+    // 2. Merge all active Firestore STUDENT accounts from AdminCenterView
+    for (const u of users) {
+      if (u.role !== 'STUDENT' || u.status !== 'ACTIVE') continue;
+      const existing = map.get(u.id);
+      const fallbackUsername =
+        u.username || (u.email && u.email.includes('@') ? u.email.split('@')[0] : u.id.slice(0, 10));
+      map.set(u.id, {
+        id: u.id,
+        username: existing?.username || fallbackUsername,
+        displayName: (u.displayName || '').trim() || existing?.displayName || fallbackUsername,
+        isOnline: Boolean(existing?.isOnline || sseSet.has(u.id)),
+        currentLabel: existing?.currentLabel,
+        lastSeenAt: existing?.lastSeenAt,
+      });
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName, 'th');
+    });
+  }, [data?.students, sseOnlineIds, users]);
+
+  const onlineStudents = useMemo(
+    () => mergedStudents.filter((s) => s.isOnline),
+    [mergedStudents]
+  );
+
+  const studentLookup = useMemo(
+    () => new Map(mergedStudents.map((s) => [s.id, s])),
+    [mergedStudents]
+  );
+
+  // Enrich assignment submission/pending tracker using the complete Firestore + Server student pool
+  const enrichedAssignments = useMemo(() => {
+    if (!data?.assignments) return [];
+    return data.assignments.map((hw) => {
+      const targetPool =
+        hw.targetStudentIds.length > 0
+          ? hw.targetStudentIds.map((id) => {
+              const found = studentLookup.get(id);
+              return (
+                found ?? {
+                  id,
+                  displayName: id,
+                  username: id.slice(0, 10),
+                  isOnline: false,
+                }
+              );
+            })
+          : mergedStudents;
+
+      const submittedIdSet = new Set(hw.submissions.map((s) => s.studentId));
+      const enrichedSubmissions = hw.submissions.map((sub) => {
+        const known = studentLookup.get(sub.studentId);
+        return {
+          ...sub,
+          studentName: known?.displayName || sub.studentName || sub.studentId,
+          studentUsername: known?.username || sub.studentUsername || sub.studentId,
+        };
+      });
+
+      const pendingStudents = targetPool
+        .filter((st) => !submittedIdSet.has(st.id))
+        .map((st) => ({
+          id: st.id,
+          displayName: st.displayName,
+          username: st.username,
+          isOnline: st.isOnline,
+        }));
+
+      return {
+        ...hw,
+        totalAssigned: targetPool.length,
+        submissions: enrichedSubmissions,
+        pendingStudents,
+      };
+    });
+  }, [data?.assignments, mergedStudents, studentLookup]);
 
   const handleToggleStudent = (uid: string) => {
     setSelectedStudentIds((prev) =>
@@ -325,49 +450,100 @@ export const AdminAssignmentsPanel: React.FC = () => {
 
           {/* Target Student Selector */}
           <div className="md:col-span-12 rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                <Users className="h-4 w-4 text-[#0F4C81]" />
-                กลุ่มเป้าหมาย:
-              </span>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="radio"
-                  checked={targetMode === 'all'}
-                  onChange={() => setTargetMode('all')}
-                />
-                <span>นักเรียนทุกคนที่ใช้งานอยู่ ({data?.students.length ?? 0} คน)</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="radio"
-                  checked={targetMode === 'selected'}
-                  onChange={() => setTargetMode('selected')}
-                />
-                <span>เลือกเฉพาะนักเรียนรายบุคคล</span>
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                  <Users className="h-4 w-4 text-[#0F4C81]" />
+                  กลุ่มเป้าหมาย:
+                </span>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={targetMode === 'all'}
+                    onChange={() => setTargetMode('all')}
+                  />
+                  <span>นักเรียนทุกคนที่ใช้งานอยู่ ({mergedStudents.length} คน)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={targetMode === 'selected'}
+                    onChange={() => setTargetMode('selected')}
+                  />
+                  <span>เลือกเฉพาะนักเรียนรายบุคคล</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
+                    onlineStudents.length > 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-500'
+                  }`}
+                >
+                  <Radio
+                    className={`h-3 w-3 ${
+                      onlineStudents.length > 0 ? 'text-emerald-600 animate-pulse' : 'text-slate-400'
+                    }`}
+                  />
+                  ออนไลน์อยู่ตอนนี้ {onlineStudents.length} คน
+                </span>
+                {onlineStudents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetMode('selected');
+                      setSelectedStudentIds(onlineStudents.map((s) => s.id));
+                    }}
+                    className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    เลือกเฉพาะที่ออนไลน์ ({onlineStudents.length} คน)
+                  </button>
+                )}
+              </div>
             </div>
 
-            {targetMode === 'selected' && data && (
+            {targetMode === 'selected' && (
               <div className="flex flex-wrap gap-2">
-                {data.students.map((st) => {
-                  const checked = selectedStudentIds.includes(st.id);
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => handleToggleStudent(st.id)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                        checked
-                          ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81] font-semibold'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {checked ? '✓ ' : ''}
-                      {st.displayName} (@{st.username})
-                    </button>
-                  );
-                })}
+                {mergedStudents.length === 0 ? (
+                  <div className="text-xs text-slate-500">
+                    ยังไม่พบบัญชีนักเรียนที่อนุมัติแล้วในระบบ
+                  </div>
+                ) : (
+                  mergedStudents.map((st) => {
+                    const checked = selectedStudentIds.includes(st.id);
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => handleToggleStudent(st.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                          checked
+                            ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81] font-semibold'
+                            : st.isOnline
+                              ? 'border-emerald-300 bg-emerald-50/50 text-slate-800 hover:bg-emerald-50'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            st.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                          }`}
+                          title={st.isOnline ? 'กำลังออนไลน์' : 'ออฟไลน์'}
+                        />
+                        {checked ? '✓ ' : ''}
+                        <span>{st.displayName}</span>
+                        <span className="text-[11px] text-slate-500">(@{st.username})</span>
+                        {st.isOnline && (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                            ออนไลน์{st.currentLabel ? ` · ${st.currentLabel}` : ''}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             )}
           </div>
@@ -388,19 +564,19 @@ export const AdminAssignmentsPanel: React.FC = () => {
       {/* Assignment Submission Tracker */}
       <div className="rounded-xl border border-slate-200 bg-white p-6">
         <h3 className="text-base font-bold text-slate-900">
-          ติดตามสถานะการส่งการบ้าน ({data?.assignments.length ?? 0} รายการ)
+          ติดตามสถานะการส่งการบ้าน ({enrichedAssignments.length} รายการ)
         </h3>
         <p className="mt-0.5 text-xs text-slate-500">
           ดูทันทีว่านักเรียนคนไหนส่งแล้ว ได้คะแนนเท่าไร และคนไหนยังไม่ส่ง
         </p>
 
-        {!data || data.assignments.length === 0 ? (
+        {enrichedAssignments.length === 0 ? (
           <div className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
             ยังไม่มีการบ้านที่สั่งไว้ ใช้ฟอร์มด้านบนเพื่อสั่งการบ้านชุดแรกได้เลยครับ
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            {data.assignments.map((hw) => (
+            {enrichedAssignments.map((hw) => (
               <div
                 key={hw.id}
                 className={`rounded-xl border p-4 ${
@@ -479,6 +655,12 @@ export const AdminAssignmentsPanel: React.FC = () => {
                         {hw.pendingStudents.map((st, idx) => (
                           <span key={st.id}>
                             {idx > 0 && ' · '}
+                            {st.isOnline && (
+                              <span
+                                className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 align-middle"
+                                title="ออนไลน์"
+                              />
+                            )}
                             {st.displayName} (@{st.username})
                           </span>
                         ))}

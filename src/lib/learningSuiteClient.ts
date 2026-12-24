@@ -23,7 +23,14 @@ export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
 
 export interface AdminAssignmentsOverviewResponse {
   assignments: AdminAssignmentWithStats[];
-  students: Array<{ id: string; username: string; displayName: string }>;
+  students: Array<{
+    id: string;
+    username: string;
+    displayName: string;
+    isOnline?: boolean;
+    currentLabel?: string;
+    lastSeenAt?: string;
+  }>;
 }
 
 async function getHeaders(): Promise<Record<string, string>> {
