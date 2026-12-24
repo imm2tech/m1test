@@ -1,0 +1,1159 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Grid3X3,
+  Lightbulb,
+  PieChart,
+  RotateCcw,
+  Scale,
+  Sparkles,
+} from 'lucide-react';
+import {
+  playCoinCollect,
+  playCorrectChime as playCorrectAnswer,
+  playVictoryFanfare,
+  playWrongBuzz as playWrongAnswer,
+} from '../../lib/gameSoundFx';
+import type { MathVisualLabId } from '../../lib/mathFunLabTypes';
+
+interface SingleLabProps {
+  alreadyPassed: boolean;
+  saving: boolean;
+  onCompleteLab: (labId: MathVisualLabId, challengesCleared: number) => Promise<void>;
+}
+
+/* ============================================================================
+ * LAB 1: EQUATION BALANCE SCALE (ตาชั่งสมการ)
+ * ============================================================================ */
+
+interface BalanceLevel {
+  id: number;
+  titleTh: string;
+  initialXCount: number;
+  initialLeftConst: number;
+  initialRightConst: number;
+  targetX: number;
+  tipTh: string;
+}
+
+const BALANCE_LEVELS: BalanceLevel[] = [
+  {
+    id: 1,
+    titleTh: 'ภารกิจที่ 1/3 · ลบน้ำหนักออกทั้งสองฝั่ง',
+    initialXCount: 1,
+    initialLeftConst: 3,
+    initialRightConst: 9,
+    targetX: 6,
+    tipTh: 'ฝั่งซ้ายมี x + 3 อยากให้เหลือ x เดียว ให้เอาตุ้มน้ำหนัก 3 ออกทั้งสองฝั่ง!',
+  },
+  {
+    id: 2,
+    titleTh: 'ภารกิจที่ 2/3 · ลบก่อน แล้วแบ่งครึ่งทั้งสองฝั่ง',
+    initialXCount: 2,
+    initialLeftConst: 4,
+    initialRightConst: 12,
+    targetX: 4,
+    tipTh: 'ขั้นที่ 1 เอาเลข +4 ออกทั้งสองฝั่งก่อน จากนั้นเหลือ 2x จึงกด "แบ่งครึ่ง (÷2)"',
+  },
+  {
+    id: 3,
+    titleTh: 'ภารกิจที่ 3/3 · ย้ายข้างสมการ 3 เท่า',
+    initialXCount: 3,
+    initialLeftConst: 6,
+    initialRightConst: 21,
+    targetX: 5,
+    tipTh: 'เอาเลข +6 ออกทั้งสองฝั่งจนเหลือ 3x แล้วกด "แบ่ง 3 ส่วน (÷3)" ทั้งสองฝั่ง',
+  },
+];
+
+export const EquationBalanceLab: React.FC<SingleLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [levelIdx, setLevelIdx] = useState(0);
+  const level = BALANCE_LEVELS[levelIdx];
+  const [xCount, setXCount] = useState(level.initialXCount);
+  const [leftConst, setLeftConst] = useState(level.initialLeftConst);
+  const [rightConst, setRightConst] = useState(level.initialRightConst);
+  const [stepsLog, setStepsLog] = useState<string[]>([
+    `${level.initialXCount === 1 ? 'x' : `${level.initialXCount}x`} + ${level.initialLeftConst} = ${level.initialRightConst}`,
+  ]);
+  const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'warn'; text: string } | null>(null);
+  const [clearedLevels, setClearedLevels] = useState<number[]>([]);
+
+  const formatEq = (xc: number, lc: number, rc: number) => {
+    const xPart = xc === 1 ? 'x' : `${xc}x`;
+    const leftStr = lc > 0 ? `${xPart} + ${lc}` : xPart;
+    return `${leftStr} = ${rc}`;
+  };
+
+  const resetToLevel = (idx: number) => {
+    const lv = BALANCE_LEVELS[idx];
+    setLevelIdx(idx);
+    setXCount(lv.initialXCount);
+    setLeftConst(lv.initialLeftConst);
+    setRightConst(lv.initialRightConst);
+    setStepsLog([formatEq(lv.initialXCount, lv.initialLeftConst, lv.initialRightConst)]);
+    setFeedback(null);
+  };
+
+  const isSolvedNow = xCount === 1 && leftConst === 0 && rightConst === level.targetX;
+
+  const checkSolvedTransition = (nextX: number, nextL: number, nextR: number) => {
+    if (nextX === 1 && nextL === 0 && nextR === level.targetX) {
+      playCorrectAnswer();
+      setFeedback({
+        kind: 'success',
+        text: `เยี่ยมมาก! ตาชั่งสมดุลพอดี ได้คำตอบ x = ${level.targetX}`,
+      });
+      setClearedLevels((prev) => {
+        const merged = prev.includes(level.id) ? prev : [...prev, level.id];
+        if (merged.length >= BALANCE_LEVELS.length) {
+          playVictoryFanfare();
+          void onCompleteLab('balance_scale', merged.length);
+        }
+        return merged;
+      });
+    }
+  };
+
+  const handleSubtractBoth = (amount: number) => {
+    if (isSolvedNow) return;
+    if (leftConst < amount || rightConst < amount) {
+      playWrongAnswer();
+      setFeedback({
+        kind: 'warn',
+        text: `ตุ้มน้ำหนักฝั่งซ้ายเหลือ ${leftConst} หน่วย ไม่พอถอดออก ${amount} หน่วย ลองใช้ตัวเลขที่น้อยกว่าหรือกดแบ่งส่วนดูนะครับ`,
+      });
+      return;
+    }
+    const nextL = leftConst - amount;
+    const nextR = rightConst - amount;
+    playCoinCollect();
+    setLeftConst(nextL);
+    setRightConst(nextR);
+    setStepsLog((prev) => [
+      ...prev,
+      `ถอด ${amount} ทั้งสองฝั่ง → ${formatEq(xCount, nextL, nextR)}`,
+    ]);
+    setFeedback({
+      kind: 'info',
+      text: `เอา ${amount} ออกทั้งซ้ายและขวา ตาชั่งยังสมดุลเท่ากัน!`,
+    });
+    checkSolvedTransition(xCount, nextL, nextR);
+  };
+
+  const handleDivideBoth = (divisor: number) => {
+    if (isSolvedNow) return;
+    if (leftConst > 0) {
+      playWrongAnswer();
+      setFeedback({
+        kind: 'warn',
+        text: `ยังมีตัวเลข +${leftConst} อยู่ฝั่งซ้าย แนะนำให้ถอดตุ้มน้ำหนักฝั่งซ้ายออกให้หมดก่อน แล้วค่อยแบ่งกลุ่ม x นะครับ`,
+      });
+      return;
+    }
+    if (xCount % divisor !== 0 || rightConst % divisor !== 0) {
+      playWrongAnswer();
+      setFeedback({
+        kind: 'warn',
+        text: `ไม่สามารถแบ่ง ${xCount}x และ ${rightConst} ออกเป็น ${divisor} กองเท่าๆ กันได้ ลองเลือกตัวหารที่ตรงกับจำนวนกล่อง x ดูนะครับ`,
+      });
+      return;
+    }
+    const nextX = xCount / divisor;
+    const nextR = rightConst / divisor;
+    playCoinCollect();
+    setXCount(nextX);
+    setRightConst(nextR);
+    setStepsLog((prev) => [
+      ...prev,
+      `แบ่ง ${divisor} ส่วนทั้งสองฝั่ง → ${formatEq(nextX, leftConst, nextR)}`,
+    ]);
+    setFeedback({
+      kind: 'info',
+      text: `แบ่งทั้งสองฝั่งออกเป็น ${divisor} กองเท่าๆ กันเรียบร้อย!`,
+    });
+    checkSolvedTransition(nextX, leftConst, nextR);
+  };
+
+  const allCleared = clearedLevels.length >= BALANCE_LEVELS.length;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-12 items-start">
+      {/* Left: Interactive Visual Stage */}
+      <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              ห้องทดลองที่ 1 · ตาชั่งสมการ · {level.titleTh}
+            </div>
+            <div className="mt-1 font-mono text-2xl sm:text-3xl font-bold text-[#0F4C81] tabular-nums">
+              {formatEq(xCount, leftConst, rightConst)}
+            </div>
+          </div>
+          <div className="text-xs font-semibold text-slate-600 tabular-nums">
+            ผ่านแล้ว {alreadyPassed ? BALANCE_LEVELS.length : clearedLevels.length} / {BALANCE_LEVELS.length} ภารกิจ
+          </div>
+        </div>
+
+        {/* SVG Balance Beam */}
+        <div className="mt-5 rounded-xl bg-slate-50 border border-slate-200/80 p-4">
+          <svg
+            viewBox="0 0 560 250"
+            className="w-full h-auto max-h-[260px]"
+            role="img"
+            aria-label={`ตาชั่งสมการแสดง ${formatEq(xCount, leftConst, rightConst)}`}
+          >
+            {/* Base & Fulcrum */}
+            <rect x="210" y="218" width="140" height="16" rx="6" fill="#334155" />
+            <polygon points="280,126 248,218 312,218" fill="#475569" />
+            <circle cx="280" cy="126" r="10" fill="#0F4C81" stroke="#FFFFFF" strokeWidth="3" />
+
+            {/* Equal sign indicator */}
+            <rect x="256" y="74" width="48" height="32" rx="8" fill={isSolvedNow ? '#059669' : '#0F4C81'} />
+            <text
+              x="280"
+              y="96"
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="20"
+              fontWeight="700"
+              fontFamily="monospace"
+            >
+              =
+            </text>
+
+            {/* Balance Beam */}
+            <rect x="76" y="120" width="408" height="12" rx="6" fill="#1E293B" />
+
+            {/* Left Pan Support & Pan */}
+            <line x1="140" y1="126" x2="140" y2="152" stroke="#64748B" strokeWidth="4" />
+            <rect x="52" y="152" width="176" height="12" rx="6" fill="#0F4C81" />
+
+            {/* Right Pan Support & Pan */}
+            <line x1="420" y1="126" x2="420" y2="152" stroke="#64748B" strokeWidth="4" />
+            <rect x="332" y="152" width="176" height="12" rx="6" fill="#0F4C81" />
+
+            {/* Left Pan Items: x boxes */}
+            {Array.from({ length: xCount }).map((_, idx) => {
+              const bx = 66 + idx * 44;
+              return (
+                <g key={`x-${idx}`}>
+                  <rect
+                    x={bx}
+                    y={104}
+                    width="38"
+                    height="44"
+                    rx="8"
+                    fill={isSolvedNow ? '#059669' : '#0284C7'}
+                    stroke="#FFFFFF"
+                    strokeWidth="2"
+                  />
+                  <text
+                    x={bx + 19}
+                    y={132}
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    fontSize="18"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    x
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Left Pan Items: unit weights */}
+            {leftConst > 0 && (
+              <g>
+                <rect
+                  x={Math.min(182, 70 + xCount * 44)}
+                  y={114}
+                  width="44"
+                  height="34"
+                  rx="7"
+                  fill="#D97706"
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
+                />
+                <text
+                  x={Math.min(182, 70 + xCount * 44) + 22}
+                  y={136}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="15"
+                  fontWeight="700"
+                  fontFamily="monospace"
+                >
+                  +{leftConst}
+                </text>
+              </g>
+            )}
+
+            {/* Right Pan Items: numeric blocks grouped in 5s and 1s */}
+            <g>
+              <rect
+                x="366"
+                y={96}
+                width="108"
+                height="52"
+                rx="10"
+                fill={isSolvedNow ? '#059669' : '#F59E0B'}
+                stroke="#FFFFFF"
+                strokeWidth="2.5"
+              />
+              <text
+                x="420"
+                y="129"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="24"
+                fontWeight="700"
+                fontFamily="monospace"
+              >
+                {rightConst}
+              </text>
+            </g>
+
+            {/* Labels */}
+            <text x="140" y="185" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
+              ฝั่งซ้าย ({leftConst > 0 ? `${xCount === 1 ? 'x' : `${xCount}x`} + ${leftConst}` : xCount === 1 ? 'x' : `${xCount}x`})
+            </text>
+            <text x="420" y="185" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
+              ฝั่งขวา ({rightConst} หน่วย)
+            </text>
+          </svg>
+        </div>
+
+        {/* Step-by-Step Transformation Trace */}
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="text-xs font-semibold text-slate-700 mb-2">
+            ลำดับการแก้สมการที่คุณทำ:
+          </div>
+          <ol className="space-y-1 text-xs font-mono text-slate-700 tabular-nums">
+            {stepsLog.map((line, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <span className="text-slate-400">{i + 1}.</span>
+                <span className={i === stepsLog.length - 1 ? 'font-bold text-[#0F4C81]' : ''}>
+                  {line}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+
+      {/* Right: Control & Concept Deck */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Scale className="h-4 w-4 text-[#0F4C81]" />
+            <span>เลือกการกระทำกับตาชั่งทั้งสองฝั่ง</span>
+          </div>
+
+          <p className="text-xs leading-relaxed text-slate-600">{level.tipTh}</p>
+
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold text-slate-700">1. ถอดตุ้มน้ำหนักเท่ากันทั้งสองฝั่ง</div>
+            <div className="grid grid-cols-3 gap-2">
+              {[1, 2, 3].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  disabled={isSolvedNow}
+                  onClick={() => handleSubtractBoth(amt)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  ลบ {amt} (−{amt})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-1">
+            <div className="text-xs font-semibold text-slate-700">2. แบ่งกลุ่มเท่าๆ กันทั้งสองฝั่ง</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isSolvedNow}
+                onClick={() => handleDivideBoth(2)}
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
+              >
+                แบ่งครึ่ง (÷2)
+              </button>
+              <button
+                type="button"
+                disabled={isSolvedNow}
+                onClick={() => handleDivideBoth(3)}
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
+              >
+                แบ่ง 3 ส่วน (÷3)
+              </button>
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : feedback.kind === 'warn'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-sky-200 bg-sky-50 text-sky-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => resetToLevel(levelIdx)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              เริ่มโจทย์นี้ใหม่
+            </button>
+
+            {isSolvedNow && levelIdx < BALANCE_LEVELS.length - 1 && (
+              <button
+                type="button"
+                onClick={() => resetToLevel(levelIdx + 1)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+              >
+                ไปภารกิจถัดไป ({levelIdx + 2}/{BALANCE_LEVELS.length})
+              </button>
+            )}
+          </div>
+
+          {(allCleared || alreadyPassed) && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                {saving
+                  ? 'กำลังบันทึกผลผ่านห้องทดลองตาชั่งสมการ...'
+                  : 'ผ่านห้องทดลองตาชั่งสมการครบ 3 ภารกิจเรียบร้อยแล้ว!'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Mission Selector */}
+        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+          {BALANCE_LEVELS.map((lv, i) => {
+            const done = alreadyPassed || clearedLevels.includes(lv.id);
+            return (
+              <button
+                key={lv.id}
+                type="button"
+                onClick={() => resetToLevel(i)}
+                className={`flex-1 min-h-[38px] rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  levelIdx === i
+                    ? 'bg-white text-[#0F4C81] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                โจทย์ {lv.id} {done ? '✓' : ''}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * LAB 2: FRACTION & PERCENT PIZZA KITCHEN (ร้านพิซซ่าเศษส่วน & ร้อยละ)
+ * ============================================================================ */
+
+interface PizzaOrder {
+  id: number;
+  customerTitleTh: string;
+  orderPromptTh: string;
+  totalSlices: number;
+  targetSlices: number;
+  tipTh: string;
+}
+
+const PIZZA_ORDERS: PizzaOrder[] = [
+  {
+    id: 1,
+    customerTitleTh: 'ออเดอร์ที่ 1/3 · พิซซ่าครึ่งถาด',
+    orderPromptTh: 'ลูกค้าสั่งพิซซ่าหน้าเปปเปอโรนี "1/2 ถาด" (หรือ 50%) จากถาด 8 ชิ้น',
+    totalSlices: 8,
+    targetSlices: 4,
+    tipTh: 'ครึ่งหนึ่งของ 8 ชิ้น คือ 8 ÷ 2 = 4 ชิ้น กดเลือกชิ้นพิซซ่าได้เลย!',
+  },
+  {
+    id: 2,
+    customerTitleTh: 'ออเดอร์ที่ 2/3 · สามในสี่ของถาด',
+    orderPromptTh: 'ลูกค้าสั่งพิซซ่า "3/4 ถาด" (หรือ 75%) จากถาด 8 ชิ้น',
+    totalSlices: 8,
+    targetSlices: 6,
+    tipTh: '1/4 ของ 8 ชิ้น = 2 ชิ้น ดังนั้น 3/4 ของ 8 ชิ้น = 3 × 2 = 6 ชิ้น',
+  },
+  {
+    id: 3,
+    customerTitleTh: 'ออเดอร์ที่ 3/3 · ออเดอร์ร้อยละ 30%',
+    orderPromptTh: 'ลูกค้าสั่งพิซซ่า "30% ของถาด" จากถาดขนาด 10 ชิ้น',
+    totalSlices: 10,
+    targetSlices: 3,
+    tipTh: 'ถาด 10 ชิ้น → 1 ชิ้นคิดเป็น 10% ดังนั้น 30% คือ 3 ชิ้นจาก 10 ชิ้น!',
+  },
+];
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+export const PizzaFractionLab: React.FC<SingleLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [orderIdx, setOrderIdx] = useState(0);
+  const order = PIZZA_ORDERS[orderIdx];
+  const [selectedSlices, setSelectedSlices] = useState<number[]>([]);
+  const [clearedOrders, setClearedOrders] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
+
+  const count = selectedSlices.length;
+  const pct = Math.round((count / order.totalSlices) * 1000) / 10;
+  const decimalStr = (count / order.totalSlices).toFixed(2);
+  const divisor = gcd(count, order.totalSlices);
+  const simplifiedStr =
+    count === 0 ? '0' : count === order.totalSlices ? '1 (เต็มถาด)' : `${count / divisor}/${order.totalSlices / divisor}`;
+
+  const switchOrder = (idx: number) => {
+    setOrderIdx(idx);
+    setSelectedSlices([]);
+    setFeedback(null);
+  };
+
+  const toggleSlice = (sliceIndex: number) => {
+    playCoinCollect();
+    setFeedback(null);
+    setSelectedSlices((prev) =>
+      prev.includes(sliceIndex) ? prev.filter((i) => i !== sliceIndex) : [...prev, sliceIndex]
+    );
+  };
+
+  const handleServe = () => {
+    if (count === order.targetSlices) {
+      playCorrectAnswer();
+      setFeedback({
+        kind: 'success',
+        text: `เสิร์ฟตรงเป๊ะ! ${count}/${order.totalSlices} = ${simplifiedStr} = ${pct}% ลูกค้าประทับใจมาก`,
+      });
+      setClearedOrders((prev) => {
+        const merged = prev.includes(order.id) ? prev : [...prev, order.id];
+        if (merged.length >= PIZZA_ORDERS.length) {
+          playVictoryFanfare();
+          void onCompleteLab('pizza_fraction', merged.length);
+        }
+        return merged;
+      });
+    } else {
+      playWrongAnswer();
+      const diff = order.targetSlices - count;
+      setFeedback({
+        kind: 'warn',
+        text:
+          diff > 0
+            ? `ตอนนี้เลือก ${count}/${order.totalSlices} (${pct}%) ยังน้อยไป ลองเพิ่มอีก ${diff} ชิ้นดูนะครับ`
+            : `ตอนนี้เลือก ${count}/${order.totalSlices} (${pct}%) เกินออเดอร์ไป ${Math.abs(diff)} ชิ้น กดที่ชิ้นสีส้มเพื่อเอาออกได้เลย`,
+      });
+    }
+  };
+
+  const slicePaths = useMemo(() => {
+    const cx = 140;
+    const cy = 140;
+    const r = 112;
+    const n = order.totalSlices;
+    return Array.from({ length: n }).map((_, i) => {
+      const startAngle = (i * 2 * Math.PI) / n - Math.PI / 2;
+      const endAngle = ((i + 1) * 2 * Math.PI) / n - Math.PI / 2;
+      const x1 = cx + r * Math.cos(startAngle);
+      const y1 = cy + r * Math.sin(startAngle);
+      const x2 = cx + r * Math.cos(endAngle);
+      const y2 = cy + r * Math.sin(endAngle);
+      const midAngle = (startAngle + endAngle) / 2;
+      const lx = cx + r * 0.62 * Math.cos(midAngle);
+      const ly = cy + r * 0.62 * Math.sin(midAngle);
+      const px = cx + r * 0.42 * Math.cos(midAngle);
+      const py = cy + r * 0.42 * Math.sin(midAngle);
+      const d = `M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z`;
+      return { i, d, lx, ly, px, py };
+    });
+  }, [order.totalSlices]);
+
+  const isCurrentCleared = clearedOrders.includes(order.id);
+  const allCleared = clearedOrders.length >= PIZZA_ORDERS.length;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-12 items-start">
+      {/* Left: Interactive SVG Pizza */}
+      <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              ห้องทดลองที่ 2 · ร้านพิซซ่าเศษส่วน · {order.customerTitleTh}
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-slate-900">
+              {order.orderPromptTh}
+            </div>
+          </div>
+          <div className="text-xs font-semibold text-slate-600 tabular-nums">
+            ส่งแล้ว {alreadyPassed ? PIZZA_ORDERS.length : clearedOrders.length} / {PIZZA_ORDERS.length} ออเดอร์
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-col items-center">
+          <p className="text-xs text-slate-500 mb-3">
+            แตะที่ชิ้นพิซซ่าแต่ละชิ้นเพื่อใส่หรือเอาหน้าพิซซ่าออก (ถาดนี้แบ่ง {order.totalSlices} ชิ้นเท่ากัน)
+          </p>
+          <svg
+            viewBox="0 0 280 280"
+            className="w-full max-w-[280px] h-auto select-none"
+            role="group"
+            aria-label="ถาดพิซซ่าเศษส่วนแบบโต้ตอบ"
+          >
+            {/* Outer crust */}
+            <circle cx="140" cy="140" r="124" fill="#FDE68A" stroke="#D97706" strokeWidth="6" />
+            {slicePaths.map((s) => {
+              const active = selectedSlices.includes(s.i);
+              return (
+                <g
+                  key={s.i}
+                  onClick={() => toggleSlice(s.i)}
+                  className="cursor-pointer transition-opacity hover:opacity-90"
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={active}
+                  aria-label={`พิซซ่าชิ้นที่ ${s.i + 1}`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleSlice(s.i);
+                    }
+                  }}
+                >
+                  <path
+                    d={s.d}
+                    fill={active ? '#EA580C' : '#FFFBEB'}
+                    stroke="#B45309"
+                    strokeWidth="2.5"
+                  />
+                  {active && (
+                    <circle cx={s.px} cy={s.py} r="8" fill="#FEF3C7" opacity="0.9" />
+                  )}
+                  <text
+                    x={s.lx}
+                    y={s.ly + 4}
+                    textAnchor="middle"
+                    fill={active ? '#FFFFFF' : '#92400E'}
+                    fontSize="13"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    {s.i + 1}
+                  </text>
+                </g>
+              );
+            })}
+            <circle cx="140" cy="140" r="6" fill="#92400E" />
+          </svg>
+        </div>
+      </div>
+
+      {/* Right: Live Equivalence Readout & Serve Controls */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <PieChart className="h-4 w-4 text-[#0F4C81]" />
+            <span>ค่าที่เห็นจริงแบบเรียลไทม์</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-center">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-[11px] text-slate-500">เศษส่วนตอนนี้</div>
+              <div className="mt-1 font-mono text-xl font-bold text-[#0F4C81] tabular-nums">
+                {count}/{order.totalSlices}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-[11px] text-slate-500">เศษส่วนอย่างต่ำ</div>
+              <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                {simplifiedStr}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-[11px] text-slate-500">ทศนิยม</div>
+              <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                {decimalStr}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-[11px] text-slate-500">ร้อยละ (%)</div>
+              <div className="mt-1 font-mono text-xl font-bold text-amber-700 tabular-nums">
+                {pct}%
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-[11px] font-semibold text-slate-600 tabular-nums">
+              <span>แถบร้อยละเทียบเต็ม 100%</span>
+              <span>{pct}%</span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="h-full rounded-full bg-amber-500 transition-all duration-200"
+                style={{ width: `${Math.min(100, pct)}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs text-slate-600">
+            <Lightbulb className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+            <span>{order.tipTh}</span>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSlices([]);
+                setFeedback(null);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              ล้างถาด
+            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleServe}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+              >
+                เสิร์ฟพิซซ่าตรวจคำตอบ
+              </button>
+              {isCurrentCleared && orderIdx < PIZZA_ORDERS.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() => switchOrder(orderIdx + 1)}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  ออเดอร์ถัดไป
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(allCleared || alreadyPassed) && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                {saving
+                  ? 'กำลังบันทึกผลผ่านร้านพิซซ่าเศษส่วน...'
+                  : 'ผ่านร้านพิซซ่าเศษส่วน & ร้อยละครบ 3 ออเดอร์เรียบร้อยแล้ว!'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+          {PIZZA_ORDERS.map((o, i) => {
+            const done = alreadyPassed || clearedOrders.includes(o.id);
+            return (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => switchOrder(i)}
+                className={`flex-1 min-h-[38px] rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  orderIdx === i
+                    ? 'bg-white text-[#0F4C81] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ออเดอร์ {o.id} {done ? '✓' : ''}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * LAB 3: GEOMETRY AREA & PERIMETER BUILDER (กระดานสร้างพื้นที่ & เส้นรอบรูป)
+ * ============================================================================ */
+
+interface GeometryMission {
+  id: number;
+  titleTh: string;
+  promptTh: string;
+  targetArea: number;
+  targetPerimeter: number;
+  requireSquare?: boolean;
+  tipTh: string;
+}
+
+const GEOMETRY_MISSIONS: GeometryMission[] = [
+  {
+    id: 1,
+    titleTh: 'แบบแปลนที่ 1/3 · สี่เหลี่ยมผืนผ้า 12 ตร.ซม.',
+    promptTh: 'ระบายช่องสร้างรูปสี่เหลี่ยมผืนผ้าให้ได้ พื้นที่ 12 ตร.ซม. และ เส้นรอบรูป 14 ซม.',
+    targetArea: 12,
+    targetPerimeter: 14,
+    tipTh: 'ลองคิดดู: อะไรคูณกันได้ 12 และบวกกันสองรอบได้ 14? (ใบ้: กว้าง 3 ช่อง ยาว 4 ช่อง!)',
+  },
+  {
+    id: 2,
+    titleTh: 'แบบแปลนที่ 2/3 · สี่เหลี่ยมจัตุรัส 16 ตร.ซม.',
+    promptTh: 'ระบายช่องสร้างรูปสี่เหลี่ยมจัตุรัสที่มี พื้นที่ 16 ตร.ซม. และ เส้นรอบรูป 16 ซม.',
+    targetArea: 16,
+    targetPerimeter: 16,
+    requireSquare: true,
+    tipTh: 'สี่เหลี่ยมจัตุรัสทุกด้านเท่ากัน: 4 × 4 = 16 ตร.ซม. และขอบ 4 ด้าน = 4 × 4 = 16 ซม.',
+  },
+  {
+    id: 3,
+    titleTh: 'แบบแปลนที่ 3/3 · สี่เหลี่ยมผืนผ้า 18 ตร.ซม.',
+    promptTh: 'ระบายช่องสร้างรูปสี่เหลี่ยมผืนผ้าให้ได้ พื้นที่ 18 ตร.ซม. และ เส้นรอบรูป 18 ซม.',
+    targetArea: 18,
+    targetPerimeter: 18,
+    tipTh: 'กว้าง 3 ช่อง ยาว 6 ช่อง → พื้นที่ 3 × 6 = 18 ตร.ซม. · เส้นรอบรูป = 3+6+3+6 = 18 ซม.',
+  },
+];
+
+const GRID_ROWS = 6;
+const GRID_COLS = 8;
+
+export const GeometryGridLab: React.FC<SingleLabProps> = ({
+  alreadyPassed,
+  saving,
+  onCompleteLab,
+}) => {
+  const [missionIdx, setMissionIdx] = useState(0);
+  const mission = GEOMETRY_MISSIONS[missionIdx];
+  const [filledSet, setFilledSet] = useState<Set<string>>(() => new Set());
+  const [clearedMissions, setClearedMissions] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
+
+  const metrics = useMemo(() => {
+    const area = filledSet.size;
+    if (area === 0) {
+      return { area: 0, perimeter: 0, width: 0, height: 0, isSolidRectangle: false };
+    }
+    let minR = GRID_ROWS;
+    let maxR = -1;
+    let minC = GRID_COLS;
+    let maxC = -1;
+    let perimeter = 0;
+
+    for (const key of filledSet) {
+      const [rStr, cStr] = key.split(',');
+      const r = Number(rStr);
+      const c = Number(cStr);
+      if (r < minR) minR = r;
+      if (r > maxR) maxR = r;
+      if (c < minC) minC = c;
+      if (c > maxC) maxC = c;
+      const neighbors = [
+        `${r - 1},${c}`,
+        `${r + 1},${c}`,
+        `${r},${c - 1}`,
+        `${r},${c + 1}`,
+      ];
+      for (const n of neighbors) {
+        if (!filledSet.has(n)) perimeter += 1;
+      }
+    }
+
+    const height = maxR - minR + 1;
+    const width = maxC - minC + 1;
+    const isSolidRectangle = width * height === area;
+    return { area, perimeter, width, height, isSolidRectangle };
+  }, [filledSet]);
+
+  const toggleCell = (r: number, c: number) => {
+    playCoinCollect();
+    setFeedback(null);
+    const key = `${r},${c}`;
+    setFilledSet((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const switchMission = (idx: number) => {
+    setMissionIdx(idx);
+    setFilledSet(new Set());
+    setFeedback(null);
+  };
+
+  const handleCheckBlueprint = () => {
+    if (metrics.area === 0) {
+      playWrongAnswer();
+      setFeedback({ kind: 'warn', text: 'ลองแตะระบายช่องบนกระดานก่อนนะครับ' });
+      return;
+    }
+    if (!metrics.isSolidRectangle) {
+      playWrongAnswer();
+      setFeedback({
+        kind: 'warn',
+        text: 'ช่องที่ระบายยังไม่เป็นรูปสี่เหลี่ยมเต็มรูป (มีช่องแหว่งหรือแยกกัน) ลองจัดให้เรียงติดกันเป็นสี่เหลี่ยมเต็มผืนดูนะครับ',
+      });
+      return;
+    }
+    if (mission.requireSquare && metrics.width !== metrics.height) {
+      playWrongAnswer();
+      setFeedback({
+        kind: 'warn',
+        text: `ตอนนี้เป็นสี่เหลี่ยมขนาด ${metrics.width}×${metrics.height} ยังไม่ใช่สี่เหลี่ยมจัตุรัส (ต้องกว้างเท่ายาวนะครับ)`,
+      });
+      return;
+    }
+    if (metrics.area === mission.targetArea && metrics.perimeter === mission.targetPerimeter) {
+      playCorrectAnswer();
+      setFeedback({
+        kind: 'success',
+        text: `ถูกต้องเป๊ะ! สี่เหลี่ยมขนาด ${metrics.width} × ${metrics.height} ซม. → พื้นที่ ${metrics.area} ตร.ซม. · เส้นรอบรูป ${metrics.perimeter} ซม.`,
+      });
+      setClearedMissions((prev) => {
+        const merged = prev.includes(mission.id) ? prev : [...prev, mission.id];
+        if (merged.length >= GEOMETRY_MISSIONS.length) {
+          playVictoryFanfare();
+          void onCompleteLab('geometry_grid', merged.length);
+        }
+        return merged;
+      });
+      return;
+    }
+    playWrongAnswer();
+    setFeedback({
+      kind: 'warn',
+      text: `ตอนนี้ได้พื้นที่ ${metrics.area} ตร.ซม. (เป้า ${mission.targetArea}) และเส้นรอบรูป ${metrics.perimeter} ซม. (เป้า ${mission.targetPerimeter}) ลองปรับความกว้าง-ความยาวอีกนิดนะครับ`,
+    });
+  };
+
+  const isCurrentCleared = clearedMissions.includes(mission.id);
+  const allCleared = clearedMissions.length >= GEOMETRY_MISSIONS.length;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-12 items-start">
+      {/* Left: Tactile 8x6 Grid */}
+      <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              ห้องทดลองที่ 3 · กระดานสร้างพื้นที่ & เส้นรอบรูป · {mission.titleTh}
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-slate-900">
+              {mission.promptTh}
+            </div>
+          </div>
+          <div className="text-xs font-semibold text-slate-600 tabular-nums">
+            ผ่านแล้ว {alreadyPassed ? GEOMETRY_MISSIONS.length : clearedMissions.length} / {GEOMETRY_MISSIONS.length} แบบแปลน
+          </div>
+        </div>
+
+        <div className="mt-5">
+          <p className="text-xs text-slate-500 mb-3">
+            แต่ละช่องมีขนาด 1 × 1 ซม. (พื้นที่ 1 ตร.ซม.) แตะที่ช่องเพื่อระบายหรือยกเลิก
+          </p>
+          <div className="inline-block w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div
+              className="grid gap-1.5 mx-auto max-w-[460px]"
+              style={{ gridTemplateColumns: `repeat(${GRID_COLS}, minmax(0, 1fr))` }}
+            >
+              {Array.from({ length: GRID_ROWS }).map((_, r) =>
+                Array.from({ length: GRID_COLS }).map((__, c) => {
+                  const key = `${r},${c}`;
+                  const active = filledSet.has(key);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggleCell(r, c)}
+                      aria-pressed={active}
+                      aria-label={`ช่องแถว ${r + 1} คอลัมน์ ${c + 1}`}
+                      className={`aspect-square min-h-[38px] rounded-lg border text-xs font-mono font-bold transition-colors ${
+                        active
+                          ? 'border-[#0F4C81] bg-[#0F4C81] text-white shadow-sm'
+                          : 'border-slate-300 bg-white text-slate-300 hover:border-sky-400 hover:bg-sky-50'
+                      }`}
+                    >
+                      {active ? '1' : ''}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Right: Live Area & Perimeter Deck */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Grid3X3 className="h-4 w-4 text-[#0F4C81]" />
+            <span>ค่าที่วัดได้จากรูปของคุณ</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-center">
+            <div
+              className={`rounded-xl border p-3 ${
+                metrics.area === mission.targetArea
+                  ? 'border-emerald-300 bg-emerald-50'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div className="text-[11px] text-slate-600">พื้นที่ (เป้า {mission.targetArea} ตร.ซม.)</div>
+              <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                {metrics.area} ตร.ซม.
+              </div>
+            </div>
+            <div
+              className={`rounded-xl border p-3 ${
+                metrics.perimeter === mission.targetPerimeter
+                  ? 'border-emerald-300 bg-emerald-50'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div className="text-[11px] text-slate-600">เส้นรอบรูป (เป้า {mission.targetPerimeter} ซม.)</div>
+              <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                {metrics.perimeter} ซม.
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 tabular-nums">
+            ขนาดกรอบรูปตอนนี้: <strong>กว้าง {metrics.width} ซม. × สูง {metrics.height} ซม.</strong>{' '}
+            · สถานะรูป:{' '}
+            <strong className={metrics.isSolidRectangle ? 'text-emerald-700' : 'text-amber-700'}>
+              {metrics.area === 0
+                ? 'ยังไม่ได้วาด'
+                : metrics.isSolidRectangle
+                  ? 'เป็นสี่เหลี่ยมสมบูรณ์'
+                  : 'ยังไม่เป็นสี่เหลี่ยมเต็มรูป'}
+            </strong>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs text-slate-600">
+            <Sparkles className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+            <span>{mission.tipTh}</span>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                feedback.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                setFilledSet(new Set());
+                setFeedback(null);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              ล้างกระดาน
+            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCheckBlueprint}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+              >
+                ตรวจแบบแปลน
+              </button>
+              {isCurrentCleared && missionIdx < GEOMETRY_MISSIONS.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() => switchMission(missionIdx + 1)}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  แบบแปลนถัดไป
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(allCleared || alreadyPassed) && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                {saving
+                  ? 'กำลังบันทึกผลผ่านกระดานเรขาคณิต...'
+                  : 'ผ่านกระดานสร้างพื้นที่ & เส้นรอบรูปครบ 3 แบบแปลนแล้ว!'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+          {GEOMETRY_MISSIONS.map((m, i) => {
+            const done = alreadyPassed || clearedMissions.includes(m.id);
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => switchMission(i)}
+                className={`flex-1 min-h-[38px] rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  missionIdx === i
+                    ? 'bg-white text-[#0F4C81] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                แบบ {m.id} {done ? '✓' : ''}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

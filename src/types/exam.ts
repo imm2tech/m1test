@@ -253,6 +253,7 @@ export function isSecureExamMode(mode: ExamModeType): boolean {
 
 export type ModuleKey =
   | 'dashboard'
+  | 'math_fun_lab'
   | 'game_arena'
   | 'daily_pretest'
   | 'study_planner'

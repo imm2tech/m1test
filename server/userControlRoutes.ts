@@ -105,40 +105,6 @@ export function saveUserControlToDb(db: DatabaseSync, record: UserControlRecord,
   return normalized;
 }
 
-export function getGlobalLiveControlFromDb(db: DatabaseSync): GlobalLiveControlRecord {
-  const row = db
-    .prepare("SELECT value_json FROM system_settings WHERE key = 'live_control'")
-    .get() as { value_json: string } | undefined;
-  if (!row?.value_json) return { ...DEFAULT_GLOBAL_LIVE_CONTROL };
-  try {
-    return normalizeGlobalLiveControl(JSON.parse(row.value_json));
-  } catch {
-    return { ...DEFAULT_GLOBAL_LIVE_CONTROL };
-  }
-}
-
-export function saveGlobalLiveControlToDb(
-  db: DatabaseSync,
-  record: GlobalLiveControlRecord,
-  updatedBy: string
-): GlobalLiveControlRecord {
-  const nowIso = new Date().toISOString();
-  const normalized: GlobalLiveControlRecord = {
-    ...normalizeGlobalLiveControl(record),
-    updatedByUid: updatedBy,
-    updatedAt: nowIso,
-  };
-  db.prepare(`
-    INSERT INTO system_settings (key, value_json, updated_by, updated_at)
-    VALUES ('live_control', ?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value_json = excluded.value_json,
-      updated_by = excluded.updated_by,
-      updated_at = excluded.updated_at
-  `).run(JSON.stringify(normalized), updatedBy, nowIso);
-  return normalized;
-}
-
 const GAME_SESSION_TITLE_PREFIXES = [
   'Boss Battle:',
   'Speed Blitz',
@@ -288,6 +254,40 @@ export function computeUserDailyGameGoalProgress(
     bestAccuracyToday,
     goalRewardClaimedToday,
   };
+}
+
+export function getGlobalLiveControlFromDb(db: DatabaseSync): GlobalLiveControlRecord {
+  const row = db
+    .prepare("SELECT value_json FROM system_settings WHERE key = 'live_control'")
+    .get() as { value_json: string } | undefined;
+  if (!row?.value_json) return { ...DEFAULT_GLOBAL_LIVE_CONTROL };
+  try {
+    return normalizeGlobalLiveControl(JSON.parse(row.value_json));
+  } catch {
+    return { ...DEFAULT_GLOBAL_LIVE_CONTROL };
+  }
+}
+
+export function saveGlobalLiveControlToDb(
+  db: DatabaseSync,
+  record: GlobalLiveControlRecord,
+  updatedBy: string
+): GlobalLiveControlRecord {
+  const nowIso = new Date().toISOString();
+  const normalized: GlobalLiveControlRecord = {
+    ...normalizeGlobalLiveControl(record),
+    updatedByUid: updatedBy,
+    updatedAt: nowIso,
+  };
+  db.prepare(`
+    INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+    VALUES ('live_control', ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(JSON.stringify(normalized), updatedBy, nowIso);
+  return normalized;
 }
 
 export function createUserControlRouter(
@@ -849,6 +849,8 @@ export function createUserControlRouter(
       forceCloseAllReason?: string;
       globalGameKillSwitch?: boolean;
       globalGameKillReason?: string;
+      mathFoundationMandatory?: boolean;
+      mathFoundationMessageTh?: string;
       sendGlobalAlert?: {
         title?: string;
         body?: string;
@@ -860,6 +862,15 @@ export function createUserControlRouter(
     const current = getGlobalLiveControlFromDb(db);
     const nowIso = new Date().toISOString();
     const next: GlobalLiveControlRecord = { ...current };
+
+    if (typeof body.mathFoundationMandatory === 'boolean') {
+      next.mathFoundationMandatory = body.mathFoundationMandatory;
+    }
+    if (typeof body.mathFoundationMessageTh === 'string') {
+      next.mathFoundationMessageTh =
+        sanitizeControlText(body.mathFoundationMessageTh, 300) ||
+        DEFAULT_GLOBAL_LIVE_CONTROL.mathFoundationMessageTh;
+    }
 
     if (typeof body.globalGameKillSwitch === 'boolean') {
       next.globalGameKillSwitch = body.globalGameKillSwitch;

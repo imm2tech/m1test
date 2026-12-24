@@ -528,6 +528,14 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_math_foundation (
+      uid TEXT PRIMARY KEY,
+      data_json TEXT NOT NULL,
+      completed INTEGER NOT NULL DEFAULT 0,
+      admin_bypassed INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);

@@ -31,6 +31,7 @@ import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
 import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
 import { createUserControlRouter } from './userControlRoutes.ts';
+import { createMathFoundationRouter } from './mathFoundationRoutes.ts';
 import { createMultiplayerHub } from './multiplayerRoutes.ts';
 import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
@@ -2529,6 +2530,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // Real-Time Per-User Live Controls (Instant Lock, Per-User Game Access, Force-Close Game, Instant Alerts + SSE Hub)
   router.use(
     createUserControlRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Mandatory Math Fun Lab & 5-Stage Scaffolded Math Quest (Server-Authoritative Verification & Rewards)
+  router.use(
+    createMathFoundationRouter(db, {
       sessionCookieName: SESSION_COOKIE_NAME,
       googleTokenVerifier: options.googleTokenVerifier,
       firebasePrincipalResolver: options.firebasePrincipalResolver,

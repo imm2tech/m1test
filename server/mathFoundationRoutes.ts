@@ -1,0 +1,573 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import type { DbUserRow } from './db.ts';
+import { sanitizeText, sha256Hex } from './authCrypto.ts';
+import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { getGlobalLiveControlFromDb } from './userControlRoutes.ts';
+import {
+  MATH_FOUNDATION_COMPLETION_BONUS_COINS,
+  MATH_QUEST_STAGES,
+  MATH_QUEST_STAGE_IDS,
+  MATH_VISUAL_LABS,
+  MATH_VISUAL_LAB_IDS,
+  createDefaultMathFoundationProgress,
+  evaluateMathFoundationGate,
+  normalizeMathFoundationProgress,
+} from '../src/lib/mathFunLabTypes.ts';
+import type {
+  MathQuestStageId,
+  MathVisualLabId,
+  UserMathFoundationProgress,
+} from '../src/lib/mathFunLabTypes.ts';
+
+interface MathReq extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
+}
+
+export interface MathFoundationRouterOptions {
+  sessionCookieName: string;
+  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export function getMathFoundationFromDb(
+  db: DatabaseSync,
+  uid: string
+): UserMathFoundationProgress {
+  if (!VALID_UID_REGEX.test(uid)) return createDefaultMathFoundationProgress(uid);
+  const row = db
+    .prepare('SELECT data_json FROM user_math_foundation WHERE uid = ?')
+    .get(uid) as { data_json: string } | undefined;
+  if (!row?.data_json) return createDefaultMathFoundationProgress(uid);
+  try {
+    return normalizeMathFoundationProgress(uid, JSON.parse(row.data_json));
+  } catch {
+    return createDefaultMathFoundationProgress(uid);
+  }
+}
+
+export function saveMathFoundationToDb(
+  db: DatabaseSync,
+  record: UserMathFoundationProgress
+): UserMathFoundationProgress {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeMathFoundationProgress(record.uid, {
+    ...record,
+    updatedAt: nowIso,
+  });
+  if (normalized.completed && !normalized.completedAt) {
+    normalized.completedAt = nowIso;
+  }
+  db.prepare(
+    `INSERT INTO user_math_foundation (uid, data_json, completed, admin_bypassed, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(uid) DO UPDATE SET
+       data_json = excluded.data_json,
+       completed = excluded.completed,
+       admin_bypassed = excluded.admin_bypassed,
+       updated_at = excluded.updated_at`
+  ).run(
+    normalized.uid,
+    JSON.stringify(normalized),
+    normalized.completed ? 1 : 0,
+    normalized.adminBypassed ? 1 : 0,
+    nowIso
+  );
+  return normalized;
+}
+
+function awardOneTimeMathCoins(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName: string;
+    relatedKey: string;
+    sourceLabel: string;
+    detail: string;
+    coins: number;
+    nowIso: string;
+  }
+): { awarded: number; balanceAfter: number } {
+  const existing = db
+    .prepare(
+      `SELECT id, balance_after FROM user_coin_ledger
+       WHERE user_id = ? AND source_type = 'math_foundation_bonus' AND related_run_id = ?
+       LIMIT 1`
+    )
+    .get(params.userId, params.relatedKey) as { id?: string; balance_after?: number } | undefined;
+
+  if (existing?.id) {
+    return { awarded: 0, balanceAfter: Number(existing.balance_after || 0) };
+  }
+
+  const latest = db
+    .prepare(
+      `SELECT balance_after FROM user_coin_ledger
+       WHERE user_id = ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(params.userId) as { balance_after?: number } | undefined;
+
+  const coins = Math.max(1, Math.min(200, Math.round(params.coins)));
+  const prevBalance = Math.max(0, Number(latest?.balance_after || 0));
+  const balanceAfter = prevBalance + coins;
+
+  db.prepare(
+    `INSERT INTO user_coin_ledger (
+      id, user_id, display_name, direction, source_type, source_label,
+      delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+    ) VALUES (?, ?, ?, 'EARN', 'math_foundation_bonus', ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `mfb_${crypto.randomBytes(8).toString('hex')}`,
+    params.userId,
+    sanitizeText(params.displayName || 'นักเรียน', 80),
+    sanitizeText(params.sourceLabel, 120),
+    coins,
+    Math.round(coins * 1.5),
+    balanceAfter,
+    sanitizeText(params.detail, 280),
+    JSON.stringify([{ label: params.sourceLabel, coins }]),
+    params.relatedKey,
+    params.nowIso
+  );
+
+  return { awarded: coins, balanceAfter };
+}
+
+export function createMathFoundationRouter(
+  db: DatabaseSync,
+  options: MathFoundationRouterOptions
+): Router {
+  const router = express.Router();
+  const resolveFirebasePrincipal =
+    options.firebasePrincipalResolver ??
+    ((token: string, opts?: { bypassCache?: boolean }) =>
+      resolveFirebaseBearerPrincipal(token, {
+        ...opts,
+        tokenVerifier: options.googleTokenVerifier,
+      }));
+
+  const requireVerifiedUser = async (req: MathReq, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    let rawToken = '';
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      rawToken = authHeader.slice(7).trim();
+    } else {
+      const cookies = parseCookies(req.headers.cookie);
+      rawToken = cookies[options.sessionCookieName] || '';
+    }
+    if (!rawToken) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    if (rawToken.split('.').length === 3) {
+      try {
+        const principal = await resolveFirebasePrincipal(rawToken);
+        if (principal.status !== 'ACTIVE') {
+          return res.status(403).json({ error: 'Account is not active' });
+        }
+        req.verifiedPrincipal = principal;
+        return next();
+      } catch {
+        return res.status(401).json({ error: 'Invalid or expired authentication token' });
+      }
+    }
+
+    const tokenHash = sha256Hex(rawToken);
+    const sessionRow = db
+      .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+      .get(tokenHash) as
+      | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+      | undefined;
+
+    if (
+      !sessionRow ||
+      sessionRow.revoked_at ||
+      new Date(sessionRow.expires_at).getTime() <= Date.now()
+    ) {
+      return res.status(401).json({ error: 'Invalid or expired session' });
+    }
+
+    const userRow = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
+
+    if (!userRow || userRow.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'Account is not active' });
+    }
+
+    req.verifiedPrincipal = {
+      id: userRow.id,
+      email: userRow.email,
+      displayName: userRow.display_name,
+      role: userRow.role,
+      status: userRow.status,
+      authSource: 'sqlite_session',
+    };
+    return next();
+  };
+
+  const requireAdmin = (req: MathReq, res: Response, next: NextFunction) => {
+    const p = req.verifiedPrincipal;
+    if (!p) return res.status(401).json({ error: 'Authentication required' });
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'Administrator privileges required' });
+    }
+    return next();
+  };
+
+  /* ==================== STUDENT MATH FOUNDATION PROGRESS ==================== */
+
+  router.get('/math-foundation/me', requireVerifiedUser, (req: MathReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const progress = getMathFoundationFromDb(db, p.id);
+    const globalControl = getGlobalLiveControlFromDb(db);
+    const gate = evaluateMathFoundationGate({
+      role: p.role,
+      progress,
+      mandatoryEnabled: globalControl.mathFoundationMandatory,
+      mandatoryMessageTh: globalControl.mathFoundationMessageTh,
+    });
+    return res.json({
+      ok: true,
+      progress,
+      gate,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  router.post('/math-foundation/lab-complete', requireVerifiedUser, (req: MathReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as {
+      labId?: string;
+      challengesCleared?: number;
+    };
+    const labId = String(body.labId || '').trim() as MathVisualLabId;
+    if (!MATH_VISUAL_LAB_IDS.includes(labId)) {
+      return res.status(400).json({ error: 'Invalid visual math lab ID' });
+    }
+    const challengesCleared = Math.max(0, Math.min(20, Math.floor(Number(body.challengesCleared) || 0)));
+    if (challengesCleared < 3) {
+      return res.status(400).json({ error: 'ต้องผ่านครบทั้ง 3 โจทย์ทดลองในห้องนี้ก่อนจึงจะบันทึกผ่านด่านได้' });
+    }
+
+    const labMeta = MATH_VISUAL_LABS.find((l) => l.id === labId)!;
+    const nowIso = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = getMathFoundationFromDb(db, p.id);
+      const next: UserMathFoundationProgress = {
+        ...current,
+        labs: {
+          ...current.labs,
+          [labId]: {
+            passed: true,
+            challengesCleared: Math.max(current.labs[labId].challengesCleared, challengesCleared),
+            passedAt: current.labs[labId].passedAt || nowIso,
+          },
+        },
+      };
+
+      const savedBeforeBonus = saveMathFoundationToDb(db, next);
+
+      let coinsAwarded = 0;
+      const labReward = awardOneTimeMathCoins(db, {
+        userId: p.id,
+        displayName: p.displayName || p.email || 'นักเรียน',
+        relatedKey: `math_lab:${labId}`,
+        sourceLabel: `ผ่านห้องทดลองคณิต: ${labMeta.shortTitleTh}`,
+        detail: `ผ่านครบ ${challengesCleared} ภารกิจใน${labMeta.titleTh}`,
+        coins: labMeta.rewardCoins,
+        nowIso,
+      });
+      coinsAwarded += labReward.awarded;
+
+      let completionBonusAwarded = 0;
+      let finalRecord = savedBeforeBonus;
+      if (savedBeforeBonus.completed && !savedBeforeBonus.completionBonusClaimed) {
+        const bonusRes = awardOneTimeMathCoins(db, {
+          userId: p.id,
+          displayName: p.displayName || p.email || 'นักเรียน',
+          relatedKey: 'math_foundation:completed',
+          sourceLabel: 'โบนัสผ่านคณิตสนุกปูพื้นฐานครบทุกด่าน',
+          detail: 'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับคณิตศาสตร์ ปลดล็อกลานเกมและห้องสอบแล้ว!',
+          coins: MATH_FOUNDATION_COMPLETION_BONUS_COINS,
+          nowIso,
+        });
+        completionBonusAwarded = bonusRes.awarded;
+        coinsAwarded += bonusRes.awarded;
+        finalRecord = saveMathFoundationToDb(db, {
+          ...savedBeforeBonus,
+          completionBonusClaimed: true,
+          completedAt: savedBeforeBonus.completedAt || nowIso,
+        });
+      }
+
+      db.exec('COMMIT');
+
+      const globalControl = getGlobalLiveControlFromDb(db);
+      const gate = evaluateMathFoundationGate({
+        role: p.role,
+        progress: finalRecord,
+        mandatoryEnabled: globalControl.mathFoundationMandatory,
+        mandatoryMessageTh: globalControl.mathFoundationMessageTh,
+      });
+
+      return res.json({
+        ok: true,
+        labId,
+        coinsAwarded,
+        completionBonusAwarded,
+        progress: finalRecord,
+        gate,
+      });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'บันทึกผลการทดลองคณิตไม่สำเร็จ',
+      });
+    }
+  });
+
+  router.post('/math-foundation/stage-complete', requireVerifiedUser, (req: MathReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as {
+      stageId?: string;
+      answers?: Record<string, number>;
+      hintsUsed?: number;
+    };
+    const stageId = String(body.stageId || '').trim() as MathQuestStageId;
+    if (!MATH_QUEST_STAGE_IDS.includes(stageId)) {
+      return res.status(400).json({ error: 'Invalid math quest stage ID' });
+    }
+    const stageMeta = MATH_QUEST_STAGES.find((s) => s.id === stageId)!;
+    const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+    const hintsUsed = Math.max(0, Math.min(30, Math.floor(Number(body.hintsUsed) || 0)));
+
+    // Server-authoritative grading against canonical curriculum answer key
+    let correctCount = 0;
+    const questionResults: Record<string, boolean> = {};
+    for (const q of stageMeta.questions) {
+      const submitted = Number(rawAnswers[q.id]);
+      const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
+      questionResults[q.id] = isCorrect;
+      if (isCorrect) correctCount += 1;
+    }
+
+    const totalQuestions = stageMeta.questions.length;
+    const passedNow = correctCount >= stageMeta.passMinCorrect;
+    const nowIso = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = getMathFoundationFromDb(db, p.id);
+      const prevStage = current.stages[stageId];
+      const next: UserMathFoundationProgress = {
+        ...current,
+        stages: {
+          ...current.stages,
+          [stageId]: {
+            passed: prevStage.passed || passedNow,
+            bestScore: Math.max(prevStage.bestScore, correctCount),
+            totalQuestions,
+            attempts: Math.min(999, prevStage.attempts + 1),
+            hintsUsedTotal: Math.min(999, prevStage.hintsUsedTotal + hintsUsed),
+            passedAt: prevStage.passedAt || (passedNow ? nowIso : ''),
+          },
+        },
+      };
+
+      const savedBeforeBonus = saveMathFoundationToDb(db, next);
+
+      let coinsAwarded = 0;
+      let completionBonusAwarded = 0;
+      let finalRecord = savedBeforeBonus;
+
+      if (passedNow) {
+        const stageReward = awardOneTimeMathCoins(db, {
+          userId: p.id,
+          displayName: p.displayName || p.email || 'นักเรียน',
+          relatedKey: `math_stage:${stageId}`,
+          sourceLabel: `ผ่านด่านคณิต: ${stageMeta.shortTitleTh}`,
+          detail: `ทำได้ ${correctCount}/${totalQuestions} ข้อใน${stageMeta.titleTh}`,
+          coins: stageMeta.rewardCoins,
+          nowIso,
+        });
+        coinsAwarded += stageReward.awarded;
+
+        if (savedBeforeBonus.completed && !savedBeforeBonus.completionBonusClaimed) {
+          const bonusRes = awardOneTimeMathCoins(db, {
+            userId: p.id,
+            displayName: p.displayName || p.email || 'นักเรียน',
+            relatedKey: 'math_foundation:completed',
+            sourceLabel: 'โบนัสผ่านคณิตสนุกปูพื้นฐานครบทุกด่าน',
+            detail: 'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับคณิตศาสตร์ ปลดล็อกลานเกมและห้องสอบแล้ว!',
+            coins: MATH_FOUNDATION_COMPLETION_BONUS_COINS,
+            nowIso,
+          });
+          completionBonusAwarded = bonusRes.awarded;
+          coinsAwarded += bonusRes.awarded;
+          finalRecord = saveMathFoundationToDb(db, {
+            ...savedBeforeBonus,
+            completionBonusClaimed: true,
+            completedAt: savedBeforeBonus.completedAt || nowIso,
+          });
+        }
+      }
+
+      db.exec('COMMIT');
+
+      const globalControl = getGlobalLiveControlFromDb(db);
+      const gate = evaluateMathFoundationGate({
+        role: p.role,
+        progress: finalRecord,
+        mandatoryEnabled: globalControl.mathFoundationMandatory,
+        mandatoryMessageTh: globalControl.mathFoundationMessageTh,
+      });
+
+      return res.json({
+        ok: true,
+        stageId,
+        correctCount,
+        totalQuestions,
+        passed: passedNow,
+        questionResults,
+        coinsAwarded,
+        completionBonusAwarded,
+        progress: finalRecord,
+        gate,
+      });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านคณิตไม่สำเร็จ',
+      });
+    }
+  });
+
+  /* ==================== ADMIN OVERVIEW & OVERRIDE ==================== */
+
+  router.get('/admin/math-foundation/overview', requireVerifiedUser, requireAdmin, (_req: MathReq, res) => {
+    const rows = db
+      .prepare('SELECT uid, data_json FROM user_math_foundation ORDER BY updated_at DESC LIMIT 500')
+      .all() as Array<{ uid: string; data_json: string }>;
+    const progressByUid: Record<string, UserMathFoundationProgress> = {};
+    for (const row of rows) {
+      try {
+        progressByUid[row.uid] = normalizeMathFoundationProgress(row.uid, JSON.parse(row.data_json));
+      } catch {
+        progressByUid[row.uid] = createDefaultMathFoundationProgress(row.uid);
+      }
+    }
+    const globalControl = getGlobalLiveControlFromDb(db);
+    return res.json({
+      ok: true,
+      mandatoryEnabled: globalControl.mathFoundationMandatory,
+      mandatoryMessageTh: globalControl.mathFoundationMessageTh,
+      progressByUid,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  router.post(
+    '/admin/math-foundation/:targetUid/action',
+    requireVerifiedUser,
+    requireAdmin,
+    (req: MathReq, res) => {
+      const actor = req.verifiedPrincipal!;
+      const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
+      if (!VALID_UID_REGEX.test(targetUid)) {
+        return res.status(400).json({ error: 'Invalid target user ID' });
+      }
+      const body = (req.body ?? {}) as { action?: 'bypass' | 'unbypass' | 'reset' };
+      const action = body.action;
+      if (action !== 'bypass' && action !== 'unbypass' && action !== 'reset') {
+        return res.status(400).json({ error: 'Invalid action (must be bypass, unbypass, or reset)' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const current = getMathFoundationFromDb(db, targetUid);
+      let next: UserMathFoundationProgress;
+
+      if (action === 'reset') {
+        next = createDefaultMathFoundationProgress(targetUid);
+      } else if (action === 'bypass') {
+        next = {
+          ...current,
+          adminBypassed: true,
+          adminBypassByUid: actor.id,
+          adminBypassAt: nowIso,
+        };
+      } else {
+        next = {
+          ...current,
+          adminBypassed: false,
+          adminBypassByUid: '',
+          adminBypassAt: '',
+        };
+      }
+
+      const saved = saveMathFoundationToDb(db, next);
+
+      try {
+        db.prepare(
+          `INSERT INTO audit_logs (id, timestamp, actor_user_id, actor_role, event_type, target_id, ip_address, status, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?)`
+        ).run(
+          `aud_${crypto.randomBytes(8).toString('hex')}`,
+          nowIso,
+          actor.id,
+          actor.role,
+          'ADMIN_MATH_FOUNDATION_ACTION',
+          targetUid,
+          String(req.ip || ''),
+          `action=${action}`
+        );
+      } catch {
+        // Non-fatal
+      }
+
+      return res.json({
+        ok: true,
+        action,
+        progress: saved,
+      });
+    }
+  );
+
+  return router;
+}

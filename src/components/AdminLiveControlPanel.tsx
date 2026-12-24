@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  Calculator,
   CheckCircle2,
   Gamepad2,
   Lock,
@@ -9,6 +10,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Send,
@@ -47,6 +49,17 @@ import {
   adminUpdateGlobalLiveControl,
   adminUpdateUserControl,
 } from '../lib/userControlClient';
+import {
+  adminFetchMathFoundationOverview,
+  adminMathFoundationAction,
+} from '../lib/mathFunLabClient';
+import {
+  MATH_QUEST_STAGES,
+  MATH_VISUAL_LABS,
+  UserMathFoundationProgress,
+  createDefaultMathFoundationProgress,
+  evaluateMathFoundationGate,
+} from '../lib/mathFunLabTypes';
 import { formatDateTimeTh } from '../lib/storageEngine';
 
 interface AdminLiveControlPanelProps {
@@ -140,17 +153,28 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     focusModes: [],
   });
 
+  const [mathProgressMap, setMathProgressMap] = useState<
+    Record<string, UserMathFoundationProgress>
+  >({});
+  const [mathInspectUser, setMathInspectUser] = useState<AuthUser | null>(null);
+
   const isSuperAdmin = currentAdmin.role === 'SUPER_ADMIN';
 
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await adminFetchAllUserControls();
+      const [res, mathRes] = await Promise.all([
+        adminFetchAllUserControls(),
+        adminFetchMathFoundationOverview().catch(() => null),
+      ]);
       setControlsMap(res.controls);
       setTodayProgressMap(res.todayProgressByUid ?? {});
       setGlobalControl(res.globalControl);
       setOnlineUserIds(res.onlineUserIds);
+      if (mathRes?.progressByUid) {
+        setMathProgressMap(mathRes.progressByUid);
+      }
       if (res.globalControl.globalGameKillReason) {
         setGlobalKillReason(res.globalControl.globalGameKillReason);
       }
@@ -497,6 +521,63 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
     }
   };
 
+  const handleToggleGlobalMathMandatory = async () => {
+    const nextMandatory = !(globalControl.mathFoundationMandatory !== false);
+    setBusyKey('global_math_mandatory');
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await adminUpdateGlobalLiveControl({
+        mathFoundationMandatory: nextMandatory,
+      });
+      setGlobalControl(res.globalControl);
+      setNotice(
+        nextMandatory
+          ? 'เปิดบังคับ "ทุกคนต้องผ่านคณิตสนุกปูพื้นฐานก่อน" ทั่วทั้งระบบแล้ว (มีผลทันที)'
+          : 'ปิดการบังคับคณิตสนุกปูพื้นฐานชั่วคราวแล้ว นักเรียนเข้าเกมและข้อสอบได้ปกติ'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'เปลี่ยนการตั้งค่าบังคับคณิตพื้นฐานไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAdminMathAction = async (
+    u: AuthUser,
+    action: 'bypass' | 'unbypass' | 'reset'
+  ) => {
+    setBusyKey(`math_${action}_${u.id}`);
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const updated = await adminMathFoundationAction(u.id, action);
+      setMathProgressMap((prev) => ({ ...prev, [u.id]: updated }));
+      setNotice(
+        action === 'bypass'
+          ? `อนุมัติปลดล็อกข้ามด่านคณิตปูพื้นฐานให้ ${u.displayName} เรียบร้อยแล้ว`
+          : action === 'unbypass'
+            ? `ยกเลิกการข้ามด่านคณิตปูพื้นฐานของ ${u.displayName} แล้ว`
+            : `รีเซ็ตความคืบหน้าคณิตปูพื้นฐานของ ${u.displayName} ให้เริ่มเรียนใหม่ทั้งหมดแล้ว`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'อัปเดตสถานะคณิตพื้นฐานไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const mathMandatoryOn = globalControl.mathFoundationMandatory !== false;
+  const studentUsers = useMemo(() => users.filter((u) => u.role === 'STUDENT'), [users]);
+  const mathPassedStudentsCount = useMemo(
+    () =>
+      studentUsers.filter((u) => {
+        const rec = mathProgressMap[u.id] ?? createDefaultMathFoundationProgress(u.id);
+        return rec.completed || rec.adminBypassed;
+      }).length,
+    [studentUsers, mathProgressMap]
+  );
+
   return (
     <div className="space-y-6">
       {errorMsg && (
@@ -611,6 +692,51 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
               เขียนข้อความเตือนถึงทุกคนทันที
             </button>
           </div>
+        </div>
+
+        {/* Mandatory Math Foundation Global Policy Bar */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
+            mathMandatoryOn
+              ? 'border-[#0F4C81]/30 bg-sky-50/70'
+              : 'border-slate-200 bg-slate-50/70'
+          }`}
+        >
+          <div className="space-y-1 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+              <Calculator className="h-4 w-4 text-[#0F4C81]" />
+              <span>ด่านบังคับ: ทุกคนต้องผ่าน "คณิตสนุกปูพื้นฐาน" (3 ห้องทดลอง + 5 ด่าน) ก่อนเข้าเกมและห้องสอบ</span>
+            </div>
+            <p className="text-[11px] text-slate-600 tabular-nums">
+              สถานะนักเรียนทั้งหมด: ผ่านหรือปลดล็อกแล้ว{' '}
+              <strong className="text-[#0F4C81]">
+                {mathPassedStudentsCount} / {studentUsers.length} คน
+              </strong>{' '}
+              · นักเรียนที่ยังไม่ผ่านจะถูกพามาเรียนคณิตสนุกปูพื้นฐานก่อนโดยอัตโนมัติ
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey === 'global_math_mandatory'}
+            onClick={() => void handleToggleGlobalMathMandatory()}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition whitespace-nowrap ${
+              mathMandatoryOn
+                ? 'bg-[#0F4C81] text-white hover:bg-[#0B3A63]'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {mathMandatoryOn ? (
+              <>
+                <ToggleRight className="h-4 w-4" />
+                บังคับทุกคน (เปิดอยู่)
+              </>
+            ) : (
+              <>
+                <ToggleLeft className="h-4 w-4" />
+                ปิดการบังคับอยู่ (กดเพื่อเปิด)
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -777,6 +903,34 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                           ) : (
                             <div className="text-[11px] text-slate-400">ยังไม่ได้ตั้งเป้าหมายเกมรายวัน</div>
                           )}
+                          {u.role === 'STUDENT' &&
+                            (() => {
+                              const mp =
+                                mathProgressMap[u.id] ?? createDefaultMathFoundationProgress(u.id);
+                              const mg = evaluateMathFoundationGate({
+                                role: u.role,
+                                progress: mp,
+                                mandatoryEnabled: mathMandatoryOn,
+                              });
+                              return (
+                                <div className="text-[11px] tabular-nums">
+                                  <span
+                                    className={
+                                      mg.isPassed || mp.adminBypassed
+                                        ? 'font-semibold text-emerald-700'
+                                        : 'font-semibold text-[#0F4C81]'
+                                    }
+                                  >
+                                    คณิตปูพื้นฐาน:{' '}
+                                    {mg.isPassed
+                                      ? `ผ่านครบ ${mg.totalPassedUnits}/${mg.totalRequiredUnits} ✓`
+                                      : mp.adminBypassed
+                                        ? `ปลดล็อกพิเศษ (${mg.totalPassedUnits}/${mg.totalRequiredUnits})`
+                                        : `กำลังเรียน ${mg.totalPassedUnits}/${mg.totalRequiredUnits} (แล็บ ${mg.labsPassedCount}/3 · ด่าน ${mg.stagesPassedCount}/5)`}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                         </div>
                       </td>
 
@@ -832,6 +986,17 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                             <Target className="h-3.5 w-3.5" />
                             เป้าหมายเกม
                           </button>
+
+                          {u.role === 'STUDENT' && (
+                            <button
+                              type="button"
+                              onClick={() => setMathInspectUser(u)}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap"
+                            >
+                              <Calculator className="h-3.5 w-3.5" />
+                              คณิตพื้นฐาน
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1411,7 +1576,32 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
               {/* Quick Presets */}
               <div className="space-y-2">
                 <div className="text-xs font-bold text-slate-700">เลือกแผนเป้าหมายสำเร็จรูป</div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGameGoalDraft({
+                        enabled: true,
+                        requireExamQuestionsBeforeGame: 8,
+                        dailyMaxRounds: 3,
+                        dailyMaxMinutes: 20,
+                        targetRounds: 2,
+                        targetMinAccuracyPct: 65,
+                        focusModes: ['match', 'bomb', 'bosses'],
+                        bonusCoins: 80,
+                        noteTh:
+                          'เน้นปูพื้นฐานคณิตศาสตร์ก่อนครับ! ทำข้อสอบวันละ 8 ข้อ แล้วฝึกเกมจับคู่สูตร เช็กข้อลวง หรือปราบบอส ให้แม่นเกิน 65% รับโบนัส +80 เหรียญ',
+                      })
+                    }
+                    className="rounded-xl border border-indigo-300 bg-indigo-50/70 p-3 text-left transition hover:border-indigo-500 hover:bg-indigo-50"
+                  >
+                    <div className="text-xs font-bold text-indigo-950">
+                      โหมดปูพื้นฐานคณิต (Math First · แนะนำสำหรับเด็กอ่อนคณิต)
+                    </div>
+                    <div className="mt-1 text-[11px] text-indigo-800 tabular-nums">
+                      สอบก่อน 8 ข้อ · โควตา 3 รอบ/20 นาที · เน้นเกมไม่เร่งเวลา (≥65%) · +80 เหรียญ
+                    </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -1429,7 +1619,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                     }
                     className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-left transition hover:border-emerald-400 hover:bg-emerald-50"
                   >
-                    <div className="text-xs font-bold text-emerald-950">สมดุลเรียน-เล่น (แนะนำ)</div>
+                    <div className="text-xs font-bold text-emerald-950">สมดุลเรียน-เล่น</div>
                     <div className="mt-1 text-[11px] text-emerald-800 tabular-nums">
                       สอบก่อน 10 ข้อ · โควตา 5 รอบ/30 นาที · เป้า 2 รอบ (≥70%)
                     </div>
@@ -1758,6 +1948,155 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* ==================== MODAL 6: MATH FOUNDATION 5-TOPIC PROGRESS & OVERRIDE ==================== */}
+      {mathInspectUser &&
+        (() => {
+          const mp =
+            mathProgressMap[mathInspectUser.id] ??
+            createDefaultMathFoundationProgress(mathInspectUser.id);
+          const mg = evaluateMathFoundationGate({
+            role: mathInspectUser.role,
+            progress: mp,
+            mandatoryEnabled: mathMandatoryOn,
+          });
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      พัฒนาการคณิตสนุกปูพื้นฐาน — {mathInspectUser.displayName}
+                    </h3>
+                    <p className="text-xs text-slate-500 tabular-nums">
+                      @{mathInspectUser.username} · ผ่านแล้ว {mg.totalPassedUnits}/{mg.totalRequiredUnits} ด่าน ({mg.overallPercent}%)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMathInspectUser(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                  {/* 3 Visual Labs */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-900">
+                      ส่วนที่ 1: ห้องทดลองคณิตภาพ ({mg.labsPassedCount}/3)
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {MATH_VISUAL_LABS.map((lab) => {
+                        const rec = mp.labs[lab.id];
+                        return (
+                          <div
+                            key={lab.id}
+                            className={`rounded-xl border p-3 ${
+                              rec?.passed
+                                ? 'border-emerald-200 bg-emerald-50/70'
+                                : 'border-slate-200 bg-slate-50'
+                            }`}
+                          >
+                            <div className="font-bold text-slate-900">{lab.shortTitleTh}</div>
+                            <div
+                              className={`mt-1 text-[11px] font-semibold ${
+                                rec?.passed ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {rec?.passed ? 'ผ่านครบ 3 ภารกิจ ✓' : 'ยังไม่ผ่าน'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 5 Quest Stages Breakdown */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-900">
+                      ส่วนที่ 2: บันไดไต่ระดับ 5 บทหลัก ({mg.stagesPassedCount}/5)
+                    </div>
+                    <div className="space-y-2">
+                      {MATH_QUEST_STAGES.map((st) => {
+                        const rec = mp.stages[st.id];
+                        return (
+                          <div
+                            key={st.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-900">{st.titleTh}</div>
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                คะแนนสูงสุด {rec?.bestScore ?? 0}/5 · ฝึก {rec?.attempts ?? 0} ครั้ง · ขอคำใบ้รวม {rec?.hintsUsedTotal ?? 0} ครั้ง
+                              </div>
+                            </div>
+                            <span
+                              className={`font-bold ${
+                                rec?.passed ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {rec?.passed ? 'ผ่านแล้ว ✓' : 'ต้องฝึกเพิ่ม'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Admin Override Controls */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
+                    <div className="font-bold text-slate-900">เครื่องมือจัดการของผู้ดูแลระบบ</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!mp.adminBypassed ? (
+                        <button
+                          type="button"
+                          disabled={busyKey === `math_bypass_${mathInspectUser.id}`}
+                          onClick={() => void handleAdminMathAction(mathInspectUser, 'bypass')}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          <Unlock className="h-3.5 w-3.5" />
+                          อนุมัติปลดล็อกข้ามด่าน (Bypass)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyKey === `math_unbypass_${mathInspectUser.id}`}
+                          onClick={() => void handleAdminMathAction(mathInspectUser, 'unbypass')}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          ยกเลิกการข้ามด่าน (กลับไปบังคับ)
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={busyKey === `math_reset_${mathInspectUser.id}`}
+                        onClick={() => void handleAdminMathAction(mathInspectUser, 'reset')}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-800 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        รีเซ็ตให้เรียนใหม่ทั้งหมด
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-slate-100 px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setMathInspectUser(null)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 };

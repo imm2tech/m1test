@@ -184,6 +184,7 @@ function coinSourceLabel(sourceType: string): string {
     speed_blitz: 'Speed Blitz 60 วิ',
     quest_claim: 'ภารกิจรายวัน',
     game_goal_bonus: 'โบนัสเป้าหมายเกมรายวัน',
+    math_foundation_bonus: 'รางวัลคณิตสนุกปูพื้นฐาน',
     treasure_chest: 'หีบสมบัติประจำวัน',
     pet_feed: 'ขนมปลาคู่หู',
     shop_accessory: 'เครื่องแต่งกายคู่หู',

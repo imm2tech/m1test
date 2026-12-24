@@ -43,6 +43,7 @@ export type CoinLedgerSourceType =
   | 'deep_sea_reef'
   | 'quest_claim'
   | 'game_goal_bonus'
+  | 'math_foundation_bonus'
   | 'treasure_chest'
   | 'pet_feed'
   | 'shop_accessory'

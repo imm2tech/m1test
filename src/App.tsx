@@ -23,6 +23,8 @@ import {
   LogOut,
   Bell,
   Gamepad2,
+  Calculator,
+  Lock,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -150,12 +152,32 @@ import {
 import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
 import { GameArenaView } from './views/GameArenaView';
+import { MathFunLabView } from './views/MathFunLabView';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
 import type { GlobalLiveControlRecord, UserControlRecord } from './lib/userControlTypes';
+import { fetchMyMathFoundationProgress } from './lib/mathFunLabClient';
+import {
+  UserMathFoundationProgress,
+  createDefaultMathFoundationProgress,
+  evaluateMathFoundationGate,
+} from './lib/mathFunLabTypes';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
+
+const MATH_FOUNDATION_LOCKED_MODULES = new Set<ModuleKey>([
+  'game_arena',
+  'exam_center',
+  'daily_pretest',
+  'study_planner',
+  'weak_point',
+  'wrong_book',
+  'smart_learning',
+  'exam',
+  'practice',
+  'speed_training',
+]);
 
 interface NavItem {
   key: ModuleKey;
@@ -166,6 +188,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', group: 'หลัก', icon: LayoutDashboard },
+  { key: 'math_fun_lab', label: 'คณิตสนุกปูพื้นฐาน', group: 'หลัก', icon: Calculator },
   { key: 'game_arena', label: 'Game Arena · ลานเกม', group: 'หลัก', icon: Gamepad2 },
   { key: 'daily_pretest', label: 'Daily Pretest', group: 'หลัก', icon: Flame },
   { key: 'study_planner', label: '90-Day Planner', group: 'หลัก', icon: Calendar },
@@ -328,9 +351,76 @@ export default function App() {
   const seenGlobalForceSeqRef = useRef<number | null>(null);
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
+  const [mathFoundationProgress, setMathFoundationProgress] = useState<UserMathFoundationProgress>(
+    () => createDefaultMathFoundationProgress('guest')
+  );
+  const [mathFoundationLoaded, setMathFoundationLoaded] = useState(false);
+  const autoRedirectedMathRef = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
+
+  // Load persisted Math Foundation progress for current signed-in user
+  useEffect(() => {
+    if (!authUser) {
+      setMathFoundationProgress(createDefaultMathFoundationProgress('guest'));
+      setMathFoundationLoaded(false);
+      autoRedirectedMathRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    setMathFoundationLoaded(false);
+    void fetchMyMathFoundationProgress(authUser.id)
+      .then((prog) => {
+        if (!cancelled) {
+          setMathFoundationProgress(prog);
+          setMathFoundationLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMathFoundationProgress(createDefaultMathFoundationProgress(authUser.id));
+          setMathFoundationLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.id]);
+
+  const mathFoundationGate = useMemo(
+    () =>
+      evaluateMathFoundationGate({
+        role: authUser?.role,
+        progress: mathFoundationProgress,
+        mandatoryEnabled: liveGlobalControl?.mathFoundationMandatory ?? true,
+        mandatoryMessageTh: liveGlobalControl?.mathFoundationMessageTh,
+      }),
+    [
+      authUser?.role,
+      mathFoundationProgress,
+      liveGlobalControl?.mathFoundationMandatory,
+      liveGlobalControl?.mathFoundationMessageTh,
+    ]
+  );
+
+  // Enforce mandatory Math Foundation gate: redirect students straight into Math Fun Lab if blocked
+  useEffect(() => {
+    if (!authUser || !mathFoundationLoaded) return;
+    if (!mathFoundationGate.isBlocked) return;
+
+    if (MATH_FOUNDATION_LOCKED_MODULES.has(activeModule)) {
+      setRunningSessionId(null);
+      setCompletedPreviewSession(null);
+      setActiveModule('math_fun_lab');
+      return;
+    }
+
+    if (activeModule === 'dashboard' && autoRedirectedMathRef.current !== authUser.id) {
+      autoRedirectedMathRef.current = authUser.id;
+      setActiveModule('math_fun_lab');
+    }
+  }, [authUser, mathFoundationLoaded, mathFoundationGate.isBlocked, activeModule]);
 
   // Dual-channel real-time subscription (Firestore onSnapshot + Authenticated Express SSE)
   useEffect(() => {
@@ -2230,6 +2320,13 @@ export default function App() {
 
   const handleNavigate = (mod: ModuleKey) => {
     if (!authUser || !isModuleAllowedForRole(mod, authUser.role)) return;
+    if (mathFoundationGate.isBlocked && MATH_FOUNDATION_LOCKED_MODULES.has(mod)) {
+      setRunningSessionId(null);
+      setCompletedPreviewSession(null);
+      setActiveModule('math_fun_lab');
+      setMobileMenuOpen(false);
+      return;
+    }
     setRunningSessionId(null);
     setCompletedPreviewSession(null);
     setActiveModule(mod);
@@ -2302,23 +2399,32 @@ export default function App() {
                   {items.map((item) => {
                     const Icon = item.icon;
                     const active = !runningSession && activeModule === item.key;
+                    const lockedByMath =
+                      mathFoundationGate.isBlocked && MATH_FOUNDATION_LOCKED_MODULES.has(item.key);
                     return (
                       <button
                         key={item.key}
                         type="button"
                         onClick={() => handleNavigate(item.key)}
-                        className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors whitespace-nowrap ${
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm transition-colors whitespace-nowrap ${
                           active
                             ? 'bg-sky-50 font-semibold text-[#0F4C81]'
-                            : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                            : lockedByMath
+                              ? 'text-slate-400 hover:bg-slate-50'
+                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
                         }`}
                       >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="truncate">
-                          {item.key === 'question_bank'
-                            ? `Question Bank (${db.questions.length})`
-                            : item.label}
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span className="truncate">
+                            {item.key === 'question_bank'
+                              ? `Question Bank (${db.questions.length})`
+                              : item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
+                                ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                : item.label}
+                          </span>
                         </span>
+                        {lockedByMath && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
                       </button>
                     );
                   })}
@@ -2392,19 +2498,31 @@ export default function App() {
                       {items.map((item) => {
                         const Icon = item.icon;
                         const active = !runningSession && activeModule === item.key;
+                        const lockedByMath =
+                          mathFoundationGate.isBlocked &&
+                          MATH_FOUNDATION_LOCKED_MODULES.has(item.key);
                         return (
                           <button
                             key={item.key}
                             type="button"
                             onClick={() => handleNavigate(item.key)}
-                            className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm ${
+                            className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm ${
                               active
                                 ? 'bg-sky-50 font-semibold text-[#0F4C81]'
-                                : 'text-slate-700 hover:bg-slate-50'
+                                : lockedByMath
+                                  ? 'text-slate-400 hover:bg-slate-50'
+                                  : 'text-slate-700 hover:bg-slate-50'
                             }`}
                           >
-                            <Icon className="h-4 w-4 shrink-0" />
-                            <span>{item.label}</span>
+                            <span className="flex min-w-0 items-center gap-3">
+                              <Icon className="h-4 w-4 shrink-0" />
+                              <span className="truncate">
+                                {item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
+                                  ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                  : item.label}
+                              </span>
+                            </span>
+                            {lockedByMath && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
                           </button>
                         );
                       })}
@@ -2697,19 +2815,72 @@ export default function App() {
           ) : (
             <>
               {activeModule === 'dashboard' && isModuleAllowedForRole('dashboard', authUser.role) && (
-                <DashboardView
-                  db={db}
+                <div className="space-y-4">
+                  {mathFoundationGate.isBlocked && (
+                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4">
+                      <div className="space-y-1 max-w-2xl">
+                        <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                          <Lock className="h-4 w-4 text-amber-700" />
+                          ด่านบังคับ: ผ่านคณิตสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ ({mathFoundationGate.totalPassedUnits}/{mathFoundationGate.totalRequiredUnits} ด่าน)
+                        </div>
+                        <p className="text-xs text-amber-900/90 leading-relaxed">
+                          {mathFoundationGate.blockMessageTh}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('math_fun_lab')}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        <Calculator className="h-4 w-4" />
+                        ไปเรียนคณิตสนุกเลย
+                      </button>
+                    </div>
+                  )}
+                  <DashboardView
+                    db={db}
+                    userId={authUser.id}
+                    isAdminRole={isAdminRole}
+                    onNavigate={handleNavigate}
+                    onStartQuickExam={(mode, subject, count) => {
+                      if (mathFoundationGate.isBlocked) {
+                        setActiveModule('math_fun_lab');
+                        return;
+                      }
+                      handleStartQuickExam(mode, subject, count);
+                    }}
+                    onStartFilteredExam={(config) => {
+                      if (mathFoundationGate.isBlocked) {
+                        setActiveModule('math_fun_lab');
+                        return;
+                      }
+                      handleStartConfiguredExam(config);
+                    }}
+                    onStartTargetedDrill={(title, ids) => {
+                      if (mathFoundationGate.isBlocked) {
+                        setActiveModule('math_fun_lab');
+                        return;
+                      }
+                      handleStartTargetedByIds('weak_point', title, ids);
+                    }}
+                    onResumeSession={handleResumeSession}
+                    onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
+                    onUpdateProfile={handleUpdateProfile}
+                  />
+                </div>
+              )}
+
+              {activeModule === 'math_fun_lab' && isModuleAllowedForRole('math_fun_lab', authUser.role) && (
+                <MathFunLabView
                   userId={authUser.id}
-                  isAdminRole={isAdminRole}
-                  onNavigate={handleNavigate}
-                  onStartQuickExam={handleStartQuickExam}
-                  onStartFilteredExam={(config) => handleStartConfiguredExam(config)}
-                  onStartTargetedDrill={(title, ids) =>
-                    handleStartTargetedByIds('weak_point', title, ids)
-                  }
-                  onResumeSession={handleResumeSession}
-                  onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
-                  onUpdateProfile={handleUpdateProfile}
+                  userRole={authUser.role}
+                  studentName={db.profile.name}
+                  progress={mathFoundationProgress}
+                  mandatoryEnabled={liveGlobalControl?.mathFoundationMandatory ?? true}
+                  mandatoryMessageTh={liveGlobalControl?.mathFoundationMessageTh ?? ''}
+                  onProgressChange={(next) => setMathFoundationProgress(next)}
+                  onGoToGameArena={() => handleNavigate('game_arena')}
+                  onGoToExam={() => handleNavigate('exam_center')}
                 />
               )}
 
