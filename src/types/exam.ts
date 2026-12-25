@@ -261,6 +261,7 @@ export type ModuleKey =
   | 'daily_pretest'
   | 'study_planner'
   | 'exam_center'
+  | 'offline_pack'
   | 'question_bank'
   | 'practice'
   | 'exam'

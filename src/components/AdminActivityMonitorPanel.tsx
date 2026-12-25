@@ -136,6 +136,8 @@ function categoryMeta(category: string): { label: string; className: string } {
 
 function gameModeLabel(mode: string): string {
   switch (mode) {
+    case 'cloud_glider':
+      return 'เมืองเมฆาพิทักษ์สายฟ้า';
     case 'volcano_escape':
       return 'ฝ่าภูเขาไฟลาวาความรู้';
     case 'deep_sea_reef':
@@ -171,6 +173,7 @@ function gameModeLabel(mode: string): string {
 
 function coinSourceLabel(sourceType: string): string {
   const map: Record<string, string> = {
+    cloud_glider: 'เมืองเมฆาพิทักษ์สายฟ้า',
     volcano_escape: 'ฝ่าภูเขาไฟลาวาความรู้',
     deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
     chrono_express: 'รถไฟด่วนกาลเวลา ม.1',

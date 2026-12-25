@@ -11,6 +11,8 @@ import {
   RefreshCw,
   LogOut,
   Wifi,
+  WifiOff,
+  HardDriveDownload,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
@@ -31,6 +33,13 @@ import {
 } from '../lib/firebaseClient';
 import { APP_BRAND_NAME } from '../lib/appVersion';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
+import {
+  createOfflineGuestUser,
+  getLastAuthenticatedUserForOffline,
+  getStoredOfflinePackMeta,
+} from '../lib/offlinePackStore';
 
 interface AuthViewProps {
   initialPendingState?: PersistentAuthResult | null;
@@ -49,6 +58,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [notice, setNotice] = useState<string | null>(initialPendingState?.message ?? null);
   const [checkingNetwork, setCheckingNetwork] = useState(false);
   const [networkDiag, setNetworkDiag] = useState<FirebaseConnectivityDiagnostic | null>(null);
+  const isOnline = useOnlineStatus();
+  const cachedOfflineUser = getLastAuthenticatedUserForOffline();
+  const storedPackMeta = getStoredOfflinePackMeta();
+
+  const handleEnterOfflinePackMode = () => {
+    const targetUser = cachedOfflineUser ?? createOfflineGuestUser();
+    onAuthenticated(targetUser);
+  };
 
   // Pending gate states (Email Verification OR One-Time Owner SUPER_ADMIN Bootstrap)
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(
@@ -780,6 +797,66 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </button>
             </form>
           )}
+        </div>
+
+        {/* Instant Offline Pack & Go Entry */}
+        <div
+          className={`rounded-xl border p-4 shadow-xs space-y-3 ${
+            !isOnline
+              ? 'border-amber-300 bg-amber-50'
+              : 'border-slate-200 bg-white'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div
+                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                  !isOnline
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-sky-50 text-[#0F4C81]'
+                }`}
+              >
+                {!isOnline ? (
+                  <WifiOff className="h-4 w-4" />
+                ) : (
+                  <HardDriveDownload className="h-4 w-4" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900">
+                  {!isOnline
+                    ? 'ไม่พบอินเทอร์เน็ต — เข้าใช้งานออฟไลน์ได้ทันที'
+                    : 'Offline Pack & Go (ใช้งานได้ทันทีแม้ไม่มีอินเทอร์เน็ต)'}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                  {storedPackMeta
+                    ? `มีคลังข้อสอบในเครื่องแล้ว ${storedPackMeta.totalQuestions.toLocaleString()} ข้อ พร้อมทำข้อสอบและตรวจเฉลยทันที`
+                    : 'เข้าใช้งานโหมดออฟไลน์ด้วยชุดข้อสอบในเครื่อง หรือนำเข้าไฟล์ชุดข้อสอบ .json ที่แพ็กไว้'}
+                  {cachedOfflineUser
+                    ? ` · บัญชีเดิม: ${cachedOfflineUser.displayName}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleEnterOfflinePackMode}
+              className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors ${
+                !isOnline
+                  ? 'bg-amber-600 text-white hover:bg-amber-700'
+                  : 'border border-sky-200 bg-sky-50 text-[#0F4C81] hover:bg-sky-100'
+              }`}
+            >
+              <HardDriveDownload className="h-4 w-4 shrink-0" />
+              {cachedOfflineUser
+                ? `เข้าใช้งานออฟไลน์ต่อ (${cachedOfflineUser.displayName})`
+                : 'เข้าใช้งานออฟไลน์ทันที (ไม่ต้องล็อกอิน)'}
+            </button>
+            <PWAInstallButton compact />
+          </div>
         </div>
       </div>
     </div>

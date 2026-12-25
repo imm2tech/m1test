@@ -159,6 +159,7 @@ export const MODE_REWARD_CAPS: Record<
   chrono_express: { perRunCoins: 95, perRunXp: 145, dailyCoins: 220 },
   deep_sea_reef: { perRunCoins: 110, perRunXp: 160, dailyCoins: 240 },
   volcano_escape: { perRunCoins: 110, perRunXp: 165, dailyCoins: 240 },
+  cloud_glider: { perRunCoins: 110, perRunXp: 165, dailyCoins: 240 },
   pvp_1v1: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },
   classroom_tournament: { perRunCoins: 130, perRunXp: 190, dailyCoins: 300 },
   team_2v2: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },

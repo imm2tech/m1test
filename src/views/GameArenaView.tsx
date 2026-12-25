@@ -39,6 +39,7 @@ import {
   Waves,
   Target,
   BookOpen,
+  Wind,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -66,6 +67,7 @@ import {
   CHRONO_EXPRESS_IMAGE_SRC,
   DEEP_SEA_REEF_IMAGE_SRC,
   VOLCANO_ESCAPE_IMAGE_SRC,
+  CLOUD_GLIDER_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -185,6 +187,12 @@ import {
   VolcanoEscapeGame,
   VolcanoEscapeResult,
 } from '../components/game/VolcanoEscapeGame';
+import {
+  CLOUD_DECK_META,
+  CloudDeckKey,
+  CloudGliderGame,
+  CloudGliderResult,
+} from '../components/game/CloudGliderGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -243,6 +251,7 @@ type ArenaPhase =
   | 'CHRONO_EXPRESS'
   | 'DEEP_SEA_REEF'
   | 'VOLCANO_ESCAPE'
+  | 'CLOUD_GLIDER'
   | 'SUMMARY';
 type HubTab =
   | GameModeToggleKey
@@ -577,6 +586,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [chronoDeckKey, setChronoDeckKey] = useState<ChronoDeckKey>('all');
   const [reefDeckKey, setReefDeckKey] = useState<ReefDeckKey>('all');
   const [volcanoDeckKey, setVolcanoDeckKey] = useState<VolcanoDeckKey>('all');
+  const [cloudDeckKey, setCloudDeckKey] = useState<CloudDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -590,6 +600,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [chronoBannerFailed, setChronoBannerFailed] = useState(false);
   const [reefBannerFailed, setReefBannerFailed] = useState(false);
   const [volcanoBannerFailed, setVolcanoBannerFailed] = useState(false);
+  const [cloudBannerFailed, setCloudBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -631,6 +642,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestChronoScore: p.bestChronoScore,
     bestReefScore: p.bestReefScore,
     bestVolcanoScore: p.bestVolcanoScore,
+    bestCloudScore: p.bestCloudScore,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -2983,6 +2995,98 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, showToast, triggerConfetti, userId]
   );
 
+  const handleCloudGliderComplete = useCallback(
+    (res: CloudGliderResult) => {
+      if (res.victory || res.score >= 700) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const cloudGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = cloudGate.gatedBonusCoins;
+      const evoCoinBonus = cloudGate.gatedEvoBonus;
+      const totalCoins = cloudGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = cloudGate.blocked
+        ? [{ label: cloudGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (cloudGate.blocked && cloudGate.reasonTh) {
+        showToast(cloudGate.reasonTh);
+      }
+      const deckMeta = CLOUD_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'cloud_finish',
+          bonusCoins: finalBonusCoins,
+          bonusXp: res.xpEarned,
+          cloudScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'cloud_glider',
+        sourceLabel: `เมืองเมฆาพิทักษ์สายฟ้า: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `บินไกล ${res.maxDistanceMeters} ม. · ${res.ringsCleared} วงแหวน · ${res.score} แต้ม · แม่นยำ ${accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'cloud_glider',
+        title: `เมืองเมฆาพิทักษ์สายฟ้า: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.ringsCleared,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          maxDistanceMeters: res.maxDistanceMeters,
+          feathersFound: res.feathersFound.length,
+          overdriveCount: res.overdriveCount,
+          hintUsed: res.hintUsed,
+          spamFlags: res.spamFlags,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลเมืองเมฆาพิทักษ์สายฟ้า (${res.score} แต้ม · ${res.maxDistanceMeters} ม.)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, showToast, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -3432,6 +3536,25 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       />,
       `volcano:${volcanoDeckKey}`,
       volcanoDeckKey === 'lang_soc' ? 'english' : 'math'
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: CLOUD KINGDOM GLIDER ==================== */
+  if (phase === 'CLOUD_GLIDER') {
+    return renderMiniGameWithScratchpad(
+      <CloudGliderGame
+        userId={userId}
+        deckKey={cloudDeckKey}
+        bestScore={profile.bestCloudScore}
+        antiGuessingPolicy={antiGuessingPolicy}
+        onComplete={handleCloudGliderComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `cloud:${cloudDeckKey}`,
+      cloudDeckKey === 'lang_soc' ? 'english' : 'math'
     );
   }
 
@@ -4301,6 +4424,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 { key: 'chrono', label: 'รถไฟด่วนกาลเวลา', icon: TrainFront },
                 { key: 'reef', label: 'เรือดำน้ำใต้สมุทร', icon: Waves },
                 { key: 'volcano', label: 'ฝ่าภูเขาไฟลาวา', icon: Flame },
+                { key: 'cloud', label: 'เมืองเมฆาสายฟ้า', icon: Wind },
               ] as const
             )
               .filter((tab) => enabledGameModes[tab.key])
@@ -5619,6 +5743,76 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Flame className="h-3.5 w-3.5 text-amber-300" />
                     เริ่มภารกิจฝ่าภูเขาไฟ
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: 2D ARCADE — CLOUD KINGDOM GLIDER */}
+      {hubTab === 'cloud' && enabledGameModes.cloud && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-950 sm:h-56">
+            {!cloudBannerFailed && (
+              <img
+                src={CLOUD_GLIDER_IMAGE_SRC}
+                alt="เมืองเมฆาพิทักษ์สายฟ้า"
+                referrerPolicy="no-referrer"
+                onError={() => setCloudBannerFailed(true)}
+                className="h-full w-full object-cover opacity-85"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-sky-950/40 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-sky-300 tabular-nums">
+                โหมด 2D Cloud Kingdom Glider · สถิติสูงสุดของคุณคือ {profile.bestCloudScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                เมืองเมฆาพิทักษ์สายฟ้า (Cloud Kingdom Glider)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                กางปีกพลังงานแสงอาทิตย์พุ่งผ่านวงแหวนสายลม 12 ด่านเหนือเกาะลอยฟ้า ตอบโจทย์ 6 วิชาเปิดสายลมส่ง ×1.4 พร้อมสกิลสายลมใบ้คำฟรี 1 ครั้ง สะสมขนนกสายฟ้า 12 ชิ้น และกระดาษทดในตัว
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(CLOUD_DECK_META) as Array<
+                [CloudDeckKey, (typeof CLOUD_DECK_META)[CloudDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-sky-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('CLOUD_GLIDER');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `เมืองเมฆาพิทักษ์สายฟ้า: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มภารกิจเมืองเมฆาพิทักษ์สายฟ้า: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#0B3A63] whitespace-nowrap"
+                  >
+                    <Wind className="h-3.5 w-3.5 text-sky-200" />
+                    ออกบินสู่เมืองเมฆา
                   </button>
                 </div>
               ))}

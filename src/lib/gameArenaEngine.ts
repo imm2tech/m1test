@@ -121,6 +121,7 @@ export interface GameArenaProfile {
   bestChronoScore: number;
   bestReefScore: number;
   bestVolcanoScore: number;
+  bestCloudScore: number;
   lastDailyChestDate: string | null;
   dailyChestOpensToday: number;
   chestsOpened: number;
@@ -152,6 +153,7 @@ export const STARLIGHT_SHIELD_IMAGE_SRC = '/src/assets/images/starlight_observat
 export const CHRONO_EXPRESS_IMAGE_SRC = '/src/assets/images/chrono_express_arena_1798029004928.jpg';
 export const DEEP_SEA_REEF_IMAGE_SRC = '/src/assets/images/abyssal_reef_arena_1798066873371.jpg';
 export const VOLCANO_ESCAPE_IMAGE_SRC = '/src/assets/images/volcano_escape_arena_1798179571330.jpg';
+export const CLOUD_GLIDER_IMAGE_SRC = '/src/assets/images/cloud_glider_arena_1798189854637.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -490,6 +492,12 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
     conditionCheck: (p) => p.bestVolcanoScore >= 800,
   },
   {
+    id: 'cloud-glider-ace',
+    titleTh: 'จ้าวเวหาเมืองเมฆาสายฟ้า',
+    descTh: 'ทำคะแนนโหมดเมืองเมฆาพิทักษ์สายฟ้าตั้งแต่ 800 แต้มขึ้นไป',
+    conditionCheck: (p) => p.bestCloudScore >= 800,
+  },
+  {
     id: 'arena-all-rounder',
     titleTh: 'ยอดฝีมือรอบด้าน 4 โหมดลานเกม',
     descTh: 'มีสถิติการเล่นอย่างน้อย 4 โหมดในลานเกมติวสอบเข้า ม.1 & O-NET ป.6',
@@ -509,6 +517,7 @@ export const ARENA_BADGES: ArenaBadgeDef[] = [
       if (p.bestChronoScore > 0) played += 1;
       if (p.bestReefScore > 0) played += 1;
       if (p.bestVolcanoScore > 0) played += 1;
+      if (p.bestCloudScore > 0) played += 1;
       return played >= 4;
     },
   },
@@ -621,6 +630,7 @@ export function createInitialArenaProfile(): GameArenaProfile {
     bestChronoScore: 0,
     bestReefScore: 0,
     bestVolcanoScore: 0,
+    bestCloudScore: 0,
     lastDailyChestDate: null,
     dailyChestOpensToday: 0,
     chestsOpened: 0,
@@ -670,6 +680,8 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
         typeof parsed.bestReefScore === 'number' ? Math.max(0, parsed.bestReefScore) : 0,
       bestVolcanoScore:
         typeof parsed.bestVolcanoScore === 'number' ? Math.max(0, parsed.bestVolcanoScore) : 0,
+      bestCloudScore:
+        typeof parsed.bestCloudScore === 'number' ? Math.max(0, parsed.bestCloudScore) : 0,
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
@@ -776,7 +788,8 @@ export function applyArenaRunCompletion(
       | 'starlight_finish'
       | 'chrono_finish'
       | 'reef_finish'
-      | 'volcano_finish';
+      | 'volcano_finish'
+      | 'cloud_finish';
     bossId?: string;
     bossStarsEarned?: 1 | 2 | 3;
     bonusCoins: number;
@@ -794,6 +807,7 @@ export function applyArenaRunCompletion(
     chronoScore?: number;
     reefScore?: number;
     volcanoScore?: number;
+    cloudScore?: number;
     correctDelta?: number;
     maxComboInRun?: number;
   }
@@ -887,6 +901,10 @@ export function applyArenaRunCompletion(
       params.volcanoScore !== undefined
         ? Math.max(profile.bestVolcanoScore, params.volcanoScore)
         : profile.bestVolcanoScore,
+    bestCloudScore:
+      params.cloudScore !== undefined
+        ? Math.max(profile.bestCloudScore, params.cloudScore)
+        : profile.bestCloudScore,
     bestCombo:
       params.maxComboInRun !== undefined
         ? Math.max(profile.bestCombo, params.maxComboInRun)

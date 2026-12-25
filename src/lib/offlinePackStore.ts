@@ -1,0 +1,648 @@
+import { firebaseAuth } from './firebaseClient';
+import { AuthUser } from '../types/auth';
+import {
+  Difficulty,
+  ExamSession,
+  GradeLevel,
+  Question,
+  SubjectKey,
+} from '../types/exam';
+import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+
+export type OfflinePackPresetKey = 'lite' | 'standard' | 'full';
+
+export interface OfflinePackMeta {
+  packId: string;
+  version: string;
+  preset: OfflinePackPresetKey;
+  gradeFilter: GradeLevel | 'all';
+  subjects: SubjectKey[];
+  totalQuestions: number;
+  bySubject: Record<SubjectKey, number>;
+  byGrade: Record<GradeLevel, number>;
+  artworkCount: number;
+  cachedArtworkCount: number;
+  checksum: string;
+  createdAt: string;
+  storedAt: string;
+  estimatedSizeBytes: number;
+}
+
+export interface OfflinePackBundle {
+  meta: OfflinePackMeta;
+  artworkUrls: string[];
+  questions: Question[];
+}
+
+export interface OfflinePackServerSummary {
+  ok: boolean;
+  serverTime: string;
+  totalQuestionsAvailable: number;
+  bySubject: Record<SubjectKey, number>;
+  byGradeLevel: Record<string, number>;
+  artworkCount: number;
+  artworkUrls: string[];
+  presets: Array<{
+    key: OfflinePackPresetKey;
+    labelTh: string;
+    targetCount: number;
+    estimatedMb: number;
+    descTh: string;
+  }>;
+}
+
+export interface OfflinePendingSyncItem {
+  id: string;
+  kind: 'exam_session';
+  userId: string;
+  title: string;
+  completedAt: string;
+  score: number;
+  totalQuestions: number;
+  accuracy: number;
+  session: ExamSession;
+  synced: boolean;
+}
+
+const IDB_NAME = 'smart_m1_offline_vault_v1';
+const IDB_VERSION = 1;
+const STORE_PACKS = 'packs';
+const PACK_KEY_PRIMARY = 'primary_pack';
+const MEDIA_CACHE_NAME = 'smart-m1-offline-media-v1';
+
+const META_LS_KEY = 'smart_m1_offline_pack_meta_v1';
+const OFFLINE_AUTH_USER_KEY = 'smart_m1_offline_last_user_v1';
+const OFFLINE_SYNC_OUTBOX_KEY = 'smart_m1_offline_sync_outbox_v1';
+const OFFLINE_MODE_PREF_KEY = 'smart_m1_offline_force_mode_v1';
+
+/* ==================== INDEXEDDB CORE ==================== */
+
+function openVaultDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('เบราว์เซอร์นี้ไม่รองรับ IndexedDB'));
+      return;
+    }
+    const req = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_PACKS)) {
+        db.createObjectStore(STORE_PACKS);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('ไม่สามารถเปิดคลังออฟไลน์ในเครื่องได้'));
+  });
+}
+
+async function idbPut<T>(key: string, value: T): Promise<void> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_PACKS, 'readwrite');
+    tx.objectStore(STORE_PACKS).put(value, key);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('บันทึกชุดออฟไลน์ลงเครื่องไม่สำเร็จ'));
+    };
+  });
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  try {
+    const db = await openVaultDb();
+    return await new Promise<T | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_PACKS, 'readonly');
+      const req = tx.objectStore(STORE_PACKS).get(key);
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as T | undefined) ?? null);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error ?? new Error('อ่านคลังออฟไลน์ไม่สำเร็จ'));
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbDelete(key: string): Promise<void> {
+  try {
+    const db = await openVaultDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PACKS, 'readwrite');
+      tx.objectStore(STORE_PACKS).delete(key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error ?? new Error('ลบข้อมูลคลังออฟไลน์ไม่สำเร็จ'));
+      };
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/* ==================== FAST LOCALSTORAGE META + OFFLINE AUTH ==================== */
+
+export function getStoredOfflinePackMeta(): OfflinePackMeta | null {
+  try {
+    const raw = window.localStorage.getItem(META_LS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflinePackMeta;
+    if (!parsed || typeof parsed.totalQuestions !== 'number') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveOfflinePackMetaFast(meta: OfflinePackMeta | null): void {
+  try {
+    if (!meta) {
+      window.localStorage.removeItem(META_LS_KEY);
+    } else {
+      window.localStorage.setItem(META_LS_KEY, JSON.stringify(meta));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function saveLastAuthenticatedUserForOffline(user: AuthUser): void {
+  try {
+    const safeUser: AuthUser = {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      displayName: user.displayName,
+      role: user.role,
+      gradeLevel: user.gradeLevel,
+      gradeAcademicYear: user.gradeAcademicYear,
+      gradeLocked: user.gradeLocked,
+      status: user.status,
+      authProvider: user.authProvider,
+      emailVerified: user.emailVerified,
+      parentalConsentAccepted: user.parentalConsentAccepted,
+      parentalConsentAt: user.parentalConsentAt,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+      lastLoginAt: user.lastLoginAt,
+    };
+    window.localStorage.setItem(OFFLINE_AUTH_USER_KEY, JSON.stringify(safeUser));
+  } catch {
+    // ignore
+  }
+}
+
+export function getLastAuthenticatedUserForOffline(): AuthUser | null {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_AUTH_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUser;
+    if (!parsed || !parsed.id || !parsed.displayName) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function createOfflineGuestUser(displayName = 'นักเรียนออฟไลน์ (Pack & Go)'): AuthUser {
+  const now = new Date().toISOString();
+  return {
+    id: 'offline_pack_student_local',
+    username: 'offline_student',
+    email: 'offline@smart-m1.local',
+    displayName,
+    role: 'STUDENT',
+    gradeLevel: 'P6',
+    status: 'ACTIVE',
+    authProvider: 'offline_pack',
+    emailVerified: true,
+    parentalConsentAccepted: true,
+    parentalConsentAt: now,
+    createdAt: now,
+    updatedAt: now,
+    lastLoginAt: now,
+  };
+}
+
+export function isOfflineUser(user: AuthUser | null | undefined): boolean {
+  return Boolean(user && (user.authProvider === 'offline_pack' || user.id === 'offline_pack_student_local'));
+}
+
+export function getOfflineForceModePref(): boolean {
+  try {
+    return window.localStorage.getItem(OFFLINE_MODE_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setOfflineForceModePref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(OFFLINE_MODE_PREF_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+/* ==================== API HELPERS ==================== */
+
+async function buildOptionalAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  const fbUser = firebaseAuth.currentUser;
+  if (fbUser) {
+    try {
+      const token = await fbUser.getIdToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    } catch {
+      // ignore if offline
+    }
+  }
+  return headers;
+}
+
+export async function fetchOfflinePackSummary(): Promise<OfflinePackServerSummary> {
+  const headers = await buildOptionalAuthHeaders();
+  const res = await fetch('/api/offline-pack/summary', {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data?.error === 'string' ? data.error : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+  }
+  return data as OfflinePackServerSummary;
+}
+
+export async function fetchOfflinePackBundleFromServer(params: {
+  preset: OfflinePackPresetKey;
+  grade: GradeLevel | 'all';
+  subjects: SubjectKey[];
+}): Promise<{ meta: Omit<OfflinePackMeta, 'cachedArtworkCount' | 'storedAt' | 'estimatedSizeBytes'>; artworkUrls: string[]; questions: Question[] }> {
+  const qs = new URLSearchParams();
+  qs.set('preset', params.preset);
+  qs.set('grade', params.grade);
+  if (params.subjects.length > 0 && params.subjects.length < 6) {
+    qs.set('subjects', params.subjects.join(','));
+  }
+  const headers = await buildOptionalAuthHeaders();
+  const res = await fetch(`/api/offline-pack/bundle?${qs.toString()}`, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !Array.isArray(data?.questions)) {
+    throw new Error(typeof data?.error === 'string' ? data.error : 'ดาวน์โหลดชุดข้อสอบออฟไลน์ไม่สำเร็จ');
+  }
+  return data;
+}
+
+/* ==================== CACHE STORAGE MEDIA PRECACHER ==================== */
+
+export async function precacheOfflineArtworkUrls(
+  urls: string[],
+  onProgress?: (done: number, total: number) => void
+): Promise<number> {
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    onProgress?.(urls.length, urls.length);
+    return 0;
+  }
+  let cachedCount = 0;
+  try {
+    const cache = await window.caches.open(MEDIA_CACHE_NAME);
+    const uniqueUrls = Array.from(new Set(['/', '/index.html', ...urls]));
+    let done = 0;
+    const total = uniqueUrls.length;
+    for (const url of uniqueUrls) {
+      try {
+        const res = await fetch(url, { cache: 'reload' });
+        if (res.ok) {
+          await cache.put(url, res.clone());
+          if (url !== '/' && url !== '/index.html') {
+            cachedCount += 1;
+          }
+        }
+      } catch {
+        // skip individual asset fetch error cleanly
+      } finally {
+        done += 1;
+        onProgress?.(done, total);
+      }
+    }
+  } catch {
+    // ignore cache storage errors
+  }
+  return cachedCount;
+}
+
+/* ==================== PACK TO DEVICE (FULL FLOW) ==================== */
+
+export interface PackProgressState {
+  stage: 'fetching' | 'saving_vault' | 'caching_media' | 'done';
+  percent: number;
+  labelTh: string;
+}
+
+export async function downloadAndInstallOfflinePack(
+  params: {
+    preset: OfflinePackPresetKey;
+    grade: GradeLevel | 'all';
+    subjects: SubjectKey[];
+    cacheArtwork?: boolean;
+  },
+  onProgress?: (state: PackProgressState) => void
+): Promise<OfflinePackBundle> {
+  onProgress?.({
+    stage: 'fetching',
+    percent: 15,
+    labelTh: 'กำลังดึงคลังข้อสอบ แผนภาพ SVG และเฉลยละเอียดจากเซิร์ฟเวอร์...',
+  });
+
+  const fetched = await fetchOfflinePackBundleFromServer({
+    preset: params.preset,
+    grade: params.grade,
+    subjects: params.subjects,
+  });
+
+  onProgress?.({
+    stage: 'saving_vault',
+    percent: 55,
+    labelTh: `กำลังบันทึกข้อสอบ ${fetched.questions.length.toLocaleString()} ข้อลงคลังออฟไลน์ในเครื่อง (IndexedDB)...`,
+  });
+
+  let cachedArtworkCount = 0;
+  if (params.cacheArtwork !== false && fetched.artworkUrls.length > 0) {
+    onProgress?.({
+      stage: 'caching_media',
+      percent: 65,
+      labelTh: `กำลังแคชภาพลานเกม 16 โหมดและไอคอนแอป (${fetched.artworkUrls.length} ไฟล์)...`,
+    });
+    cachedArtworkCount = await precacheOfflineArtworkUrls(
+      fetched.artworkUrls,
+      (done, total) => {
+        const pct = 65 + Math.round((done / Math.max(1, total)) * 30);
+        onProgress?.({
+          stage: 'caching_media',
+          percent: Math.min(96, pct),
+          labelTh: `กำลังแคชไฟล์ภาพออฟไลน์ (${done}/${total})...`,
+        });
+      }
+    );
+  }
+
+  const approxBytes = new Blob([JSON.stringify(fetched.questions)]).size;
+  const fullMeta: OfflinePackMeta = {
+    ...fetched.meta,
+    cachedArtworkCount,
+    storedAt: new Date().toISOString(),
+    estimatedSizeBytes: approxBytes,
+  };
+
+  const bundle: OfflinePackBundle = {
+    meta: fullMeta,
+    artworkUrls: fetched.artworkUrls,
+    questions: fetched.questions,
+  };
+
+  await idbPut(PACK_KEY_PRIMARY, bundle);
+  saveOfflinePackMetaFast(fullMeta);
+
+  onProgress?.({
+    stage: 'done',
+    percent: 100,
+    labelTh: `แพ็กสำเร็จ! พร้อมใช้งานออฟไลน์ทันที (${fullMeta.totalQuestions.toLocaleString()} ข้อ)`,
+  });
+
+  return bundle;
+}
+
+export async function loadInstalledOfflinePack(): Promise<OfflinePackBundle | null> {
+  const bundle = await idbGet<OfflinePackBundle>(PACK_KEY_PRIMARY);
+  if (bundle && Array.isArray(bundle.questions) && bundle.questions.length > 0) {
+    saveOfflinePackMetaFast(bundle.meta);
+    return bundle;
+  }
+  return null;
+}
+
+export async function loadAllOfflineVaultQuestions(): Promise<Question[]> {
+  const bundle = await loadInstalledOfflinePack();
+  if (bundle && bundle.questions.length > 0) {
+    return bundle.questions;
+  }
+  return OFFLINE_PRACTICE_POOL;
+}
+
+export async function importOfflinePackFromJsonFile(file: File): Promise<OfflinePackBundle> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as Partial<OfflinePackBundle>;
+  if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+    throw new Error('ไฟล์ชุดออฟไลน์ไม่ถูกต้อง หรือไม่พบรายการข้อสอบในไฟล์นี้');
+  }
+  const normalizedQuestions: Question[] = parsed.questions.map((q) => ({
+    ...q,
+    pool: 'OFFLINE_PRACTICE',
+  }));
+  const bySubject: Record<SubjectKey, number> = {
+    math: 0,
+    science: 0,
+    english: 0,
+    thai: 0,
+    social: 0,
+    aptitude: 0,
+  };
+  const byGrade: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
+  for (const q of normalizedQuestions) {
+    if (q.subject in bySubject) bySubject[q.subject] += 1;
+    const g = (q.gradeLevel ?? 'P6') as GradeLevel;
+    if (g in byGrade) byGrade[g] += 1;
+  }
+  const nowIso = new Date().toISOString();
+  const meta: OfflinePackMeta = {
+    packId: parsed.meta?.packId || `IMPORTED-${Date.now().toString(36).toUpperCase()}`,
+    version: parsed.meta?.version || '3.6.0-offline',
+    preset: parsed.meta?.preset || 'full',
+    gradeFilter: parsed.meta?.gradeFilter || 'all',
+    subjects: parsed.meta?.subjects || ['math', 'science', 'english', 'thai', 'social', 'aptitude'],
+    totalQuestions: normalizedQuestions.length,
+    bySubject,
+    byGrade,
+    artworkCount: parsed.artworkUrls?.length ?? 0,
+    cachedArtworkCount: parsed.meta?.cachedArtworkCount ?? 0,
+    checksum: parsed.meta?.checksum || 'IMPORTED',
+    createdAt: parsed.meta?.createdAt || nowIso,
+    storedAt: nowIso,
+    estimatedSizeBytes: text.length,
+  };
+  const bundle: OfflinePackBundle = {
+    meta,
+    artworkUrls: Array.isArray(parsed.artworkUrls) ? parsed.artworkUrls : [],
+    questions: normalizedQuestions,
+  };
+  await idbPut(PACK_KEY_PRIMARY, bundle);
+  saveOfflinePackMetaFast(meta);
+  return bundle;
+}
+
+export async function clearInstalledOfflinePack(): Promise<void> {
+  await idbDelete(PACK_KEY_PRIMARY);
+  saveOfflinePackMetaFast(null);
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    try {
+      await window.caches.delete(MEDIA_CACHE_NAME);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/* ==================== LOCAL QUESTION SELECTION FROM VAULT ==================== */
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function selectQuestionsFromOfflineVault(
+  vaultQuestions: Question[],
+  params: {
+    subject?: SubjectKey | 'all';
+    subjects?: SubjectKey[];
+    gradeLevel?: GradeLevel | 'all';
+    difficulty?: Difficulty | 'all';
+    count: number;
+    questionIds?: string[];
+    seenQuestionIds?: string[];
+  }
+): Question[] {
+  const pool = vaultQuestions.length > 0 ? vaultQuestions : OFFLINE_PRACTICE_POOL;
+
+  if (params.questionIds && params.questionIds.length > 0) {
+    const idMap = new Map(pool.map((q) => [q.id, q]));
+    const exact = params.questionIds
+      .map((id) => idMap.get(id))
+      .filter((q): q is Question => Boolean(q));
+    if (exact.length > 0) return exact;
+  }
+
+  let filtered = pool.filter((q) => {
+    if (params.subjects && params.subjects.length > 0) {
+      if (!params.subjects.includes(q.subject)) return false;
+    } else if (params.subject && params.subject !== 'all') {
+      if (q.subject !== params.subject) return false;
+    }
+    if (params.gradeLevel && params.gradeLevel !== 'all') {
+      if ((q.gradeLevel ?? 'P6') !== params.gradeLevel) return false;
+    }
+    if (params.difficulty && params.difficulty !== 'all') {
+      if (q.difficulty !== params.difficulty) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    // Relax difficulty/grade filters if the pack was filtered narrowly
+    filtered = pool.filter((q) => {
+      if (params.subjects && params.subjects.length > 0) {
+        return params.subjects.includes(q.subject);
+      }
+      if (params.subject && params.subject !== 'all') {
+        return q.subject === params.subject;
+      }
+      return true;
+    });
+  }
+  if (filtered.length === 0) filtered = [...pool];
+
+  const seenSet = new Set(params.seenQuestionIds ?? []);
+  const unseen = shuffleArray(filtered.filter((q) => !seenSet.has(q.id)));
+  const seen = shuffleArray(filtered.filter((q) => seenSet.has(q.id)));
+  const combined = [...unseen, ...seen];
+  const target = Math.max(1, Math.min(params.count, combined.length));
+  return combined.slice(0, target).map((q) => ({
+    ...q,
+    pool: 'OFFLINE_PRACTICE',
+  }));
+}
+
+/* ==================== OFFLINE SYNC OUTBOX ==================== */
+
+export function listOfflinePendingSyncItems(): OfflinePendingSyncItem[] {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_SYNC_OUTBOX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as OfflinePendingSyncItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueueOfflineExamSync(userId: string, session: ExamSession): OfflinePendingSyncItem {
+  const existing = listOfflinePendingSyncItems();
+  const item: OfflinePendingSyncItem = {
+    id: `sync_${session.id}`,
+    kind: 'exam_session',
+    userId,
+    title: session.title,
+    completedAt: session.completedAt || new Date().toISOString(),
+    score: session.score,
+    totalQuestions: session.totalQuestions,
+    accuracy: session.accuracy,
+    session,
+    synced: false,
+  };
+  const deduped = [item, ...existing.filter((x) => x.id !== item.id)].slice(0, 60);
+  try {
+    window.localStorage.setItem(OFFLINE_SYNC_OUTBOX_KEY, JSON.stringify(deduped));
+  } catch {
+    // ignore quota errors
+  }
+  return item;
+}
+
+export function markAllOfflineSyncItemsSynced(): void {
+  const existing = listOfflinePendingSyncItems();
+  const updated = existing.map((item) => ({ ...item, synced: true }));
+  try {
+    window.localStorage.setItem(OFFLINE_SYNC_OUTBOX_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSyncedOfflineOutbox(): void {
+  const existing = listOfflinePendingSyncItems().filter((x) => !x.synced);
+  try {
+    window.localStorage.setItem(OFFLINE_SYNC_OUTBOX_KEY, JSON.stringify(existing));
+  } catch {
+    // ignore
+  }
+}
+
+export function triggerFileDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}

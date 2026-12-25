@@ -455,6 +455,8 @@ export function mapArenaPhaseToGameModeKey(phase: string): GameModeToggleKey | n
       return 'reef';
     case 'VOLCANO_ESCAPE':
       return 'volcano';
+    case 'CLOUD_GLIDER':
+      return 'cloud';
     default:
       return null;
   }
@@ -510,6 +512,9 @@ export function mapLoggedGameModeToToggleKey(gameMode: string): GameModeToggleKe
     case 'volcano_escape':
     case 'volcano':
       return 'volcano';
+    case 'cloud_glider':
+    case 'cloud':
+      return 'cloud';
     default:
       return null;
   }

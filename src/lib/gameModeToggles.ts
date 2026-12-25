@@ -19,7 +19,8 @@ export type GameModeToggleKey =
   | 'starlight'
   | 'chrono'
   | 'reef'
-  | 'volcano';
+  | 'volcano'
+  | 'cloud';
 
 export type EnabledGameModesMap = Record<GameModeToggleKey, boolean>;
 
@@ -47,6 +48,7 @@ export const GAME_MODE_TOGGLE_KEYS: readonly GameModeToggleKey[] = [
   'chrono',
   'reef',
   'volcano',
+  'cloud',
 ] as const;
 
 export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
@@ -155,6 +157,13 @@ export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
     shortLabelTh: 'ฝ่าภูเขาไฟลาวา',
     descTh: 'เกม 2D ไต่สะพานคริสตัล 12 แท่นหนีลาวา ตอบโจทย์ 6 วิชาเปิดเกราะ Overdrive ×1.35 และเก็บผลึก 12 ชิ้น',
   },
+  {
+    key: 'cloud',
+    group: 'arcade_2d',
+    labelTh: 'เมืองเมฆาพิทักษ์สายฟ้า (Cloud Kingdom Glider)',
+    shortLabelTh: 'เมืองเมฆาสายฟ้า',
+    descTh: 'เกม 2D ร่อนปีกพลังงานแสงอาทิตย์ผ่านวงแหวนสายลม 12 ด่าน มีสายลมใบ้คำฟรี 1 ครั้งและโหมดสายลมส่ง ×1.4',
+  },
 ] as const;
 
 export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
@@ -173,6 +182,7 @@ export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
   chrono: true,
   reef: true,
   volcano: true,
+  cloud: true,
 };
 
 export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
@@ -191,6 +201,7 @@ export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
   chrono: false,
   reef: false,
   volcano: false,
+  cloud: false,
 };
 
 /**

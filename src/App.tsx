@@ -28,6 +28,7 @@ import {
   ClipboardList,
   FlaskConical,
   Languages,
+  HardDriveDownload,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -159,6 +160,22 @@ import { MathFunLabView } from './views/MathFunLabView';
 import { EnglishFunLabView } from './views/EnglishFunLabView';
 import { LearningBoosterHubView } from './views/LearningBoosterHubView';
 import { ScienceFunLabView } from './views/ScienceFunLabView';
+import { OfflinePackView } from './views/OfflinePackView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import {
+  OfflinePackMeta,
+  enqueueOfflineExamSync,
+  getLastAuthenticatedUserForOffline,
+  getOfflineForceModePref,
+  getStoredOfflinePackMeta,
+  isOfflineUser,
+  listOfflinePendingSyncItems,
+  loadAllOfflineVaultQuestions,
+  loadInstalledOfflinePack,
+  markAllOfflineSyncItemsSynced,
+  saveLastAuthenticatedUserForOffline,
+  selectQuestionsFromOfflineVault,
+} from './lib/offlinePackStore';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
@@ -189,6 +206,39 @@ import {
 } from './lib/learningSuiteTypes';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
+const OFFLINE_LOCAL_STATE_PREFIX = 'smart_m1_offline_state_v1_';
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function loadLocalOfflineStudentState(userId: string): Partial<AppDatabase> | null {
+  try {
+    const raw = window.localStorage.getItem(`${OFFLINE_LOCAL_STATE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppDatabase>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalOfflineStudentState(userId: string, dbState: AppDatabase): void {
+  try {
+    const snapshot = {
+      profile: dbState.profile,
+      activeSessions: dbState.activeSessions.slice(0, 20),
+      history: dbState.history.slice(0, 120),
+      wrongBook: dbState.wrongBook,
+      dailyPretest: dbState.dailyPretest,
+      studyPlan: dbState.studyPlan,
+      targetSchools: dbState.targetSchools,
+    };
+    window.localStorage.setItem(`${OFFLINE_LOCAL_STATE_PREFIX}${userId}`, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const MATH_FOUNDATION_LOCKED_MODULES = new Set<ModuleKey>([
   'game_arena',
@@ -220,6 +270,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'daily_pretest', label: 'Daily Pretest', group: 'หลัก', icon: Flame },
   { key: 'study_planner', label: '90-Day Planner', group: 'หลัก', icon: Calendar },
   { key: 'exam_center', label: 'Exam Center', group: 'หลัก', icon: ClipboardCheck },
+  { key: 'offline_pack', label: 'Offline Pack & Go', group: 'หลัก', icon: HardDriveDownload },
   { key: 'question_bank', label: 'Question Bank', group: 'หลัก', icon: Database },
   { key: 'practice', label: 'Practice Mode', group: 'โหมดสอบและฝึกฝน', icon: BookOpen },
   { key: 'exam', label: 'Exam Mode', group: 'โหมดสอบและฝึกฝน', icon: FileSpreadsheet },
@@ -238,7 +289,13 @@ const NAV_ITEMS: NavItem[] = [
 function isModuleAllowedForRole(mod: ModuleKey, role: UserRole): boolean {
   if (role === 'ADMIN' || role === 'SUPER_ADMIN') return true;
   if (role === 'PARENT') {
-    return mod === 'parent' || mod === 'school_targets' || mod === 'resources' || mod === 'account';
+    return (
+      mod === 'parent' ||
+      mod === 'offline_pack' ||
+      mod === 'school_targets' ||
+      mod === 'resources' ||
+      mod === 'account'
+    );
   }
   // STUDENT role: isolated from Admin Center, Parent Dashboard, Question Bank, and redundant mode links
   return (
@@ -386,6 +443,9 @@ export default function App() {
   const seenGlobalForceSeqRef = useRef<number | null>(null);
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
+  const [offlinePackMeta, setOfflinePackMeta] = useState<OfflinePackMeta | null>(() =>
+    getStoredOfflinePackMeta()
+  );
   const [mathFoundationProgress, setMathFoundationProgress] = useState<UserMathFoundationProgress>(
     () => createDefaultMathFoundationProgress('guest')
   );
@@ -411,6 +471,12 @@ export default function App() {
       setScienceFoundationProgress(createDefaultScienceFoundationProgress('guest'));
       setScienceFoundationLoaded(false);
       autoRedirectedMathRef.current = null;
+      return;
+    }
+    if (isOfflineUser(authUser) || isBrowserOffline()) {
+      setMathFoundationLoaded(true);
+      setEnglishFoundationLoaded(true);
+      setScienceFoundationLoaded(true);
       return;
     }
     let cancelled = false;
@@ -544,10 +610,12 @@ export default function App() {
     ]
   );
 
+  const isOfflineSession = Boolean(isOfflineUser(authUser) || isBrowserOffline());
   const anyFoundationBlocked =
-    mathFoundationGate.isBlocked ||
-    englishFoundationGate.isBlocked ||
-    scienceFoundationGate.isBlocked;
+    !isOfflineSession &&
+    (mathFoundationGate.isBlocked ||
+      englishFoundationGate.isBlocked ||
+      scienceFoundationGate.isBlocked);
   const nextBlockedFoundationModule: ModuleKey = mathFoundationGate.isBlocked
     ? 'math_fun_lab'
     : englishFoundationGate.isBlocked
@@ -594,7 +662,7 @@ export default function App() {
 
   // Dual-channel real-time subscription (Firestore onSnapshot + Authenticated Express SSE)
   useEffect(() => {
-    if (!authUser) {
+    if (!authUser || isOfflineUser(authUser) || isBrowserOffline()) {
       setLiveUserControl(null);
       setLiveGlobalControl(null);
       setForceCloseSignal(null);
@@ -727,7 +795,7 @@ export default function App() {
     };
   }, []);
 
-  // Hydrate strictly isolated per-user state from the authenticated backend
+  // Hydrate strictly isolated per-user state from the authenticated backend (with seamless Offline Vault hydration)
   const hydrateUserWorkspace = useCallback(async (user: AuthUser) => {
     const freshBase = createInitialDatabase();
     const savedCloud =
@@ -735,6 +803,53 @@ export default function App() {
 
     if (savedCloud) {
       freshBase.cloud = { ...freshBase.cloud, ...savedCloud };
+    }
+
+    const offlineMode = isOfflineUser(user) || isBrowserOffline();
+    const localBackup = loadLocalOfflineStudentState(user.id);
+
+    if (offlineMode) {
+      const vaultBundle = await loadInstalledOfflinePack().catch(() => null);
+      const vaultQuestions =
+        vaultBundle && vaultBundle.questions.length > 0
+          ? vaultBundle.questions
+          : OFFLINE_PRACTICE_POOL;
+      if (vaultBundle) {
+        setOfflinePackMeta(vaultBundle.meta);
+      }
+      setSessionQuestionsMap((prev) => {
+        const next = new Map(prev);
+        for (const q of vaultQuestions) next.set(q.id, q);
+        return next;
+      });
+      freshBase.questions = vaultQuestions;
+      freshBase.profile = {
+        ...freshBase.profile,
+        ...(localBackup?.profile ?? {}),
+        name: localBackup?.profile?.name || user.displayName,
+      };
+      if (Array.isArray(localBackup?.history)) freshBase.history = localBackup.history;
+      if (Array.isArray(localBackup?.activeSessions)) {
+        freshBase.activeSessions = localBackup.activeSessions;
+      }
+      if (localBackup?.wrongBook) freshBase.wrongBook = localBackup.wrongBook;
+      if (localBackup?.dailyPretest) {
+        freshBase.dailyPretest = { ...freshBase.dailyPretest, ...localBackup.dailyPretest };
+      }
+      if (localBackup?.studyPlan) {
+        freshBase.studyPlan = { ...freshBase.studyPlan, ...localBackup.studyPlan };
+      }
+      if (Array.isArray(localBackup?.targetSchools) && localBackup.targetSchools.length > 0) {
+        freshBase.targetSchools = localBackup.targetSchools;
+      }
+
+      setCloudSyncError(null);
+      setDb(freshBase);
+      setHydratedUserId(user.id);
+      setActiveModule((prev) =>
+        isModuleAllowedForRole(prev, user.role) ? prev : getDefaultModuleForRole(user.role)
+      );
+      return;
     }
 
     let firestoreLoadError: string | null = null;
@@ -897,6 +1012,32 @@ export default function App() {
         err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลบัญชีจากคลาวด์ได้';
     }
 
+    // Merge any unsynced offline outbox sessions for this user so offline exams are preserved & synced
+    const pendingOfflineSessions = listOfflinePendingSyncItems().filter(
+      (item) => !item.synced && (item.userId === user.id || item.userId === 'offline_pack_student_local')
+    );
+    if (pendingOfflineSessions.length > 0) {
+      const existingIds = new Set(freshBase.history.map((h) => h.id));
+      let addedOffline = 0;
+      for (const item of pendingOfflineSessions) {
+        if (item.session && !existingIds.has(item.session.id)) {
+          freshBase.history.push(item.session);
+          existingIds.add(item.session.id);
+          addedOffline += 1;
+        }
+      }
+      if (addedOffline > 0) {
+        freshBase.history.sort(
+          (a, b) =>
+            new Date(b.completedAt ?? b.updatedAt).getTime() -
+            new Date(a.completedAt ?? a.updatedAt).getTime()
+        );
+        needsHistoryBackfill = true;
+      }
+    }
+
+    saveLocalOfflineStudentState(user.id, freshBase);
+
     setCloudSyncError(
       firestoreLoadError
         ? `โหลดข้อมูลจากคลาวด์ไม่สำเร็จ: ${firestoreLoadError}`
@@ -908,7 +1049,7 @@ export default function App() {
       isModuleAllowedForRole(prev, user.role) ? prev : getDefaultModuleForRole(user.role)
     );
 
-    // If SQLite holds completed exams not yet synced to Firestore, backfill them immediately so Parent Dashboard matches
+    // If SQLite or Offline Outbox holds completed exams not yet synced to Firestore, backfill them immediately so Parent Dashboard matches
     if (needsHistoryBackfill && user.role !== 'PARENT') {
       void saveStudentState({
         profile: freshBase.profile,
@@ -918,13 +1059,19 @@ export default function App() {
         dailyPretest: freshBase.dailyPretest,
         studyPlan: freshBase.studyPlan,
         targetSchools: freshBase.targetSchools,
-      }).catch((err) => {
-        setCloudSyncError(
-          err instanceof Error
-            ? `ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ: ${err.message}`
-            : 'ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ'
-        );
-      });
+      })
+        .then(() => {
+          if (pendingOfflineSessions.length > 0) {
+            markAllOfflineSyncItemsSynced();
+          }
+        })
+        .catch((err) => {
+          setCloudSyncError(
+            err instanceof Error
+              ? `ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ: ${err.message}`
+              : 'ซิงก์ประวัติการสอบย้อนหลังขึ้นคลาวด์ไม่สำเร็จ'
+          );
+        });
     }
   }, []);
 
@@ -932,16 +1079,40 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let connectionChecked = false;
+    let authSettled = false;
+
+    const offlineTimeout = isBrowserOffline()
+      ? window.setTimeout(() => {
+          if (!active || authSettled) return;
+          authSettled = true;
+          const cachedUser = getLastAuthenticatedUserForOffline();
+          if (cachedUser) {
+            setAuthUser(cachedUser);
+            setActiveModule((prev) =>
+              isModuleAllowedForRole(prev, cachedUser.role)
+                ? prev
+                : getDefaultModuleForRole(cachedUser.role)
+            );
+            void hydrateUserWorkspace(cachedUser);
+          }
+          setAuthChecked(true);
+        }, 1800)
+      : null;
 
     const unsub = subscribeAuthSession((res) => {
       if (!active) return;
+      authSettled = true;
+      if (offlineTimeout !== null) window.clearTimeout(offlineTimeout);
       if (res.user) {
+        if (!isOfflineUser(res.user)) {
+          saveLastAuthenticatedUserForOffline(res.user);
+        }
         setPendingAuthState(null);
         setAuthUser(res.user);
         setActiveModule((prev) =>
           isModuleAllowedForRole(prev, res.user!.role) ? prev : getDefaultModuleForRole(res.user!.role)
         );
-        if (!connectionChecked) {
+        if (!connectionChecked && !isBrowserOffline()) {
           connectionChecked = true;
           void testFirestoreConnection().then((status) => {
             if (active && status.offline) {
@@ -962,6 +1133,7 @@ export default function App() {
 
     return () => {
       active = false;
+      if (offlineTimeout !== null) window.clearTimeout(offlineTimeout);
       unsub();
     };
   }, [hydrateUserWorkspace]);
@@ -987,6 +1159,11 @@ export default function App() {
       if (!authUser || hydratedUserId !== authUser.id) return false;
       if (authUser.role === 'PARENT') return true;
       const target = snapshot ?? dbRef.current;
+      saveLocalOfflineStudentState(authUser.id, target);
+      if (isOfflineUser(authUser) || isBrowserOffline()) {
+        setCloudSyncError(null);
+        return true;
+      }
       try {
         await saveStudentState({
           profile: target.profile,
@@ -998,6 +1175,7 @@ export default function App() {
           targetSchools: target.targetSchools,
         });
         setCloudSyncError(null);
+        markAllOfflineSyncItemsSynced();
         return true;
       } catch (err) {
         console.error('[Firestore Sync] Failed to save student state/history:', err);
@@ -1131,20 +1309,29 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     (user: AuthUser) => {
+      if (!isOfflineUser(user)) {
+        saveLastAuthenticatedUserForOffline(user);
+      }
       setAuthUser(user);
       setRunningSessionId(null);
       setCompletedPreviewSession(null);
-      setActiveModule(getDefaultModuleForRole(user.role));
+      const nextDefaultModule: ModuleKey =
+        isOfflineUser(user) && !getStoredOfflinePackMeta()
+          ? 'offline_pack'
+          : getDefaultModuleForRole(user.role);
+      setActiveModule(nextDefaultModule);
       void hydrateUserWorkspace(user);
-      void logUserActivityEvent({
-        category: 'AUTH',
-        eventType: 'USER_LOGIN',
-        moduleKey: getDefaultModuleForRole(user.role),
-        screenLabel: 'เข้าสู่ระบบ',
-        activityState: 'ACTIVE',
-        title: `${user.displayName} เข้าสู่ระบบ (${user.role})`,
-        detail: `เริ่มใช้งานระบบด้วยบัญชี ${user.email}`,
-      });
+      if (!isOfflineUser(user) && !isBrowserOffline()) {
+        void logUserActivityEvent({
+          category: 'AUTH',
+          eventType: 'USER_LOGIN',
+          moduleKey: nextDefaultModule,
+          screenLabel: 'เข้าสู่ระบบ',
+          activityState: 'ACTIVE',
+          title: `${user.displayName} เข้าสู่ระบบ (${user.role})`,
+          detail: `เริ่มใช้งานระบบด้วยบัญชี ${user.email}`,
+        });
+      }
     },
     [hydrateUserWorkspace]
   );
@@ -1153,7 +1340,8 @@ export default function App() {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
-    if (authUser) {
+    const skipNetwork = isOfflineUser(authUser) || isBrowserOffline();
+    if (authUser && !skipNetwork) {
       await logUserActivityEvent({
         category: 'AUTH',
         eventType: 'USER_LOGOUT',
@@ -1164,7 +1352,9 @@ export default function App() {
         detail: 'ผู้ใช้งานกดออกจากระบบเรียบร้อย',
       });
     }
-    await logoutSession();
+    if (!skipNetwork) {
+      await logoutSession().catch(() => {});
+    }
     clearCachedAccessToken();
     setAuthUser(null);
     setHydratedUserId(null);
@@ -1516,6 +1706,64 @@ export default function App() {
     });
   }, []);
 
+  const launchFromOfflineVault = useCallback(
+    async (params: {
+      mode: ExamModeType;
+      title: string;
+      subject?: SubjectKey | 'all';
+      subjects?: SubjectKey[];
+      difficulty?: Difficulty | 'all';
+      gradeLevel?: GradeLevel | 'all';
+      count?: number;
+      questionIds?: string[];
+      timeLimitSec?: number | null;
+      perQuestionTargetSec?: number | null;
+      seenQuestionIds?: string[];
+    }) => {
+      const vaultAll = await loadAllOfflineVaultQuestions();
+      const picked = selectQuestionsFromOfflineVault(vaultAll, {
+        subject: params.subject ?? 'all',
+        subjects: params.subjects,
+        gradeLevel: params.gradeLevel ?? 'all',
+        difficulty: params.difficulty ?? 'all',
+        count: params.count ?? 20,
+        questionIds: params.questionIds,
+        seenQuestionIds: params.seenQuestionIds,
+      });
+      if (picked.length === 0) {
+        setExamErrorBanner('ไม่พบข้อสอบในคลังออฟไลน์ กรุณาไปที่หน้า Offline Pack & Go เพื่อดาวน์โหลดหรือนำเข้าชุดข้อสอบ');
+        return;
+      }
+      mergeSessionQuestionsIntoMemory(picked);
+      const session = createExamSession({
+        mode: params.mode,
+        title: params.title.includes('ออฟไลน์') ? params.title : `${params.title} [Offline Vault]`,
+        subjectFilter: params.subject ?? 'all',
+        questions: picked,
+        timeLimitSec: params.timeLimitSec ?? null,
+        perQuestionTargetSec: params.perQuestionTargetSec ?? null,
+      });
+      setPendingShortfall(null);
+      setCompletedPreviewSession(null);
+      setDb((prev) => ({
+        ...prev,
+        activeSessions: [session, ...prev.activeSessions],
+        logs: [
+          createLogEntry(
+            'INFO',
+            'OfflinePackEngine',
+            'START_OFFLINE_SESSION',
+            `เริ่มทำข้อสอบออฟไลน์ ${session.title} (${picked.length} ข้อ)`
+          ),
+          ...prev.logs,
+        ].slice(0, 300),
+      }));
+      setRunningSessionId(session.id);
+      setMobileMenuOpen(false);
+    },
+    [mergeSessionQuestionsIntoMemory]
+  );
+
   const launchServerExam = useCallback(
     async (
       params: {
@@ -1537,17 +1785,26 @@ export default function App() {
       shortfallResolution?: UnseenShortfallResolution
     ) => {
       setExamErrorBanner(null);
-      try {
-        const clientSeenIds =
-          !params.questionIds || params.questionIds.length === 0
-            ? Array.from(
-                new Set(
-                  [...db.history, ...db.activeSessions].flatMap((s) =>
-                    Array.isArray(s.questionIds) ? s.questionIds : []
-                  )
+      const clientSeenIds =
+        !params.questionIds || params.questionIds.length === 0
+          ? Array.from(
+              new Set(
+                [...db.history, ...db.activeSessions].flatMap((s) =>
+                  Array.isArray(s.questionIds) ? s.questionIds : []
                 )
               )
-            : undefined;
+            )
+          : undefined;
+
+      if (isOfflineUser(authUser) || isBrowserOffline() || getOfflineForceModePref()) {
+        await launchFromOfflineVault({
+          ...params,
+          seenQuestionIds: clientSeenIds,
+        });
+        return;
+      }
+
+      try {
         const res = await createSecureExamSession({
           ...params,
           ...(clientSeenIds && clientSeenIds.length > 0 ? { seenQuestionIds: clientSeenIds } : {}),
@@ -1588,12 +1845,26 @@ export default function App() {
           });
           return;
         }
-        const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างชุดข้อสอบจากเซิร์ฟเวอร์ได้';
+        const rawMsg = err instanceof Error ? err.message : '';
+        const isNetworkDrop =
+          isBrowserOffline() ||
+          rawMsg.includes('Failed to fetch') ||
+          rawMsg.includes('NetworkError') ||
+          rawMsg.includes('Load failed') ||
+          rawMsg.includes('network');
+        if (isNetworkDrop) {
+          await launchFromOfflineVault({
+            ...params,
+            seenQuestionIds: clientSeenIds,
+          });
+          return;
+        }
+        const msg = rawMsg || 'ไม่สามารถสร้างชุดข้อสอบจากเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
         appendLog('ERROR', 'SecureExamEngine', 'START_SESSION_FAIL', msg);
       }
     },
-    [db.history, db.activeSessions, mergeSessionQuestionsIntoMemory, appendLog]
+    [authUser, db.history, db.activeSessions, launchFromOfflineVault, mergeSessionQuestionsIntoMemory, appendLog]
   );
 
   const handleResolveShortfall = useCallback(
@@ -1609,24 +1880,73 @@ export default function App() {
     [pendingShortfall, resolvingShortfall, launchServerExam]
   );
 
+  const handleLaunchOfflineVaultExam = useCallback(
+    (params: {
+      mode: ExamModeType;
+      subject: SubjectKey | 'all';
+      gradeLevel: GradeLevel | 'all';
+      count: number;
+      timeLimitSec: number | null;
+      title: string;
+      questions: Question[];
+    }) => {
+      setExamErrorBanner(null);
+      const tagged = params.questions.map((q) => ({ ...q, pool: 'OFFLINE_PRACTICE' as const }));
+      mergeSessionQuestionsIntoMemory(tagged);
+      const session = createExamSession({
+        mode: params.mode,
+        title: params.title,
+        subjectFilter: params.subject,
+        questions: tagged,
+        timeLimitSec: params.timeLimitSec,
+        perQuestionTargetSec: params.mode === 'speed' ? 30 : null,
+      });
+      setCompletedPreviewSession(null);
+      setDb((prev) => ({
+        ...prev,
+        activeSessions: [session, ...prev.activeSessions],
+      }));
+      setRunningSessionId(session.id);
+      setMobileMenuOpen(false);
+    },
+    [mergeSessionQuestionsIntoMemory]
+  );
+
+  const handleSyncOfflineOutbox = useCallback(async (): Promise<number> => {
+    const pendingBefore = listOfflinePendingSyncItems().filter((x) => !x.synced).length;
+    const ok = await flushStudentStateToCloud(dbRef.current);
+    if (ok) {
+      markAllOfflineSyncItemsSynced();
+      return pendingBefore;
+    }
+    return 0;
+  }, [flushStudentStateToCloud]);
+
   const handleStartOfflinePractice = () => {
     setExamErrorBanner(null);
-    mergeSessionQuestionsIntoMemory(OFFLINE_PRACTICE_POOL);
-    const session = createExamSession({
-      mode: 'practice',
-      title: `ชุดฝึกออฟไลน์แยกคลัง (${OFFLINE_PRACTICE_POOL.length} ข้อ · ครบ 6 วิชา)`,
-      subjectFilter: 'all',
-      questions: OFFLINE_PRACTICE_POOL,
-      timeLimitSec: null,
-      perQuestionTargetSec: null,
+    void loadAllOfflineVaultQuestions().then((vaultQuestions) => {
+      const picked = selectQuestionsFromOfflineVault(vaultQuestions, {
+        subject: 'all',
+        gradeLevel: 'all',
+        count: Math.min(20, vaultQuestions.length),
+      });
+      mergeSessionQuestionsIntoMemory(picked);
+      const session = createExamSession({
+        mode: 'practice',
+        title: `ชุดฝึกออฟไลน์ในเครื่อง (${picked.length} ข้อ · คลัง ${vaultQuestions.length.toLocaleString()} ข้อ)`,
+        subjectFilter: 'all',
+        questions: picked,
+        timeLimitSec: null,
+        perQuestionTargetSec: null,
+      });
+      setCompletedPreviewSession(null);
+      setDb((prev) => ({
+        ...prev,
+        activeSessions: [session, ...prev.activeSessions],
+      }));
+      setRunningSessionId(session.id);
+      setMobileMenuOpen(false);
     });
-    setCompletedPreviewSession(null);
-    setDb((prev) => ({
-      ...prev,
-      activeSessions: [session, ...prev.activeSessions],
-    }));
-    setRunningSessionId(session.id);
-    setMobileMenuOpen(false);
   };
 
   const handleStartConfiguredExam = (config: {
@@ -2047,6 +2367,10 @@ export default function App() {
         setCompletedPreviewSession(evaluated);
         setRunningSessionId(null);
 
+        if (!evaluated.serverManaged && authUser) {
+          enqueueOfflineExamSync(authUser.id, evaluated);
+        }
+
         // Await authoritative cloud persistence so Parent Dashboard & Exam History stay strictly in sync
         await flushStudentStateToCloud(nextDb);
       } catch (err) {
@@ -2058,6 +2382,7 @@ export default function App() {
       }
     },
     [
+      authUser,
       isSubmittingExam,
       mergeSessionQuestionsIntoMemory,
       questionMap,
@@ -2549,6 +2874,7 @@ export default function App() {
           initialPendingState={pendingAuthState}
           onAuthenticated={handleAuthenticated}
         />
+        <OfflineIndicator packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0} />
       </>
     );
   }
@@ -2772,6 +3098,30 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {!runningSession && (
+              <>
+                <PWAInstallButton compact className="hidden sm:inline-flex" />
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('offline_pack')}
+                  title="Offline Pack & Go — จัดการชุดข้อสอบออฟไลน์และส่งออกไฟล์พกพา"
+                  className={`hidden md:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    activeModule === 'offline_pack'
+                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                      : offlinePackMeta
+                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <HardDriveDownload className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {offlinePackMeta
+                      ? `Pack & Go (${offlinePackMeta.totalQuestions.toLocaleString()})`
+                      : 'Pack & Go'}
+                  </span>
+                </button>
+              </>
+            )}
             {!runningSession && authUser.role !== 'PARENT' && (
               <div className="relative">
                 <button
@@ -3383,6 +3733,15 @@ export default function App() {
                   />
                 )}
 
+              {activeModule === 'offline_pack' && isModuleAllowedForRole('offline_pack', authUser.role) && (
+                <OfflinePackView
+                  studentName={db.profile.name || authUser.displayName}
+                  onLaunchOfflineVaultExam={handleLaunchOfflineVaultExam}
+                  onSyncPendingSessions={handleSyncOfflineOutbox}
+                  onPackUpdated={(meta) => setOfflinePackMeta(meta)}
+                />
+              )}
+
               {activeModule === 'question_bank' && isModuleAllowedForRole('question_bank', authUser.role) && (
                 <QuestionBankView
                   db={db}
@@ -3537,6 +3896,11 @@ export default function App() {
         onAcknowledgeAlert={handleAcknowledgeLiveAlert}
         onDismissForceCloseNotice={() => setForceCloseNotice(null)}
         onLogout={() => void handleLogout()}
+      />
+
+      <OfflineIndicator
+        packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0}
+        onOpenOfflineHub={() => handleNavigate('offline_pack')}
       />
     </div>
   );

@@ -51,6 +51,7 @@ const VALID_GAME_MODES = new Set([
   'chrono_express',
   'deep_sea_reef',
   'volcano_escape',
+  'cloud_glider',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -72,6 +73,7 @@ const VALID_COIN_SOURCES = new Set([
   'chrono_express',
   'deep_sea_reef',
   'volcano_escape',
+  'cloud_glider',
   'pvp_1v1',
   'classroom_tournament',
   'team_2v2',
@@ -886,6 +888,7 @@ export function createActivityMonitorRouter(
       chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
       deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
       volcano_escape: 'ฝ่าภูเขาไฟลาวาความรู้',
+      cloud_glider: 'เมืองเมฆาพิทักษ์สายฟ้า',
     };
 
     const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);

@@ -38,6 +38,7 @@ import { createAdminCommandRouter } from './adminCommandRoutes.ts';
 import { createLearningSuiteRouter } from './learningSuiteRoutes.ts';
 import { createMultiplayerHub } from './multiplayerRoutes.ts';
 import type { MultiplayerHub } from './multiplayerRoutes.ts';
+import { createOfflinePackRouter } from './offlinePackRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import type { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
@@ -2593,6 +2594,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   });
   router.use(mpHub.router);
   options.onMultiplayerHubCreated?.(mpHub);
+
+  // Offline Pack & Go Bundler (Summary + Verified Balanced Question Vault Export)
+  router.use(
+    createOfflinePackRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
 
   return router;
 }

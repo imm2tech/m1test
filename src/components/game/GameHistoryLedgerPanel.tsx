@@ -44,9 +44,11 @@ type ModeFilter =
   | 'starlight_shield'
   | 'chrono_express'
   | 'deep_sea_reef'
-  | 'volcano_escape';
+  | 'volcano_escape'
+  | 'cloud_glider';
 
 const SOURCE_LABELS: Record<string, string> = {
+  cloud_glider: 'เมืองเมฆาพิทักษ์สายฟ้า',
   volcano_escape: 'ฝ่าภูเขาไฟลาวาความรู้',
   deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
   chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
@@ -473,6 +475,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                   { key: 'chrono_express', label: 'รถไฟด่วนกาลเวลา' },
                   { key: 'deep_sea_reef', label: 'เรือดำน้ำใต้สมุทร' },
                   { key: 'volcano_escape', label: 'ฝ่าภูเขาไฟลาวา' },
+                  { key: 'cloud_glider', label: 'เมืองเมฆาสายฟ้า' },
                 ] as const
               ).map((m) => (
                 <button
@@ -633,6 +636,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                   { key: 'chrono_express', label: 'รถไฟด่วนกาลเวลา' },
                   { key: 'deep_sea_reef', label: 'เรือดำน้ำใต้สมุทร' },
                   { key: 'volcano_escape', label: 'ฝ่าภูเขาไฟลาวา' },
+                  { key: 'cloud_glider', label: 'เมืองเมฆาสายฟ้า' },
                 ] as const
               ).map((m) => (
                 <button
