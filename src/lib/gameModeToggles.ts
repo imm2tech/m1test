@@ -18,7 +18,8 @@ export type GameModeToggleKey =
   | 'island'
   | 'starlight'
   | 'chrono'
-  | 'reef';
+  | 'reef'
+  | 'volcano';
 
 export type EnabledGameModesMap = Record<GameModeToggleKey, boolean>;
 
@@ -45,6 +46,7 @@ export const GAME_MODE_TOGGLE_KEYS: readonly GameModeToggleKey[] = [
   'starlight',
   'chrono',
   'reef',
+  'volcano',
 ] as const;
 
 export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
@@ -146,6 +148,13 @@ export const GAME_MODE_TOGGLE_CATALOG: readonly GameModeToggleMeta[] = [
     shortLabelTh: 'เรือดำน้ำใต้สมุทร',
     descTh: 'เกม 60fps บังคับเรือดำน้ำลึก 1,200 ม. ยิงคลื่นโซนาร์เก็บสมบัติ 12 ชิ้น พร้อมโหมดเรืองแสง ×2',
   },
+  {
+    key: 'volcano',
+    group: 'arcade_2d',
+    labelTh: 'ฝ่าภูเขาไฟลาวาความรู้ (Volcano Core Escape)',
+    shortLabelTh: 'ฝ่าภูเขาไฟลาวา',
+    descTh: 'เกม 2D ไต่สะพานคริสตัล 12 แท่นหนีลาวา ตอบโจทย์ 6 วิชาเปิดเกราะ Overdrive ×1.35 และเก็บผลึก 12 ชิ้น',
+  },
 ] as const;
 
 export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
@@ -163,6 +172,7 @@ export const DEFAULT_ENABLED_GAME_MODES: EnabledGameModesMap = {
   starlight: true,
   chrono: true,
   reef: true,
+  volcano: true,
 };
 
 export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
@@ -180,6 +190,7 @@ export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
   starlight: false,
   chrono: false,
   reef: false,
+  volcano: false,
 };
 
 /**

@@ -25,7 +25,8 @@ export type GameModeKey =
   | 'treasure_island'
   | 'starlight_shield'
   | 'chrono_express'
-  | 'deep_sea_reef';
+  | 'deep_sea_reef'
+  | 'volcano_escape';
 
 export type CoinLedgerSourceType =
   | 'boss_battle'
@@ -41,6 +42,7 @@ export type CoinLedgerSourceType =
   | 'starlight_shield'
   | 'chrono_express'
   | 'deep_sea_reef'
+  | 'volcano_escape'
   | 'quest_claim'
   | 'game_goal_bonus'
   | 'math_foundation_bonus'

@@ -453,6 +453,8 @@ export function mapArenaPhaseToGameModeKey(phase: string): GameModeToggleKey | n
       return 'chrono';
     case 'DEEP_SEA_REEF':
       return 'reef';
+    case 'VOLCANO_ESCAPE':
+      return 'volcano';
     default:
       return null;
   }
@@ -505,6 +507,9 @@ export function mapLoggedGameModeToToggleKey(gameMode: string): GameModeToggleKe
     case 'deep_sea_reef':
     case 'reef':
       return 'reef';
+    case 'volcano_escape':
+    case 'volcano':
+      return 'volcano';
     default:
       return null;
   }

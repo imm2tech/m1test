@@ -65,6 +65,7 @@ import {
   CASTLE_DEFENSE_IMAGE_SRC,
   CHRONO_EXPRESS_IMAGE_SRC,
   DEEP_SEA_REEF_IMAGE_SRC,
+  VOLCANO_ESCAPE_IMAGE_SRC,
   CHEST_SPIN_COST,
   ChestRewardResult,
   GameArenaProfile,
@@ -178,6 +179,12 @@ import {
   DeepSeaSubGame,
   DeepSeaSubResult,
 } from '../components/game/DeepSeaSubGame';
+import {
+  VOLCANO_DECK_META,
+  VolcanoDeckKey,
+  VolcanoEscapeGame,
+  VolcanoEscapeResult,
+} from '../components/game/VolcanoEscapeGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import {
   CoinAdjustmentRecord,
@@ -235,6 +242,7 @@ type ArenaPhase =
   | 'STARLIGHT_SHIELD'
   | 'CHRONO_EXPRESS'
   | 'DEEP_SEA_REEF'
+  | 'VOLCANO_ESCAPE'
   | 'SUMMARY';
 type HubTab =
   | GameModeToggleKey
@@ -568,6 +576,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [starlightDeckKey, setStarlightDeckKey] = useState<StarlightDeckKey>('all');
   const [chronoDeckKey, setChronoDeckKey] = useState<ChronoDeckKey>('all');
   const [reefDeckKey, setReefDeckKey] = useState<ReefDeckKey>('all');
+  const [volcanoDeckKey, setVolcanoDeckKey] = useState<VolcanoDeckKey>('all');
   const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
@@ -580,6 +589,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [starlightBannerFailed, setStarlightBannerFailed] = useState(false);
   const [chronoBannerFailed, setChronoBannerFailed] = useState(false);
   const [reefBannerFailed, setReefBannerFailed] = useState(false);
+  const [volcanoBannerFailed, setVolcanoBannerFailed] = useState(false);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
@@ -620,6 +630,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     bestStarlightScore: p.bestStarlightScore,
     bestChronoScore: p.bestChronoScore,
     bestReefScore: p.bestReefScore,
+    bestVolcanoScore: p.bestVolcanoScore,
     bestBlitzScore: p.bestBlitzScore,
     bestCombo: p.bestCombo,
     totalBossDefeats: Object.values(p.bossDefeats).reduce((sum, n) => sum + n, 0),
@@ -2881,6 +2892,97 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, showToast, triggerConfetti, userId]
   );
 
+  const handleVolcanoEscapeComplete = useCallback(
+    (res: VolcanoEscapeResult) => {
+      if (res.victory || res.score >= 700) {
+        triggerConfetti();
+      }
+      const prevEvo = getPetEvolution(profileRef.current.xp);
+      const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const volcanoGate = applyRunCoinAccuracyGate({
+        rawBonusCoins: res.coinsEarned,
+        rawEvoBonus: rawEvoCoinBonus,
+        correctCount: res.correctCount,
+        answeredCount: res.answeredCount,
+      });
+      const finalBonusCoins = volcanoGate.gatedBonusCoins;
+      const evoCoinBonus = volcanoGate.gatedEvoBonus;
+      const totalCoins = volcanoGate.totalCoins;
+      const coinBreakdown: CoinBreakdownItem[] = volcanoGate.blocked
+        ? [{ label: volcanoGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
+        : [...res.coinBreakdown];
+      if (evoCoinBonus > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (volcanoGate.blocked && volcanoGate.reasonTh) {
+        showToast(volcanoGate.reasonTh);
+      }
+      const deckMeta = VOLCANO_DECK_META[res.deckKey];
+      const accuracy =
+        res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: 'volcano_finish',
+          bonusCoins: finalBonusCoins,
+          bonusXp: res.xpEarned,
+          volcanoScore: res.score,
+          correctDelta: res.correctCount,
+          maxComboInRun: res.maxCombo,
+        });
+        updatedProfileSnap = next;
+        return next;
+      });
+      const finalBalance =
+        (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      appendLocalCoinLedger(userId, {
+        sourceType: 'volcano_escape',
+        sourceLabel: `ฝ่าภูเขาไฟลาวาความรู้: ${deckMeta.titleTh}`,
+        deltaCoins: totalCoins,
+        deltaXp: res.xpEarned,
+        balanceAfter: finalBalance,
+        detail: `ไต่สูง ${res.maxAltitudeMeters} ม. · ${res.platformsCleared} แท่น · ${res.score} แต้ม · แม่นยำ ${accuracy}%`,
+        breakdown: coinBreakdown,
+      });
+      setLedgerRefreshKey((k) => k + 1);
+
+      void logUserGameRun({
+        gameMode: 'volcano_escape',
+        title: `ฝ่าภูเขาไฟลาวาความรู้: ${deckMeta.titleTh}`,
+        subjectFilter: res.deckKey,
+        victory: res.victory,
+        score: res.score,
+        totalItems: Math.max(res.answeredCount, res.correctCount),
+        accuracy,
+        maxCombo: res.maxCombo,
+        floorsCleared: res.platformsCleared,
+        starsEarned: res.starsEarned,
+        activeSec: res.activeSec,
+        coinsEarned: totalCoins,
+        xpEarned: res.xpEarned,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          maxAltitudeMeters: res.maxAltitudeMeters,
+          crystalsFound: res.crystalsFound.length,
+          overdriveCount: res.overdriveCount,
+          spamFlags: res.spamFlags,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
+      });
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel: `สรุปผลฝ่าภูเขาไฟลาวาความรู้ (${res.score} แต้ม · ${res.maxAltitudeMeters} ม.)`,
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
+    },
+    [applyRunCoinAccuracyGate, buildCompactProfileSnapshot, commitProfile, showToast, triggerConfetti, userId]
+  );
+
   const petReactionLine = useMemo(() => {
     if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
       if (combo >= 5) return `${profile.petName}: สุดยอดไปเลย! คอมโบ x${combo} บอสสั่นแล้ว!`;
@@ -3311,6 +3413,25 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       />,
       `reef:${reefDeckKey}`,
       'science'
+    );
+  }
+
+  /* ==================== 2D ARCADE MODE: VOLCANO CORE ESCAPE ==================== */
+  if (phase === 'VOLCANO_ESCAPE') {
+    return renderMiniGameWithScratchpad(
+      <VolcanoEscapeGame
+        userId={userId}
+        deckKey={volcanoDeckKey}
+        bestScore={profile.bestVolcanoScore}
+        antiGuessingPolicy={antiGuessingPolicy}
+        onComplete={handleVolcanoEscapeComplete}
+        onExit={() => {
+          setScratchpadOpen(false);
+          setPhase('HUB');
+        }}
+      />,
+      `volcano:${volcanoDeckKey}`,
+      volcanoDeckKey === 'lang_soc' ? 'english' : 'math'
     );
   }
 
@@ -4179,6 +4300,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 { key: 'starlight', label: 'หอดูดาวจักรวาล', icon: Telescope },
                 { key: 'chrono', label: 'รถไฟด่วนกาลเวลา', icon: TrainFront },
                 { key: 'reef', label: 'เรือดำน้ำใต้สมุทร', icon: Waves },
+                { key: 'volcano', label: 'ฝ่าภูเขาไฟลาวา', icon: Flame },
               ] as const
             )
               .filter((tab) => enabledGameModes[tab.key])
@@ -5427,6 +5549,76 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   >
                     <Waves className="h-3.5 w-3.5 text-cyan-300" />
                     เริ่มภารกิจดำน้ำ
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: 2D ARCADE — VOLCANO CORE ESCAPE */}
+      {hubTab === 'volcano' && enabledGameModes.volcano && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="relative h-48 w-full bg-slate-950 sm:h-56">
+            {!volcanoBannerFailed && (
+              <img
+                src={VOLCANO_ESCAPE_IMAGE_SRC}
+                alt="ฝ่าภูเขาไฟลาวาความรู้"
+                referrerPolicy="no-referrer"
+                onError={() => setVolcanoBannerFailed(true)}
+                className="h-full w-full object-cover opacity-85"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-orange-950/45 to-transparent" />
+            <div className="absolute bottom-5 left-6 right-6 text-white">
+              <div className="text-xs font-semibold text-amber-300 tabular-nums">
+                โหมด 2D Volcano Core Escape · สถิติสูงสุดของคุณคือ {profile.bestVolcanoScore} คะแนน
+              </div>
+              <h2 className="mt-1 text-xl font-bold sm:text-2xl">
+                ฝ่าภูเขาไฟลาวาความรู้ (Volcano Core Escape)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
+                ไต่สะพานคริสตัลออบซิเดียน 12 แท่นหนีลาวาที่กำลังพุ่งสูง ตอบโจทย์ 6 วิชาเปิดเกราะ Overdrive ×1.35 สะสมผลึกภูเขาไฟ 12 ชิ้น พร้อมกระดาษทดในตัว
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(Object.entries(VOLCANO_DECK_META) as Array<
+                [VolcanoDeckKey, (typeof VOLCANO_DECK_META)[VolcanoDeckKey]]
+              >).map(([key, deck]) => (
+                <div
+                  key={key}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold text-orange-700">{deck.badgeText}</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-900">{deck.titleTh}</div>
+                    <p className="mt-1 text-xs text-slate-600">{deck.subtitleTh}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVolcanoDeckKey(key);
+                      sideGameStartMsRef.current = Date.now();
+                      playPowerUpSound();
+                      setPhase('VOLCANO_ESCAPE');
+                      void logUserActivityEvent({
+                        category: 'GAME',
+                        eventType: 'GAME_STARTED',
+                        moduleKey: 'game_arena',
+                        screenLabel: `ฝ่าภูเขาไฟลาวาความรู้: ${deck.titleTh}`,
+                        activityState: 'IN_GAME',
+                        title: `เริ่มภารกิจฝ่าภูเขาไฟลาวา: ${deck.titleTh}`,
+                        detail: deck.subtitleTh,
+                      });
+                    }}
+                    className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Flame className="h-3.5 w-3.5 text-amber-300" />
+                    เริ่มภารกิจฝ่าภูเขาไฟ
                   </button>
                 </div>
               ))}
