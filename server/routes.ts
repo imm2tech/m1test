@@ -41,7 +41,8 @@ import { createMultiplayerHub } from './multiplayerRoutes.ts';
 import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { createOfflinePackRouter } from './offlinePackRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
-import type { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { getTursoUser } from './tursoStore.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
@@ -291,8 +292,12 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     return next();
   });
 
-  // Server-side Authentication Middleware (verifies Bearer OR HttpOnly Cookie against hashed SQLite session)
-  const requireAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  // Server-side Authentication Middleware. Firebase ID tokens (JWT, 3 parts)
+  // are verified with role/status from Turso; legacy opaque session tokens
+  // still check the SQLite session table. Previously every token was checked
+  // only against SQLite sessions, so Firebase users got Invalid session
+  // after each deploy wiped the ephemeral session table.
+  const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     let rawToken = '';
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
@@ -304,6 +309,50 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
     if (!rawToken) {
       return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    if (rawToken.split('.').length === 3) {
+      try {
+        const resolver = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
+        const principal = await resolver(rawToken, {
+          tokenVerifier: options.googleTokenVerifier,
+        });
+        if (principal.status === 'SUSPENDED') {
+          return res.status(403).json({ error: 'Account has been suspended by an administrator' });
+        }
+        if (principal.status !== 'ACTIVE') {
+          return res.status(403).json({ error: 'Account is pending administrator approval' });
+        }
+        const tursoUser = await getTursoUser(principal.id).catch(() => null);
+        const nowIso = new Date().toISOString();
+        req.authUser = {
+          id: principal.id,
+          username: tursoUser?.username ?? '',
+          email: principal.email,
+          display_name: principal.displayName,
+          role: principal.role,
+          status: principal.status,
+          auth_provider: tursoUser?.authProvider ?? 'firebase',
+          google_sub: principal.id,
+          password_hash: null,
+          password_salt: null,
+          recovery_key_hash: null,
+          email_verified: tursoUser?.emailVerified ? 1 : 0,
+          parental_consent_accepted: tursoUser?.parentalConsentAccepted ? 1 : 0,
+          parental_consent_at: tursoUser?.parentalConsentAt ?? null,
+          created_at: tursoUser?.createdAt ?? nowIso,
+          updated_at: tursoUser?.updatedAt ?? nowIso,
+          last_login_at: tursoUser?.lastLoginAt ?? null,
+        };
+        req.authSessionId = `firebase:${principal.id}`;
+        return next();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        if (message === 'EMAIL_NOT_VERIFIED') {
+          return res.status(403).json({ error: 'Email verification required' });
+        }
+        return res.status(401).json({ error: 'Invalid session' });
+      }
     }
 
     const tokenHash = sha256Hex(rawToken);
