@@ -258,7 +258,9 @@ const MATH_FOUNDATION_LOCKED_MODULES = new Set<ModuleKey>([
   'game_arena',
   'exam_center',
   'daily_pretest',
-  'study_planner',
+  // study_planner is view-only plan information, not an exam/game mode:
+  // it must stay reachable before Fun Lab foundations are passed,
+  // otherwise the "เปิดแผน 90 วัน" reminder button silently redirects.
   'weak_point',
   'wrong_book',
   'smart_learning',
