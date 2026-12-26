@@ -1260,7 +1260,22 @@ export default function App() {
           ? prev
           : getDefaultModuleForRole(cachedUserNow.role)
       );
-      void hydrateUserWorkspace(cachedUserNow);
+      // โหลดเฉพาะข้อมูลในเครื่องก่อน ห้ามเรียกคลาวด์จนกว่า Firebase จะยืนยันตัวตนเสร็จ
+      const localBackup = loadLocalOfflineStudentState(cachedUserNow.id);
+      if (localBackup) {
+        setDb((prev) => ({
+          ...prev,
+          ...(localBackup.profile ? { profile: { ...prev.profile, ...localBackup.profile } } : {}),
+          ...(Array.isArray(localBackup.history) ? { history: localBackup.history } : {}),
+          ...(Array.isArray(localBackup.activeSessions)
+            ? { activeSessions: localBackup.activeSessions }
+            : {}),
+          ...(localBackup.wrongBook ? { wrongBook: localBackup.wrongBook } : {}),
+          ...(localBackup.dailyPretest
+            ? { dailyPretest: { ...prev.dailyPretest, ...localBackup.dailyPretest } }
+            : {}),
+        }));
+      }
       setAuthChecked(true);
     }
 
@@ -1320,9 +1335,7 @@ export default function App() {
             }
           });
         }
-        if (optimisticUserId !== res.user.id) {
-          void hydrateUserWorkspace(res.user);
-        }
+        void hydrateUserWorkspace(res.user);
       } else {
         setAuthUser(null);
         setHydratedUserId(null);
