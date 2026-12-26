@@ -1,5 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 /**
@@ -15,6 +16,8 @@ export const firebaseClientConfig = Object.freeze({ ...firebaseConfig });
 
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(firebaseApp);
+// คง export ไว้ให้โมดูลเฟส 2 (Fun Lab progress ฯลฯ) build ผ่าน เส้นทางเฟส 1 ไม่เรียกใช้แล้ว
+export const firestoreDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = 'create',
@@ -66,3 +69,5 @@ export async function testFirestoreConnection(): Promise<FirestoreConnectivitySt
     };
   }
 }
+
+export const diagnoseFirebaseConnectivity = testFirestoreConnection;
