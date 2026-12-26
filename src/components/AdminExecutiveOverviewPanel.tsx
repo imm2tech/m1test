@@ -45,6 +45,7 @@ import { adminScienceFoundationAction } from '../lib/scienceFunLabClient';
 import type { UserLockScope } from '../lib/userControlTypes';
 import type { AuthUser } from '../types/auth';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import { parseSessionDevice } from '../lib/sessionDevice';
 
 interface AdminExecutiveOverviewPanelProps {
   managedUsers?: AuthUser[];
@@ -71,22 +72,6 @@ type StudentFilterMode =
   | 'foundation_pending'
   | 'foundation_passed';
 type GradeFilterMode = 'ALL' | 'P4' | 'P5' | 'P6';
-
-function shortenUserAgent(ua: string): string {
-  if (!ua || ua === '-') return 'ไม่ระบุอุปกรณ์ (รอการเรียก API ครั้งถัดไป)';
-  const device = /iPad/i.test(ua) ? 'iPad'
-    : /iPhone/i.test(ua) ? 'iPhone'
-    : /Android/i.test(ua) ? 'Android'
-    : /Mac OS X/i.test(ua) ? 'macOS'
-    : /Windows/i.test(ua) ? 'Windows'
-    : /Linux/i.test(ua) ? 'Linux' : 'อุปกรณ์อื่น';
-  const browser = /Edg\//i.test(ua) ? 'Edge'
-    : /OPR\//i.test(ua) ? 'Opera'
-    : /Chrome\//i.test(ua) ? 'Chrome'
-    : /Firefox\//i.test(ua) ? 'Firefox'
-    : /Safari\//i.test(ua) ? 'Safari' : '';
-  return browser ? `${device} · ${browser}` : device;
-}
 
 function gradeLabelTh(grade: 'P4' | 'P5' | 'P6'): string {
   if (grade === 'P4') return 'ป.4';
@@ -1185,10 +1170,18 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                           @{sess.username} · {sess.role}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-slate-600">
-                        <div>{shortenUserAgent(sess.userAgent)}</div>
+                      <td className="px-3 py-2.5 text-slate-600" title={sess.userAgent || undefined}>
+                        <div className="font-semibold text-slate-800">
+                          {parseSessionDevice(sess.userAgent).label}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {parseSessionDevice(sess.userAgent).deviceType}
+                          {parseSessionDevice(sess.userAgent).os
+                            ? ` · ${parseSessionDevice(sess.userAgent).os}`
+                            : ''}
+                        </div>
                         <div className="font-mono text-[11px] text-slate-400 tabular-nums">
-                          IP: {sess.ipAddress && sess.ipAddress !== '-' ? sess.ipAddress : 'รอการเรียก API ครั้งถัดไป'}
+                          IP สาธารณะ: {sess.ipAddress && sess.ipAddress !== '-' ? sess.ipAddress : 'รอการเรียก API ครั้งถัดไป'}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-600 tabular-nums whitespace-nowrap">
