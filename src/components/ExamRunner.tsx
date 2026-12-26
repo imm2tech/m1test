@@ -2288,6 +2288,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     : `ต่ำกว่าเกณฑ์ ${targetThreshold}% (-${targetGapPct}%)`}
                 </span>
               </div>
+              {session.weightedScorePct !== undefined && (
+                <p className="mt-2 text-xs font-semibold text-slate-800">
+                  คะแนนถ่วงน้ำหนักรายวิชาตามประกาศสนามสอบ: {session.weightedScorePct}%
+                  {session.subjectWeights
+                    ? ` (${Object.entries(session.subjectWeights)
+                        .map(([subject, weight]) => `${subject} ${weight}%`)
+                        .join(' · ')})`
+                    : ''}
+                </p>
+              )}
             </div>
           )}
 

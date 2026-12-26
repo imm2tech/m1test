@@ -419,6 +419,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onStartDailyPretest={onStartOfficialDailyPretest ?? (() => onNavigate('daily_pretest'))}
         additionalLockMessageTh={additionalLockMessageTh}
         localPretestRecords={db.dailyPretest.records}
+        subjectStats={analytics.subjectStats}
       />
 
       {/* Game Arena & Study Pet Companion Quick-Launch Strip */}

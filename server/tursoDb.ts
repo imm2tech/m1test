@@ -205,6 +205,16 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT,
     PRIMARY KEY (uid, mode)
   )`,
+  `CREATE TABLE IF NOT EXISTS venue_checklist (
+    uid TEXT NOT NULL,
+    venue_id TEXT NOT NULL,
+    applied INTEGER NOT NULL DEFAULT 0,
+    paid INTEGER NOT NULL DEFAULT 0,
+    seat_number TEXT,
+    exam_site TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (uid, venue_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

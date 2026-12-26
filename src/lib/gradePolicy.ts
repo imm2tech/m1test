@@ -491,17 +491,114 @@ export type ExamMilestoneKind =
   | 'REPORT'
   | 'ENROLL';
 
+export interface PretestSubjectStructure {
+  subject: 'math' | 'science' | 'english' | 'thai' | 'social' | 'aptitude';
+  labelTh: string;
+  questionCount: number;
+  weightPct: number;
+}
+
 export interface PretestVenue {
   id: string;
   schoolName: string;
+  /** โครงการ/ห้องเรียน เช่น English Program, Gifted, ห้องเรียนปกติ */
+  program?: string;
   /** วันสอบ pretest YYYY-MM-DD */
   examDate: string;
   /** วันเริ่มรับสมัคร YYYY-MM-DD (ไม่บังคับ) */
   applyStartDate?: string;
   /** วันสิ้นสุดรับสมัคร YYYY-MM-DD (ไม่บังคับ) */
   applyEndDate?: string;
+  /** วันประกาศผล YYYY-MM-DD (ไม่บังคับ) */
+  resultDate?: string;
+  /** ค่าสมัคร (บาท) */
+  feeBaht?: number;
+  /** โครงสร้างข้อสอบและน้ำหนักคะแนนตามประกาศ */
+  structure?: PretestSubjectStructure[];
+  /** รหัสโหมดสอบจำลองใน Exam Center (ถ้ามี) */
+  simulatorId?: string;
   note?: string;
 }
+
+/**
+ * สนาม pretest ค่าเริ่มต้นจากประกาศจริง (ผู้ใช้ส่ง 26 ธ.ค. 2569)
+ * - NTUN นวมินทราชินูทิศ เตรียมอุดมศึกษาน้อมเกล้า https://pretest70.ntun.ac.th/details
+ * - นวมินทราชินูทิศ สตรีวิทยา ๒ Pre-Entrance https://preent.nmrsw2.ac.th/
+ * แอดมินลบหรือแก้ได้ใน Admin Center (ลบแล้วไม่กลับมาเอง ดู pretestVenuesSeeded)
+ */
+export const DEFAULT_PRETEST_VENUES: PretestVenue[] = [
+  {
+    id: 'ntun-ep',
+    schoolName: 'นวมินทราชินูทิศ เตรียมอุดมศึกษาน้อมเกล้า (NTUN)',
+    program: 'ห้องเรียนพิเศษ English Program',
+    examDate: '2027-01-24',
+    applyEndDate: '2027-01-22',
+    resultDate: '2027-01-29',
+    feeBaht: 500,
+    simulatorId: 'NTUN_EP',
+    structure: [
+      { subject: 'math', labelTh: 'คณิตศาสตร์ (ภาษาอังกฤษ)', questionCount: 35, weightPct: 25 },
+      { subject: 'science', labelTh: 'วิทยาศาสตร์ (ภาษาอังกฤษ)', questionCount: 35, weightPct: 25 },
+      { subject: 'english', labelTh: 'ภาษาอังกฤษ', questionCount: 60, weightPct: 50 },
+    ],
+    note: 'สอบภาษาอังกฤษทุกวิชา ผู้สมัคร ป.4–ป.6 ค่าสมัคร 500 บาท',
+  },
+  {
+    id: 'ntun-gifted',
+    schoolName: 'นวมินทราชินูทิศ เตรียมอุดมศึกษาน้อมเกล้า (NTUN)',
+    program: 'ห้องเรียนพิเศษวิทยาศาสตร์และคณิตศาสตร์ (Gifted)',
+    examDate: '2027-01-24',
+    applyEndDate: '2027-01-22',
+    resultDate: '2027-01-29',
+    feeBaht: 500,
+    simulatorId: 'NTUN_GIFTED',
+    structure: [
+      { subject: 'math', labelTh: 'คณิตศาสตร์', questionCount: 35, weightPct: 40 },
+      { subject: 'science', labelTh: 'วิทยาศาสตร์', questionCount: 35, weightPct: 40 },
+      { subject: 'english', labelTh: 'ภาษาอังกฤษ', questionCount: 20, weightPct: 20 },
+    ],
+    note: 'ผู้สมัคร ป.4–ป.6 ค่าสมัคร 500 บาท',
+  },
+  {
+    id: 'nmrsw2-pre-entrance',
+    schoolName: 'นวมินทราชินูทิศ สตรีวิทยา ๒',
+    program: 'Pre-Entrance (SMP / MEP / CHP / ห้องเรียนทั่วไป)',
+    examDate: '2027-01-31',
+    applyStartDate: '2026-11-01',
+    applyEndDate: '2027-01-27',
+    resultDate: '2027-02-05',
+    note: 'โครงการ SMP MEP CHP และห้องเรียนทั่วไป',
+  },
+  {
+    id: 'ntun-general',
+    schoolName: 'นวมินทราชินูทิศ เตรียมอุดมศึกษาน้อมเกล้า (NTUN)',
+    program: 'ห้องเรียนปกติ',
+    examDate: '2027-02-14',
+    applyEndDate: '2027-02-12',
+    resultDate: '2027-02-19',
+    feeBaht: 500,
+    simulatorId: 'NTUN_GENERAL',
+    structure: [
+      { subject: 'thai', labelTh: 'ภาษาไทย', questionCount: 25, weightPct: 20 },
+      { subject: 'math', labelTh: 'คณิตศาสตร์', questionCount: 25, weightPct: 20 },
+      { subject: 'social', labelTh: 'สังคมศึกษา', questionCount: 25, weightPct: 20 },
+      { subject: 'science', labelTh: 'วิทยาศาสตร์', questionCount: 25, weightPct: 20 },
+      { subject: 'english', labelTh: 'ภาษาอังกฤษ', questionCount: 25, weightPct: 20 },
+    ],
+    note: 'ผู้สมัคร ป.4–ป.6 ค่าสมัคร 500 บาท',
+  },
+];
+
+/** โครงสร้างข้อสอบ NTUN สำหรับโหมดสอบจำลอง (โควตา + น้ำหนักคะแนน) */
+export const NTUN_SIMULATOR_STRUCTURES: Record<
+  string,
+  { labelTh: string; structure: PretestSubjectStructure[] }
+> = Object.fromEntries(
+  DEFAULT_PRETEST_VENUES.filter((v) => v.simulatorId && v.structure).map((v) => [
+    v.simulatorId as string,
+    { labelTh: `${v.schoolName} ${v.program}`, structure: v.structure as PretestSubjectStructure[] },
+  ])
+);
 
 export interface ExamMilestone {
   id: string;
@@ -515,6 +612,8 @@ export interface ExamMilestone {
   daysRemaining: number;
   status: 'PASSED' | 'TODAY' | 'UPCOMING';
   isExamDay: boolean;
+  /** รายละเอียดสนาม pretest (โครงสร้างข้อสอบ/ค่าสมัคร/หมายเหตุ) */
+  detailTh?: string;
 }
 
 export interface ExamVenueCountdown {
@@ -523,6 +622,25 @@ export interface ExamVenueCountdown {
   examDate: string;
   daysRemaining: number;
   examStatus: 'UPCOMING' | 'EXAM_DAY' | 'PASSED';
+  detailTh?: string;
+  simulatorId?: string;
+}
+
+/** สรุปโครงสร้างข้อสอบสนาม pretest เป็นข้อความเดียว */
+export function formatPretestVenueDetailTh(venue: PretestVenue): string | undefined {
+  const parts: string[] = [];
+  if (venue.structure && venue.structure.length > 0) {
+    const total = venue.structure.reduce((sum, x) => sum + x.questionCount, 0);
+    parts.push(
+      `รวม ${total} ข้อ: ` +
+        venue.structure
+          .map((x) => `${x.labelTh} ${x.questionCount} ข้อ (${x.weightPct}%)`)
+          .join(' · ')
+    );
+  }
+  if (venue.feeBaht) parts.push(`ค่าสมัคร ${venue.feeBaht} บาท`);
+  if (venue.note) parts.push(venue.note);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
 export interface ExamTimeline {
@@ -576,12 +694,41 @@ export function normalizePretestVenues(raw: unknown): PretestVenue[] {
       typeof v.applyEndDate === 'string' ? v.applyEndDate : null,
       ''
     );
+    const resultDate = normalizeCalendarDateYmd(
+      typeof v.resultDate === 'string' ? v.resultDate : null,
+      ''
+    );
+    const VALID_SUBJECTS = new Set(['math', 'science', 'english', 'thai', 'social', 'aptitude']);
+    const structure = Array.isArray(v.structure)
+      ? (v.structure as unknown[])
+          .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+          .filter((x) => VALID_SUBJECTS.has(String(x.subject)))
+          .slice(0, 6)
+          .map((x) => ({
+            subject: String(x.subject) as PretestSubjectStructure['subject'],
+            labelTh: String(x.labelTh ?? x.subject).trim().slice(0, 80),
+            questionCount: Math.max(1, Math.min(200, Math.floor(Number(x.questionCount) || 0))),
+            weightPct: Math.max(0, Math.min(100, Number(x.weightPct) || 0)),
+          }))
+          .filter((x) => x.questionCount > 0)
+      : [];
     venues.push({
       id: String(v.id ?? '').trim().slice(0, 64) || `pretest_${venues.length + 1}`,
       schoolName,
+      ...(typeof v.program === 'string' && v.program.trim()
+        ? { program: v.program.trim().slice(0, 120) }
+        : {}),
       examDate,
       ...(applyStartDate ? { applyStartDate } : {}),
       ...(applyEndDate ? { applyEndDate } : {}),
+      ...(resultDate ? { resultDate } : {}),
+      ...(typeof v.feeBaht === 'number' && Number.isFinite(v.feeBaht)
+        ? { feeBaht: Math.max(0, Math.floor(v.feeBaht)) }
+        : {}),
+      ...(structure.length > 0 ? { structure } : {}),
+      ...(typeof v.simulatorId === 'string' && v.simulatorId.trim()
+        ? { simulatorId: v.simulatorId.trim().slice(0, 64) }
+        : {}),
       ...(typeof v.note === 'string' && v.note.trim()
         ? { note: v.note.trim().slice(0, 200) }
         : {}),
@@ -642,17 +789,21 @@ export function computeExamTimeline(
   ];
 
   for (const venue of normalizePretestVenues(examDates?.pretestVenues ?? [])) {
-    const labelTh = `Pretest ${venue.schoolName}`;
-    if (venue.applyStartDate) {
+    const labelTh = `Pretest ${venue.schoolName}${venue.program ? ` ${venue.program}` : ''}`;
+    const detailTh = formatPretestVenueDetailTh(venue);
+    if (venue.applyStartDate || venue.applyEndDate) {
       raw.push({
         id: `${venue.id}-apply`,
         venueKey: 'PRETEST',
         venueLabelTh: labelTh,
         kind: 'APPLY',
-        labelTh: `รับสมัคร ${labelTh}`,
-        date: venue.applyStartDate,
-        ...(venue.applyEndDate ? { endDate: venue.applyEndDate } : {}),
+        labelTh: venue.applyStartDate
+          ? `รับสมัคร ${labelTh}`
+          : `รับสมัคร ${labelTh} ถึงวันนี้`,
+        date: venue.applyStartDate ?? (venue.applyEndDate as string),
+        ...(venue.applyStartDate && venue.applyEndDate ? { endDate: venue.applyEndDate } : {}),
         isExamDay: false,
+        ...(detailTh ? { detailTh } : {}),
       });
     }
     raw.push({
@@ -663,7 +814,19 @@ export function computeExamTimeline(
       labelTh: `สอบ ${labelTh}`,
       date: venue.examDate,
       isExamDay: true,
+      ...(detailTh ? { detailTh } : {}),
     });
+    if (venue.resultDate) {
+      raw.push({
+        id: `${venue.id}-result`,
+        venueKey: 'PRETEST',
+        venueLabelTh: labelTh,
+        kind: 'RESULT',
+        labelTh: `ประกาศผล ${labelTh}`,
+        date: venue.resultDate,
+        isExamDay: false,
+      });
+    }
   }
 
   const milestones: ExamMilestone[] = raw
@@ -684,15 +847,17 @@ export function computeExamTimeline(
     })
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
-  const venueDefs: Array<{ venueKey: ExamVenueKey; labelTh: string; examDate: string }> = [
+  const venueDefs: Array<{ venueKey: ExamVenueKey; labelTh: string; examDate: string; detailTh?: string; simulatorId?: string }> = [
     { venueKey: 'ONET', labelTh: 'O-NET ป.6', examDate: onetExam },
     { venueKey: 'M1_SPECIAL', labelTh: 'ห้องเรียนพิเศษ ม.1', examDate: specialExam },
     { venueKey: 'SPECIAL_PURPOSE', labelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', examDate: purposeExam },
     { venueKey: 'M1_GENERAL', labelTh: 'ห้องเรียนทั่วไป ม.1', examDate: generalExam },
     ...normalizePretestVenues(examDates?.pretestVenues ?? []).map((v) => ({
       venueKey: 'PRETEST' as ExamVenueKey,
-      labelTh: `Pretest ${v.schoolName}`,
+      labelTh: `Pretest ${v.schoolName}${v.program ? ` ${v.program}` : ''}`,
       examDate: v.examDate,
+      ...(formatPretestVenueDetailTh(v) ? { detailTh: formatPretestVenueDetailTh(v) } : {}),
+      ...(v.simulatorId ? { simulatorId: v.simulatorId } : {}),
     })),
   ];
   const venues: ExamVenueCountdown[] = venueDefs
@@ -716,4 +881,166 @@ export function computeExamTimeline(
     nextMilestone: milestones.find((m) => m.status !== 'PASSED') ?? null,
     nextExamVenue: venues.find((v) => v.examStatus !== 'PASSED') ?? null,
   };
+}
+
+/* ==================== เช็กลิสต์สนามสอบ + คำแนะนำสายที่ควรสมัคร ==================== */
+
+export interface VenueChecklistState {
+  venueId: string;
+  applied: boolean;
+  paid: boolean;
+  seatNumber?: string;
+  examSite?: string;
+}
+
+export interface VenueReminder {
+  venueId: string;
+  labelTh: string;
+  messageTh: string;
+  severity: 'urgent' | 'warning';
+}
+
+/**
+ * เตือนสมัคร/เลขที่นั่ง จากเส้นเวลา + เช็กลิสต์ของเด็ก
+ * - ใกล้ปิดรับสมัคร (เหลือ <= 7 วัน) แต่ยังไม่สมัคร
+ * - ถึงวันประกาศเลขที่นั่ง O-NET แล้วแต่ยังไม่ได้กรอกเลขที่นั่งสนามหลัก
+ * - สมัครแล้วแต่ยังไม่ชำระเงินและใกล้ปิดรับสมัคร
+ */
+export function computeVenueReminders(
+  timeline: ExamTimeline,
+  venues: PretestVenue[],
+  checklist: VenueChecklistState[]
+): VenueReminder[] {
+  const byId = new Map(checklist.map((c) => [c.venueId, c]));
+  const reminders: VenueReminder[] = [];
+  for (const venue of normalizePretestVenues(venues)) {
+    const labelTh = `Pretest ${venue.schoolName}${venue.program ? ` ${venue.program}` : ''}`;
+    const state = byId.get(venue.id);
+    const applyEnd = venue.applyEndDate ?? venue.applyStartDate;
+    if (applyEnd) {
+      const daysLeft = daysBetweenYmd(timeline.todayYmd, applyEnd);
+      if (daysLeft >= 0 && daysLeft <= 7 && !state?.applied) {
+        reminders.push({
+          venueId: venue.id,
+          labelTh,
+          messageTh: `${labelTh} ปิดรับสมัคร ${formatThaiDateShort(applyEnd)} อีก ${daysLeft} วัน แต่ยังไม่ได้ติ๊กว่าสมัครแล้ว`,
+          severity: daysLeft <= 2 ? 'urgent' : 'warning',
+        });
+      } else if (daysLeft >= 0 && daysLeft <= 7 && state?.applied && !state.paid) {
+        reminders.push({
+          venueId: venue.id,
+          labelTh,
+          messageTh: `${labelTh} สมัครแล้วแต่ยังไม่ได้ติ๊กว่าชำระเงิน ปิดรับสมัครอีก ${daysLeft} วัน`,
+          severity: 'warning',
+        });
+      }
+    }
+    const examDaysLeft = daysBetweenYmd(timeline.todayYmd, venue.examDate);
+    if (state?.applied && examDaysLeft >= 0 && examDaysLeft <= 7 && !state.seatNumber) {
+      reminders.push({
+        venueId: venue.id,
+        labelTh,
+        messageTh: `${labelTh} สอบอีก ${examDaysLeft} วัน แต่ยังไม่ได้กรอกเลขที่นั่งสอบ`,
+        severity: examDaysLeft <= 2 ? 'urgent' : 'warning',
+      });
+    }
+  }
+  // สนามหลัก O-NET: ถึงวันประกาศเลขที่นั่งแล้วยังไม่กรอก
+  const onetSeat = timeline.milestones.find((m) => m.id === 'onet-seat');
+  const onetState = byId.get('ONET');
+  if (onetSeat && onetSeat.status !== 'UPCOMING' && !onetState?.seatNumber) {
+    reminders.push({
+      venueId: 'ONET',
+      labelTh: 'O-NET ป.6',
+      messageTh: 'ประกาศเลขที่นั่งสอบ O-NET แล้ว แต่ยังไม่ได้กรอกเลขที่นั่ง/สนามสอบในเช็กลิสต์',
+      severity: 'warning',
+    });
+  }
+  return reminders;
+}
+
+export interface SubjectAccuracyStat {
+  subject: string;
+  accuracy: number;
+  attempted: number;
+}
+
+export interface TrackRecommendation {
+  trackId: string;
+  labelTh: string;
+  projectedScorePct: number;
+  reasonTh: string;
+}
+
+/**
+ * แนะนำสายที่ควรสมัครจากความแม่นยำรายวิชาจริงของเด็ก
+ * คาดการณ์คะแนนถ่วงน้ำหนักตามโครงสร้างแต่ละสาย ไม่เดา:
+ * วิชาที่ยังไม่มีข้อมูล (attempted = 0) ใช้ค่าเฉลี่ยวิชาที่มีข้อมูลและระบุในเหตุผล
+ */
+export function recommendPretestTracks(
+  subjectStats: SubjectAccuracyStat[]
+): TrackRecommendation[] {
+  const bySubject = new Map(subjectStats.map((s) => [s.subject, s]));
+  const practiced = subjectStats.filter((s) => s.attempted > 0);
+  if (practiced.length === 0) return [];
+  const overall =
+    practiced.reduce((sum, s) => sum + s.accuracy * s.attempted, 0) /
+    practiced.reduce((sum, s) => sum + s.attempted, 0);
+  const accuracyOf = (subject: string) => {
+    const stat = bySubject.get(subject);
+    return stat && stat.attempted > 0 ? stat.accuracy : overall;
+  };
+  const tracks: Array<{ trackId: string; labelTh: string; structure: PretestSubjectStructure[] }> = [
+    ...DEFAULT_PRETEST_VENUES.filter((v) => v.structure).map((v) => ({
+      trackId: v.id,
+      labelTh: `${v.schoolName} ${v.program}`,
+      structure: v.structure as PretestSubjectStructure[],
+    })),
+    {
+      trackId: 'nmrsw2-smp',
+      labelTh: 'นวมินทราชินูทิศ สตรีวิทยา ๒ SMP (วิทย์-คณิต)',
+      structure: [
+        { subject: 'math', labelTh: 'คณิตศาสตร์', questionCount: 1, weightPct: 40 },
+        { subject: 'science', labelTh: 'วิทยาศาสตร์', questionCount: 1, weightPct: 40 },
+        { subject: 'english', labelTh: 'ภาษาอังกฤษ', questionCount: 1, weightPct: 20 },
+      ],
+    },
+    {
+      trackId: 'nmrsw2-mep',
+      labelTh: 'นวมินทราชินูทิศ สตรีวิทยา ๒ MEP (อังกฤษเข้มข้น)',
+      structure: [
+        { subject: 'english', labelTh: 'ภาษาอังกฤษ', questionCount: 1, weightPct: 50 },
+        { subject: 'math', labelTh: 'คณิตศาสตร์', questionCount: 1, weightPct: 25 },
+        { subject: 'science', labelTh: 'วิทยาศาสตร์', questionCount: 1, weightPct: 25 },
+      ],
+    },
+  ];
+  return tracks
+    .map((track) => {
+      const weightSum = track.structure.reduce((sum, x) => sum + x.weightPct, 0);
+      const projected =
+        track.structure.reduce(
+          (sum, x) => sum + accuracyOf(x.subject) * x.weightPct,
+          0
+        ) / weightSum;
+      const strongest = [...track.structure].sort(
+        (a, b) => accuracyOf(b.subject) * b.weightPct - accuracyOf(a.subject) * a.weightPct
+      )[0];
+      const missing = track.structure
+        .filter((x) => !(bySubject.get(x.subject)?.attempted))
+        .map((x) => x.labelTh);
+      return {
+        trackId: track.trackId,
+        labelTh: track.labelTh,
+        projectedScorePct: Math.round(projected * 10) / 10,
+        reasonTh:
+          `คาดการณ์จากความแม่นยำจริง ${Math.round(projected * 10) / 10}% ` +
+          `จุดแข็งที่ช่วยสายนี้คือ${strongest.labelTh} ${Math.round(accuracyOf(strongest.subject))}% ` +
+          `(น้ำหนัก ${strongest.weightPct}%)` +
+          (missing.length > 0
+            ? ` · ยังไม่มีข้อมูล ${missing.join(', ')} ใช้ค่าเฉลี่ยรวมแทน`
+            : ''),
+      };
+    })
+    .sort((a, b) => b.projectedScorePct - a.projectedScorePct);
 }

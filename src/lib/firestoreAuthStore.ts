@@ -23,6 +23,7 @@ import {
   DEFAULT_P6_M1_EXAM_DATE,
   DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   DEFAULT_P6_ONET_EXAM_DATE,
+  DEFAULT_PRETEST_VENUES,
   normalizePretestVenues,
 } from './gradePolicy';
 import { normalizeCalendarDateYmd } from './dateUtils';
@@ -235,6 +236,7 @@ export interface FirestoreSystemSettings {
   m1SpecialExamDateP6?: string;
   onetExamDateP6: string;
   pretestVenues?: import('./gradePolicy').PretestVenue[];
+  pretestVenuesSeeded?: boolean;
   pretestEnabled: boolean;
   pretestStartHour: number;
   pretestPassScore: number;
@@ -251,7 +253,7 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
     m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
     m1SpecialExamDateP6: DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
     onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
-    pretestVenues: [],
+    pretestVenues: normalizePretestVenues(DEFAULT_PRETEST_VENUES),
     pretestEnabled: true,
     pretestStartHour: 18,
     pretestPassScore: 14,
@@ -825,4 +827,34 @@ export async function setOrChangeMyPasswordFirestore(payload: {
   clearSessionToken();
   clearFirestoreClientCaches();
   return { ok: true, mode: 'updated', message: res.message };
+}
+
+
+export interface VenueChecklistItem {
+  venueId: string;
+  applied: boolean;
+  paid: boolean;
+  seatNumber?: string;
+  examSite?: string;
+  updatedAt?: string;
+}
+
+export async function getVenueChecklistFirestore(): Promise<VenueChecklistItem[]> {
+  if (!getSessionToken()) return [];
+  try {
+    const d = await apiFetch<{ checklist: VenueChecklistItem[] }>('/api/venue-checklist');
+    return Array.isArray(d.checklist) ? d.checklist : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveVenueChecklistItemFirestore(
+  item: VenueChecklistItem
+): Promise<VenueChecklistItem[]> {
+  const d = await apiFetch<{ checklist: VenueChecklistItem[] }>('/api/venue-checklist', {
+    method: 'PUT',
+    body: JSON.stringify(item),
+  });
+  return Array.isArray(d.checklist) ? d.checklist : [];
 }

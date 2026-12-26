@@ -870,6 +870,10 @@ export interface ExamSession {
   targetPassPct?: number;
   /** V3.3.0: Optional Target School Admission Simulator blueprint label */
   targetBlueprintLabel?: string;
+  /** น้ำหนักคะแนนรายวิชา (%) สำหรับสนาม pretest เช่น NTUN */
+  subjectWeights?: Partial<Record<SubjectKey, number>>;
+  /** คะแนนถ่วงน้ำหนักรายวิชา (%) คำนวณโดยเซิร์ฟเวอร์ตอนส่งข้อสอบ */
+  weightedScorePct?: number;
 }
 
 export type UnseenShortfallResolution =

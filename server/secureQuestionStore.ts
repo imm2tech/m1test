@@ -2115,11 +2115,13 @@ export function selectQuestionsWithShortfallAnalysis(
     seenQuestionIds?: ReadonlySet<string>;
     exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
     shortfallResolution?: UnseenShortfallResolution;
+    /** โควตาข้อรายวิชาเป๊ะ ๆ เช่น โครงสร้าง Pretest NTUN */
+    subjectQuotas?: Partial<Record<SubjectKey, number>>;
   }
 ): QuestionSelectionAnalysisResult {
   ensureProtectedQuestionBankSeeded(db);
 
-  const safeCount = Math.max(1, Math.min(120, Math.floor(params.count)));
+  const safeCount = Math.max(1, Math.min(150, Math.floor(params.count)));
   const diffFilter = params.difficulty && params.difficulty !== 'all' ? params.difficulty : null;
   const normalizedGradeFilter = normalizeGradeLevelFilter(params.gradeLevel);
   const gradeFilter: GradeLevel | null = normalizedGradeFilter === 'all' ? null : normalizedGradeFilter;
@@ -2207,6 +2209,103 @@ export function selectQuestionsWithShortfallAnalysis(
         eligible.push(fq);
       }
     }
+  }
+
+  // โควตารายวิชาเป๊ะ ๆ (เช่น Pretest NTUN): เลือกครบตามโควตาแต่ละวิชา
+  const quotaEntries = Object.entries(params.subjectQuotas ?? {})
+    .filter(([, n]) => typeof n === 'number' && n > 0)
+    .map(([subject, n]) => [subject as SubjectKey, Math.floor(n as number)] as const);
+  if (quotaEntries.length > 0) {
+    const quotaTotal = quotaEntries.reduce((sum, [, n]) => sum + n, 0);
+    const quotaRule = `โครงสร้างสนามสอบ: ${quotaEntries.map(([sub, n]) => `${sub} ${n} ข้อ`).join(' · ')}`;
+    const pickedQuota: ProtectedQuestion[] = [];
+    const excludeQuota = new Set<string>();
+    let unseenQuotaAvailable = 0;
+    for (const [subject, n] of quotaEntries) {
+      const unseenSubject = unseenPool.filter((q) => q.subject === subject);
+      unseenQuotaAvailable += Math.min(n, unseenSubject.length);
+      pickedQuota.push(
+        ...pickBalancedFromPool(unseenSubject, {
+          subject,
+          subjects: [subject],
+          examTrack: track,
+          targetCount: Math.min(n, unseenSubject.length),
+          excludeIds: excludeQuota,
+        })
+      );
+    }
+    if (pickedQuota.length >= quotaTotal) {
+      return { status: 'ok', selected: pickedQuota.slice(0, quotaTotal), distributionRule: quotaRule };
+    }
+    // ข้อใหม่ไม่พอตามโควตา: เสนอทางเลือกเดิม ไม่ลดจำนวนเงียบ ๆ
+    const quotaProposal: UnseenShortfallProposal = {
+      requested: quotaTotal,
+      unseenAvailable: unseenQuotaAvailable,
+      totalEligible: eligible.length,
+      repeatedNeeded: quotaTotal - unseenQuotaAvailable,
+      mode: params.mode,
+      isSecureExam: secureMode,
+      canUseUnseenOnly: unseenQuotaAvailable > 0,
+      canIncludeRepeats: seenPool.length > 0,
+      allowedResolutions: [
+        ...(unseenQuotaAvailable > 0 ? (['use_unseen_only'] as const) : []),
+        ...(seenPool.length > 0 ? (['include_review_repeats'] as const) : []),
+      ],
+      distributionRule: quotaRule,
+    };
+    if (resolution === 'require_confirm') {
+      return {
+        status: 'shortfall_confirmation_required',
+        selected: [],
+        proposal: quotaProposal,
+        distributionRule: quotaRule,
+      };
+    }
+    if (resolution === 'use_unseen_only') {
+      return {
+        status: unseenQuotaAvailable > 0 ? 'ok' : 'no_unseen_available',
+        selected: pickedQuota,
+        unseenShortfall: {
+          requested: quotaTotal,
+          unseenAvailable: unseenQuotaAvailable,
+          repeatedCount: 0,
+          totalEligible: eligible.length,
+          resolution: 'use_unseen_only',
+          distributionRule: quotaRule,
+        },
+        distributionRule: quotaRule,
+      };
+    }
+    // include_review_repeats: เติมข้อเดิมรายวิชาให้ครบโควตา
+    for (const [subject, n] of quotaEntries) {
+      const have = pickedQuota.filter((q) => q.subject === subject).length;
+      if (have >= n) continue;
+      pickedQuota.push(
+        ...pickBalancedFromPool(
+          seenPool.filter((q) => q.subject === subject),
+          {
+            subject,
+            subjects: [subject],
+            examTrack: track,
+            targetCount: n - have,
+            excludeIds: excludeQuota,
+          }
+        )
+      );
+    }
+    return {
+      status: 'ok',
+      selected: pickedQuota,
+      unseenShortfall: {
+        requested: quotaTotal,
+        unseenAvailable: unseenQuotaAvailable,
+        repeatedCount: Math.max(0, pickedQuota.length - unseenQuotaAvailable),
+        totalEligible: eligible.length,
+        resolution: 'include_review_repeats',
+        distributionRule: quotaRule,
+      },
+      distributionRule: quotaRule,
+    };
   }
 
   // Case 1: Sufficient unseen eligible questions -> pick strictly unseen (0 repeats)

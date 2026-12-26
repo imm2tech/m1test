@@ -369,6 +369,7 @@ export async function adminDeleteUser(
       { sql: 'DELETE FROM funlab_progress WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM game_arena_profiles WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM game_arena_runs WHERE uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM venue_checklist WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM parent_links WHERE parent_uid = ? OR student_uid = ?', args: [target.id, target.id] },
       { sql: 'DELETE FROM parent_invites WHERE student_uid = ? OR created_by_uid = ?', args: [target.id, target.id] },
       { sql: 'UPDATE shared_questions SET created_by_uid = NULL WHERE created_by_uid = ?', args: [target.id] },
@@ -790,6 +791,8 @@ export async function saveSystemSettings(
       settings.pretestVenues !== undefined
         ? normalizePretestVenues(settings.pretestVenues)
         : current.pretestVenues,
+    // บันทึกครั้งแรกถือว่าแอดมินรับทราบสนามค่าเริ่มต้นแล้ว ลบสนามค่าเริ่มต้นทิ้งได้ถาวร
+    pretestVenuesSeeded: true,
     pretestEnabled:
       settings.pretestEnabled !== undefined ? Boolean(settings.pretestEnabled) : current.pretestEnabled,
     pretestStartHour: clampInt(settings.pretestStartHour, 0, 23, current.pretestStartHour ?? 18),

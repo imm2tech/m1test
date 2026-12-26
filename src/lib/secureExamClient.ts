@@ -385,6 +385,8 @@ export async function createSecureExamSession(payload: {
   perQuestionTargetSec?: number | null;
   targetPassPct?: number;
   targetBlueprintLabel?: string;
+  subjectQuotas?: Partial<Record<SubjectKey, number>>;
+  subjectWeights?: Partial<Record<SubjectKey, number>>;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
   return apiJson('/api/exam/sessions', {
     method: 'POST',

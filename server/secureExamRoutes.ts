@@ -649,6 +649,28 @@ function parseShortfallMetaFromIntegrityJson(
 interface TargetBlueprintMeta {
   targetPassPct?: number;
   targetBlueprintLabel?: string;
+  subjectWeights?: Partial<Record<SubjectKey, number>>;
+  weightedScorePct?: number;
+}
+
+const VALID_SUBJECT_KEYS_ALL = new Set<SubjectKey>([
+  'math', 'science', 'english', 'thai', 'social', 'aptitude',
+]);
+
+function parseSubjectNumberMap(
+  raw: unknown,
+  max: number
+): Partial<Record<SubjectKey, number>> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Partial<Record<SubjectKey, number>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SUBJECT_KEYS_ALL.has(key as SubjectKey)) continue;
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) {
+      out[key as SubjectKey] = Math.min(max, Math.round(n * 10) / 10);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function parseTargetMetaFromIntegrityJson(
@@ -666,7 +688,16 @@ function parseTargetMetaFromIntegrityJson(
       if (typeof tm.targetBlueprintLabel === 'string' && tm.targetBlueprintLabel.trim()) {
         out.targetBlueprintLabel = tm.targetBlueprintLabel.trim().slice(0, 120);
       }
-      if (out.targetPassPct !== undefined || out.targetBlueprintLabel !== undefined) {
+      const weights = parseSubjectNumberMap(tm.subjectWeights, 100);
+      if (weights) out.subjectWeights = weights;
+      if (typeof tm.weightedScorePct === 'number' && Number.isFinite(tm.weightedScorePct)) {
+        out.weightedScorePct = Math.max(0, Math.min(100, Math.round(tm.weightedScorePct * 10) / 10));
+      }
+      if (
+        out.targetPassPct !== undefined ||
+        out.targetBlueprintLabel !== undefined ||
+        out.subjectWeights !== undefined
+      ) {
         return out;
       }
     }
@@ -745,7 +776,7 @@ function serializeIntegrityWithMeta(
 ): string {
   const hasRegrade = Array.isArray(regradeHistory) && regradeHistory.length > 0;
   const hasTarget = Boolean(
-    targetMeta && (targetMeta.targetPassPct !== undefined || targetMeta.targetBlueprintLabel)
+    targetMeta && (targetMeta.targetPassPct !== undefined || targetMeta.targetBlueprintLabel || targetMeta.subjectWeights)
   );
   const safePaused =
     typeof pausedDurationSec === 'number' && Number.isFinite(pausedDurationSec) && pausedDurationSec > 0
@@ -1064,6 +1095,10 @@ function rowToExamSession(
     ...(adaptiveState ? { adaptiveState } : {}),
     ...(targetMeta?.targetPassPct !== undefined ? { targetPassPct: targetMeta.targetPassPct } : {}),
     ...(targetMeta?.targetBlueprintLabel ? { targetBlueprintLabel: targetMeta.targetBlueprintLabel } : {}),
+    ...(targetMeta?.subjectWeights ? { subjectWeights: targetMeta.subjectWeights } : {}),
+    ...(targetMeta?.weightedScorePct !== undefined
+      ? { weightedScorePct: targetMeta.weightedScorePct }
+      : {}),
   };
 }
 
@@ -2046,7 +2081,7 @@ export function createSecureExamRouter(
       const requestedCount = Number(
         req.body?.count ?? (mode === 'full_mock' ? 100 : mode === 'adaptive' ? 15 : 10)
       );
-      const count = Math.max(1, Math.min(120, Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 10));
+      const count = Math.max(1, Math.min(150, Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 10));
       const requestedQuestionIds = Array.isArray(req.body?.questionIds)
         ? (req.body.questionIds.filter((x: unknown): x is string => typeof x === 'string'))
         : undefined;
@@ -2065,8 +2100,17 @@ export function createSecureExamRouter(
           ? rawSourceTag
           : undefined;
 
+      const subjectQuotasRaw = parseSubjectNumberMap(req.body?.subjectQuotas, 200);
+      const subjectQuotas = subjectQuotasRaw
+        ? (Object.fromEntries(
+            Object.entries(subjectQuotasRaw).map(([k, v]) => [k, Math.floor(v as number)])
+          ) as Partial<Record<SubjectKey, number>>)
+        : undefined;
+      const subjectWeights = parseSubjectNumberMap(req.body?.subjectWeights, 100);
       const targetMeta: TargetBlueprintMeta | undefined =
-        typeof req.body?.targetPassPct === 'number' || typeof req.body?.targetBlueprintLabel === 'string'
+        typeof req.body?.targetPassPct === 'number' ||
+        typeof req.body?.targetBlueprintLabel === 'string' ||
+        subjectWeights
           ? {
               ...(typeof req.body?.targetPassPct === 'number' && Number.isFinite(req.body.targetPassPct)
                 ? { targetPassPct: Math.max(1, Math.min(100, Math.round(req.body.targetPassPct))) }
@@ -2074,6 +2118,7 @@ export function createSecureExamRouter(
               ...(typeof req.body?.targetBlueprintLabel === 'string' && req.body.targetBlueprintLabel.trim()
                 ? { targetBlueprintLabel: sanitizeText(req.body.targetBlueprintLabel, 120) }
                 : {}),
+              ...(subjectWeights ? { subjectWeights } : {}),
             }
           : undefined;
 
@@ -2153,6 +2198,7 @@ export function createSecureExamRouter(
           seenQuestionIds,
           exposureMap,
           shortfallResolution,
+          subjectQuotas,
         });
 
         if (selection.status === 'shortfall_confirmation_required' && selection.proposal) {
@@ -3969,6 +4015,30 @@ export function createSecureExamRouter(
         const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
         const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
         const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+        // คะแนนถ่วงน้ำหนักรายวิชา (เช่น Pretest NTUN) คำนวณจากผลรายวิชาจริง
+        if (preservedTargetMeta?.subjectWeights) {
+          const perSubject = new Map<SubjectKey, { correct: number; total: number }>();
+          for (const qId of questionIds) {
+            const q = qMap.get(qId);
+            if (!q) continue;
+            const entry = perSubject.get(q.subject) ?? { correct: 0, total: 0 };
+            entry.total += 1;
+            if (gradedAttempts[qId]?.isCorrect === true) entry.correct += 1;
+            perSubject.set(q.subject, entry);
+          }
+          let weighted = 0;
+          let weightSum = 0;
+          for (const [subject, weight] of Object.entries(preservedTargetMeta.subjectWeights)) {
+            const entry = perSubject.get(subject as SubjectKey);
+            if (!entry || entry.total === 0 || !weight) continue;
+            weighted += (entry.correct / entry.total) * weight;
+            weightSum += weight;
+          }
+          if (weightSum > 0) {
+            preservedTargetMeta.weightedScorePct =
+              Math.round((weighted / weightSum) * 1000) / 10;
+          }
+        }
         const preservedGuidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
         const prevPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
         const finalPausedSec =

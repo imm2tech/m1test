@@ -6,6 +6,7 @@ import {
   DEFAULT_P6_M1_EXAM_DATE,
   DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   DEFAULT_P6_ONET_EXAM_DATE,
+  DEFAULT_PRETEST_VENUES,
   normalizePretestVenues,
 } from '../src/lib/gradePolicy.ts';
 
@@ -469,7 +470,8 @@ export const DEFAULT_SYSTEM_SETTINGS = {
   m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
   m1SpecialExamDateP6: DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
-  pretestVenues: [] as ReturnType<typeof normalizePretestVenues>,
+  pretestVenues: normalizePretestVenues(DEFAULT_PRETEST_VENUES),
+  pretestVenuesSeeded: true,
   pretestEnabled: true,
   pretestStartHour: 18,
   pretestPassScore: 14,
@@ -500,7 +502,16 @@ export async function getSystemSettings(db: Client = getTursoClient()) {
       typeof d.onetExamDateP6 === 'string' && d.onetExamDateP6.length === 10
         ? d.onetExamDateP6
         : DEFAULT_SYSTEM_SETTINGS.onetExamDateP6,
-    pretestVenues: normalizePretestVenues(d.pretestVenues),
+    // สนาม pretest ค่าเริ่มต้น (NTUN/สตรีวิทยา ๒) ใส่ครั้งเดียว แอดมินลบแล้วไม่กลับมาเอง
+    pretestVenues: d.pretestVenuesSeeded === true
+      ? normalizePretestVenues(d.pretestVenues)
+      : normalizePretestVenues([
+          ...DEFAULT_PRETEST_VENUES,
+          ...normalizePretestVenues(d.pretestVenues).filter(
+            (v) => !DEFAULT_PRETEST_VENUES.some((dflt) => dflt.id === v.id)
+          ),
+        ]),
+    pretestVenuesSeeded: true,
     pretestEnabled: typeof d.pretestEnabled === 'boolean' ? d.pretestEnabled : true,
     pretestStartHour: typeof d.pretestStartHour === 'number' ? d.pretestStartHour : 18,
     pretestPassScore: typeof d.pretestPassScore === 'number' ? d.pretestPassScore : 14,
@@ -515,6 +526,62 @@ export async function getSystemSettings(db: Client = getTursoClient()) {
     updatedByUid: typeof res.rows[0].updated_by_uid === 'string' ? res.rows[0].updated_by_uid : undefined,
     updatedAt: typeof res.rows[0].updated_at === 'string' ? res.rows[0].updated_at : undefined,
   };
+}
+
+export interface VenueChecklistItem {
+  venueId: string;
+  applied: boolean;
+  paid: boolean;
+  seatNumber?: string;
+  examSite?: string;
+  updatedAt?: string;
+}
+
+export async function getVenueChecklist(
+  uid: string,
+  db: Client = getTursoClient()
+): Promise<VenueChecklistItem[]> {
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: 'SELECT venue_id, applied, paid, seat_number, exam_site, updated_at FROM venue_checklist WHERE uid = ?',
+    args: [uid],
+  });
+  return res.rows.map((r) => ({
+    venueId: String(r.venue_id),
+    applied: Number(r.applied || 0) === 1,
+    paid: Number(r.paid || 0) === 1,
+    ...(r.seat_number ? { seatNumber: String(r.seat_number) } : {}),
+    ...(r.exam_site ? { examSite: String(r.exam_site) } : {}),
+    ...(r.updated_at ? { updatedAt: String(r.updated_at) } : {}),
+  }));
+}
+
+export async function saveVenueChecklistItem(
+  uid: string,
+  item: VenueChecklistItem,
+  db: Client = getTursoClient()
+): Promise<VenueChecklistItem[]> {
+  await ensureTursoSchema(db);
+  const venueId = String(item.venueId || '').trim().slice(0, 64);
+  if (!venueId) throw new Error('venueId required');
+  const now = nowIso();
+  await db.execute({
+    sql: `INSERT INTO venue_checklist (uid, venue_id, applied, paid, seat_number, exam_site, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(uid, venue_id) DO UPDATE SET applied = excluded.applied,
+            paid = excluded.paid, seat_number = excluded.seat_number,
+            exam_site = excluded.exam_site, updated_at = excluded.updated_at`,
+    args: [
+      uid,
+      venueId,
+      item.applied ? 1 : 0,
+      item.paid ? 1 : 0,
+      item.seatNumber ? String(item.seatNumber).trim().slice(0, 64) : null,
+      item.examSite ? String(item.examSite).trim().slice(0, 120) : null,
+      now,
+    ],
+  });
+  return getVenueChecklist(uid, db);
 }
 
 export async function listAnnouncements(

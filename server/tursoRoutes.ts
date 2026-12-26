@@ -16,6 +16,8 @@ import {
   getStudentState,
   getSystemSettings,
   getTursoUser,
+  getVenueChecklist,
+  saveVenueChecklistItem,
   importFirestoreBackup,
   listAnnouncements,
   lookupEmailByUsername,
@@ -431,6 +433,24 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     requireFirebase,
     handle(async (_req, res) => {
       res.json(await getSystemSettings());
+    })
+  );
+
+  router.get(
+    '/venue-checklist',
+    requireFirebase,
+    handle(async (req, res) => {
+      res.json({ checklist: await getVenueChecklist(req.verified!.sub) });
+    })
+  );
+
+  router.put(
+    '/venue-checklist',
+    requireFirebase,
+    handle(async (req, res) => {
+      res.json({
+        checklist: await saveVenueChecklistItem(req.verified!.sub, req.body || {}),
+      });
     })
   );
 

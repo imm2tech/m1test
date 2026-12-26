@@ -59,7 +59,7 @@ import {
   getSystemSettingsFirestore,
   saveSystemSettingsFirestore,
 } from '../lib/firestoreAuthStore';
-import { PretestVenue, normalizePretestVenues } from '../lib/gradePolicy';
+import { PretestVenue, formatPretestVenueDetailTh, normalizePretestVenues } from '../lib/gradePolicy';
 
 interface AdminGovernancePanelProps {
   users: AuthUser[];
@@ -607,10 +607,17 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                 >
                   <span className="font-semibold text-slate-800">
-                    Pretest {v.schoolName} · สอบ {v.examDate}
-                    {v.applyStartDate
-                      ? ` · รับสมัคร ${v.applyStartDate}${v.applyEndDate ? ` – ${v.applyEndDate}` : ''}`
+                    Pretest {v.schoolName}
+                    {v.program ? ` ${v.program}` : ''} · สอบ {v.examDate}
+                    {v.applyStartDate || v.applyEndDate
+                      ? ` · รับสมัคร ${v.applyStartDate ?? ''}${v.applyEndDate ? `${v.applyStartDate ? ' – ' : 'ถึง '}${v.applyEndDate}` : ''}`
                       : ''}
+                    {v.resultDate ? ` · ประกาศผล ${v.resultDate}` : ''}
+                    {formatPretestVenueDetailTh(v) ? (
+                      <span className="block font-normal text-slate-600">
+                        {formatPretestVenueDetailTh(v)}
+                      </span>
+                    ) : null}
                   </span>
                   <button
                     type="button"

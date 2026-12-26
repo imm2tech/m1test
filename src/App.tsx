@@ -2015,6 +2015,8 @@ export default function App() {
         perQuestionTargetSec?: number | null;
         targetPassPct?: number;
         targetBlueprintLabel?: string;
+        subjectQuotas?: Partial<Record<SubjectKey, number>>;
+        subjectWeights?: Partial<Record<SubjectKey, number>>;
       },
       shortfallResolution?: UnseenShortfallResolution
     ) => {
@@ -2258,6 +2260,8 @@ export default function App() {
     title: string;
     targetPassPct?: number;
     targetBlueprintLabel?: string;
+    subjectQuotas?: Partial<Record<SubjectKey, number>>;
+    subjectWeights?: Partial<Record<SubjectKey, number>>;
   }) => {
     void launchServerExam({
       mode: config.mode,
@@ -2273,6 +2277,8 @@ export default function App() {
       perQuestionTargetSec: config.perQuestionTargetSec,
       ...(config.targetPassPct !== undefined ? { targetPassPct: config.targetPassPct } : {}),
       ...(config.targetBlueprintLabel ? { targetBlueprintLabel: config.targetBlueprintLabel } : {}),
+      ...(config.subjectQuotas ? { subjectQuotas: config.subjectQuotas } : {}),
+      ...(config.subjectWeights ? { subjectWeights: config.subjectWeights } : {}),
     });
   };
 

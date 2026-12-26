@@ -40,6 +40,7 @@ import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
+import { NTUN_SIMULATOR_STRUCTURES } from '../lib/gradePolicy';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
@@ -58,6 +59,8 @@ interface ExamCenterViewProps {
     title: string;
     targetPassPct?: number;
     targetBlueprintLabel?: string;
+    subjectQuotas?: Partial<Record<SubjectKey, number>>;
+    subjectWeights?: Partial<Record<SubjectKey, number>>;
   }) => void;
   onStartOfflinePractice?: () => void;
   onStartRemedialExam?: (title: string, questionIds: string[]) => void;
@@ -1198,6 +1201,70 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             </div>
           </div>
         </div>
+
+
+      {/* NTUN Pretest Simulator (โครงสร้างตามประกาศ pretest70.ntun.ac.th) */}
+      <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">
+            สอบจำลอง Pretest นวมินทราชินูทิศ เตรียมอุดมศึกษาน้อมเกล้า (NTUN)
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-600">
+            โครงสร้างข้อสอบและน้ำหนักคะแนนตามประกาศจริง ใช้คลังข้อเดิมตามวิชา คะแนนสรุปถ่วงน้ำหนักรายวิชา
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {Object.entries(NTUN_SIMULATOR_STRUCTURES).map(([simulatorId, sim]) => {
+            const total = sim.structure.reduce((sum, x) => sum + x.questionCount, 0);
+            const subjectQuotas = Object.fromEntries(
+              sim.structure.map((x) => [x.subject, x.questionCount])
+            ) as Partial<Record<SubjectKey, number>>;
+            const subjectWeights = Object.fromEntries(
+              sim.structure.map((x) => [x.subject, x.weightPct])
+            ) as Partial<Record<SubjectKey, number>>;
+            return (
+              <div
+                key={simulatorId}
+                className="flex flex-col justify-between rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
+              >
+                <div>
+                  <span className="text-sm font-bold text-emerald-950">{sim.labelTh}</span>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                    รวม {total} ข้อ:{' '}
+                    {sim.structure
+                      .map((x) => `${x.labelTh} ${x.questionCount} ข้อ (${x.weightPct}%)`)
+                      .join(' · ')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartConfiguredExam({
+                      mode: 'exam',
+                      subject: 'all',
+                      subjects: sim.structure.map((x) => x.subject),
+                      difficulty: 'all',
+                      examTrack: 'pretest',
+                      gradeLevel,
+                      count: total,
+                      timeLimitSec: total * 72,
+                      perQuestionTargetSec: null,
+                      targetBlueprintLabel: sim.labelTh,
+                      subjectQuotas,
+                      subjectWeights,
+                      title: `สอบจำลอง Pretest ${sim.labelTh} (${total} ข้อ)`,
+                    })
+                  }
+                  className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  เริ่มสอบจำลอง {total} ข้อ
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
         {/* Dedicated O-NET P.6 Simulator Card (NIETS 4-Subject Blueprint, 400 Dedicated Questions: 100/subject) */}
         <div className="rounded-xl border border-amber-300/90 bg-amber-50/50 p-4 space-y-3">

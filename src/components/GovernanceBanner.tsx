@@ -14,11 +14,19 @@ import {
   GovernanceStatusResponse,
   fetchGovernanceStatus,
 } from '../lib/governanceClient';
-import { getSystemSettingsFirestore } from '../lib/firestoreAuthStore';
+import {
+  VenueChecklistItem,
+  getSystemSettingsFirestore,
+  getVenueChecklistFirestore,
+  saveVenueChecklistItemFirestore,
+} from '../lib/firestoreAuthStore';
 import {
   PretestVenue,
+  SubjectAccuracyStat,
   computeExamTimeline,
+  computeVenueReminders,
   formatThaiDateShort,
+  recommendPretestTracks,
 } from '../lib/gradePolicy';
 
 interface GovernanceBannerProps {
@@ -27,6 +35,7 @@ interface GovernanceBannerProps {
   onStatusLoaded?: (status: GovernanceStatusResponse) => void;
   additionalLockMessageTh?: string | null;
   localPretestRecords?: Array<{ date: string; score: number; questionCount: number }>;
+  subjectStats?: SubjectAccuracyStat[];
 }
 
 export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
@@ -35,11 +44,14 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   onStatusLoaded,
   additionalLockMessageTh = null,
   localPretestRecords,
+  subjectStats,
 }) => {
   const [status, setStatus] = useState<GovernanceStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
   const [showTimeline, setShowTimeline] = useState(false);
+  const [checklist, setChecklist] = useState<VenueChecklistItem[]>([]);
+  const [seatDrafts, setSeatDrafts] = useState<Record<string, string>>({});
 
   const loadStatus = useCallback(async () => {
     try {
@@ -48,6 +60,9 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
       // สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings รวมเข้าเส้นเวลาเดียวกัน
       void getSystemSettingsFirestore()
         .then((sys) => setPretestVenues(sys.pretestVenues ?? []))
+        .catch(() => undefined);
+      void getVenueChecklistFirestore()
+        .then(setChecklist)
         .catch(() => undefined);
       onStatusLoaded?.(data);
     } catch {
@@ -97,6 +112,8 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
     pretestVenues,
   });
   const upcomingMilestones = timeline.milestones.filter((m) => m.status !== 'PASSED');
+  const venueReminders = computeVenueReminders(timeline, pretestVenues, checklist);
+  const recommendations = recommendPretestTracks(subjectStats ?? []);
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (
@@ -146,7 +163,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 </span>
                 {timeline.venues
                   .filter((v) => v.examStatus !== 'PASSED')
-                  .slice(0, 5)
+                  .slice(0, 8)
                   .map((v) => (
                     <span
                       key={`${v.venueKey}-${v.examDate}-${v.labelTh}`}
@@ -250,7 +267,12 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                         : 'bg-white text-slate-700'
                     }`}
                   >
-                    <span>{m.labelTh}</span>
+                    <span>
+                      {m.labelTh}
+                      {m.detailTh ? (
+                        <span className="block font-normal text-slate-600">{m.detailTh}</span>
+                      ) : null}
+                    </span>
                     <span className="font-semibold">
                       {formatThaiDateShort(m.date)}
                       {m.endDate ? ` – ${formatThaiDateShort(m.endDate)}` : ''} ·{' '}
@@ -259,6 +281,103 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                   </li>
                 ))}
               </ol>
+            )}
+            {venueReminders.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {venueReminders.map((r) => (
+                  <p
+                    key={`${r.venueId}-${r.messageTh}`}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                      r.severity === 'urgent'
+                        ? 'bg-rose-100 text-rose-900'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    ⚠️ {r.messageTh}
+                  </p>
+                ))}
+              </div>
+            )}
+            {showTimeline && pretestVenues.length > 0 && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs font-bold text-slate-800">
+                  เช็กลิสต์สมัครสอบรายสนาม (เก็บในบัญชีนักเรียน)
+                </p>
+                {pretestVenues.map((venue) => {
+                  const state = checklist.find((c) => c.venueId === venue.id) ?? {
+                    venueId: venue.id,
+                    applied: false,
+                    paid: false,
+                  };
+                  const save = (next: VenueChecklistItem) =>
+                    void saveVenueChecklistItemFirestore(next)
+                      .then(setChecklist)
+                      .catch(() => undefined);
+                  return (
+                    <div
+                      key={venue.id}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    >
+                      <p className="font-bold text-slate-800">
+                        {venue.schoolName}
+                        {venue.program ? ` ${venue.program}` : ''} · สอบ{' '}
+                        {formatThaiDateShort(venue.examDate)}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={state.applied}
+                            onChange={(e) => save({ ...state, applied: e.target.checked })}
+                          />
+                          สมัครแล้ว
+                        </label>
+                        <label className="inline-flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={state.paid}
+                            onChange={(e) => save({ ...state, paid: e.target.checked })}
+                          />
+                          ชำระเงินแล้ว
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="เลขที่นั่งสอบ"
+                          value={seatDrafts[venue.id] ?? state.seatNumber ?? ''}
+                          onChange={(e) =>
+                            setSeatDrafts((d) => ({ ...d, [venue.id]: e.target.value }))
+                          }
+                          onBlur={() =>
+                            save({ ...state, seatNumber: seatDrafts[venue.id] ?? state.seatNumber })
+                          }
+                          className="w-32 rounded-md border border-slate-300 px-2 py-1"
+                        />
+                        <input
+                          type="text"
+                          placeholder="สนามสอบ/อาคาร"
+                          defaultValue={state.examSite ?? ''}
+                          onBlur={(e) => save({ ...state, examSite: e.target.value })}
+                          className="w-36 rounded-md border border-slate-300 px-2 py-1"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+                {recommendations.length > 0 && (
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs">
+                    <p className="font-bold text-indigo-950">
+                      ควรสมัครสายไหน (วิเคราะห์จากคะแนนรายวิชาจริง)
+                    </p>
+                    <ol className="mt-1 space-y-1">
+                      {recommendations.slice(0, 3).map((r, i) => (
+                        <li key={r.trackId} className="text-slate-800">
+                          {i + 1}. <strong>{r.labelTh}</strong> — {r.reasonTh}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
