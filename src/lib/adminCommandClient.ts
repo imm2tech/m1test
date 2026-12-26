@@ -8,6 +8,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 import { recordFirestoreRead } from './firestoreUsage';
 import {
   adminListUsersFirestore,
@@ -174,16 +175,9 @@ async function getAdminAuthHeaders(includeJsonContentType = true): Promise<Recor
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
-  try {
-    const current = firebaseAuth?.currentUser;
-    if (current) {
-      const token = await current.getIdToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-    }
-  } catch {
-    // Fallback to session cookie
+  const token = getSessionToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
   return headers;
 }
@@ -282,7 +276,79 @@ export async function adminFetchCommandOverview(
   const fbUser = firebaseAuth?.currentUser;
   if (!fbUser) {
     if (!serverOverview) {
-      throw new Error('ไม่สามารถโหลดข้อมูลภาพรวมผู้ดูแลระบบได้');
+      // Phase 3: no Firebase. Build a graceful overview from Turso users
+      // instead of failing the whole panel with a red banner.
+      const users =
+        managedUsersInput && managedUsersInput.length > 0
+          ? managedUsersInput
+          : await adminListUsersFirestore()
+              .then((r) => r.users)
+              .catch(() => [] as AuthUser[]);
+      const students = users
+        .filter((u) => u.role === 'STUDENT')
+        .map((u) => ({
+          id: u.id,
+          username: u.username || '',
+          displayName: u.displayName || u.username || u.email,
+          email: u.email,
+          status: u.status,
+          gradeLevel: normalizeGradeLevel((u as Partial<AuthUser>).gradeLevel),
+          isOnline: false,
+          activityState: 'OFFLINE',
+          lastLoginAt: u.lastLoginAt ?? null,
+          lastSeenAt: null,
+          currentLabel: '',
+          examCount: 0,
+          avgAccuracyPct: null,
+          mathAccuracyPct: null,
+          subjectAccuracies: { math: null, science: null, english: null, thai: null, social: null },
+          mathFoundationPassedUnits: 0,
+          mathFoundationCompleted: false,
+          mathFoundationBypassed: false,
+          englishFoundationPassedUnits: 0,
+          englishFoundationCompleted: false,
+          englishFoundationBypassed: false,
+          scienceFoundationPassedUnits: 0,
+          scienceFoundationCompleted: false,
+          scienceFoundationBypassed: false,
+          allFoundationsPassed: false,
+          gameRunsCount: 0,
+          coins: 0,
+          level: 1,
+          activeSessionCount: 0,
+          linkedParentCount: 0,
+          isLocked: false,
+          lockScope: 'NONE' as const,
+          lockReason: '',
+          speedAlerts7d: 0,
+          riskFlags: [],
+        }));
+      return {
+        generatedAt: new Date().toISOString(),
+        dataSource: 'server_only',
+        kpis: {
+          totalUsers: users.length,
+          totalStudents: students.length,
+          totalParents: users.filter((u) => u.role === 'PARENT').length,
+          activeLast24h: 0,
+          onlineNow: 0,
+          activeSessionsCount: 0,
+          pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
+          avgExamAccuracyPct: null,
+          totalCompletedExams: 0,
+          mathFoundationMandatory: false,
+          mathFoundationPassedCount: 0,
+          mathFoundationTotalStudents: students.length,
+          lockedAccountsCount: 0,
+          questionBankApproved: 0,
+          questionBankPending: 0,
+          speedAlerts7d: 0,
+        },
+        subjectSummary: [],
+        students,
+        pendingUsers: users.filter((u) => u.status === 'PENDING_APPROVAL'),
+        activeSessions: [],
+      };
     }
     return {
       ...serverOverview,
@@ -870,8 +936,8 @@ export async function adminBatchApprovePendingUsers(
 ): Promise<AdminBatchApproveResponse> {
   const approvedIds = new Set<string>();
 
-  // 1. Approve directly in Firestore (authoritative persistent store)
-  if (firebaseAuth?.currentUser) {
+  // 1. Approve directly in Turso (authoritative persistent store)
+  {
     let targetIds = userIds;
     if (!targetIds || targetIds.length === 0) {
       const { users } = await adminListUsersFirestore();

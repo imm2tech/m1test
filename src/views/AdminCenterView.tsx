@@ -79,6 +79,7 @@ import {
   adminSetParentLinkStatus,
   adminSetUserRole,
   adminSetUserStatus,
+  adminSetUsername,
   adminUpdateUserDisplayName,
   runSqliteToFirestoreMigration,
   superAdminDeleteUserAccount,
@@ -228,6 +229,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [adminErr, setAdminErr] = useState<string | null>(null);
   const [editingUser, setEditingUser] = useState<AuthUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
   const [studentInsight, setStudentInsight] = useState<AdminStudentInsight | null>(null);
   const [loadingInsightUid, setLoadingInsightUid] = useState<string | null>(null);
   const [firestoreUsage, setFirestoreUsage] = useState<FirestoreUsageStats>(() =>
@@ -459,13 +461,24 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminErr(null);
     setAdminMsg(null);
     try {
-      const res = await adminUpdateUserDisplayName(editingUser.id, editDisplayName);
-      setManagedUsers((prev) => prev.map((u) => (u.id === editingUser.id ? res.user : u)));
-      setAdminMsg(`อัปเดตชื่อแสดงผลของ @${editingUser.username} เป็น "${res.user.displayName}" เรียบร้อยแล้ว`);
+      let updatedUser = editingUser;
+      const nextUsername = editUsername.trim().toLowerCase();
+      if (nextUsername && nextUsername !== editingUser.username) {
+        const unameRes = await adminSetUsername(editingUser.id, nextUsername);
+        updatedUser = unameRes.user;
+      }
+      if (editDisplayName.trim() !== editingUser.displayName) {
+        const res = await adminUpdateUserDisplayName(editingUser.id, editDisplayName);
+        updatedUser = res.user;
+      }
+      setManagedUsers((prev) => prev.map((u) => (u.id === editingUser.id ? updatedUser : u)));
+      setAdminMsg(
+        `อัปเดตบัญชีเรียบร้อยแล้ว ชื่อผู้ใช้ @${updatedUser.username} ชื่อแสดงผล "${updatedUser.displayName}" ใช้ชื่อผู้ใช้ใหม่เข้าสู่ระบบได้ทันที`
+      );
       setEditingUser(null);
       setEditDisplayName('');
     } catch (err) {
-      setAdminErr(err instanceof Error ? err.message : 'แก้ไขชื่อแสดงผลไม่สำเร็จ');
+      setAdminErr(err instanceof Error ? err.message : 'แก้ไขชื่อไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -1577,11 +1590,12 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                   onClick={() => {
                                     setEditingUser(u);
                                     setEditDisplayName(u.displayName);
+                                    setEditUsername(u.username);
                                   }}
                                   className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
-                                  แก้ชื่อ
+                                  แก้ชื่อผู้ใช้
                                 </button>
                               )}
 
@@ -2726,7 +2740,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-bold text-slate-900">
-                แก้ไขชื่อแสดงผล (@{editingUser.username})
+                แก้ไขชื่อผู้ใช้และชื่อแสดงผล (@{editingUser.username})
               </h3>
               <button
                 type="button"
@@ -2735,6 +2749,21 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               >
                 <X className="h-4 w-4" />
               </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ (username) สำหรับเข้าสู่ระบบ</label>
+              <input
+                required
+                minLength={3}
+                maxLength={40}
+                pattern="[a-zA-Z0-9_.-]+"
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                ใช้ a-z 0-9 _ . - อย่างน้อย 3 ตัวอักษร ชื่อใหม่ใช้เข้าสู่ระบบได้ทันที ชื่อเดิมจะใช้ไม่ได้
+              </p>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">ชื่อแสดงผลใหม่ (1–80 ตัวอักษร)</label>

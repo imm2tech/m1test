@@ -197,7 +197,7 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
               </div>
               {createdReceipt.role === 'ADMIN' && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                  <strong>สำคัญสำหรับแอดมินรอง:</strong> ระบบได้ส่งลิงก์ยืนยันอีเมลไปยัง {createdReceipt.email} แล้ว — แอดมินรองต้องกดยืนยันอีเมล (หรือเข้าสู่ระบบด้วย Google) ก่อนจึงจะเปิดใช้งานสิทธิ์แอดมินได้ และคุณสามารถกำหนดสิทธิ์ย่อย 6 รายการได้ทันทีในแท็บ "แอดมินหลัก & แอดมินรอง"
+                  <strong>สำคัญสำหรับแอดมินรอง:</strong> บัญชีแอดมินรองสร้างสำเร็จและใช้งานได้ทันทีด้วยชื่อผู้ใช้และรหัสผ่านเริ่มต้น และคุณสามารถกำหนดสิทธิ์ย่อย 6 รายการได้ทันทีในแท็บ "แอดมินหลัก & แอดมินรอง"
                 </div>
               )}
             </div>
@@ -432,7 +432,7 @@ export const SelfPasswordPanel: React.FC<SelfPasswordPanelProps> = ({
             <p className="mt-0.5 text-xs text-slate-600">
               {status.hasPasswordProvider
                 ? `บัญชี ${status.email ?? ''} มีรหัสผ่านอยู่แล้ว — กรอกรหัสผ่านเดิมเพื่อเปลี่ยนเป็นรหัสผ่านใหม่`
-                : `บัญชี ${status.email ?? ''} เข้าสู่ระบบด้วย Google — สามารถสร้างรหัสผ่านเพื่อเข้าสู่ระบบด้วยอีเมล+รหัสผ่านเพิ่มเติมได้`}
+                : `บัญชี ${status.email ?? ''} ยังไม่มีรหัสผ่าน — กำหนดรหัสผ่านเพื่อเข้าสู่ระบบด้วยชื่อผู้ใช้หรืออีเมล`}
             </p>
           </div>
         </div>
@@ -465,7 +465,7 @@ export const SelfPasswordPanel: React.FC<SelfPasswordPanelProps> = ({
         {status.hasPasswordProvider && (
           <div>
             <label className="block font-medium text-slate-700">
-              รหัสผ่านเดิม {status.hasGoogleProvider ? '(หรือปล่อยว่างเพื่อยืนยันผ่าน Google)' : '*'}
+              รหัสผ่านเดิม *
             </label>
             <input
               type={showPassword ? 'text' : 'password'}
@@ -602,35 +602,50 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
   currentUserId,
   onClose,
   onSuccess,
-  onOpenCreateUser,
 }) => {
   const isSelf = Boolean(targetUser && targetUser.id === currentUserId);
-  const [mode, setMode] = useState<'email' | 'direct'>(isSelf ? 'direct' : 'email');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (targetUser) {
-      setMode(targetUser.id === currentUserId ? 'direct' : 'email');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
       setBusy(false);
       setError(null);
       setSuccessMsg(null);
     }
-  }, [targetUser, currentUserId]);
+  }, [targetUser]);
 
   if (!targetUser) return null;
 
-  const handleSendEmail = async () => {
-    setBusy(true);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
     setSuccessMsg(null);
+    if (newPassword.length < 6) {
+      setError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('รหัสผ่านใหม่และการยืนยันไม่ตรงกัน');
+      return;
+    }
+    setBusy(true);
     try {
-      const res = await adminSendUserPasswordReset(targetUser.id);
-      setSuccessMsg(res.message);
-      onSuccess(res.message);
+      const res = await adminSendUserPasswordReset(targetUser.id, newPassword);
+      const msg = res.message || `ตั้งรหัสผ่านใหม่ให้ ${targetUser.displayName} สำเร็จ`;
+      setSuccessMsg(msg);
+      onSuccess(msg);
+      setNewPassword('');
+      setConfirmPassword('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ส่งอีเมลรีเซ็ตรหัสผ่านไม่สำเร็จ');
+      setError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านใหม่ไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -665,53 +680,6 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
           </button>
         </div>
 
-        {/* Mode Selector: Send Reset Email vs Set New Password Directly */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="เลือกวิธีจัดการรหัสผ่าน">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'email'}
-            onClick={() => {
-              setMode('email');
-              setError(null);
-            }}
-            className={`flex min-h-[56px] items-start gap-2.5 rounded-xl border p-3 text-left transition ${
-              mode === 'email'
-                ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
-                : 'border-slate-200 bg-white hover:bg-slate-50'
-            }`}
-          >
-            <Mail className={`mt-0.5 h-4 w-4 shrink-0 ${mode === 'email' ? 'text-[#0F4C81]' : 'text-slate-500'}`} />
-            <div>
-              <p className="text-xs font-bold text-slate-900">ส่งอีเมลรีเซ็ตรหัสผ่าน</p>
-              <p className="mt-0.5 text-[11px] text-slate-600">ส่งลิงก์ปลอดภัยให้ผู้ใช้ตั้งรหัสใหม่เอง</p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'direct'}
-            onClick={() => {
-              setMode('direct');
-              setError(null);
-            }}
-            className={`flex min-h-[56px] items-start gap-2.5 rounded-xl border p-3 text-left transition ${
-              mode === 'direct'
-                ? 'border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]'
-                : 'border-slate-200 bg-white hover:bg-slate-50'
-            }`}
-          >
-            <KeyRound className={`mt-0.5 h-4 w-4 shrink-0 ${mode === 'direct' ? 'text-[#0F4C81]' : 'text-slate-500'}`} />
-            <div>
-              <p className="text-xs font-bold text-slate-900">ตั้งรหัสผ่านใหม่โดยตรง</p>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                {isSelf ? 'กำหนดหรือเปลี่ยนรหัสผ่านบัญชีคุณทันที' : 'ตั้งรหัสผ่านแทนผู้ใช้ / สร้างบัญชีใหม่'}
-              </p>
-            </div>
-          </button>
-        </div>
-
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -725,19 +693,51 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
           </div>
         )}
 
-        {mode === 'email' ? (
-          <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
-            <div className="space-y-1 text-slate-700">
-              <p className="font-semibold text-slate-900">ส่งลิงก์ตั้งรหัสผ่านใหม่ผ่าน Firebase Authentication</p>
-              <p>
-                ระบบจะส่งอีเมลรีเซ็ตรหัสผ่านไปยัง <span className="font-mono font-semibold text-slate-900">{targetUser.email}</span>{' '}
-                โดยตรง เพื่อให้ผู้ใช้กดลิงก์ตั้งรหัสผ่านใหม่ได้อย่างปลอดภัย พร้อมบันทึก Audit Log อัตโนมัติ
-              </p>
-              <p className="text-[11px] text-slate-500">
-                หมายเหตุ: หากผู้ใช้ไม่พบอีเมลในกล่องจดหมาย แนะนำให้ตรวจสอบในโฟลเดอร์ Spam / Junk
-              </p>
+        {isSelf ? (
+          <SelfPasswordPanel
+            title="ตั้ง / เปลี่ยนรหัสผ่านบัญชีของฉัน"
+            compactModal
+            onSuccess={(msg) => {
+              setSuccessMsg(msg);
+              onSuccess(msg);
+            }}
+          />
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+            <p className="text-slate-600">
+              ตั้งรหัสผ่านใหม่ให้ผู้ใช้โดยตรง ระบบไม่มีการส่งอีเมลรีเซ็ตรหัสผ่าน
+              แจ้งรหัสผ่านใหม่ให้ผู้ใช้ทราบด้วยตนเอง ผู้ใช้จะใช้ชื่อผู้ใช้กับรหัสผ่านใหม่เข้าสู่ระบบได้ทันที
+            </p>
+            <div>
+              <label className="block font-medium text-slate-700">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร) *</label>
+              <div className="relative mt-1">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
-
+            <div>
+              <label className="block font-medium text-slate-700">ยืนยันรหัสผ่านใหม่ *</label>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
@@ -748,64 +748,15 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
                 ปิด
               </button>
               <button
-                type="button"
+                type="submit"
                 disabled={busy}
-                onClick={() => void handleSendEmail()}
                 className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
               >
-                <Mail className="h-4 w-4" />
-                {busy ? 'กำลังส่งอีเมล...' : 'ส่งอีเมลรีเซ็ตรหัสผ่านทันที'}
+                <KeyRound className="h-4 w-4" />
+                {busy ? 'กำลังตั้งรหัสผ่าน...' : 'ตั้งรหัสผ่านใหม่'}
               </button>
             </div>
-          </div>
-        ) : isSelf ? (
-          <SelfPasswordPanel
-            title="ตั้ง / เปลี่ยนรหัสผ่านบัญชีของฉัน"
-            compactModal
-            onSuccess={(msg) => {
-              setSuccessMsg(msg);
-              onSuccess(msg);
-            }}
-          />
-        ) : (
-          <div className="space-y-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
-            <div className="flex items-start gap-2.5">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-              <div className="space-y-1.5">
-                <p className="font-bold text-amber-950">
-                  การตั้งทับรหัสผ่านเดิมของบัญชีผู้ใช้อื่นบน Firebase (Starter Tier)
-                </p>
-                <p className="text-amber-900">
-                  โปรเจกต์ Firebase ปัจจุบันทำงานผ่าน Client SDK (Starter Tier ฟรี) ซึ่งไม่อนุญาตให้แก้ไขรหัสผ่านของบัญชีผู้ใช้อื่นโดยตรงเพื่อความปลอดภัยของบัญชี
-                </p>
-                <p className="text-amber-900">
-                  คุณสามารถเลือกดำเนินการที่ใช้งานได้ทันทีจากปุ่มด้านล่าง:
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenCreateUser();
-                }}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-              >
-                <UserPlus className="h-4 w-4 text-[#0F4C81]" />
-                สร้างบัญชีใหม่พร้อมกำหนดรหัสผ่าน
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('email')}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
-              >
-                <Mail className="h-4 w-4" />
-                สลับไปส่งอีเมลรีเซ็ตรหัสผ่าน
-              </button>
-            </div>
-          </div>
+          </form>
         )}
       </div>
     </div>

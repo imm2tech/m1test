@@ -262,20 +262,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
 
           <p className="text-xs leading-relaxed text-slate-600">
-            ยืนยันตัวตนเจ้าของระบบสำเร็จแล้วด้วยบัญชี Google ที่ผ่านการยืนยันอีเมล:{' '}
+            ยืนยันตัวตนเจ้าของระบบสำเร็จแล้วด้วยบัญชี:{' '}
             <span className="font-mono font-semibold text-slate-900">
               {pendingOwnerBootstrapEmail}
             </span>
           </p>
 
           <div className="rounded-lg border border-sky-200 bg-sky-50 p-3.5 text-xs text-sky-900 space-y-1">
-            <div className="font-semibold">การป้องกันความปลอดภัยบน Cloud Firestore:</div>
+            <div className="font-semibold">การป้องกันความปลอดภัยของระบบ:</div>
             <p>
-              • บันทึกสิทธิ์ <span className="font-mono font-semibold">SUPER_ADMIN</span> ลงคอลเลกชัน{' '}
-              <span className="font-mono">/admins</span> และล็อก <span className="font-mono">/system_config/bootstrap</span> ถาวรในธุรกรรมเดียว (Atomic Batch)
+              • บันทึกสิทธิ์ <span className="font-mono font-semibold">SUPER_ADMIN</span> ลงฐานข้อมูล Turso และปิดการตั้งค่าครั้งแรกถาวร
             </p>
             <p>• ปิดเส้นทางการตั้งค่าผู้ดูแลระบบคนแรกโดยสมบูรณ์หลังเสร็จสิ้น ไม่มีรหัสผ่านฝังในโค้ด</p>
-            <p>• ข้อมูลบัญชีและผลการเรียนคงอยู่ถาวรแม้ Cloud Run รีสตาร์ทหรือ Deploy ใหม่</p>
+            <p>• ข้อมูลบัญชีและผลการเรียนคงอยู่ถาวรแม้เซิร์ฟเวอร์รีสตาร์ทหรือ Deploy ใหม่</p>
           </div>
 
           {error && (
@@ -398,7 +397,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {APP_BRAND_NAME}
           </h1>
           <p className="mt-1 text-xs text-slate-600">
-            ระบบยืนยันตัวตนและฐานข้อมูล Cloud Firestore ถาวร แยกข้อมูลนักเรียนรายบุคคล และจัดการสิทธิ์ผู้ปกครอง/ผู้ดูแลระบบ
+            เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน ข้อมูลนักเรียนแยกเก็บรายบุคคลในฐานข้อมูลถาวร และจัดการสิทธิ์ผู้ปกครอง/ผู้ดูแลระบบ
           </p>
         </div>
 
@@ -555,7 +554,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   ))}
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  บทบาท ADMIN / SUPER_ADMIN ไม่สามารถสมัครเองได้ (ป้องกันด้วย Firestore Security Rules)
+                  บทบาท ADMIN / SUPER_ADMIN ไม่สามารถสมัครเองได้ ผู้ดูแลระบบเป็นผู้กำหนดสิทธิ์ให้
                 </p>
               </div>
 

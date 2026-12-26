@@ -33,6 +33,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
+import { SelfPasswordPanel } from '../components/AdminPasswordModals';
 import {
   AppDatabase,
   DIFFICULTY_LABELS,
@@ -1646,6 +1647,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
         </div>
+      </div>
+      <div className="mt-6">
+        <SelfPasswordPanel title="เปลี่ยนรหัสผ่านของฉัน" />
+        <p className="mt-2 text-xs text-slate-500">
+          เปลี่ยนรหัสผ่านแล้ว ระบบจะออกจากระบบทุกอุปกรณ์ กรุณาเข้าสู่ระบบใหม่ด้วยรหัสผ่านใหม่
+        </p>
       </div>
       <ConfirmDialog
         open={Boolean(pendingConfirm)}
