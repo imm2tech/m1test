@@ -55,6 +55,11 @@ import {
   unlockCurfewApi,
   updateGovernanceSettingsApi,
 } from '../lib/governanceClient';
+import {
+  getSystemSettingsFirestore,
+  saveSystemSettingsFirestore,
+} from '../lib/firestoreAuthStore';
+import { PretestVenue, normalizePretestVenues } from '../lib/gradePolicy';
 
 interface AdminGovernancePanelProps {
   users: AuthUser[];
@@ -66,7 +71,8 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   onRefreshUsers,
 }) => {
   const [settings, setSettings] = useState<GovernanceSettingsDto>({
-    m1ExamDateP6: '2027-03-20',
+    m1ExamDateP6: '2027-03-27',
+    m1SpecialExamDateP6: '2027-02-27',
     onetExamDateP6: '2027-01-30',
     pretestEnabled: true,
     pretestStartHour: 18,
@@ -103,6 +109,12 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     }>
   >([]);
 
+  const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
+  const [venueSchool, setVenueSchool] = useState('');
+  const [venueExamDate, setVenueExamDate] = useState('');
+  const [venueApplyStart, setVenueApplyStart] = useState('');
+  const [venueApplyEnd, setVenueApplyEnd] = useState('');
+
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [annSeverity, setAnnSeverity] = useState<'info' | 'warning' | 'critical'>('info');
@@ -134,6 +146,8 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         antiGuessingPolicy: normalizeAntiGuessingPolicy(statusRes.gate.settings.antiGuessingPolicy),
       });
       setAnnouncements(annRes.announcements);
+      const sysSettings = await getSystemSettingsFirestore().catch(() => null);
+      if (sysSettings) setPretestVenues(normalizePretestVenues(sysSettings.pretestVenues ?? []));
       setSpeedAlerts(alertsRes.alerts);
       setCurfewUnlocks(unlocksRes.unlocks);
     } catch (err) {
@@ -277,6 +291,47 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSavePretestVenues = async (nextVenues: PretestVenue[]) => {
+    setBusy(true);
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const current = await getSystemSettingsFirestore();
+      const saved = await saveSystemSettingsFirestore({
+        ...current,
+        m1ExamDateP6: settings.m1ExamDateP6,
+        m1SpecialExamDateP6: settings.m1SpecialExamDateP6 ?? '2027-02-27',
+        onetExamDateP6: settings.onetExamDateP6,
+        pretestVenues: normalizePretestVenues(nextVenues),
+      });
+      setPretestVenues(normalizePretestVenues(saved.pretestVenues ?? nextVenues));
+      setNotice('บันทึกสนาม pretest โรงเรียนเป้าหมายลง Turso แล้ว แสดงในเส้นเวลาสนามสอบทันที');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'บันทึกสนาม pretest ไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddPretestVenue = async () => {
+    if (!venueSchool.trim() || !venueExamDate) {
+      setErrorMsg('กรุณากรอกชื่อโรงเรียนและวันสอบ pretest');
+      return;
+    }
+    const venue: PretestVenue = {
+      id: `pretest_${Date.now()}`,
+      schoolName: venueSchool.trim(),
+      examDate: venueExamDate,
+      ...(venueApplyStart ? { applyStartDate: venueApplyStart } : {}),
+      ...(venueApplyEnd ? { applyEndDate: venueApplyEnd } : {}),
+    };
+    await handleSavePretestVenues([...pretestVenues, venue]);
+    setVenueSchool('');
+    setVenueExamDate('');
+    setVenueApplyStart('');
+    setVenueApplyEnd('');
   };
 
   const handleCreateAnnouncement = async () => {
@@ -433,7 +488,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              วันสอบเข้า ม.1 รุ่น ป.6 (ป.5 บวก 1 ปี, ป.4 บวก 2 ปี)
+              วันสอบห้องเรียนทั่วไป ม.1 รุ่น ป.6 (ป.5 บวก 1 ปี, ป.4 บวก 2 ปี)
             </label>
             <input
               type="date"
@@ -441,6 +496,25 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
               onChange={(e) => setSettings((s) => ({ ...s, m1ExamDateP6: e.target.value }))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              ค่าเริ่มต้น 27 มี.ค. 2570 รอบห้องเรียนทั่วไป สพฐ.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              วันสอบห้องเรียนพิเศษ ม.1 รุ่น ป.6 (Gifted/SMTE/EP)
+            </label>
+            <input
+              type="date"
+              value={settings.m1SpecialExamDateP6 ?? '2027-02-27'}
+              onChange={(e) =>
+                setSettings((s) => ({ ...s, m1SpecialExamDateP6: e.target.value }))
+              }
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              ค่าเริ่มต้น 27 ก.พ. 2570 วัตถุประสงค์พิเศษสอบ 6 มี.ค. 2570 ในเส้นเวลา
+            </p>
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -518,6 +592,89 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           <Save className="w-4 h-4" />
           บันทึกการตั้งค่าทั้งหมด
         </button>
+
+        <div className="border-t border-slate-200 pt-4 space-y-3">
+          <h5 className="text-sm font-extrabold text-slate-900">
+            สนาม pretest โรงเรียนเป้าหมาย (เพิ่มเองได้ เก็บใน Turso)
+          </h5>
+          {pretestVenues.length === 0 ? (
+            <p className="text-xs text-slate-500">ยังไม่มีสนาม pretest เพิ่มโรงเรียนเป้าหมายด้านล่างได้เลย</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {pretestVenues.map((v) => (
+                <li
+                  key={v.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">
+                    Pretest {v.schoolName} · สอบ {v.examDate}
+                    {v.applyStartDate
+                      ? ` · รับสมัคร ${v.applyStartDate}${v.applyEndDate ? ` – ${v.applyEndDate}` : ''}`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleSavePretestVenues(pretestVenues.filter((x) => x.id !== v.id))
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> ลบ
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="lg:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 mb-1">ชื่อโรงเรียนเป้าหมาย</label>
+              <input
+                type="text"
+                value={venueSchool}
+                onChange={(e) => setVenueSchool(e.target.value)}
+                placeholder="เช่น โรงเรียนสวนกุหลาบวิทยาลัย"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">วันสอบ pretest</label>
+              <input
+                type="date"
+                value={venueExamDate}
+                onChange={(e) => setVenueExamDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">รับสมัครเริ่ม (ไม่บังคับ)</label>
+              <input
+                type="date"
+                value={venueApplyStart}
+                onChange={(e) => setVenueApplyStart(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">รับสมัครถึง (ไม่บังคับ)</label>
+              <input
+                type="date"
+                value={venueApplyEnd}
+                onChange={(e) => setVenueApplyEnd(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleAddPretestVenue()}
+            disabled={busy}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-4 py-2 whitespace-nowrap"
+          >
+            <Calendar className="w-4 h-4" />
+            เพิ่มสนาม pretest
+          </button>
+        </div>
       </div>
 
       {/* 1.5 Game Arena Mode Visibility & Grade-Level Toggle Control (Global / P4 / P5 / P6) */}

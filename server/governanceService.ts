@@ -8,6 +8,8 @@ import {
 } from '../src/lib/dateUtils.ts';
 import {
   DEFAULT_P6_M1_EXAM_DATE,
+  DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
+  computeExamTimeline,
   DEFAULT_P6_ONET_EXAM_DATE,
   computeDualTrackDailyPlan,
   computeEffectiveGradeLevel,
@@ -110,6 +112,7 @@ export const DAILY_PRETEST_REWARD_XP = getDailyPretestPolicy('P6').rewardXp;
 
 export interface SystemGovernanceSettings {
   m1ExamDateP6: string;
+  m1SpecialExamDateP6: string;
   onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
@@ -125,6 +128,7 @@ export interface SystemGovernanceSettings {
 
 export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+  m1SpecialExamDateP6: DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
   pretestEnabled: true,
   pretestStartHour: 18,
@@ -168,7 +172,15 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
   try {
     const parsed = JSON.parse(row.value_json) as Partial<SystemGovernanceSettings>;
     return {
-      m1ExamDateP6: normalizeCalendarDateYmd(parsed.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE),
+      m1ExamDateP6: normalizeCalendarDateYmd(
+        // ค่าเดิม 2027-03-20 ไม่ตรงรอบจริง ถือเป็นค่าเริ่มต้นเก่า ใช้รอบทั่วไป 27 มี.ค. แทน
+        parsed.m1ExamDateP6 === '2027-03-20' ? null : parsed.m1ExamDateP6,
+        DEFAULT_P6_M1_EXAM_DATE
+      ),
+      m1SpecialExamDateP6: normalizeCalendarDateYmd(
+        parsed.m1SpecialExamDateP6,
+        DEFAULT_P6_M1_SPECIAL_EXAM_DATE
+      ),
       onetExamDateP6: normalizeCalendarDateYmd(parsed.onetExamDateP6, DEFAULT_P6_ONET_EXAM_DATE),
       pretestEnabled:
         typeof parsed.pretestEnabled === 'boolean'
@@ -223,6 +235,10 @@ export function updateSystemSettings(
       patch.m1ExamDateP6 !== undefined
         ? normalizeCalendarDateYmd(patch.m1ExamDateP6, current.m1ExamDateP6)
         : current.m1ExamDateP6,
+    m1SpecialExamDateP6:
+      patch.m1SpecialExamDateP6 !== undefined
+        ? normalizeCalendarDateYmd(patch.m1SpecialExamDateP6, current.m1SpecialExamDateP6)
+        : current.m1SpecialExamDateP6,
     onetExamDateP6:
       patch.onetExamDateP6 !== undefined
         ? normalizeCalendarDateYmd(patch.onetExamDateP6, current.onetExamDateP6)
@@ -386,6 +402,7 @@ export interface AccessGateEvaluation {
   countdown: ReturnType<typeof computeM1ExamCountdown>;
   onetCountdown: ReturnType<typeof computeOnetCountdown>;
   dualTrackPlan: ReturnType<typeof computeDualTrackDailyPlan>;
+  examTimeline: ReturnType<typeof computeExamTimeline>;
   settings: SystemGovernanceSettings;
 }
 
@@ -428,7 +445,22 @@ export function evaluateAccessGate(
   const onetCountdown = computeOnetCountdown(grade.effectiveGrade, settings.onetExamDateP6, now);
   const dualTrackPlan = computeDualTrackDailyPlan(
     grade.effectiveGrade,
-    { m1ExamDateP6: settings.m1ExamDateP6, onetExamDateP6: settings.onetExamDateP6 },
+    {
+      m1ExamDateP6: settings.m1ExamDateP6,
+      m1SpecialExamDateP6: settings.m1SpecialExamDateP6,
+      onetExamDateP6: settings.onetExamDateP6,
+    },
+    now
+  );
+  // เส้นเวลาสนามหลักจากเซิร์ฟเวอร์ สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings
+  // ฝั่ง client รวมเข้าเส้นเวลาเดียวกันตอนแสดงผล
+  const examTimeline = computeExamTimeline(
+    grade.effectiveGrade,
+    {
+      m1ExamDateP6: settings.m1ExamDateP6,
+      m1SpecialExamDateP6: settings.m1SpecialExamDateP6,
+      onetExamDateP6: settings.onetExamDateP6,
+    },
     now
   );
 
@@ -602,6 +634,7 @@ export function evaluateAccessGate(
     countdown,
     onetCountdown,
     dualTrackPlan,
+    examTimeline,
     settings,
   };
 }

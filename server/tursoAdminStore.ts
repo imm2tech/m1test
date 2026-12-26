@@ -1,7 +1,19 @@
 import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
-import { getStudentState, getTursoUser, isUsernameTaken, sanitizeUsername } from './tursoStore.ts';
+import {
+  getStudentState,
+  getSystemSettings,
+  getTursoUser,
+  isUsernameTaken,
+  sanitizeUsername,
+} from './tursoStore.ts';
+import {
+  DEFAULT_P6_M1_EXAM_DATE,
+  DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
+  DEFAULT_P6_ONET_EXAM_DATE,
+  normalizePretestVenues,
+} from '../src/lib/gradePolicy.ts';
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
 import { hashPassword, validatePasswordStrength } from './authCrypto.ts';
 import { revokeAllSessions } from './tursoAuth.ts';
@@ -761,14 +773,30 @@ export async function saveSystemSettings(
     const n = Math.floor(Number(v));
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
   };
-  const dateRaw = String(settings.m1ExamDateP6 || '');
+  // รวมกับค่าเดิมเสมอ บันทึกสนาม pretest ต้องไม่ล้างวันสอบ/นโยบายอื่น และกลับกัน
+  const current = await getSystemSettings(db);
+  const pickDate = (raw: unknown, fallback: string) => {
+    const v = String(raw || '');
+    return /^\d{4}-\d{2}-\d{2}$/.test(v) && v !== '2027-03-20' ? v : fallback;
+  };
   const payload: Record<string, unknown> = {
-    m1ExamDateP6: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '2027-03-20',
-    pretestEnabled: Boolean(settings.pretestEnabled),
-    pretestStartHour: clampInt(settings.pretestStartHour, 0, 23, 18),
-    pretestPassScore: clampInt(settings.pretestPassScore, 1, 20, 14),
-    curfewEnabled: Boolean(settings.curfewEnabled),
-    curfewStartHour: clampInt(settings.curfewStartHour, 12, 23, 20),
+    m1ExamDateP6: pickDate(settings.m1ExamDateP6, current.m1ExamDateP6 || DEFAULT_P6_M1_EXAM_DATE),
+    m1SpecialExamDateP6: pickDate(
+      settings.m1SpecialExamDateP6,
+      current.m1SpecialExamDateP6 || DEFAULT_P6_M1_SPECIAL_EXAM_DATE
+    ),
+    onetExamDateP6: pickDate(settings.onetExamDateP6, current.onetExamDateP6 || DEFAULT_P6_ONET_EXAM_DATE),
+    pretestVenues:
+      settings.pretestVenues !== undefined
+        ? normalizePretestVenues(settings.pretestVenues)
+        : current.pretestVenues,
+    pretestEnabled:
+      settings.pretestEnabled !== undefined ? Boolean(settings.pretestEnabled) : current.pretestEnabled,
+    pretestStartHour: clampInt(settings.pretestStartHour, 0, 23, current.pretestStartHour ?? 18),
+    pretestPassScore: clampInt(settings.pretestPassScore, 1, 20, current.pretestPassScore ?? 14),
+    curfewEnabled:
+      settings.curfewEnabled !== undefined ? Boolean(settings.curfewEnabled) : current.curfewEnabled,
+    curfewStartHour: clampInt(settings.curfewStartHour, 12, 23, current.curfewStartHour ?? 20),
   };
   if (settings.enabledGameModes && typeof settings.enabledGameModes === 'object') {
     payload.enabledGameModes = settings.enabledGameModes;

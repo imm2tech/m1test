@@ -7,7 +7,18 @@ import {
 import type { GradeLevel } from '../types/exam.ts';
 import { getDailyPretestPolicy } from './pretestGradePolicy.ts';
 
-export const DEFAULT_P6_M1_EXAM_DATE = '2027-03-20';
+/**
+ * สอบเข้า ม.1 รอบห้องเรียนทั่วไป สพฐ. ปีการศึกษา 2570 สอบวันเสาร์ที่ 27 มี.ค. 2570
+ * (เดิมระบบตั้ง 2027-03-20 ซึ่งไม่ตรงรอบจริง แก้ตามปฏิทินที่ผู้ใช้ให้ 26 ธ.ค. 2569)
+ * แอดมินแก้วันได้ใน Admin Center (settings.m1ExamDateP6)
+ */
+export const DEFAULT_P6_M1_EXAM_DATE = '2027-03-27';
+
+/**
+ * สอบเข้า ม.1 รอบห้องเรียนพิเศษ (Gifted/SMTE/EP) สพฐ. ปีการศึกษา 2570
+ * สอบวันเสาร์ที่ 27 ก.พ. 2570 แอดมินแก้วันได้ (settings.m1SpecialExamDateP6)
+ */
+export const DEFAULT_P6_M1_SPECIAL_EXAM_DATE = '2027-02-27';
 
 /**
  * O-NET ป.6 ปีการศึกษา 2569 สอบวันเสาร์ที่ 30 ม.ค. 2570 (2027-01-30)
@@ -128,10 +139,10 @@ export interface M1ExamCountdownInfo {
 
 /**
  * Computes the student's target M.1 entrance exam date from the Admin-configurable P6 base date
- * (default 2027-03-20):
- * - P6: +0 years (e.g. 2027-03-20)
- * - P5: +1 year  (e.g. 2028-03-20)
- * - P4: +2 years (e.g. 2029-03-20)
+ * (default 2027-03-27 รอบห้องเรียนทั่วไป):
+ * - P6: +0 years (e.g. 2027-03-27)
+ * - P5: +1 year  (e.g. 2028-03-27)
+ * - P4: +2 years (e.g. 2029-03-27)
  */
 export function computeM1ExamCountdown(
   gradeLevelRaw: unknown,
@@ -140,7 +151,7 @@ export function computeM1ExamCountdown(
 ): M1ExamCountdownInfo {
   const gradeLevel = normalizeStudentGradeLevel(gradeLevelRaw, 'P6');
   const p6BaseExamDate = normalizeCalendarDateYmd(p6BaseExamDateRaw, DEFAULT_P6_M1_EXAM_DATE);
-  const parsedBase = parseCalendarYmd(p6BaseExamDate) ?? { year: 2027, month: 3, day: 20 };
+  const parsedBase = parseCalendarYmd(p6BaseExamDate) ?? { year: 2027, month: 3, day: 27 };
 
   const cohortYearOffset = gradeLevel === 'P4' ? 2 : gradeLevel === 'P5' ? 1 : 0;
   const targetYear = parsedBase.year + cohortYearOffset;
@@ -361,7 +372,12 @@ export interface DualTrackDailyPlan {
  */
 export function computeDualTrackDailyPlan(
   gradeLevelRaw: unknown,
-  examDates?: { m1ExamDateP6?: string | null; onetExamDateP6?: string | null } | null,
+  examDates?: {
+    m1ExamDateP6?: string | null;
+    m1SpecialExamDateP6?: string | null;
+    onetExamDateP6?: string | null;
+    pretestVenues?: PretestVenue[] | null;
+  } | null,
   now: Date | string | number = new Date()
 ): DualTrackDailyPlan {
   const gradeLevel = normalizeStudentGradeLevel(gradeLevelRaw, 'P6');
@@ -421,6 +437,10 @@ export function computeDualTrackDailyPlan(
   }
   const m1WeeklyMocks = totalWeeklyMocks - onetWeeklyMocks;
 
+  const timeline = computeExamTimeline(gradeLevel, examDates, now);
+  const nextVenueNoteTh = timeline.nextExamVenue
+    ? `สนามถัดไป: ${timeline.nextExamVenue.labelTh} ${formatThaiDateShort(timeline.nextExamVenue.examDate)} (อีก ${timeline.nextExamVenue.daysRemaining} วัน)`
+    : 'ผ่านทุกสนามสอบแล้ว';
   const pretestNoteTh = `Daily Pretest ${pretest.totalQuestions} ข้อ ผ่าน ${pretest.passScore} เท่าเดิม รวมอยู่ในโควตานี้ ไม่บวกเพิ่ม`;
   let summaryTh: string;
   if (focus === 'ALL_EXAMS_PASSED') {
@@ -430,11 +450,11 @@ export function computeDualTrackDailyPlan(
   } else if (focus === 'ONET_EXAM_DAY') {
     summaryTh = `วันนี้วันสอบ O-NET ป.6 ทบทวนเบาๆ ไม่เกิน ${totalDailyQuestions} ข้อ พักผ่อนให้เต็มที่ พรุ่งนี้เริ่มโฟกัสสอบเข้า ม.1 เต็มรูปแบบ (เหลือ ${m1.daysRemaining} วัน)`;
   } else if (focus === 'M1_FOCUS') {
-    summaryTh = `ผ่านสนาม O-NET แล้ว โฟกัสสอบเข้า ม.1 เต็มรูปแบบ: วันละ ${totalDailyQuestions} ข้อเท่าเดิม ทั้งหมดเป็นแนวสอบเข้า ม.1 (${pretestNoteTh}) · เหลือ ${m1.daysRemaining} วัน · สอบจำลองสัปดาห์ละ ${totalWeeklyMocks} ชุดเท่าเดิม`;
+    summaryTh = `ผ่านสนาม O-NET แล้ว โฟกัสสอบเข้า ม.1 เต็มรูปแบบ: วันละ ${totalDailyQuestions} ข้อเท่าเดิม ทั้งหมดเป็นแนวสอบเข้า ม.1 (${pretestNoteTh}) · สอบจำลองสัปดาห์ละ ${totalWeeklyMocks} ชุดเท่าเดิม · ${nextVenueNoteTh}`;
   } else if (focus === 'FOUNDATION') {
-    summaryTh = `เป้าระยะยาวสองสนาม: วันละ ${totalDailyQuestions} ข้อเท่าเดิม แบ่งพื้นฐาน O-NET 4 วิชา ${onetDailyQuestions} ข้อ + สอบเข้า ม.1 ${m1DailyQuestions} ข้อ (${pretestNoteTh}) · O-NET อีก ${onet.daysRemaining} วัน · สอบเข้า ม.1 อีก ${m1.daysRemaining} วัน`;
+    summaryTh = `เป้าระยะยาวสองสนาม: วันละ ${totalDailyQuestions} ข้อเท่าเดิม แบ่งพื้นฐาน O-NET 4 วิชา ${onetDailyQuestions} ข้อ + สอบเข้า ม.1 ${m1DailyQuestions} ข้อ (${pretestNoteTh}) · ${nextVenueNoteTh}`;
   } else {
-    summaryTh = `ก่อน O-NET ${onet.daysRemaining} วัน เน้น O-NET: วันละ ${totalDailyQuestions} ข้อเท่าเดิม แบ่ง O-NET ${onetDailyQuestions} ข้อ + เจาะจุดอ่อนสอบเข้า ม.1 ${m1DailyQuestions} ข้อ สลับกัน (${pretestNoteTh}) · สอบจำลองสัปดาห์ละ ${totalWeeklyMocks} ชุดเท่าเดิม (O-NET ${onetWeeklyMocks} + ม.1 ${m1WeeklyMocks}) · สอบเข้า ม.1 อีก ${m1.daysRemaining} วัน`;
+    summaryTh = `ก่อน O-NET ${onet.daysRemaining} วัน เน้น O-NET: วันละ ${totalDailyQuestions} ข้อเท่าเดิม แบ่ง O-NET ${onetDailyQuestions} ข้อ + เจาะจุดอ่อนสอบเข้า ม.1 ${m1DailyQuestions} ข้อ สลับกัน (${pretestNoteTh}) · สอบจำลองสัปดาห์ละ ${totalWeeklyMocks} ชุดเท่าเดิม (O-NET ${onetWeeklyMocks} + ม.1 ${m1WeeklyMocks}) · ${nextVenueNoteTh}`;
   }
 
   return {
@@ -456,5 +476,244 @@ export function computeDualTrackDailyPlan(
     onetWeeklyMocks,
     m1WeeklyMocks,
     summaryTh,
+  };
+}
+
+/* ==================== ปฏิทินสนามสอบ ป.6 ครบทุกสนาม ==================== */
+
+export type ExamVenueKey = 'ONET' | 'M1_SPECIAL' | 'SPECIAL_PURPOSE' | 'M1_GENERAL' | 'PRETEST';
+
+export type ExamMilestoneKind =
+  | 'SEAT_ANNOUNCE'
+  | 'APPLY'
+  | 'EXAM'
+  | 'RESULT'
+  | 'REPORT'
+  | 'ENROLL';
+
+export interface PretestVenue {
+  id: string;
+  schoolName: string;
+  /** วันสอบ pretest YYYY-MM-DD */
+  examDate: string;
+  /** วันเริ่มรับสมัคร YYYY-MM-DD (ไม่บังคับ) */
+  applyStartDate?: string;
+  /** วันสิ้นสุดรับสมัคร YYYY-MM-DD (ไม่บังคับ) */
+  applyEndDate?: string;
+  note?: string;
+}
+
+export interface ExamMilestone {
+  id: string;
+  venueKey: ExamVenueKey;
+  venueLabelTh: string;
+  kind: ExamMilestoneKind;
+  labelTh: string;
+  /** YYYY-MM-DD (ค.ศ.) วันที่ของเหตุการณ์ (ช่วงรับสมัครใช้วันเริ่ม) */
+  date: string;
+  endDate?: string;
+  daysRemaining: number;
+  status: 'PASSED' | 'TODAY' | 'UPCOMING';
+  isExamDay: boolean;
+}
+
+export interface ExamVenueCountdown {
+  venueKey: ExamVenueKey;
+  labelTh: string;
+  examDate: string;
+  daysRemaining: number;
+  examStatus: 'UPCOMING' | 'EXAM_DAY' | 'PASSED';
+}
+
+export interface ExamTimeline {
+  gradeLevel: GradeLevel;
+  thaiGrade: 'ป.4' | 'ป.5' | 'ป.6';
+  todayYmd: string;
+  cohortYearOffset: number;
+  venues: ExamVenueCountdown[];
+  milestones: ExamMilestone[];
+  /** เหตุการณ์ถัดไปที่ยังไม่ผ่าน (รวมวันนี้) */
+  nextMilestone: ExamMilestone | null;
+  /** สนามสอบถัดไปที่ใกล้ที่สุด (เฉพาะวันสอบที่ยังไม่ผ่าน) */
+  nextExamVenue: ExamVenueCountdown | null;
+}
+
+const THAI_MONTHS_SHORT = [
+  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+];
+
+/** '2027-02-27' -> '27 ก.พ. 2570' */
+export function formatThaiDateShort(ymd: string): string {
+  const parsed = parseCalendarYmd(ymd);
+  if (!parsed) return ymd;
+  return `${parsed.day} ${THAI_MONTHS_SHORT[parsed.month - 1]} ${parsed.year + 543}`;
+}
+
+function shiftYearYmd(ymd: string, yearOffset: number): string {
+  const parsed = parseCalendarYmd(ymd);
+  if (!parsed) return ymd;
+  return `${String(parsed.year + yearOffset).padStart(4, '0')}-${String(parsed.month).padStart(2, '0')}-${String(parsed.day).padStart(2, '0')}`;
+}
+
+export function normalizePretestVenues(raw: unknown): PretestVenue[] {
+  if (!Array.isArray(raw)) return [];
+  const venues: PretestVenue[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const v = item as Record<string, unknown>;
+    const schoolName = String(v.schoolName ?? '').trim().slice(0, 120);
+    const examDate = normalizeCalendarDateYmd(
+      typeof v.examDate === 'string' ? v.examDate : null,
+      ''
+    );
+    if (!schoolName || !examDate) continue;
+    const applyStartDate = normalizeCalendarDateYmd(
+      typeof v.applyStartDate === 'string' ? v.applyStartDate : null,
+      ''
+    );
+    const applyEndDate = normalizeCalendarDateYmd(
+      typeof v.applyEndDate === 'string' ? v.applyEndDate : null,
+      ''
+    );
+    venues.push({
+      id: String(v.id ?? '').trim().slice(0, 64) || `pretest_${venues.length + 1}`,
+      schoolName,
+      examDate,
+      ...(applyStartDate ? { applyStartDate } : {}),
+      ...(applyEndDate ? { applyEndDate } : {}),
+      ...(typeof v.note === 'string' && v.note.trim()
+        ? { note: v.note.trim().slice(0, 200) }
+        : {}),
+    });
+  }
+  return venues.sort((a, b) => a.examDate.localeCompare(b.examDate));
+}
+
+/**
+ * ปฏิทินสนามสอบ ป.6 ปีการศึกษา 2569 (สอบปี 2570) ตามข้อมูลผู้ใช้ 26 ธ.ค. 2569
+ * ป.5 เลื่อน +1 ปี ป.4 เลื่อน +2 ปี ตามรุ่นของเด็ก
+ * วันสอบหลักแก้ได้จาก settings (onet/m1Special/m1General) เหตุการณ์อื่นเลื่อนตามปีเดียวกัน
+ */
+export function computeExamTimeline(
+  gradeLevelRaw: unknown,
+  examDates?: {
+    onetExamDateP6?: string | null;
+    m1SpecialExamDateP6?: string | null;
+    m1ExamDateP6?: string | null;
+    pretestVenues?: PretestVenue[] | null;
+  } | null,
+  now: Date | string | number = new Date()
+): ExamTimeline {
+  const gradeLevel = normalizeStudentGradeLevel(gradeLevelRaw, 'P6');
+  const cohortYearOffset = gradeLevel === 'P4' ? 2 : gradeLevel === 'P5' ? 1 : 0;
+  const todayYmd = getBangkokDateKey(now);
+  const shift = (ymd: string) => shiftYearYmd(ymd, cohortYearOffset);
+
+  const onetExam = shift(
+    normalizeCalendarDateYmd(examDates?.onetExamDateP6, DEFAULT_P6_ONET_EXAM_DATE)
+  );
+  const specialExam = shift(
+    normalizeCalendarDateYmd(examDates?.m1SpecialExamDateP6, DEFAULT_P6_M1_SPECIAL_EXAM_DATE)
+  );
+  const generalExam = shift(
+    normalizeCalendarDateYmd(examDates?.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE)
+  );
+  // โรงเรียนวัตถุประสงค์พิเศษสอบ 6 มี.ค. 2570 (หลังรอบห้องเรียนพิเศษ 1 สัปดาห์)
+  const purposeExam = shift('2027-03-06');
+
+  const raw: Array<Omit<ExamMilestone, 'daysRemaining' | 'status'>> = [
+    { id: 'onet-seat', venueKey: 'ONET', venueLabelTh: 'O-NET ป.6', kind: 'SEAT_ANNOUNCE', labelTh: 'ประกาศเลขที่นั่งสอบ / สนามสอบ O-NET', date: shift('2027-01-08'), isExamDay: false },
+    { id: 'onet-exam', venueKey: 'ONET', venueLabelTh: 'O-NET ป.6', kind: 'EXAM', labelTh: 'สอบ O-NET ป.6 (กระดาษ 4 วิชา)', date: onetExam, isExamDay: true },
+    { id: 'special-apply', venueKey: 'M1_SPECIAL', venueLabelTh: 'ห้องเรียนพิเศษ ม.1', kind: 'APPLY', labelTh: 'รับสมัครห้องเรียนพิเศษ (Gifted/SMTE/EP)', date: shift('2027-02-18'), endDate: shift('2027-02-22'), isExamDay: false },
+    { id: 'special-exam', venueKey: 'M1_SPECIAL', venueLabelTh: 'ห้องเรียนพิเศษ ม.1', kind: 'EXAM', labelTh: 'สอบห้องเรียนพิเศษ ม.1 (Gifted/SMTE/EP)', date: specialExam, isExamDay: true },
+    { id: 'special-result', venueKey: 'M1_SPECIAL', venueLabelTh: 'ห้องเรียนพิเศษ ม.1', kind: 'RESULT', labelTh: 'ประกาศผลห้องเรียนพิเศษ (ภายใน)', date: shift('2027-03-04'), isExamDay: false },
+    { id: 'special-report', venueKey: 'M1_SPECIAL', venueLabelTh: 'ห้องเรียนพิเศษ ม.1', kind: 'REPORT', labelTh: 'รายงานตัวห้องเรียนพิเศษ (ภายใน)', date: shift('2027-03-05'), isExamDay: false },
+    { id: 'special-enroll', venueKey: 'M1_SPECIAL', venueLabelTh: 'ห้องเรียนพิเศษ ม.1', kind: 'ENROLL', labelTh: 'มอบตัวห้องเรียนพิเศษ', date: shift('2027-03-06'), isExamDay: false },
+    { id: 'purpose-apply', venueKey: 'SPECIAL_PURPOSE', venueLabelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', kind: 'APPLY', labelTh: 'รับสมัครโรงเรียนวัตถุประสงค์พิเศษ (จุฬาภรณฯ/มหิดลวิทยานุสรณ์)', date: shift('2027-02-24'), endDate: shift('2027-02-28'), isExamDay: false },
+    { id: 'purpose-exam', venueKey: 'SPECIAL_PURPOSE', venueLabelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', kind: 'EXAM', labelTh: 'สอบโรงเรียนวัตถุประสงค์พิเศษ ม.1', date: purposeExam, isExamDay: true },
+    { id: 'purpose-result', venueKey: 'SPECIAL_PURPOSE', venueLabelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', kind: 'RESULT', labelTh: 'ประกาศผล รายงานตัว มอบตัววัตถุประสงค์พิเศษ (ภายใน)', date: shift('2027-03-13'), isExamDay: false },
+    { id: 'onet-result', venueKey: 'ONET', venueLabelTh: 'O-NET ป.6', kind: 'RESULT', labelTh: 'ประกาศผลสอบ O-NET', date: shift('2027-03-11'), isExamDay: false },
+    { id: 'general-apply', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'APPLY', labelTh: 'รับสมัครห้องเรียนทั่วไป (ความสามารถพิเศษ 17–18 มี.ค.)', date: shift('2027-03-17'), endDate: shift('2027-03-21'), isExamDay: false },
+    { id: 'general-exam', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'EXAM', labelTh: 'สอบห้องเรียนทั่วไป ม.1', date: generalExam, isExamDay: true },
+    { id: 'general-result', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'RESULT', labelTh: 'ประกาศผลห้องเรียนทั่วไป (ภายใน)', date: shift('2027-03-31'), isExamDay: false },
+    { id: 'general-report', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'REPORT', labelTh: 'รายงานตัวห้องเรียนทั่วไป (ภายใน)', date: shift('2027-04-01'), isExamDay: false },
+    { id: 'general-enroll', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'ENROLL', labelTh: 'มอบตัวห้องเรียนทั่วไป', date: shift('2027-04-03'), isExamDay: false },
+  ];
+
+  for (const venue of normalizePretestVenues(examDates?.pretestVenues ?? [])) {
+    const labelTh = `Pretest ${venue.schoolName}`;
+    if (venue.applyStartDate) {
+      raw.push({
+        id: `${venue.id}-apply`,
+        venueKey: 'PRETEST',
+        venueLabelTh: labelTh,
+        kind: 'APPLY',
+        labelTh: `รับสมัคร ${labelTh}`,
+        date: venue.applyStartDate,
+        ...(venue.applyEndDate ? { endDate: venue.applyEndDate } : {}),
+        isExamDay: false,
+      });
+    }
+    raw.push({
+      id: `${venue.id}-exam`,
+      venueKey: 'PRETEST',
+      venueLabelTh: labelTh,
+      kind: 'EXAM',
+      labelTh: `สอบ ${labelTh}`,
+      date: venue.examDate,
+      isExamDay: true,
+    });
+  }
+
+  const milestones: ExamMilestone[] = raw
+    .map((m) => {
+      const rawDays = daysBetweenYmd(todayYmd, m.date);
+      // ช่วงรับสมัครที่กำลังเปิดอยู่ถือเป็นวันนี้ ไม่ใช่ผ่านไปแล้ว
+      const inApplyWindow =
+        m.endDate !== undefined && rawDays < 0 && daysBetweenYmd(todayYmd, m.endDate) >= 0;
+      return {
+        ...m,
+        daysRemaining: Math.max(0, rawDays),
+        status: (inApplyWindow || rawDays === 0
+          ? 'TODAY'
+          : rawDays < 0
+            ? 'PASSED'
+            : 'UPCOMING') as ExamMilestone['status'],
+      };
+    })
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+
+  const venueDefs: Array<{ venueKey: ExamVenueKey; labelTh: string; examDate: string }> = [
+    { venueKey: 'ONET', labelTh: 'O-NET ป.6', examDate: onetExam },
+    { venueKey: 'M1_SPECIAL', labelTh: 'ห้องเรียนพิเศษ ม.1', examDate: specialExam },
+    { venueKey: 'SPECIAL_PURPOSE', labelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', examDate: purposeExam },
+    { venueKey: 'M1_GENERAL', labelTh: 'ห้องเรียนทั่วไป ม.1', examDate: generalExam },
+    ...normalizePretestVenues(examDates?.pretestVenues ?? []).map((v) => ({
+      venueKey: 'PRETEST' as ExamVenueKey,
+      labelTh: `Pretest ${v.schoolName}`,
+      examDate: v.examDate,
+    })),
+  ];
+  const venues: ExamVenueCountdown[] = venueDefs
+    .map((v) => {
+      const rawDays = daysBetweenYmd(todayYmd, v.examDate);
+      return {
+        ...v,
+        daysRemaining: Math.max(0, rawDays),
+        examStatus: (rawDays < 0 ? 'PASSED' : rawDays === 0 ? 'EXAM_DAY' : 'UPCOMING') as ExamVenueCountdown['examStatus'],
+      };
+    })
+    .sort((a, b) => a.examDate.localeCompare(b.examDate));
+
+  return {
+    gradeLevel,
+    thaiGrade: gradeLevelToThai(gradeLevel),
+    todayYmd,
+    cohortYearOffset,
+    venues,
+    milestones,
+    nextMilestone: milestones.find((m) => m.status !== 'PASSED') ?? null,
+    nextExamVenue: venues.find((v) => v.examStatus !== 'PASSED') ?? null,
   };
 }

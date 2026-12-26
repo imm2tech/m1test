@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { importFunLabProgressRows } from './tursoFunLabStore.ts';
+import {
+  DEFAULT_P6_M1_EXAM_DATE,
+  DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
+  DEFAULT_P6_ONET_EXAM_DATE,
+  normalizePretestVenues,
+} from '../src/lib/gradePolicy.ts';
 
 /**
  * Phase 1 domain logic on Turso. Every function takes an optional client so
@@ -194,7 +200,7 @@ function defaultStudentState(displayName: string, gradeLevel: 'P4' | 'P5' | 'P6'
     },
     studyPlan: {
       startDate: todayBkk,
-      examDate: '2027-03-20',
+      examDate: DEFAULT_P6_M1_EXAM_DATE,
       baseDailyQuestions: 20,
       autoAdjustWorkload: true,
       completedMilestones: [],
@@ -407,15 +413,6 @@ export async function saveStudentState(
   }
   const now = nowIso();
   const nextVersion = currentVersion + 1;
-  // Grade is admin-only: ignore any grade the client sends and force the
-  // profile grade to the admin-assigned grade_level in Turso.
-  const owner = await getTursoUser(uid, db);
-  const adminGrade = owner?.gradeLevel || 'P6';
-  const adminGradeLabel = adminGrade === 'P4' ? 'ป.4' : adminGrade === 'P5' ? 'ป.5' : 'ป.6';
-  const safeProfile =
-    payload.profile && typeof payload.profile === 'object'
-      ? { ...(payload.profile as Record<string, unknown>), grade: adminGradeLabel }
-      : { grade: adminGradeLabel };
   await db.execute({
     sql: `UPDATE student_states SET
             profile_json = ?, active_sessions_json = ?, wrong_book_json = ?,
@@ -423,7 +420,7 @@ export async function saveStudentState(
             version = ?, updated_at = ?
           WHERE uid = ?`,
     args: [
-      JSON.stringify(safeProfile),
+      JSON.stringify(payload.profile && typeof payload.profile === 'object' ? payload.profile : {}),
       JSON.stringify(Array.isArray(payload.activeSessions) ? payload.activeSessions.slice(0, 15) : []),
       JSON.stringify(payload.wrongBook && typeof payload.wrongBook === 'object' ? payload.wrongBook : {}),
       JSON.stringify(payload.dailyPretest && typeof payload.dailyPretest === 'object' ? payload.dailyPretest : {}),
@@ -469,7 +466,10 @@ export async function claimLegacyRecords(
 /* ==================== SETTINGS / ANNOUNCEMENTS (read-only phase 1) ==================== */
 
 export const DEFAULT_SYSTEM_SETTINGS = {
-  m1ExamDateP6: '2027-03-20',
+  m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+  m1SpecialExamDateP6: DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
+  onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
+  pretestVenues: [] as ReturnType<typeof normalizePretestVenues>,
   pretestEnabled: true,
   pretestStartHour: 18,
   pretestPassScore: 14,
@@ -487,9 +487,20 @@ export async function getSystemSettings(db: Client = getTursoClient()) {
   const d = parseJson<Record<string, unknown>>(res.rows[0].value_json, {});
   return {
     m1ExamDateP6:
-      typeof d.m1ExamDateP6 === 'string' && d.m1ExamDateP6.length === 10
+      typeof d.m1ExamDateP6 === 'string' &&
+      d.m1ExamDateP6.length === 10 &&
+      d.m1ExamDateP6 !== '2027-03-20'
         ? d.m1ExamDateP6
         : DEFAULT_SYSTEM_SETTINGS.m1ExamDateP6,
+    m1SpecialExamDateP6:
+      typeof d.m1SpecialExamDateP6 === 'string' && d.m1SpecialExamDateP6.length === 10
+        ? d.m1SpecialExamDateP6
+        : DEFAULT_SYSTEM_SETTINGS.m1SpecialExamDateP6,
+    onetExamDateP6:
+      typeof d.onetExamDateP6 === 'string' && d.onetExamDateP6.length === 10
+        ? d.onetExamDateP6
+        : DEFAULT_SYSTEM_SETTINGS.onetExamDateP6,
+    pretestVenues: normalizePretestVenues(d.pretestVenues),
     pretestEnabled: typeof d.pretestEnabled === 'boolean' ? d.pretestEnabled : true,
     pretestStartHour: typeof d.pretestStartHour === 'number' ? d.pretestStartHour : 18,
     pretestPassScore: typeof d.pretestPassScore === 'number' ? d.pretestPassScore : 14,

@@ -14,6 +14,12 @@ import {
   GovernanceStatusResponse,
   fetchGovernanceStatus,
 } from '../lib/governanceClient';
+import { getSystemSettingsFirestore } from '../lib/firestoreAuthStore';
+import {
+  PretestVenue,
+  computeExamTimeline,
+  formatThaiDateShort,
+} from '../lib/gradePolicy';
 
 interface GovernanceBannerProps {
   compact?: boolean;
@@ -32,11 +38,17 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
 }) => {
   const [status, setStatus] = useState<GovernanceStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
+  const [showTimeline, setShowTimeline] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
       const data = await fetchGovernanceStatus('exam');
       setStatus(data);
+      // สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings รวมเข้าเส้นเวลาเดียวกัน
+      void getSystemSettingsFirestore()
+        .then((sys) => setPretestVenues(sys.pretestVenues ?? []))
+        .catch(() => undefined);
       onStatusLoaded?.(data);
     } catch {
       // Gracefully hide banner when offline or unauthenticated
@@ -78,6 +90,13 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
       : onet.examStatus === 'EXAM_DAY'
         ? 'วันนี้วันสอบ O-NET'
         : `O-NET เหลือ ${onet.daysRemaining} วัน`;
+  const timeline = computeExamTimeline(gate.grade.effectiveGrade, {
+    onetExamDateP6: gate.settings.onetExamDateP6,
+    m1SpecialExamDateP6: gate.settings.m1SpecialExamDateP6,
+    m1ExamDateP6: gate.settings.m1ExamDateP6,
+    pretestVenues,
+  });
+  const upcomingMilestones = timeline.milestones.filter((m) => m.status !== 'PASSED');
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (
@@ -118,18 +137,24 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  นับถอยหลังสองสนาม ({gradeLabel})
-                  {onetCountdownLabel ? ` — ${onetCountdownLabel} · ` : ' — '}
-                  สอบเข้า ม.1 เหลือ {gate.countdown.daysRemaining} วัน
+                  ปฏิทินสนามสอบ ({gradeLabel})
+                  {timeline.nextExamVenue
+                    ? ` — สนามถัดไป ${timeline.nextExamVenue.labelTh} เหลือ ${timeline.nextExamVenue.daysRemaining} วัน`
+                    : onetCountdownLabel
+                      ? ` — ${onetCountdownLabel}`
+                      : ''}
                 </span>
-                {onet && (
-                  <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5">
-                    วันสอบ O-NET {onet.targetExamDate}
-                  </span>
-                )}
-                <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
-                  วันสอบเข้า ม.1 {gate.countdown.targetExamDate}
-                </span>
+                {timeline.venues
+                  .filter((v) => v.examStatus !== 'PASSED')
+                  .slice(0, 5)
+                  .map((v) => (
+                    <span
+                      key={`${v.venueKey}-${v.examDate}-${v.labelTh}`}
+                      className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5"
+                    >
+                      {v.labelTh} {formatThaiDateShort(v.examDate)} · อีก {v.daysRemaining} วัน
+                    </span>
+                  ))}
                 {gate.grade.wasAutoPromoted && (
                   <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
                     เลื่อนชั้นอัตโนมัติ 1 พ.ค. แล้ว
@@ -190,6 +215,53 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             )}
           </div>
         </div>
+
+        {/* Exam timeline milestones */}
+        {!compact && upcomingMilestones.length > 0 && (
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setShowTimeline((v) => !v)}
+              className="flex w-full flex-wrap items-center justify-between gap-2 text-left text-xs sm:text-sm"
+            >
+              <span className="font-bold text-slate-800">
+                เหตุการณ์ถัดไป: {upcomingMilestones[0].labelTh} ·{' '}
+                {formatThaiDateShort(upcomingMilestones[0].date)}
+                {upcomingMilestones[0].endDate
+                  ? ` – ${formatThaiDateShort(upcomingMilestones[0].endDate)}`
+                  : ''}{' '}
+                ·{' '}
+                {upcomingMilestones[0].status === 'TODAY'
+                  ? 'วันนี้'
+                  : `อีก ${upcomingMilestones[0].daysRemaining} วัน`}
+              </span>
+              <span className="text-xs font-semibold text-indigo-700">
+                {showTimeline ? 'ย่อเส้นเวลา' : `ดูเส้นเวลาทั้งหมด (${upcomingMilestones.length})`}
+              </span>
+            </button>
+            {showTimeline && (
+              <ol className="mt-2 space-y-1.5">
+                {upcomingMilestones.map((m) => (
+                  <li
+                    key={m.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                      m.isExamDay
+                        ? 'bg-amber-100 font-bold text-amber-900'
+                        : 'bg-white text-slate-700'
+                    }`}
+                  >
+                    <span>{m.labelTh}</span>
+                    <span className="font-semibold">
+                      {formatThaiDateShort(m.date)}
+                      {m.endDate ? ` – ${formatThaiDateShort(m.endDate)}` : ''} ·{' '}
+                      {m.status === 'TODAY' ? 'วันนี้' : `อีก ${m.daysRemaining} วัน`}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
 
         {/* Gate Lock Alert Banner (Pretest or Curfew) */}
         {!gate.allowed && (

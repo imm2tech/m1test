@@ -6,6 +6,7 @@ import type { AntiGuessingPolicy } from './antiGuessingGuard';
 
 export interface GovernanceSettingsDto {
   m1ExamDateP6: string;
+  m1SpecialExamDateP6?: string;
   onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
@@ -87,6 +88,31 @@ export interface AccessGateDto {
     onetWeeklyMocks: number;
     m1WeeklyMocks: number;
     summaryTh: string;
+  };
+  /** เส้นเวลาสนามสอบหลักจากเซิร์ฟเวอร์ (สนาม pretest รวมฝั่ง client จาก Turso settings) */
+  examTimeline?: {
+    todayYmd: string;
+    venues: Array<{
+      venueKey: string;
+      labelTh: string;
+      examDate: string;
+      daysRemaining: number;
+      examStatus: 'UPCOMING' | 'EXAM_DAY' | 'PASSED';
+    }>;
+    milestones: Array<{
+      id: string;
+      venueKey: string;
+      venueLabelTh: string;
+      kind: string;
+      labelTh: string;
+      date: string;
+      endDate?: string;
+      daysRemaining: number;
+      status: 'PASSED' | 'TODAY' | 'UPCOMING';
+      isExamDay: boolean;
+    }>;
+    nextMilestone: { labelTh: string; date: string; daysRemaining: number } | null;
+    nextExamVenue: { labelTh: string; examDate: string; daysRemaining: number } | null;
   };
   pretest: {
     enabled: boolean;
