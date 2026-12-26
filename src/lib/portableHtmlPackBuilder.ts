@@ -1,6 +1,14 @@
 import { Question, SUBJECT_MAP } from '../types/exam';
 import { OfflinePackMeta } from './offlinePackStore';
+import {
+  EncryptedAnswerVault,
+  buildPortableHtmlDecryptorScript,
+} from './offlineVaultCrypto';
 
+/**
+ * Strictly sanitized portable question — contains ZERO answer keys, explanations, or hints.
+ * All answer keys live exclusively inside the AES-256-CTR + HMAC-SHA256 encrypted vault.
+ */
 interface CompactPortableQuestion {
   id: string;
   c: string; // code
@@ -9,9 +17,6 @@ interface CompactPortableQuestion {
   t: string; // topic
   q: string; // question text
   o: [string, string, string, string]; // choices
-  a: number; // correctIndex
-  h: string; // hint
-  e: string; // explanation
 }
 
 function escapeJsonForInlineScript(value: unknown): string {
@@ -24,15 +29,20 @@ function escapeJsonForInlineScript(value: unknown): string {
 }
 
 /**
- * Builds a 100% self-contained single-file HTML Pack & Go exam studio.
- * Works immediately on any laptop, Chromebook, Android phone, or iPad via double-click
- * with ZERO internet connection, ZERO CDN calls, and built-in interactive scratchpad + wrong book.
+ * Builds a 100% self-contained single-file HTML Pack & Go exam studio with
+ * AES-256 encrypted answer vault + Parent/Teacher PIN unlock gate.
+ * Zero plaintext answers exist anywhere inside the generated HTML file.
  */
 export function buildPortableOfflineHtml(params: {
-  meta: Pick<OfflinePackMeta, 'packId' | 'createdAt' | 'preset' | 'totalQuestions'>;
+  meta: Pick<OfflinePackMeta, 'packId' | 'createdAt' | 'preset' | 'totalQuestions' | 'pinHint' | 'lockedBy'>;
   questions: Question[];
+  encryptedAnswerVault: EncryptedAnswerVault;
   studentName?: string;
 }): string {
+  if (!params.encryptedAnswerVault || !params.encryptedAnswerVault.ctB64) {
+    throw new Error('ไม่สามารถสร้างไฟล์พกพาแบบไม่มีการเข้ารหัสเฉลยได้');
+  }
+
   const compact: CompactPortableQuestion[] = params.questions.map((q) => ({
     id: q.id,
     c: q.code,
@@ -41,9 +51,6 @@ export function buildPortableOfflineHtml(params: {
     t: q.topic,
     q: q.question,
     o: q.choices,
-    a: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
-    h: q.hint || '',
-    e: q.explanation || '',
   }));
 
   const subjectLabels: Record<string, string> = {};
@@ -55,16 +62,21 @@ export function buildPortableOfflineHtml(params: {
     packId: params.meta.packId,
     createdAt: params.meta.createdAt,
     studentName: params.studentName || 'นักเรียน Pack & Go',
+    pinHint: params.encryptedAnswerVault.pinHint || params.meta.pinHint || '',
+    lockedBy: params.encryptedAnswerVault.lockedBy || params.meta.lockedBy || 'ผู้ดูแลระบบ',
     subjectLabels,
     questions: compact,
+    vault: params.encryptedAnswerVault,
   });
+
+  const decryptorScript = buildPortableHtmlDecryptorScript();
 
   return `<!doctype html>
 <html lang="th">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>SMART M.1 EXAM MASTER — Offline Pack &amp; Go (${compact.length} ข้อ)</title>
+<title>SMART M.1 EXAM MASTER — Encrypted Offline Pack &amp; Go (${compact.length} ข้อ)</title>
 <style>
   :root {
     --brand: #0F4C81;
@@ -103,6 +115,17 @@ export function buildPortableOfflineHtml(params: {
   }
   .topbar h1 { margin: 0; font-size: 18px; }
   .topbar p { margin: 2px 0 0; font-size: 12px; opacity: .88; }
+  .lock-tag {
+    display: inline-block;
+    margin-top: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.2);
+    border: 1px solid rgba(167, 243, 208, 0.45);
+    font-size: 11px;
+    font-weight: 700;
+    color: #ECFDF5;
+  }
   .card {
     background: var(--card);
     border: 1px solid var(--border);
@@ -112,8 +135,8 @@ export function buildPortableOfflineHtml(params: {
   }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
   label { display: block; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 6px; }
-  select, input[type="text"] {
-    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #CBD5E1;
+  select, input[type="text"], input[type="password"] {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #CBD5E1;
     font-size: 14px; background: #fff; color: var(--text);
   }
   .btn {
@@ -121,9 +144,10 @@ export function buildPortableOfflineHtml(params: {
     min-height: 44px; padding: 10px 18px; border-radius: 10px; border: 1px solid var(--border);
     background: #fff; color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer;
   }
-  .btn:hover { background: #F1F5F9; }
+  .btn:hover:not(:disabled) { background: #F1F5F9; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
   .btn-primary { background: var(--brand); color: #fff; border-color: var(--brand); }
-  .btn-primary:hover { background: var(--brand-dark); }
+  .btn-primary:hover:not(:disabled) { background: var(--brand-dark); }
   .btn-ok { background: var(--ok); color: #fff; border-color: var(--ok); }
   .btn-warn { background: #D97706; color: #fff; border-color: #D97706; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -139,14 +163,22 @@ export function buildPortableOfflineHtml(params: {
   }
   .choice:hover:not(:disabled) { border-color: var(--brand); background: #F0F9FF; }
   .choice.selected { border-color: var(--brand); background: #E0F2FE; font-weight: 700; }
-  .choice.correct { border-color: var(--ok); background: var(--ok-bg); color: #064E3B; font-weight: 700; }
-  .choice.wrong { border-color: var(--err); background: var(--err-bg); color: #7F1D1D; }
   .letter {
     width: 28px; height: 28px; border-radius: 8px; border: 1px solid #CBD5E1;
     display: inline-flex; align-items: center; justify-content: center; font-weight: 700; flex-shrink: 0;
   }
-  .box-hint { background: var(--amber-bg); border: 1px solid #FDE68A; color: #78350F; padding: 12px 14px; border-radius: 10px; font-size: 13px; margin-top: 12px; }
-  .box-exp { background: var(--ok-bg); border: 1px solid #A7F3D0; color: #064E3B; padding: 14px 16px; border-radius: 12px; font-size: 14px; margin-top: 14px; }
+  .shield-box {
+    background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E3A8A;
+    padding: 12px 14px; border-radius: 12px; font-size: 13px; margin-bottom: 16px;
+  }
+  .pin-panel {
+    max-width: 520px; margin: 10px auto; padding: 22px; border-radius: 16px;
+    border: 2px solid #0F4C81; background: #F8FAFC;
+  }
+  .err-box {
+    background: var(--err-bg); border: 1px solid #FECACA; color: #991B1B;
+    padding: 10px 12px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-top: 12px;
+  }
   .stat-box { background: #F8FAFC; border: 1px solid var(--border); border-radius: 12px; padding: 12px; text-align: center; }
   .stat-val { font-size: 22px; font-weight: 800; color: var(--brand); margin-top: 4px; }
   .progress { width: 100%; height: 8px; background: #E2E8F0; border-radius: 999px; overflow: hidden; margin-top: 10px; }
@@ -164,8 +196,9 @@ export function buildPortableOfflineHtml(params: {
 <div class="wrap">
   <div class="topbar">
     <div>
-      <h1>SMART M.1 EXAM MASTER — Offline Pack &amp; Go</h1>
+      <h1>SMART M.1 EXAM MASTER — Encrypted Offline Pack &amp; Go</h1>
       <p id="packSubtitle">พร้อมใช้งาน 100% แบบไม่ต้องใช้อินเทอร์เน็ต</p>
+      <div class="lock-tag">🔒 เข้ารหัสเฉลย AES-256 · ล็อกการตรวจผลด้วยรหัสผู้ปกครอง/ครู (PIN)</div>
     </div>
     <div class="row">
       <button class="btn" id="btnHome" onclick="showHome()">หน้าหลักชุดข้อสอบ</button>
@@ -175,8 +208,11 @@ export function buildPortableOfflineHtml(params: {
 
   <!-- HOME / CONFIG -->
   <section id="viewHome" class="card">
-    <h2 style="margin:0 0 6px;font-size:18px;">ตั้งค่าชุดฝึกสอบออฟไลน์ (ใช้งานได้ทันทีแม้ไม่มีอินเทอร์เน็ต)</h2>
-    <p class="muted" style="margin:0 0 16px;">ไฟล์นี้บรรจุคลังข้อสอบ เฉลยละเอียด คำใบ้ และกระดาษทดไว้ในตัวเรียบร้อยแล้ว ข้อมูลคะแนนจะบันทึกอัตโนมัติในเบราว์เซอร์เครื่องนี้</p>
+    <div class="shield-box">
+      <b>ระบบป้องกันการแอบดูเฉลยเปิดใช้งานอยู่:</b> เฉลยและคำอธิบายทั้งหมดถูกเข้ารหัสด้วยมาตรฐาน AES-256 ไม่สามารถเปิดดูจากโค้ดหรือเบราว์เซอร์ได้ นักเรียนสามารถทำข้อสอบออฟไลน์ได้ทันที และเมื่อส่งข้อสอบแล้วให้ <b>ผู้ปกครองหรือครูกรอกรหัสปลดล็อก (PIN)</b> เพื่อตรวจคะแนนและดูเฉลยละเอียดได้ทันทีโดยไม่ต้องต่อเน็ต
+    </div>
+
+    <h2 style="margin:0 0 12px;font-size:18px;">ตั้งค่าชุดข้อสอบออฟไลน์</h2>
 
     <div class="grid">
       <div>
@@ -190,13 +226,6 @@ export function buildPortableOfflineHtml(params: {
           <option value="P4">ประถมศึกษาปีที่ 4 (ป.4)</option>
           <option value="P5">ประถมศึกษาปีที่ 5 (ป.5)</option>
           <option value="P6">ประถมศึกษาปีที่ 6 / สอบเข้า ม.1</option>
-        </select>
-      </div>
-      <div>
-        <label for="selMode">รูปแบบการทำข้อสอบ</label>
-        <select id="selMode">
-          <option value="practice">โหมดฝึกฝน (ตรวจและดูเฉลยทีละข้อ)</option>
-          <option value="exam">โหมดจำลองสอบจริง (ตรวจรวมเมื่อส่งข้อสอบ)</option>
         </select>
       </div>
       <div>
@@ -230,7 +259,7 @@ export function buildPortableOfflineHtml(params: {
       <div class="row">
         <span class="mono" style="font-weight:700;" id="runTimer">00:00</span>
         <button class="btn" onclick="toggleScratchpad()">กระดาษทด</button>
-        <button class="btn btn-warn" onclick="finishSession()">ส่งข้อสอบ</button>
+        <button class="btn btn-warn" onclick="submitForPinUnlock()">ส่งข้อสอบ</button>
       </div>
     </div>
     <div class="progress"><div id="runBar" style="width:0%"></div></div>
@@ -238,13 +267,10 @@ export function buildPortableOfflineHtml(params: {
     <div class="q-prompt" id="qPrompt"></div>
     <div class="choices" id="qChoices"></div>
 
-    <div id="hintBox" class="box-hint hide"></div>
-    <div id="expBox" class="box-exp hide"></div>
-
     <div class="row between" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border);">
       <div class="row">
-        <button class="btn" onclick="showHint()">ดูคำใบ้</button>
         <button class="btn" onclick="prevQuestion()" id="btnPrev">← ข้อก่อนหน้า</button>
+        <span class="muted" id="runAnsweredHint">ตอบแล้ว 0 ข้อ</span>
       </div>
       <div class="row">
         <button class="btn btn-primary" onclick="nextQuestion()" id="btnNext">ข้อถัดไป →</button>
@@ -264,16 +290,41 @@ export function buildPortableOfflineHtml(params: {
     </div>
   </section>
 
+  <!-- PARENT/TEACHER PIN UNLOCK GATE -->
+  <section id="viewPinGate" class="card hide">
+    <div class="pin-panel">
+      <h2 style="margin:0 0 6px;font-size:20px;color:var(--brand);">🔒 ส่งข้อสอบเรียบร้อยแล้ว — รอปลดล็อกตรวจคะแนน</h2>
+      <p class="muted" id="pinGateSummary" style="margin:0 0 14px;"></p>
+      <p id="pinHintLine" class="hide" style="margin:0 0 14px;padding:10px 12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:13px;"></p>
+
+      <label for="pinInput">รหัสปลดล็อกของผู้ปกครอง / ครู (PIN)</label>
+      <input type="password" id="pinInput" autocomplete="off" placeholder="กรอกรหัสปลดล็อกที่แอดมินตั้งไว้..." onkeydown="if(event.key==='Enter') unlockAndGradeOffline()" />
+
+      <div id="pinError" class="err-box hide"></div>
+
+      <div class="row" style="margin-top:16px;">
+        <button class="btn btn-primary" id="btnUnlock" onclick="unlockAndGradeOffline()">ปลดล็อกตรวจคะแนนและดูเฉลยทันที (ออฟไลน์)</button>
+        <button class="btn" onclick="showHome()">ยกเลิก / กลับหน้าหลัก</button>
+      </div>
+      <p class="muted" style="margin:12px 0 0;font-size:12px;">
+        ระบบจะถอดรหัสเฉลยในหน่วยความจำชั่วคราวเพื่อตรวจผลทันทีโดยไม่ใช้อินเทอร์เน็ต และไม่บันทึกรหัส PIN ลงในเครื่อง
+      </p>
+    </div>
+  </section>
+
   <!-- RESULT -->
   <section id="viewResult" class="card hide">
-    <h2 style="margin:0 0 12px;font-size:20px;">สรุปผลการทำข้อสอบออฟไลน์</h2>
-    <div class="grid">
+    <div class="row between">
+      <h2 style="margin:0;font-size:20px;">สรุปผลการทำข้อสอบออฟไลน์ (ปลดล็อกโดยผู้ปกครอง/ครูแล้ว)</h2>
+      <button class="btn" onclick="lockAndReturnHome()">🔒 ล็อกเฉลยและกลับหน้าหลัก</button>
+    </div>
+    <div class="grid" style="margin-top:14px;">
       <div class="stat-box"><div class="muted">คะแนนที่ได้</div><div class="stat-val mono" id="resScore">0/0</div></div>
       <div class="stat-box"><div class="muted">ความแม่นยำ</div><div class="stat-val mono" id="resAcc">0%</div></div>
       <div class="stat-box"><div class="muted">เวลาที่ใช้</div><div class="stat-val mono" id="resTime">00:00</div></div>
     </div>
     <div class="row" style="margin-top:16px;">
-      <button class="btn btn-primary" onclick="showHome()">ทำชุดใหม่</button>
+      <button class="btn btn-primary" onclick="lockAndReturnHome()">ทำชุดใหม่ (ล็อกเฉลยกลับ)</button>
       <button class="btn btn-ok" onclick="exportOfflineResultsJson()">ส่งออกผลสอบเป็นไฟล์ (.json)</button>
     </div>
     <div id="resReviewList" style="margin-top:16px;"></div>
@@ -291,6 +342,7 @@ export function buildPortableOfflineHtml(params: {
 
 <script>
 const PACK = ${embeddedData};
+${decryptorScript}
 const STORE_HIST_KEY = 'smart_m1_portable_hist_' + PACK.packId;
 const STORE_WRONG_KEY = 'smart_m1_portable_wrong_' + PACK.packId;
 const LETTERS = ['ก', 'ข', 'ค', 'ง'];
@@ -298,6 +350,8 @@ const LETTERS = ['ก', 'ข', 'ค', 'ง'];
 let activeSession = null;
 let timerHandle = null;
 let penColor = '#0F4C81';
+let wrongPinStreak = 0;
+let pinCooldownUntil = 0;
 
 function loadJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || '') || fallback; } catch { return fallback; }
@@ -313,7 +367,7 @@ function fmtSec(sec) {
 
 function init() {
   document.getElementById('packSubtitle').textContent =
-    'รหัสชุด ' + PACK.packId + ' · บรรจุ ' + PACK.questions.length.toLocaleString() + ' ข้อ · ใช้งานได้ทันทีแม้อยู่ในที่ไม่มีอินเทอร์เน็ต';
+    'รหัสชุด ' + PACK.packId + ' · บรรจุ ' + PACK.questions.length.toLocaleString() + ' ข้อ · เข้ารหัสโดย ' + PACK.lockedBy;
 
   const sel = document.getElementById('selSubject');
   const allOpt = document.createElement('option');
@@ -359,15 +413,23 @@ function refreshBadges() {
 }
 
 function switchView(id) {
-  ['viewHome', 'viewRunner', 'viewResult', 'viewHistory'].forEach(v => {
+  ['viewHome', 'viewRunner', 'viewPinGate', 'viewResult', 'viewHistory'].forEach(v => {
     document.getElementById(v).classList.toggle('hide', v !== id);
   });
 }
 
 function showHome() {
   stopTimer();
+  document.getElementById('resReviewList').innerHTML = '';
   refreshBadges();
   switchView('viewHome');
+}
+
+function lockAndReturnHome() {
+  activeSession = null;
+  document.getElementById('pinInput').value = '';
+  document.getElementById('resReviewList').innerHTML = '';
+  showHome();
 }
 
 function shuffle(arr) {
@@ -383,11 +445,16 @@ function startSession(customPool, customTitle) {
   const pool = customPool || getFilteredPool();
   if (!pool.length) return;
   const count = Math.min(pool.length, parseInt(document.getElementById('selCount').value, 10) || 20);
-  const mode = document.getElementById('selMode').value;
-  const picked = shuffle(pool).slice(0, count);
+  const picked = shuffle(pool).slice(0, count).map(q => {
+    const perm = shuffle([0, 1, 2, 3]);
+    return {
+      ...q,
+      o: perm.map(idx => q.o[idx]),
+      perm,
+    };
+  });
   activeSession = {
     title: customTitle || ('ชุดออฟไลน์ ' + (PACK.subjectLabels[document.getElementById('selSubject').value] || 'รวมทุกวิชา') + ' (' + picked.length + ' ข้อ)'),
-    mode,
     questions: picked,
     answers: new Array(picked.length).fill(null),
     idx: 0,
@@ -418,26 +485,21 @@ function renderQuestion() {
   if (!activeSession) return;
   const q = activeSession.questions[activeSession.idx];
   const ans = activeSession.answers[activeSession.idx];
-  const revealed = activeSession.mode === 'practice' && ans !== null;
 
   document.getElementById('runStep').textContent = 'ข้อ ' + (activeSession.idx + 1) + ' / ' + activeSession.questions.length;
   document.getElementById('runMeta').textContent = (PACK.subjectLabels[q.s] || q.s) + ' · ' + q.g + ' · ' + q.t;
   document.getElementById('runBar').style.width = Math.round(((activeSession.idx + 1) / activeSession.questions.length) * 100) + '%';
   document.getElementById('qPrompt').textContent = q.q;
 
+  const answeredCount = activeSession.answers.filter(a => a !== null).length;
+  document.getElementById('runAnsweredHint').textContent = 'ตอบแล้ว ' + answeredCount + ' / ' + activeSession.questions.length + ' ข้อ';
+
   const box = document.getElementById('qChoices');
   box.innerHTML = '';
   q.o.forEach((opt, i) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'choice';
-    if (revealed) {
-      if (i === q.a) btn.classList.add('correct');
-      else if (i === ans) btn.classList.add('wrong');
-      btn.disabled = true;
-    } else if (i === ans) {
-      btn.classList.add('selected');
-    }
+    btn.className = 'choice' + (i === ans ? ' selected' : '');
     const letter = document.createElement('span');
     letter.className = 'letter';
     letter.textContent = LETTERS[i] || String(i + 1);
@@ -452,27 +514,11 @@ function renderQuestion() {
     box.appendChild(btn);
   });
 
-  document.getElementById('hintBox').classList.add('hide');
-  const expBox = document.getElementById('expBox');
-  if (revealed) {
-    expBox.classList.remove('hide');
-    expBox.textContent = (ans === q.a ? 'ถูกต้อง! ' : 'ยังไม่ถูก (คำตอบคือ ' + LETTERS[q.a] + ') — ') + (q.e || 'ไม่มีคำอธิบายเพิ่มเติม');
-  } else {
-    expBox.classList.add('hide');
-  }
-
   document.getElementById('btnPrev').disabled = activeSession.idx === 0;
   document.getElementById('btnNext').textContent =
-    activeSession.idx === activeSession.questions.length - 1 ? 'ส่งข้อสอบและดูผล' : 'ข้อถัดไป →';
+    activeSession.idx === activeSession.questions.length - 1 ? 'ส่งข้อสอบเพื่อรอตรวจผล' : 'ข้อถัดไป →';
 }
 
-function showHint() {
-  if (!activeSession) return;
-  const q = activeSession.questions[activeSession.idx];
-  const hb = document.getElementById('hintBox');
-  hb.textContent = 'คำใบ้: ' + (q.h || 'ลองวิเคราะห์เงื่อนไขสำคัญในโจทย์ทีละขั้น');
-  hb.classList.remove('hide');
-}
 function prevQuestion() { if (activeSession && activeSession.idx > 0) { activeSession.idx--; clearScratch(); renderQuestion(); } }
 function nextQuestion() {
   if (!activeSession) return;
@@ -481,21 +527,75 @@ function nextQuestion() {
     clearScratch();
     renderQuestion();
   } else {
-    finishSession();
+    submitForPinUnlock();
   }
 }
 
-function finishSession() {
+function submitForPinUnlock() {
   if (!activeSession) return;
   stopTimer();
+  const answered = activeSession.answers.filter(a => a !== null).length;
+  document.getElementById('pinGateSummary').textContent =
+    activeSession.title + ' · ตอบแล้ว ' + answered + ' / ' + activeSession.questions.length + ' ข้อ · ใช้เวลา ' + fmtSec(activeSession.sec) + ' นาที';
+  const hintEl = document.getElementById('pinHintLine');
+  if (PACK.pinHint) {
+    hintEl.textContent = 'คำช่วยจำรหัสจากผู้ดูแลระบบ: ' + PACK.pinHint;
+    hintEl.classList.remove('hide');
+  } else {
+    hintEl.classList.add('hide');
+  }
+  document.getElementById('pinInput').value = '';
+  document.getElementById('pinError').classList.add('hide');
+  switchView('viewPinGate');
+  setTimeout(() => document.getElementById('pinInput').focus(), 80);
+}
+
+async function unlockAndGradeOffline() {
+  if (!activeSession) return;
+  const errEl = document.getElementById('pinError');
+  const btn = document.getElementById('btnUnlock');
+  const now = Date.now();
+  if (now < pinCooldownUntil) {
+    const waitSec = Math.ceil((pinCooldownUntil - now) / 1000);
+    errEl.textContent = 'กรอกรหัสผิดหลายครั้ง กรุณารอ ' + waitSec + ' วินาทีแล้วลองใหม่อีกครั้ง';
+    errEl.classList.remove('hide');
+    return;
+  }
+
+  const pin = document.getElementById('pinInput').value;
+  errEl.classList.add('hide');
+  btn.disabled = true;
+  btn.textContent = 'กำลังตรวจสอบรหัสและถอดรหัสเฉลย...';
+
+  try {
+    const answerMap = await decryptVaultOffline(PACK.vault, pin);
+    wrongPinStreak = 0;
+    document.getElementById('pinInput').value = '';
+    gradeAndShowResults(answerMap);
+  } catch (err) {
+    wrongPinStreak += 1;
+    if (wrongPinStreak >= 3) {
+      pinCooldownUntil = Date.now() + Math.min(15000, wrongPinStreak * 2000);
+    }
+    errEl.textContent = (err && err.message) ? err.message : 'รหัสปลดล็อกไม่ถูกต้อง';
+    errEl.classList.remove('hide');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'ปลดล็อกตรวจคะแนนและดูเฉลยทันที (ออฟไลน์)';
+  }
+}
+
+function gradeAndShowResults(answerMap) {
   let score = 0;
   const wrongSet = new Set(loadJson(STORE_WRONG_KEY, []));
   const details = activeSession.questions.map((q, i) => {
     const picked = activeSession.answers[i];
-    const ok = picked === q.a;
+    const entry = answerMap[q.id] || { correctIndex: 0, explanation: '' };
+    const correctDisplayIdx = Array.isArray(q.perm) ? Math.max(0, q.perm.indexOf(entry.correctIndex)) : entry.correctIndex;
+    const ok = picked === correctDisplayIdx;
     if (ok) { score++; wrongSet.delete(q.id); }
     else { wrongSet.add(q.id); }
-    return { q, picked, ok };
+    return { q, picked, ok, correctDisplayIdx, explanation: entry.explanation || '' };
   });
   saveJson(STORE_WRONG_KEY, Array.from(wrongSet));
 
@@ -527,10 +627,10 @@ function finishSession() {
     const p1 = document.createElement('div');
     p1.className = 'muted';
     p1.style.marginTop = '4px';
-    p1.textContent = 'ตอบ: ' + (d.picked !== null ? LETTERS[d.picked] + '. ' + d.q.o[d.picked] : 'ไม่ได้ตอบ') + ' | เฉลย: ' + LETTERS[d.q.a] + '. ' + d.q.o[d.q.a];
+    p1.textContent = 'ตอบ: ' + (d.picked !== null ? LETTERS[d.picked] + '. ' + d.q.o[d.picked] : 'ไม่ได้ตอบ') + ' | เฉลย: ' + LETTERS[d.correctDisplayIdx] + '. ' + d.q.o[d.correctDisplayIdx];
     const p2 = document.createElement('div');
     p2.style.cssText = 'font-size:13px;margin-top:6px;color:#1E293B;';
-    p2.textContent = 'คำอธิบาย: ' + (d.q.e || '-');
+    p2.textContent = 'คำอธิบาย: ' + (d.explanation || '-');
     div.appendChild(h); div.appendChild(p1); div.appendChild(p2);
     list.appendChild(div);
   });
@@ -542,16 +642,50 @@ function showHistory() {
   stopTimer();
   const hist = loadJson(STORE_HIST_KEY, []);
   const wrap = document.getElementById('histTableWrap');
+  wrap.textContent = '';
   if (!hist.length) {
-    wrap.innerHTML = '<p class="muted" style="margin-top:12px;">ยังไม่มีประวัติการทำข้อสอบออฟไลน์ในเครื่องนี้</p>';
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.style.marginTop = '12px';
+    p.textContent = 'ยังไม่มีประวัติการทำข้อสอบออฟไลน์ในเครื่องนี้';
+    wrap.appendChild(p);
   } else {
-    let html = '<table><thead><tr><th>วันเวลา</th><th>ชุดข้อสอบ</th><th>คะแนน</th><th>ความแม่นยำ</th><th>เวลา</th></tr></thead><tbody>';
-    hist.forEach(h => {
-      const dt = new Date(h.completedAt).toLocaleString('th-TH');
-      html += '<tr><td>' + dt + '</td><td>' + h.title.replace(/</g, '&lt;') + '</td><td class="mono"><b>' + h.score + '/' + h.total + '</b></td><td class="mono">' + h.acc + '%</td><td class="mono">' + fmtSec(h.sec) + '</td></tr>';
+    const table = document.createElement('table');
+    const thead = document.createElement('thead');
+    const trHead = document.createElement('tr');
+    ['วันเวลา', 'ชุดข้อสอบ', 'คะแนน', 'ความแม่นยำ', 'เวลา'].forEach(label => {
+      const th = document.createElement('th');
+      th.textContent = label;
+      trHead.appendChild(th);
     });
-    html += '</tbody></table>';
-    wrap.innerHTML = html;
+    thead.appendChild(trHead);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    hist.forEach(h => {
+      const tr = document.createElement('tr');
+      const cells = [
+        { text: new Date(h.completedAt).toLocaleString('th-TH'), mono: false, bold: false },
+        { text: String(h.title || ''), mono: false, bold: false },
+        { text: h.score + '/' + h.total, mono: true, bold: true },
+        { text: h.acc + '%', mono: true, bold: false },
+        { text: fmtSec(h.sec), mono: true, bold: false },
+      ];
+      cells.forEach(c => {
+        const td = document.createElement('td');
+        if (c.mono) td.className = 'mono';
+        if (c.bold) {
+          const b = document.createElement('b');
+          b.textContent = c.text;
+          td.appendChild(b);
+        } else {
+          td.textContent = c.text;
+        }
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
   }
   switchView('viewHistory');
 }

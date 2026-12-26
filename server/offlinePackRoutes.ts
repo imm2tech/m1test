@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response, Router } from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
   normalizeGradeLevel,
@@ -17,17 +17,31 @@ import type {
   QuestionInputType,
   SubjectKey,
 } from '../src/types/exam.ts';
+import type { DbUserRow } from './db.ts';
+import { sha256Hex } from './authCrypto.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getQuestionBankAggregateStats,
 } from './secureQuestionStore.ts';
-import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import {
+  resolveFirebaseBearerPrincipal,
+  type VerifiedExamPrincipal,
+} from './firebaseFirestoreAuthCheck.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import {
+  encryptOfflineAnswerVaultServer,
+  sanitizePinHint,
+  validateUnlockPin,
+} from './offlinePackCrypto.ts';
 
 export interface OfflinePackRouterOptions {
   sessionCookieName: string;
   googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+interface OfflinePackReq extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
 }
 
 const VALID_SUBJECTS: readonly SubjectKey[] = [
@@ -81,6 +95,25 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
 function listOfflineArtworkUrls(): string[] {
   const urls: string[] = [
     '/icon.svg',
@@ -106,7 +139,7 @@ function listOfflineArtworkUrls(): string[] {
   return urls;
 }
 
-function rowToOfflineQuestion(row: RawProtectedQuestionRow): Question {
+function rowToFullQuestion(row: RawProtectedQuestionRow): Question {
   const rawChoices = safeJsonParse<string[]>(row.choices_json, ['', '', '', '']);
   const choices: [string, string, string, string] = [
     String(rawChoices[0] ?? ''),
@@ -154,6 +187,12 @@ function rowToOfflineQuestion(row: RawProtectedQuestionRow): Question {
 }
 
 function parseSubjectsParam(raw: unknown): SubjectKey[] {
+  if (Array.isArray(raw)) {
+    const picked = raw
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter((s): s is SubjectKey => (VALID_SUBJECTS as readonly string[]).includes(s));
+    return picked.length > 0 ? Array.from(new Set(picked)) : [...VALID_SUBJECTS];
+  }
   if (typeof raw !== 'string' || !raw.trim() || raw.trim().toLowerCase() === 'all') {
     return [...VALID_SUBJECTS];
   }
@@ -178,39 +217,103 @@ export function createOfflinePackRouter(
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
 
-  const verifyOptionalAuth = async (req: Request): Promise<{ userId: string; role: string } | null> => {
+  /**
+   * Strict authentication & RBAC guard:
+   * ONLY Primary Admin (SUPER_ADMIN) and Secondary Admin (ADMIN) with ACTIVE status
+   * may access Offline Pack & Go summary or generate encrypted offline exam bundles.
+   */
+  const requireAdminPrincipal = async (
+    req: OfflinePackReq,
+    res: Response,
+    next: NextFunction
+  ) => {
     const authHeader = req.headers.authorization;
-    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    let rawToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+
+    if (!rawToken) {
+      const cookies = parseCookies(req.headers.cookie);
+      rawToken = cookies[options.sessionCookieName] || '';
+    }
+
+    if (!rawToken) {
+      return res.status(401).json({
+        error: 'กรุณาเข้าสู่ระบบด้วยบัญชีแอดมินหลักหรือแอดมินรองก่อนใช้งาน Offline Pack & Go',
+      });
+    }
+
+    let principal: VerifiedExamPrincipal | null = null;
+
+    if (rawToken.split('.').length === 3) {
       try {
-        const principal = await resolveFirebasePrincipal(
-          authHeader.slice(7).trim(),
+        principal = await resolveFirebasePrincipal(
+          rawToken,
           options.googleTokenVerifier ? { tokenVerifier: options.googleTokenVerifier } : undefined
         );
-        if (principal) {
-          return { userId: principal.id, role: principal.role };
-        }
       } catch {
-        // fall through
+        return res.status(401).json({ error: 'โทเค็นยืนยันตัวตนไม่ถูกต้องหรือหมดอายุ' });
       }
+    } else {
+      const tokenHash = sha256Hex(rawToken);
+      const sessionRow = db
+        .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+        .get(tokenHash) as
+        | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+        | undefined;
+
+      if (
+        !sessionRow ||
+        sessionRow.revoked_at ||
+        new Date(sessionRow.expires_at).getTime() <= Date.now()
+      ) {
+        return res.status(401).json({ error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง' });
+      }
+
+      const userRow = db
+        .prepare('SELECT * FROM users WHERE id = ?')
+        .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
+
+      if (!userRow) {
+        return res.status(401).json({ error: 'ไม่พบบัญชีผู้ใช้' });
+      }
+
+      principal = {
+        id: userRow.id,
+        email: userRow.email,
+        displayName: userRow.display_name,
+        role: userRow.role,
+        status: userRow.status,
+        authSource: 'sqlite_session',
+      };
     }
-    const cookieHeader = req.headers.cookie || '';
-    const hasSid = cookieHeader.includes(`${options.sessionCookieName}=`);
-    if (hasSid) {
-      return { userId: 'session_user', role: 'STUDENT' };
+
+    if (!principal || principal.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'บัญชีนี้ไม่ได้เปิดใช้งาน' });
     }
-    return null;
+
+    if (principal.role !== 'SUPER_ADMIN' && principal.role !== 'ADMIN') {
+      return res.status(403).json({
+        error: 'เฉพาะแอดมินหลัก (SUPER_ADMIN) และแอดมินรอง (ADMIN) เท่านั้นที่ใช้งานระบบ Offline Pack & Go ได้',
+      });
+    }
+
+    req.verifiedPrincipal = principal;
+    return next();
   };
 
   /**
    * GET /api/offline-pack/summary
-   * Fast aggregate summary for Offline Pack & Go screen.
+   * Admin-only (SUPER_ADMIN + ADMIN) summary for Offline Pack & Go studio.
    */
-  router.get('/offline-pack/summary', (_req: Request, res: Response) => {
+  router.get('/offline-pack/summary', requireAdminPrincipal, (_req: OfflinePackReq, res: Response) => {
     try {
       ensureProtectedQuestionBankSeeded(db);
       const stats = getQuestionBankAggregateStats(db);
       const artworkUrls = listOfflineArtworkUrls();
       const totalApproved = stats.activeCount || stats.total;
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
         serverTime: new Date().toISOString(),
@@ -219,27 +322,28 @@ export function createOfflinePackRouter(
         byGradeLevel: stats.byGradeLevel ?? {},
         artworkCount: artworkUrls.length,
         artworkUrls,
+        encryptionRequired: true,
         presets: [
           {
             key: 'lite',
             labelTh: 'ชุดพกพากะทัดรัด (Lite)',
             targetCount: Math.min(VALID_PRESETS.lite, totalApproved),
             estimatedMb: 1.4,
-            descTh: 'คัดสมดุลครบ 6 วิชา ~300 ข้อ พร้อมภาพและคำอธิบาย เหมาะสำหรับมือถือพื้นที่น้อย',
+            descTh: 'คัดสมดุลครบ 6 วิชา ~300 ข้อ พร้อมเข้ารหัสเฉลย AES-256 เหมาะสำหรับมือถือพื้นที่น้อย',
           },
           {
             key: 'standard',
             labelTh: 'ชุดติวเข้มมาตรฐาน (Standard)',
             targetCount: Math.min(VALID_PRESETS.standard, totalApproved),
             estimatedMb: 3.2,
-            descTh: 'คัดครบทุกหัวข้อออกสอบ ป.4–ป.6 และ ม.1 จำนวน 1,000 ข้อ ใช้ติวได้หลายสัปดาห์',
+            descTh: 'คัดครบทุกหัวข้อออกสอบ ป.4–ป.6 และ ม.1 จำนวน 1,000 ข้อ พร้อมล็อกเฉลยด้วย PIN',
           },
           {
             key: 'full',
             labelTh: 'ครบทั้งคลังข้อสอบ (Full Pack & Go)',
             targetCount: totalApproved,
             estimatedMb: 6.8,
-            descTh: `โหลดครบทั้งคลัง ${totalApproved.toLocaleString()} ข้อ + แผนภาพ SVG + ภาพลานเกม 16 โหมด ใช้งานได้เต็มรูปแบบ 100%`,
+            descTh: `โหลดครบทั้งคลัง ${totalApproved.toLocaleString()} ข้อ + แผนภาพ SVG + เข้ารหัสเฉลย AES-256 ปลอดภัย 100%`,
           },
         ],
       });
@@ -251,19 +355,39 @@ export function createOfflinePackRouter(
   });
 
   /**
-   * GET /api/offline-pack/bundle?preset=lite|standard|full&grade=all|P4|P5|P6&subjects=math,science,...
-   * Returns a balanced, verified offline study bundle ready for IndexedDB Vault or standalone HTML export.
+   * Block legacy unencrypted GET /api/offline-pack/bundle requests explicitly.
    */
-  router.get('/offline-pack/bundle', async (req: Request, res: Response) => {
+  router.get('/offline-pack/bundle', requireAdminPrincipal, (_req: OfflinePackReq, res: Response) => {
+    res.status(405).json({
+      error: 'กรุณาใช้ POST /api/offline-pack/bundle พร้อมรหัสปลดล็อก (unlockPin) เพื่อสร้างชุดข้อสอบออฟไลน์แบบเข้ารหัสเฉลย',
+    });
+  });
+
+  /**
+   * POST /api/offline-pack/bundle
+   * Body: { preset, grade, subjects, unlockPin, pinHint? }
+   * Admin-only (SUPER_ADMIN + ADMIN).
+   * Encrypts ALL answer keys, explanations, hints, and explanation diagrams using AES-256-CTR + HMAC-SHA256
+   * keyed by PBKDF2-SHA256(unlockPin). NEVER returns plaintext answers in the bundle!
+   */
+  router.post('/offline-pack/bundle', requireAdminPrincipal, (req: OfflinePackReq, res: Response) => {
     try {
-      await verifyOptionalAuth(req);
+      const principal = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      const pinCheck = validateUnlockPin(body.unlockPin);
+      if (!pinCheck.ok) {
+        return res.status(400).json({ error: pinCheck.error });
+      }
+      const pinHint = sanitizePinHint(body.pinHint);
+
       ensureProtectedQuestionBankSeeded(db);
 
-      const preset = parsePresetParam(req.query.preset);
+      const preset = parsePresetParam(body.preset);
       const gradeFilter = normalizeGradeLevelFilter(
-        typeof req.query.grade === 'string' ? req.query.grade : 'all'
+        typeof body.grade === 'string' ? body.grade : 'all'
       );
-      const subjects = parseSubjectsParam(req.query.subjects);
+      const subjects = parseSubjectsParam(body.subjects);
       const targetCap = VALID_PRESETS[preset];
 
       const subjectPlaceholders = subjects.map(() => '?').join(',');
@@ -298,7 +422,6 @@ export function createOfflinePackRouter(
       if (preset === 'full' || rows.length <= targetCap) {
         selectedRows = rows;
       } else {
-        // Balanced round-robin across requested subjects so every subject is well represented
         const buckets = new Map<string, RawProtectedQuestionRow[]>();
         for (const subj of subjects) buckets.set(subj, []);
         for (const r of rows) {
@@ -322,7 +445,15 @@ export function createOfflinePackRouter(
         }
       }
 
-      const questions = selectedRows.map(rowToOfflineQuestion);
+      const fullQuestions = selectedRows.map(rowToFullQuestion);
+      const { sanitizedQuestions, encryptedAnswerVault } = encryptOfflineAnswerVaultServer({
+        questions: fullQuestions,
+        pin: pinCheck.pin,
+        pinHint,
+        lockedBy: principal.displayName || principal.email || principal.id,
+        lockedByRole: principal.role,
+      });
+
       const bySubject: Record<SubjectKey, number> = {
         math: 0,
         science: 0,
@@ -332,7 +463,7 @@ export function createOfflinePackRouter(
         aptitude: 0,
       };
       const byGrade: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
-      for (const q of questions) {
+      for (const q of sanitizedQuestions) {
         bySubject[q.subject] = (bySubject[q.subject] ?? 0) + 1;
         const g = q.gradeLevel ?? 'P6';
         byGrade[g] = (byGrade[g] ?? 0) + 1;
@@ -341,7 +472,9 @@ export function createOfflinePackRouter(
       const createdAt = new Date().toISOString();
       const checksum = crypto
         .createHash('sha256')
-        .update(`${preset}:${gradeFilter}:${subjects.join(',')}:${questions.length}:${questions[0]?.id ?? ''}:${questions[questions.length - 1]?.id ?? ''}`)
+        .update(
+          `ENC:${preset}:${gradeFilter}:${subjects.join(',')}:${sanitizedQuestions.length}:${encryptedAnswerVault.tagB64}`
+        )
         .digest('hex')
         .slice(0, 16);
 
@@ -351,24 +484,29 @@ export function createOfflinePackRouter(
       res.json({
         ok: true,
         meta: {
-          packId: `SMARTM1-OFFLINE-${preset.toUpperCase()}-${checksum.slice(0, 8).toUpperCase()}`,
-          version: '3.6.0-offline',
+          packId: `SMARTM1-LOCKED-${preset.toUpperCase()}-${checksum.slice(0, 8).toUpperCase()}`,
+          version: '3.7.0-offline-encrypted',
           preset,
           gradeFilter,
           subjects,
-          totalQuestions: questions.length,
+          totalQuestions: sanitizedQuestions.length,
           bySubject,
           byGrade,
           artworkCount: artworkUrls.length,
           checksum,
           createdAt,
+          isEncrypted: true,
+          ...(pinHint ? { pinHint } : {}),
+          lockedBy: encryptedAnswerVault.lockedBy,
+          lockedByRole: encryptedAnswerVault.lockedByRole,
         },
         artworkUrls,
-        questions,
+        questions: sanitizedQuestions,
+        encryptedAnswerVault,
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถสร้างชุดข้อสอบออฟไลน์ได้',
+        error: err instanceof Error ? err.message : 'ไม่สามารถสร้างชุดข้อสอบออฟไลน์แบบเข้ารหัสได้',
       });
     }
   });

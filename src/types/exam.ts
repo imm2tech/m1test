@@ -833,8 +833,14 @@ export interface ExamSession {
   serverManaged?: boolean;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
-  /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart) */
+  /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart or offline PIN unlock) */
   choiceOrders?: Record<string, [number, number, number, number]>;
+  /** Offline Pack & Go: true when session uses an AES-256 encrypted local vault (zero plaintext answers in device) */
+  offlineEncryptedVault?: boolean;
+  /** Offline Pack & Go: true after submission until Parent/Teacher enters Unlock PIN to grade & reveal explanations */
+  offlinePinLocked?: boolean;
+  /** Optional non-secret PIN reminder configured by Admin when building the offline pack */
+  offlinePinHint?: string;
   /** Server-authoritative anti-cheat & anti-guessing summary */
   integrity?: ExamIntegritySummary;
   /** P2-TIME: Exam invigilation policy ('log_only' default vs opt-in 'supervised_strict' with 3x/5m lock). */

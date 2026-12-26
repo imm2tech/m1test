@@ -123,6 +123,10 @@ interface ExamRunnerProps {
     integrityEvent?: IntegrityEventInput
   ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
+  onUnlockOfflinePin?: (
+    lockedSession: ExamSession,
+    pin: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onExitToHub: () => void;
   onNavigateToLearningLab?: (
     module: ModuleKey,
@@ -143,10 +147,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onMarkUnknown,
   onSyncProgress,
   onCompleteSession,
+  onUnlockOfflinePin,
   onExitToHub,
   onNavigateToLearningLab,
 }) => {
-  const secureMode = isSecureExamMode(session.mode);
+  const secureMode = isSecureExamMode(session.mode) || Boolean(session.offlineEncryptedVault);
+  const [offlinePinInput, setOfflinePinInput] = useState('');
+  const [offlinePinError, setOfflinePinError] = useState<string | null>(null);
+  const [offlineUnlocking, setOfflineUnlocking] = useState(false);
+  const [offlineWrongStreak, setOfflineWrongStreak] = useState(0);
+  const [offlineCooldownUntil, setOfflineCooldownUntil] = useState(0);
   const [revealedHintStep, setRevealedHintStep] = useState<0 | 1 | 2 | 3>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [miniLessonModal, setMiniLessonModal] = useState<{
@@ -1767,6 +1777,138 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   ]);
 
   if (session.status === 'completed') {
+    if (session.offlinePinLocked) {
+      const answeredTotal = session.questionIds.filter((id) => {
+        const a = session.attempts[id];
+        return Boolean(
+          a &&
+            (a.selectedIndex !== null ||
+              Boolean(a.textAnswer?.trim()) ||
+              hasStructuredAnswerValue(a.structuredAnswer))
+        );
+      }).length;
+
+      const handlePinUnlockSubmit = async (e?: React.FormEvent) => {
+        e?.preventDefault();
+        if (!onUnlockOfflinePin || offlineUnlocking) return;
+        const now = Date.now();
+        if (now < offlineCooldownUntil) {
+          const waitSec = Math.ceil((offlineCooldownUntil - now) / 1000);
+          setOfflinePinError(`กรอกรหัสผิดหลายครั้ง กรุณารอ ${waitSec} วินาทีแล้วลองใหม่อีกครั้ง`);
+          return;
+        }
+        setOfflinePinError(null);
+        setOfflineUnlocking(true);
+        try {
+          const res = await onUnlockOfflinePin(session, offlinePinInput);
+          if (res.ok) {
+            setOfflinePinInput('');
+            setOfflineWrongStreak(0);
+          } else {
+            const nextStreak = offlineWrongStreak + 1;
+            setOfflineWrongStreak(nextStreak);
+            if (nextStreak >= 3) {
+              setOfflineCooldownUntil(Date.now() + Math.min(15000, nextStreak * 2000));
+            }
+            setOfflinePinError(res.error);
+          }
+        } catch (err) {
+          setOfflinePinError(
+            err instanceof Error ? err.message : 'ไม่สามารถปลดล็อกคลังเฉลยได้'
+          );
+        } finally {
+          setOfflineUnlocking(false);
+        }
+      };
+
+      return (
+        <div className="mx-auto max-w-xl space-y-5">
+          <div className="rounded-2xl border-2 border-[#0F4C81]/30 bg-white p-6 sm:p-8 shadow-sm space-y-5">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-sky-100 text-[#0F4C81]">
+                <Lock className="h-6 w-6" />
+              </div>
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wider text-[#0F4C81]">
+                  Encrypted Offline Pack &amp; Go · AES-256
+                </div>
+                <h2 className="mt-0.5 text-xl font-bold text-slate-900">
+                  ส่งข้อสอบออฟไลน์เรียบร้อยแล้ว — รอผู้ปกครอง/ครูปลดล็อกตรวจคะแนน
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  เฉลยชุดนี้ถูกเข้ารหัสไว้เพื่อป้องกันการแอบดูระหว่างสอบ กรุณาให้ผู้ปกครองหรือครูกรอกรหัสปลดล็อก (PIN) เพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้ไม่มีอินเทอร์เน็ต
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono tabular-nums">
+              <div>
+                <div className="font-sans text-[11px] text-slate-500">จำนวนข้อที่ตอบ</div>
+                <div className="mt-0.5 text-base font-bold text-slate-900">
+                  {answeredTotal} / {session.totalQuestions} ข้อ
+                </div>
+              </div>
+              <div>
+                <div className="font-sans text-[11px] text-slate-500">เวลาที่ใช้</div>
+                <div className="mt-0.5 text-base font-bold text-[#0F4C81]">
+                  {formatSeconds(session.elapsedSec)}
+                </div>
+              </div>
+            </div>
+
+            {session.offlinePinHint && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                <b>คำช่วยจำรหัสจากผู้ดูแลระบบ:</b> {session.offlinePinHint}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handlePinUnlockSubmit(e)} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-800">
+                  รหัสปลดล็อกของผู้ปกครอง / ครู (PIN)
+                </label>
+                <input
+                  type="password"
+                  value={offlinePinInput}
+                  onChange={(e) => setOfflinePinInput(e.target.value)}
+                  autoComplete="off"
+                  placeholder="กรอกรหัสปลดล็อกเพื่อตรวจคะแนนทันที..."
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                />
+              </div>
+
+              {offlinePinError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+                  {offlinePinError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  disabled={offlineUnlocking || !offlinePinInput.trim()}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  {offlineUnlocking
+                    ? 'กำลังตรวจสอบรหัสและตรวจคะแนน...'
+                    : 'ปลดล็อกตรวจคะแนนและดูเฉลยทันที (ออฟไลน์)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onExitToHub}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  กลับศูนย์สอบ
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
     const targetThreshold = session.targetPassPct ?? 70;
     const passThreshold = session.accuracy >= targetThreshold;
     const targetGapPct = Math.max(0, Math.round((targetThreshold - session.accuracy) * 10) / 10);

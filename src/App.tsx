@@ -165,6 +165,7 @@ import { OfflinePackView } from './views/OfflinePackView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   OfflinePackMeta,
+  decryptAndHydrateOfflineSessionQuestions,
   enqueueOfflineExamSync,
   getLastAuthenticatedUserForOffline,
   getOfflineForceModePref,
@@ -172,12 +173,11 @@ import {
   getStoredOfflinePackMeta,
   isOfflineUser,
   listOfflinePendingSyncItems,
-  loadAllOfflineVaultQuestions,
   loadInstalledOfflinePack,
   markAllOfflineSyncItemsSynced,
   recordOfflineSeenQuestionIds,
   saveLastAuthenticatedUserForOffline,
-  selectQuestionsFromOfflineVault,
+  selectEncryptedOfflineExamSet,
 } from './lib/offlinePackStore';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
@@ -291,16 +291,17 @@ const NAV_ITEMS: NavItem[] = [
 
 function isModuleAllowedForRole(mod: ModuleKey, role: UserRole): boolean {
   if (role === 'ADMIN' || role === 'SUPER_ADMIN') return true;
+  // Offline Pack & Go is strictly restricted to Primary Admin (SUPER_ADMIN) and Secondary Admin (ADMIN)
+  if (mod === 'offline_pack') return false;
   if (role === 'PARENT') {
     return (
       mod === 'parent' ||
-      mod === 'offline_pack' ||
       mod === 'school_targets' ||
       mod === 'resources' ||
       mod === 'account'
     );
   }
-  // STUDENT role: isolated from Admin Center, Parent Dashboard, Question Bank, and redundant mode links
+  // STUDENT role: isolated from Admin Center, Parent Dashboard, Question Bank, Offline Pack Studio, and redundant mode links
   return (
     mod !== 'admin' &&
     mod !== 'parent' &&
@@ -1328,10 +1329,7 @@ export default function App() {
       setAuthUser(user);
       setRunningSessionId(null);
       setCompletedPreviewSession(null);
-      const nextDefaultModule: ModuleKey =
-        isOfflineUser(user) && !getStoredOfflinePackMeta()
-          ? 'offline_pack'
-          : getDefaultModuleForRole(user.role);
+      const nextDefaultModule: ModuleKey = getDefaultModuleForRole(user.role);
       setActiveModule(nextDefaultModule);
       void hydrateUserWorkspace(user);
       if (!isOfflineUser(user) && !isBrowserOffline()) {
@@ -1733,11 +1731,13 @@ export default function App() {
       perQuestionTargetSec?: number | null;
       seenQuestionIds?: string[];
     }) => {
-      const vaultAll = await loadAllOfflineVaultQuestions();
+      const installedBundle = await loadInstalledOfflinePack();
+      const vaultAll = installedBundle?.questions ?? [];
+      const isEncryptedVault = Boolean(installedBundle?.encryptedAnswerVault);
       const mergedSeen = Array.from(
         new Set([...(params.seenQuestionIds ?? []), ...getOfflineSeenQuestionIds(authUser?.id)])
       );
-      const picked = selectQuestionsFromOfflineVault(vaultAll, {
+      const { questions: picked, choiceOrders } = selectEncryptedOfflineExamSet(vaultAll, {
         subject: params.subject ?? 'all',
         subjects: params.subjects,
         gradeLevel: params.gradeLevel ?? 'all',
@@ -1747,19 +1747,33 @@ export default function App() {
         seenQuestionIds: mergedSeen,
       });
       if (picked.length === 0) {
-        setExamErrorBanner('ไม่พบข้อสอบในคลังออฟไลน์ กรุณาไปที่หน้า Offline Pack & Go เพื่อดาวน์โหลดหรือนำเข้าชุดข้อสอบ');
+        setExamErrorBanner('ไม่พบข้อสอบในคลังออฟไลน์ กรุณาให้แอดมินหลักหรือแอดมินรองติดตั้งชุดข้อสอบเข้ารหัสในเครื่องก่อนใช้งาน');
         return;
       }
       recordOfflineSeenQuestionIds(authUser?.id, picked.map((q) => q.id));
       mergeSessionQuestionsIntoMemory(picked);
-      const session = createExamSession({
-        mode: params.mode,
+      const effectiveMode: ExamModeType =
+        isEncryptedVault && params.mode === 'practice' ? 'exam' : params.mode;
+      const baseSession = createExamSession({
+        mode: effectiveMode,
         title: params.title.includes('ออฟไลน์') ? params.title : `${params.title} [Offline Vault]`,
         subjectFilter: params.subject ?? 'all',
         questions: picked,
         timeLimitSec: params.timeLimitSec ?? null,
         perQuestionTargetSec: params.perQuestionTargetSec ?? null,
       });
+      const session: ExamSession = {
+        ...baseSession,
+        choiceOrders,
+        ...(isEncryptedVault
+          ? {
+              offlineEncryptedVault: true,
+              offlinePinLocked: true,
+              offlinePinHint:
+                installedBundle?.encryptedAnswerVault?.pinHint || installedBundle?.meta.pinHint,
+            }
+          : {}),
+      };
       setPendingShortfall(null);
       setCompletedPreviewSession(null);
       setDb((prev) => ({
@@ -1770,7 +1784,7 @@ export default function App() {
             'INFO',
             'OfflinePackEngine',
             'START_OFFLINE_SESSION',
-            `เริ่มทำข้อสอบออฟไลน์ ${session.title} (${picked.length} ข้อ)`
+            `เริ่มทำข้อสอบออฟไลน์ ${session.title} (${picked.length} ข้อ${isEncryptedVault ? ' · เข้ารหัส AES-256' : ''})`
           ),
           ...prev.logs,
         ].slice(0, 300),
@@ -1778,7 +1792,7 @@ export default function App() {
       setRunningSessionId(session.id);
       setMobileMenuOpen(false);
     },
-    [mergeSessionQuestionsIntoMemory]
+    [authUser?.id, mergeSessionQuestionsIntoMemory]
   );
 
   const launchServerExam = useCallback(
@@ -1924,18 +1938,32 @@ export default function App() {
       timeLimitSec: number | null;
       title: string;
       questions: Question[];
+      choiceOrders?: Record<string, [number, number, number, number]>;
+      offlineEncryptedVault?: boolean;
+      offlinePinHint?: string;
     }) => {
       setExamErrorBanner(null);
       const tagged = params.questions.map((q) => ({ ...q, pool: 'OFFLINE_PRACTICE' as const }));
       mergeSessionQuestionsIntoMemory(tagged);
-      const session = createExamSession({
-        mode: params.mode,
+      const baseSession = createExamSession({
+        mode: params.offlineEncryptedVault ? 'exam' : params.mode,
         title: params.title,
         subjectFilter: params.subject,
         questions: tagged,
         timeLimitSec: params.timeLimitSec,
         perQuestionTargetSec: params.mode === 'speed' ? 30 : null,
       });
+      const session: ExamSession = {
+        ...baseSession,
+        ...(params.choiceOrders ? { choiceOrders: params.choiceOrders } : {}),
+        ...(params.offlineEncryptedVault
+          ? {
+              offlineEncryptedVault: true,
+              offlinePinLocked: true,
+              offlinePinHint: params.offlinePinHint,
+            }
+          : {}),
+      };
       setCompletedPreviewSession(null);
       setDb((prev) => ({
         ...prev,
@@ -1972,23 +2000,37 @@ export default function App() {
         ),
       ])
     );
-    void loadAllOfflineVaultQuestions().then((vaultQuestions) => {
-      const picked = selectQuestionsFromOfflineVault(vaultQuestions, {
+    void loadInstalledOfflinePack().then((installedBundle) => {
+      const vaultQuestions = installedBundle?.questions ?? [];
+      const isEncryptedVault = Boolean(installedBundle?.encryptedAnswerVault);
+      const { questions: picked, choiceOrders } = selectEncryptedOfflineExamSet(vaultQuestions, {
         subject: 'all',
         gradeLevel: lockedLowerGrade,
-        count: Math.min(20, vaultQuestions.length),
+        count: Math.min(20, Math.max(1, vaultQuestions.length || 20)),
         seenQuestionIds: seenOffline,
       });
       recordOfflineSeenQuestionIds(authUser?.id, picked.map((q) => q.id));
       mergeSessionQuestionsIntoMemory(picked);
-      const session = createExamSession({
-        mode: 'practice',
-        title: `ชุดฝึกออฟไลน์ในเครื่อง (${picked.length} ข้อ · คลัง ${vaultQuestions.length.toLocaleString()} ข้อ)`,
+      const baseSession = createExamSession({
+        mode: isEncryptedVault ? 'exam' : 'practice',
+        title: `ชุดฝึกออฟไลน์ในเครื่อง (${picked.length} ข้อ · คลัง ${(vaultQuestions.length || picked.length).toLocaleString()} ข้อ)`,
         subjectFilter: 'all',
         questions: picked,
         timeLimitSec: null,
         perQuestionTargetSec: null,
       });
+      const session: ExamSession = {
+        ...baseSession,
+        choiceOrders,
+        ...(isEncryptedVault
+          ? {
+              offlineEncryptedVault: true,
+              offlinePinLocked: true,
+              offlinePinHint:
+                installedBundle?.encryptedAnswerVault?.pinHint || installedBundle?.meta.pinHint,
+            }
+          : {}),
+      };
       setCompletedPreviewSession(null);
       setDb((prev) => ({
         ...prev,
@@ -2359,6 +2401,39 @@ export default function App() {
               throw submitErr;
             }
           }
+        } else if (finalRaw.offlineEncryptedVault && finalRaw.offlinePinLocked) {
+          // Encrypted Offline Pack & Go: hold answers in locked completed state until Parent/Teacher enters PIN
+          const nowIso = new Date().toISOString();
+          const lockedSubmitted: ExamSession = {
+            ...finalRaw,
+            status: 'completed',
+            completedAt: nowIso,
+            updatedAt: nowIso,
+            isPaused: false,
+            offlineEncryptedVault: true,
+            offlinePinLocked: true,
+            score: 0,
+            accuracy: 0,
+          };
+          const prev = dbRef.current;
+          const nextDb: AppDatabase = {
+            ...prev,
+            activeSessions: prev.activeSessions.filter((s) => s.id !== lockedSubmitted.id),
+            logs: [
+              createLogEntry(
+                'INFO',
+                'OfflinePackEngine',
+                'SUBMIT_LOCKED_OFFLINE',
+                `ส่งข้อสอบออฟไลน์แบบเข้ารหัส ${lockedSubmitted.title} (รอผู้ปกครอง/ครูกรอก PIN ปลดล็อกตรวจคะแนน)`
+              ),
+              ...prev.logs,
+            ].slice(0, 300),
+          };
+          dbRef.current = nextDb;
+          setDb(nextDb);
+          setCompletedPreviewSession(lockedSubmitted);
+          setRunningSessionId(null);
+          return;
         } else {
           // Isolated offline practice pool only
           evaluated = finalizeExamSession(finalRaw, questionMap);
@@ -2448,6 +2523,105 @@ export default function App() {
       appendLog,
       flushStudentStateToCloud,
     ]
+  );
+
+  const handleUnlockOfflineSessionPin = useCallback(
+    async (
+      lockedSession: ExamSession,
+      pin: string
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const hydratedQuestions = await decryptAndHydrateOfflineSessionQuestions({
+          sessionQuestionIds: lockedSession.questionIds,
+          questionMap,
+          choiceOrders: lockedSession.choiceOrders,
+          pin,
+        });
+        // Merge decrypted answers into React memory only (never written to IndexedDB)
+        mergeSessionQuestionsIntoMemory(hydratedQuestions);
+        const hydratedMap = new Map<string, Question>(questionMap);
+        for (const q of hydratedQuestions) {
+          hydratedMap.set(q.id, q);
+        }
+
+        const evaluated: ExamSession = {
+          ...finalizeExamSession({ ...lockedSession, offlinePinLocked: false }, hydratedMap),
+          offlineEncryptedVault: true,
+          offlinePinLocked: false,
+        };
+
+        const prev = dbRef.current;
+        const nextWrongBook = { ...prev.wrongBook };
+        const completedIso = evaluated.completedAt ?? new Date().toISOString();
+        for (const qId of evaluated.questionIds) {
+          const att = evaluated.attempts[qId];
+          if (!isAttemptCounted(att)) continue;
+          const qObj = hydratedMap.get(qId);
+          const wasIndependent =
+            att.isCorrect === true &&
+            (att.hintsUsedCount ?? 0) === 0 &&
+            !att.isRetryAfterReveal;
+          const updatedEntry = applySpacedRepetitionResult(
+            nextWrongBook[qId],
+            qId,
+            att.selectedIndex ?? 0,
+            Boolean(att.isCorrect),
+            completedIso,
+            {
+              isUnknown: Boolean(att.isUnknown),
+              notYetLearned: Boolean(att.notYetLearned),
+              inferredErrorCause: !att.isCorrect ? inferSystemErrorCause(att, qObj) : null,
+              wasIndependentCorrect: wasIndependent,
+            }
+          );
+          if (updatedEntry) {
+            nextWrongBook[qId] = updatedEntry;
+          }
+        }
+
+        const nextHistory = [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)];
+        const nextDb: AppDatabase = {
+          ...prev,
+          activeSessions: prev.activeSessions.filter((s) => s.id !== evaluated.id),
+          history: nextHistory,
+          historyScope: prev.historyScope
+            ? { ...prev.historyScope, loadedCount: nextHistory.length }
+            : undefined,
+          wrongBook: nextWrongBook,
+          logs: [
+            createLogEntry(
+              'SUCCESS',
+              'OfflinePackEngine',
+              'PIN_UNLOCK_GRADED',
+              `ปลดล็อกตรวจข้อสอบออฟไลน์ ${evaluated.title}: ได้ ${evaluated.score}/${evaluated.totalQuestions} (${evaluated.accuracy}%)`
+            ),
+            ...prev.logs,
+          ].slice(0, 300),
+        };
+
+        dbRef.current = nextDb;
+        setDb(nextDb);
+        setCompletedPreviewSession(evaluated);
+        setRunningSessionId(null);
+
+        if (authUser) {
+          enqueueOfflineExamSync(authUser.id, evaluated);
+        }
+        if (!isBrowserOffline()) {
+          void flushStudentStateToCloud(nextDb);
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง',
+        };
+      }
+    },
+    [authUser, questionMap, mergeSessionQuestionsIntoMemory, flushStudentStateToCloud]
   );
 
   const handleStartDailyPretest = (count: number) => {
@@ -3165,25 +3339,27 @@ export default function App() {
             {!runningSession && (
               <>
                 <PWAInstallButton compact className="hidden sm:inline-flex" />
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('offline_pack')}
-                  title="Offline Pack & Go — จัดการชุดข้อสอบออฟไลน์และส่งออกไฟล์พกพา"
-                  className={`hidden md:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    activeModule === 'offline_pack'
-                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
-                      : offlinePackMeta
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <HardDriveDownload className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {offlinePackMeta
-                      ? `Pack & Go (${offlinePackMeta.totalQuestions.toLocaleString()})`
-                      : 'Pack & Go'}
-                  </span>
-                </button>
+                {isAdminRole && (
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('offline_pack')}
+                    title="Offline Pack & Go (เฉพาะแอดมินหลัก+รอง) — เข้ารหัสและสร้างชุดข้อสอบออฟไลน์"
+                    className={`hidden md:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeModule === 'offline_pack'
+                        ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]'
+                        : offlinePackMeta
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {offlinePackMeta
+                        ? `Pack & Go (${offlinePackMeta.totalQuestions.toLocaleString()})`
+                        : 'Pack & Go'}
+                    </span>
+                  </button>
+                )}
               </>
             )}
             {!runningSession && authUser.role !== 'PARENT' && (
@@ -3498,6 +3674,7 @@ export default function App() {
               onMarkUnknown={handleMarkServerUnknown}
               onSyncProgress={handleSyncServerProgress}
               onCompleteSession={handleCompleteSession}
+              onUnlockOfflinePin={handleUnlockOfflineSessionPin}
               onExitToHub={() => {
                 setRunningSessionId(null);
                 setCompletedPreviewSession(null);
@@ -3805,6 +3982,7 @@ export default function App() {
 
               {activeModule === 'offline_pack' && isModuleAllowedForRole('offline_pack', authUser.role) && (
                 <OfflinePackView
+                  userRole={authUser.role}
                   studentName={db.profile.name || authUser.displayName}
                   onLaunchOfflineVaultExam={handleLaunchOfflineVaultExam}
                   onSyncPendingSessions={handleSyncOfflineOutbox}
@@ -3976,7 +4154,7 @@ export default function App() {
 
       <OfflineIndicator
         packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0}
-        onOpenOfflineHub={() => handleNavigate('offline_pack')}
+        onOpenOfflineHub={isAdminRole ? () => handleNavigate('offline_pack') : undefined}
       />
     </div>
   );

@@ -8,6 +8,11 @@ import {
   SubjectKey,
 } from '../types/exam';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+import {
+  EncryptedAnswerVault,
+  OFFLINE_VAULT_ALG,
+  decryptOfflineAnswerVault,
+} from './offlineVaultCrypto';
 
 export type OfflinePackPresetKey = 'lite' | 'standard' | 'full';
 
@@ -26,12 +31,19 @@ export interface OfflinePackMeta {
   createdAt: string;
   storedAt: string;
   estimatedSizeBytes: number;
+  isEncrypted?: boolean;
+  pinHint?: string;
+  lockedBy?: string;
+  lockedByRole?: string;
 }
 
 export interface OfflinePackBundle {
   meta: OfflinePackMeta;
   artworkUrls: string[];
+  /** Sanitized questions (when isEncrypted=true, contains ZERO plaintext answers, explanations, or hints) */
   questions: Question[];
+  /** AES-256-CTR + HMAC-SHA256 authenticated encrypted answer vault keyed by Parent/Teacher PIN */
+  encryptedAnswerVault?: EncryptedAnswerVault;
 }
 
 export interface OfflinePackServerSummary {
@@ -42,6 +54,7 @@ export interface OfflinePackServerSummary {
   byGradeLevel: Record<string, number>;
   artworkCount: number;
   artworkUrls: string[];
+  encryptionRequired?: boolean;
   presets: Array<{
     key: OfflinePackPresetKey;
     labelTh: string;
@@ -255,10 +268,10 @@ export function setOfflineForceModePref(enabled: boolean): void {
   }
 }
 
-/* ==================== API HELPERS ==================== */
+/* ==================== API HELPERS (ADMIN-ONLY + ENCRYPTED) ==================== */
 
-async function buildOptionalAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
+async function buildAdminAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
   const fbUser = firebaseAuth.currentUser;
   if (fbUser) {
     try {
@@ -272,7 +285,7 @@ async function buildOptionalAuthHeaders(): Promise<Record<string, string>> {
 }
 
 export async function fetchOfflinePackSummary(): Promise<OfflinePackServerSummary> {
-  const headers = await buildOptionalAuthHeaders();
+  const headers = await buildAdminAuthHeaders();
   const res = await fetch('/api/offline-pack/summary', {
     method: 'GET',
     headers,
@@ -289,22 +302,38 @@ export async function fetchOfflinePackBundleFromServer(params: {
   preset: OfflinePackPresetKey;
   grade: GradeLevel | 'all';
   subjects: SubjectKey[];
-}): Promise<{ meta: Omit<OfflinePackMeta, 'cachedArtworkCount' | 'storedAt' | 'estimatedSizeBytes'>; artworkUrls: string[]; questions: Question[] }> {
-  const qs = new URLSearchParams();
-  qs.set('preset', params.preset);
-  qs.set('grade', params.grade);
-  if (params.subjects.length > 0 && params.subjects.length < 6) {
-    qs.set('subjects', params.subjects.join(','));
+  unlockPin: string;
+  pinHint?: string;
+}): Promise<{
+  meta: Omit<OfflinePackMeta, 'cachedArtworkCount' | 'storedAt' | 'estimatedSizeBytes'>;
+  artworkUrls: string[];
+  questions: Question[];
+  encryptedAnswerVault: EncryptedAnswerVault;
+}> {
+  const pin = params.unlockPin.trim();
+  if (pin.length < 4) {
+    throw new Error('กรุณากำหนดรหัสปลดล็อก (PIN) สำหรับผู้ปกครอง/ครูอย่างน้อย 4 ตัวอักษร');
   }
-  const headers = await buildOptionalAuthHeaders();
-  const res = await fetch(`/api/offline-pack/bundle?${qs.toString()}`, {
-    method: 'GET',
+  const headers = await buildAdminAuthHeaders({ 'Content-Type': 'application/json' });
+  const res = await fetch('/api/offline-pack/bundle', {
+    method: 'POST',
     headers,
     credentials: 'include',
+    body: JSON.stringify({
+      preset: params.preset,
+      grade: params.grade,
+      subjects: params.subjects,
+      unlockPin: pin,
+      pinHint: params.pinHint?.trim() || undefined,
+    }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !Array.isArray(data?.questions)) {
-    throw new Error(typeof data?.error === 'string' ? data.error : 'ดาวน์โหลดชุดข้อสอบออฟไลน์ไม่สำเร็จ');
+  if (!res.ok || !Array.isArray(data?.questions) || !data?.encryptedAnswerVault) {
+    throw new Error(
+      typeof data?.error === 'string'
+        ? data.error
+        : 'ดาวน์โหลดชุดข้อสอบออฟไลน์แบบเข้ารหัสไม่สำเร็จ'
+    );
   }
   return data;
 }
@@ -347,7 +376,7 @@ export async function precacheOfflineArtworkUrls(
   return cachedCount;
 }
 
-/* ==================== PACK TO DEVICE (FULL FLOW) ==================== */
+/* ==================== PACK TO DEVICE (ENCRYPTED VAULT FLOW) ==================== */
 
 export interface PackProgressState {
   stage: 'fetching' | 'saving_vault' | 'caching_media' | 'done';
@@ -355,11 +384,29 @@ export interface PackProgressState {
   labelTh: string;
 }
 
+function stripPlaintextAnswersForVault(q: Question): Question {
+  const {
+    correctIndex: _c,
+    acceptedAnswers: _a,
+    explanation: _e,
+    hint: _h,
+    explanation_illustration_data: _ei,
+    ...rest
+  } = q;
+  return {
+    ...rest,
+    hint: '',
+    pool: 'OFFLINE_PRACTICE',
+  };
+}
+
 export async function downloadAndInstallOfflinePack(
   params: {
     preset: OfflinePackPresetKey;
     grade: GradeLevel | 'all';
     subjects: SubjectKey[];
+    unlockPin: string;
+    pinHint?: string;
     cacheArtwork?: boolean;
   },
   onProgress?: (state: PackProgressState) => void
@@ -367,19 +414,21 @@ export async function downloadAndInstallOfflinePack(
   onProgress?.({
     stage: 'fetching',
     percent: 15,
-    labelTh: 'กำลังดึงคลังข้อสอบ แผนภาพ SVG และเฉลยละเอียดจากเซิร์ฟเวอร์...',
+    labelTh: 'กำลังเข้ารหัสคลังเฉลย (AES-256) และดึงชุดข้อสอบจากเซิร์ฟเวอร์...',
   });
 
   const fetched = await fetchOfflinePackBundleFromServer({
     preset: params.preset,
     grade: params.grade,
     subjects: params.subjects,
+    unlockPin: params.unlockPin,
+    pinHint: params.pinHint,
   });
 
   onProgress?.({
     stage: 'saving_vault',
     percent: 55,
-    labelTh: `กำลังบันทึกข้อสอบ ${fetched.questions.length.toLocaleString()} ข้อลงคลังออฟไลน์ในเครื่อง (IndexedDB)...`,
+    labelTh: `กำลังบันทึกข้อสอบเข้ารหัส ${fetched.questions.length.toLocaleString()} ข้อลงคลังออฟไลน์ในเครื่อง...`,
   });
 
   let cachedArtworkCount = 0;
@@ -387,7 +436,7 @@ export async function downloadAndInstallOfflinePack(
     onProgress?.({
       stage: 'caching_media',
       percent: 65,
-      labelTh: `กำลังแคชภาพลานเกม 16 โหมดและไอคอนแอป (${fetched.artworkUrls.length} ไฟล์)...`,
+      labelTh: `กำลังแคชภาพลานเกมและไอคอนแอป (${fetched.artworkUrls.length} ไฟล์)...`,
     });
     cachedArtworkCount = await precacheOfflineArtworkUrls(
       fetched.artworkUrls,
@@ -402,9 +451,14 @@ export async function downloadAndInstallOfflinePack(
     );
   }
 
-  const approxBytes = new Blob([JSON.stringify(fetched.questions)]).size;
+  const sanitizedQuestions = fetched.questions.map(stripPlaintextAnswersForVault);
+  const approxBytes = new Blob([
+    JSON.stringify({ questions: sanitizedQuestions, encryptedAnswerVault: fetched.encryptedAnswerVault }),
+  ]).size;
+
   const fullMeta: OfflinePackMeta = {
     ...fetched.meta,
+    isEncrypted: true,
     cachedArtworkCount,
     storedAt: new Date().toISOString(),
     estimatedSizeBytes: approxBytes,
@@ -413,7 +467,8 @@ export async function downloadAndInstallOfflinePack(
   const bundle: OfflinePackBundle = {
     meta: fullMeta,
     artworkUrls: fetched.artworkUrls,
-    questions: fetched.questions,
+    questions: sanitizedQuestions,
+    encryptedAnswerVault: fetched.encryptedAnswerVault,
   };
 
   await idbPut(PACK_KEY_PRIMARY, bundle);
@@ -422,7 +477,7 @@ export async function downloadAndInstallOfflinePack(
   onProgress?.({
     stage: 'done',
     percent: 100,
-    labelTh: `แพ็กสำเร็จ! พร้อมใช้งานออฟไลน์ทันที (${fullMeta.totalQuestions.toLocaleString()} ข้อ)`,
+    labelTh: `แพ็กและเข้ารหัสสำเร็จ! พร้อมใช้งานออฟไลน์ทันที (${fullMeta.totalQuestions.toLocaleString()} ข้อ)`,
   });
 
   return bundle;
@@ -451,10 +506,16 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
   if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
     throw new Error('ไฟล์ชุดออฟไลน์ไม่ถูกต้อง หรือไม่พบรายการข้อสอบในไฟล์นี้');
   }
-  const normalizedQuestions: Question[] = parsed.questions.map((q) => ({
-    ...q,
-    pool: 'OFFLINE_PRACTICE',
-  }));
+  const vault = parsed.encryptedAnswerVault;
+  if (!vault || vault.alg !== OFFLINE_VAULT_ALG || !vault.ctB64 || !vault.tagB64) {
+    throw new Error(
+      'ปฏิเสธการนำเข้า: ไฟล์ชุดออฟไลน์นี้ไม่ได้เข้ารหัสเฉลย (AES-256) กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go ของแอดมิน'
+    );
+  }
+
+  const normalizedQuestions: Question[] = parsed.questions.map((q) =>
+    stripPlaintextAnswersForVault(q)
+  );
   const bySubject: Record<SubjectKey, number> = {
     math: 0,
     science: 0,
@@ -471,8 +532,8 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
   }
   const nowIso = new Date().toISOString();
   const meta: OfflinePackMeta = {
-    packId: parsed.meta?.packId || `IMPORTED-${Date.now().toString(36).toUpperCase()}`,
-    version: parsed.meta?.version || '3.6.0-offline',
+    packId: parsed.meta?.packId || `IMPORTED-LOCKED-${Date.now().toString(36).toUpperCase()}`,
+    version: parsed.meta?.version || '3.7.0-offline-encrypted',
     preset: parsed.meta?.preset || 'full',
     gradeFilter: parsed.meta?.gradeFilter || 'all',
     subjects: parsed.meta?.subjects || ['math', 'science', 'english', 'thai', 'social', 'aptitude'],
@@ -481,15 +542,20 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
     byGrade,
     artworkCount: parsed.artworkUrls?.length ?? 0,
     cachedArtworkCount: parsed.meta?.cachedArtworkCount ?? 0,
-    checksum: parsed.meta?.checksum || 'IMPORTED',
+    checksum: parsed.meta?.checksum || 'IMPORTED-ENC',
     createdAt: parsed.meta?.createdAt || nowIso,
     storedAt: nowIso,
     estimatedSizeBytes: text.length,
+    isEncrypted: true,
+    pinHint: vault.pinHint || parsed.meta?.pinHint,
+    lockedBy: vault.lockedBy || parsed.meta?.lockedBy,
+    lockedByRole: vault.lockedByRole || parsed.meta?.lockedByRole,
   };
   const bundle: OfflinePackBundle = {
     meta,
     artworkUrls: Array.isArray(parsed.artworkUrls) ? parsed.artworkUrls : [],
     questions: normalizedQuestions,
+    encryptedAnswerVault: vault,
   };
   await idbPut(PACK_KEY_PRIMARY, bundle);
   saveOfflinePackMetaFast(meta);
@@ -508,7 +574,7 @@ export async function clearInstalledOfflinePack(): Promise<void> {
   }
 }
 
-/* ==================== LOCAL QUESTION SELECTION FROM VAULT ==================== */
+/* ==================== LOCAL QUESTION SELECTION + PIN DECRYPTION ==================== */
 
 function shuffleArray<T>(items: T[]): T[] {
   const arr = [...items];
@@ -548,17 +614,14 @@ export function recordOfflineSeenQuestionIds(
   }
 }
 
-function shuffleQuestionChoicesOffline(q: Question): Question {
-  if (
-    !Array.isArray(q.choices) ||
-    q.choices.length !== 4 ||
-    typeof q.correctIndex !== 'number' ||
-    q.correctIndex < 0 ||
-    q.correctIndex > 3
-  ) {
-    return q;
+function shuffleChoicesWithOrder(q: Question): {
+  question: Question;
+  order: [number, number, number, number] | null;
+} {
+  if (!Array.isArray(q.choices) || q.choices.length !== 4) {
+    return { question: q, order: null };
   }
-  const slots = [0, 1, 2, 3];
+  const slots: [number, number, number, number] = [0, 1, 2, 3];
   for (let i = slots.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
     const tmp = slots[i];
@@ -566,11 +629,17 @@ function shuffleQuestionChoicesOffline(q: Question): Question {
     slots[j] = tmp;
   }
   const nextChoices = slots.map((idx) => q.choices[idx]) as [string, string, string, string];
-  const nextCorrect = slots.indexOf(q.correctIndex) as 0 | 1 | 2 | 3;
+  if (typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3) {
+    const nextCorrect = slots.indexOf(q.correctIndex) as 0 | 1 | 2 | 3;
+    return {
+      question: { ...q, choices: nextChoices, correctIndex: nextCorrect },
+      order: slots,
+    };
+  }
+  // Encrypted question (correctIndex not present) — still shuffle display choices and record permutation!
   return {
-    ...q,
-    choices: nextChoices,
-    correctIndex: nextCorrect,
+    question: { ...q, choices: nextChoices },
+    order: slots,
   };
 }
 
@@ -606,7 +675,7 @@ function pickBalancedOffline(pool: Question[], target: number, multiSubject: boo
   return shuffleArray(picked);
 }
 
-export function selectQuestionsFromOfflineVault(
+export function selectEncryptedOfflineExamSet(
   vaultQuestions: Question[],
   params: {
     subject?: SubjectKey | 'all';
@@ -617,15 +686,28 @@ export function selectQuestionsFromOfflineVault(
     questionIds?: string[];
     seenQuestionIds?: string[];
   }
-): Question[] {
+): {
+  questions: Question[];
+  choiceOrders: Record<string, [number, number, number, number]>;
+} {
   const pool = vaultQuestions.length > 0 ? vaultQuestions : OFFLINE_PRACTICE_POOL;
+  const choiceOrders: Record<string, [number, number, number, number]> = {};
+
+  const finalizeShuffled = (rawList: Question[]) => {
+    const questions = rawList.map((q) => {
+      const { question, order } = shuffleChoicesWithOrder({ ...q, pool: 'OFFLINE_PRACTICE' });
+      if (order) choiceOrders[q.id] = order;
+      return question;
+    });
+    return { questions, choiceOrders };
+  };
 
   if (params.questionIds && params.questionIds.length > 0) {
     const idMap = new Map(pool.map((q) => [q.id, q]));
     const exact = params.questionIds
       .map((id) => idMap.get(id))
       .filter((q): q is Question => Boolean(q));
-    if (exact.length > 0) return exact.map((q) => shuffleQuestionChoicesOffline({ ...q, pool: 'OFFLINE_PRACTICE' }));
+    if (exact.length > 0) return finalizeShuffled(exact);
   }
 
   const isStrictLowerPrimary =
@@ -650,7 +732,6 @@ export function selectQuestionsFromOfflineVault(
   });
 
   if (filtered.length === 0) {
-    // Relax difficulty filter while still respecting grade for P4/P5
     filtered = pool.filter((q) => {
       if (params.subjects && params.subjects.length > 0) {
         if (!params.subjects.includes(q.subject)) return false;
@@ -677,12 +758,69 @@ export function selectQuestionsFromOfflineVault(
   const remaining = target - pickedUnseen.length;
   const pickedSeen = remaining > 0 ? pickBalancedOffline(seenPool, remaining, multiSubject) : [];
 
-  return shuffleArray([...pickedUnseen, ...pickedSeen]).map((q) =>
-    shuffleQuestionChoicesOffline({
-      ...q,
-      pool: 'OFFLINE_PRACTICE',
-    })
-  );
+  return finalizeShuffled(shuffleArray([...pickedUnseen, ...pickedSeen]));
+}
+
+export function selectQuestionsFromOfflineVault(
+  vaultQuestions: Question[],
+  params: {
+    subject?: SubjectKey | 'all';
+    subjects?: SubjectKey[];
+    gradeLevel?: GradeLevel | 'all';
+    difficulty?: Difficulty | 'all';
+    count: number;
+    questionIds?: string[];
+    seenQuestionIds?: string[];
+  }
+): Question[] {
+  return selectEncryptedOfflineExamSet(vaultQuestions, params).questions;
+}
+
+/**
+ * Decrypts the locally stored AES-256 answer vault in memory using Parent/Teacher PIN
+ * and hydrates the session's questions (remapping correctIndex through choiceOrders).
+ * Never writes plaintext answers back to IndexedDB or localStorage.
+ */
+export async function decryptAndHydrateOfflineSessionQuestions(params: {
+  sessionQuestionIds: string[];
+  questionMap: Map<string, Question>;
+  choiceOrders?: Record<string, [number, number, number, number]>;
+  pin: string;
+}): Promise<Question[]> {
+  const bundle = await loadInstalledOfflinePack();
+  if (!bundle?.encryptedAnswerVault) {
+    throw new Error('ไม่พบคลังเฉลยเข้ารหัสในเครื่องนี้');
+  }
+  const answerMap = await decryptOfflineAnswerVault(bundle.encryptedAnswerVault, params.pin);
+  const bundleMap = new Map(bundle.questions.map((q) => [q.id, q]));
+
+  const hydrated: Question[] = [];
+  for (const qId of params.sessionQuestionIds) {
+    const baseQ = params.questionMap.get(qId) ?? bundleMap.get(qId);
+    if (!baseQ) continue;
+    const entry = answerMap[qId];
+    if (!entry) {
+      hydrated.push(baseQ);
+      continue;
+    }
+    const order = params.choiceOrders?.[qId];
+    const mappedCorrectIndex: 0 | 1 | 2 | 3 =
+      Array.isArray(order) && order.length === 4
+        ? (Math.max(0, order.indexOf(entry.correctIndex)) as 0 | 1 | 2 | 3)
+        : entry.correctIndex;
+
+    hydrated.push({
+      ...baseQ,
+      correctIndex: mappedCorrectIndex,
+      ...(entry.acceptedAnswers ? { acceptedAnswers: entry.acceptedAnswers } : {}),
+      explanation: entry.explanation || '',
+      ...(entry.hint ? { hint: entry.hint } : {}),
+      ...(entry.explanation_illustration_data
+        ? { explanation_illustration_data: entry.explanation_illustration_data }
+        : {}),
+    });
+  }
+  return hydrated;
 }
 
 /* ==================== OFFLINE SYNC OUTBOX ==================== */
