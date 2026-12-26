@@ -312,27 +312,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return counts;
   }, [db.questions]);
 
-  const handleRequestGradeSwitch = (nextGrade: GradeLevel) => {
-    if (!onUpdateProfile || nextGrade === currentGrade) return;
-    const prevLabel = GRADE_LEVEL_LABELS[currentGrade];
-    const nextLabel = GRADE_LEVEL_LABELS[nextGrade];
-    setPendingConfirm({
-      title: `ยืนยันการเปลี่ยนระดับชั้นเป็น ${GRADE_LEVEL_FULL_LABELS[nextGrade]}`,
-      description: `ระบบจะปรับระดับชั้นเริ่มต้นของคลังข้อสอบและปุ่มเริ่มทำด่วนจาก ${prevLabel} เป็น ${nextLabel} (ประวัติการสอบเดิมทั้งหมดยังอยู่ครบถ้วน)`,
-      details: [
-        `ระดับชั้นเดิม: ${GRADE_LEVEL_FULL_LABELS[currentGrade]}`,
-        `ระดับชั้นใหม่: ${GRADE_LEVEL_FULL_LABELS[nextGrade]} (${gradeBankCounts[nextGrade]} ข้อพร้อมใช้งาน)`,
-      ],
-      confirmLabel: `ยืนยันเปลี่ยนเป็น ${nextLabel}`,
-      action: () => {
-        onUpdateProfile({
-          ...db.profile,
-          grade: nextLabel,
-        });
-      },
-    });
-  };
-
   const effectiveLaunchCount = Math.min(filterCount, Math.max(1, matchingQuestionCount));
 
   const [pendingConfirm, setPendingConfirm] = useState<{
@@ -629,28 +608,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>
                 {db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย: {db.profile.targetSchool}
               </span>
-              {onUpdateProfile && (
-                <div
-                  className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white/90 p-0.5"
-                  role="group"
-                  aria-label="เลือกระดับชั้นของนักเรียน"
-                >
-                  {GRADE_LEVEL_ORDER.map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => handleRequestGradeSwitch(g)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        currentGrade === g
-                          ? 'bg-[#0F4C81] text-white'
-                          : 'text-slate-600 hover:bg-sky-50 hover:text-slate-900'
-                      }`}
-                    >
-                      {GRADE_LEVEL_LABELS[g]}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-700" title="ระดับชั้นกำหนดโดยผู้ดูแลระบบ หากชั้นไม่ถูกต้อง กรุณาติดต่อผู้ดูแลระบบ">
+                ชั้น {GRADE_LEVEL_LABELS[currentGrade]} · ติดต่อผู้ดูแลระบบหากชั้นไม่ถูกต้อง
+              </span>
             </div>
             <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
               {currentGrade === 'P6'

@@ -1176,8 +1176,8 @@ export default function App() {
         err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลบัญชีจากคลาวด์ได้';
     }
 
-    // Keep P4/P5 student accounts strictly aligned with their assigned grade (P6 remains unchanged)
-    if (user.role === 'STUDENT' && (user.gradeLevel === 'P4' || user.gradeLevel === 'P5')) {
+    // Grade is set by the admin only; always align the profile with Turso.
+    if (user.role === 'STUDENT' && user.gradeLevel) {
       freshBase.profile.grade = GRADE_LEVEL_FULL_LABELS[user.gradeLevel];
     }
 

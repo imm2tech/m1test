@@ -407,6 +407,15 @@ export async function saveStudentState(
   }
   const now = nowIso();
   const nextVersion = currentVersion + 1;
+  // Grade is admin-only: ignore any grade the client sends and force the
+  // profile grade to the admin-assigned grade_level in Turso.
+  const owner = await getTursoUser(uid, db);
+  const adminGrade = owner?.gradeLevel || 'P6';
+  const adminGradeLabel = adminGrade === 'P4' ? 'ป.4' : adminGrade === 'P5' ? 'ป.5' : 'ป.6';
+  const safeProfile =
+    payload.profile && typeof payload.profile === 'object'
+      ? { ...(payload.profile as Record<string, unknown>), grade: adminGradeLabel }
+      : { grade: adminGradeLabel };
   await db.execute({
     sql: `UPDATE student_states SET
             profile_json = ?, active_sessions_json = ?, wrong_book_json = ?,
@@ -414,7 +423,7 @@ export async function saveStudentState(
             version = ?, updated_at = ?
           WHERE uid = ?`,
     args: [
-      JSON.stringify(payload.profile && typeof payload.profile === 'object' ? payload.profile : {}),
+      JSON.stringify(safeProfile),
       JSON.stringify(Array.isArray(payload.activeSessions) ? payload.activeSessions.slice(0, 15) : []),
       JSON.stringify(payload.wrongBook && typeof payload.wrongBook === 'object' ? payload.wrongBook : {}),
       JSON.stringify(payload.dailyPretest && typeof payload.dailyPretest === 'object' ? payload.dailyPretest : {}),
