@@ -111,6 +111,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'SmartM1Client',
       Authorization: `Bearer ${token}`,
       ...(init.headers || {}),
     },
