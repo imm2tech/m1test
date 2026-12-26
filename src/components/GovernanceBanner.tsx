@@ -141,6 +141,15 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 <Play className="w-3.5 h-3.5" />
                 ทำ Daily Pretest 20 ข้อ (ผ่าน {gate.pretest.passScore}/20 เพื่อปลดล็อก)
               </button>
+            ) : onStartDailyPretest ? (
+              <button
+                type="button"
+                onClick={onStartDailyPretest}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-2 transition"
+              >
+                <Play className="w-3.5 h-3.5" />
+                ทำ Daily Pretest 20 ข้อ (+30 เหรียญ / +45 XP)
+              </button>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
                 <Clock className="w-3.5 h-3.5" />
