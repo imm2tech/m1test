@@ -35,6 +35,7 @@ import {
   createOfflineGuestUser,
   getLastAuthenticatedUserForOffline,
   getStoredOfflinePackMeta,
+  verifyOfflineAccessCode,
 } from '../lib/offlinePackStore';
 
 interface AuthViewProps {
@@ -58,9 +59,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const cachedOfflineUser = getLastAuthenticatedUserForOffline();
   const storedPackMeta = getStoredOfflinePackMeta();
 
-  const handleEnterOfflinePackMode = () => {
-    const targetUser = cachedOfflineUser ?? createOfflineGuestUser();
-    onAuthenticated(targetUser);
+  const [offlineCode, setOfflineCode] = useState('');
+  const [offlineBusy, setOfflineBusy] = useState(false);
+  const handleEnterOfflinePackMode = async () => {
+    setOfflineBusy(true); setError(null);
+    try {
+      await verifyOfflineAccessCode(offlineCode);
+      const targetUser = cachedOfflineUser ?? createOfflineGuestUser();
+      onAuthenticated(targetUser);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'รหัสออฟไลน์ไม่ถูกต้อง');
+    } finally { setOfflineBusy(false); }
   };
 
   // Pending gate states (Email Verification OR One-Time Owner SUPER_ADMIN Bootstrap)
@@ -670,7 +679,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
                   {storedPackMeta
                     ? `มีคลังข้อสอบในเครื่องแล้ว ${storedPackMeta.totalQuestions.toLocaleString()} ข้อ พร้อมทำข้อสอบและตรวจเฉลยทันที`
-                    : 'เข้าใช้งานโหมดออฟไลน์ด้วยชุดข้อสอบในเครื่อง หรือนำเข้าไฟล์ชุดข้อสอบ .json ที่แพ็กไว้'}
+                    : 'ชุดข้อสอบในเครื่องเข้ารหัสทั้งชุด ต้องใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้ก่อนเข้าใช้'}
                   {cachedOfflineUser
                     ? ` · บัญชีเดิม: ${cachedOfflineUser.displayName}`
                     : ''}
@@ -679,10 +688,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
           </div>
 
+          <input type="password" value={offlineCode} onChange={(e)=>setOfflineCode(e.target.value)} placeholder="รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" autoComplete="off" />
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleEnterOfflinePackMode}
+              disabled={offlineBusy}
+              onClick={() => void handleEnterOfflinePackMode()}
               className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors ${
                 !isOnline
                   ? 'bg-amber-600 text-white hover:bg-amber-700'
@@ -692,7 +703,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <HardDriveDownload className="h-4 w-4 shrink-0" />
               {cachedOfflineUser
                 ? `เข้าใช้งานออฟไลน์ต่อ (${cachedOfflineUser.displayName})`
-                : 'เข้าใช้งานออฟไลน์ทันที (ไม่ต้องล็อกอิน)'}
+                : 'เข้าใช้งานออฟไลน์ (ต้องใส่รหัส)'}
             </button>
             <PWAInstallButton compact />
           </div>

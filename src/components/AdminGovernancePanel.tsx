@@ -59,6 +59,7 @@ import {
   getSystemSettingsFirestore,
   saveSystemSettingsFirestore,
 } from '../lib/firestoreAuthStore';
+import { adminSetOfflineAccessCode } from '../lib/offlinePackStore';
 import { PretestVenue, formatPretestVenueDetailTh, normalizePretestVenues } from '../lib/gradePolicy';
 
 interface AdminGovernancePanelProps {
@@ -123,6 +124,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   const [overrideGrade, setOverrideGrade] = useState<'P4' | 'P5' | 'P6'>('P6');
 
   const [busy, setBusy] = useState(false);
+  const [offlineCode, setOfflineCode] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -465,6 +467,14 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         </div>
       )}
 
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <h4 className="text-sm font-extrabold text-slate-900">รหัสเข้าโหมดออฟไลน์ (แอดมินตั้ง)</h4>
+        <p className="text-xs text-slate-500">เด็กต้องใส่รหัสนี้ก่อนเข้าโหมดออฟไลน์ ชุดข้อสอบออฟไลน์เข้ารหัสทั้งชุด ระบบเก็บเฉพาะ hash บน Turso ไม่เก็บรหัสจริง</p>
+        <div className="flex flex-wrap gap-2">
+          <input type="password" value={offlineCode} onChange={(e)=>setOfflineCode(e.target.value)} placeholder="รหัสออฟไลน์ใหม่ อย่างน้อย 6 ตัวอักษร" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" autoComplete="new-password" />
+          <button type="button" disabled={busy||offlineCode.trim().length<6} onClick={async()=>{setBusy(true);setErrorMsg(null);try{await adminSetOfflineAccessCode(offlineCode);setOfflineCode('');setNotice('ตั้งรหัสออฟไลน์แล้ว');}catch(err){setErrorMsg(err instanceof Error?err.message:'ตั้งรหัสไม่สำเร็จ');}finally{setBusy(false);}}} className="rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">บันทึกรหัสออฟไลน์</button>
+        </div>
+      </div>
       {/* 1. Exam Date + Pretest + Curfew Policy */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">

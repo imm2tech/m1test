@@ -34,6 +34,10 @@ export interface EncryptedAnswerVault {
   lockedAt: string;
 }
 
+function bytesToB64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined' && typeof btoa === 'undefined') return Buffer.from(bytes).toString('base64');
+  let bin=''; for (let i=0;i<bytes.length;i+=1) bin+=String.fromCharCode(bytes[i]); return btoa(bin);
+}
 function b64ToBytes(b64: string): Uint8Array {
   if (typeof Buffer !== 'undefined' && typeof atob === 'undefined') {
     return new Uint8Array(Buffer.from(b64, 'base64'));
@@ -433,4 +437,35 @@ async function decryptVaultOffline(vault, rawPin){
   return JSON.parse(new TextDecoder().decode(pt));
 }
 `.trim();
+}
+
+/* ===== Generic encrypted payload (whole question pack) ===== */
+export interface EncryptedOfflinePayload { alg: typeof OFFLINE_VAULT_ALG; kdf: typeof OFFLINE_VAULT_KDF; iterations: number; saltB64: string; ivB64: string; tagB64: string; ctB64: string; }
+export async function encryptOfflinePayload(plaintext: string, rawCode: string): Promise<EncryptedOfflinePayload> {
+  const code=String(rawCode||'').trim(); if(code.length<4) throw new Error('รหัสออฟไลน์ต้องมีอย่างน้อย 4 ตัวอักษร');
+  const salt=new Uint8Array(16); const iv=new Uint8Array(16);
+  globalThis.crypto.getRandomValues(salt); globalThis.crypto.getRandomValues(iv);
+  const iterations=100_000;
+  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,iterations,64);
+  const ct=aes256CtrPure(derived.subarray(0,32),iv,new TextEncoder().encode(plaintext));
+  const tag=hmacSha256Pure(derived.subarray(32,64),concatBytes(new TextEncoder().encode(MAC_DOMAIN_PREFIX),salt,iv,ct));
+  return {alg:OFFLINE_VAULT_ALG,kdf:OFFLINE_VAULT_KDF,iterations,saltB64:bytesToB64(salt),ivB64:bytesToB64(iv),tagB64:bytesToB64(tag),ctB64:bytesToB64(ct)};
+}
+export async function decryptOfflinePayload(payload: EncryptedOfflinePayload, rawCode: string): Promise<string> {
+  const code=String(rawCode||'').trim(); if(!code) throw new Error('กรุณาใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้');
+  if(!payload||payload.alg!==OFFLINE_VAULT_ALG||!payload.ctB64) throw new Error('ไฟล์ชุดข้อสอบไม่ได้เข้ารหัสทั้งชุด');
+  const salt=b64ToBytes(payload.saltB64), iv=b64ToBytes(payload.ivB64), ct=b64ToBytes(payload.ctB64);
+  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,payload.iterations||100_000,64);
+  const tag=hmacSha256Pure(derived.subarray(32,64),concatBytes(new TextEncoder().encode(MAC_DOMAIN_PREFIX),salt,iv,ct));
+  if(!constantTimeEqual(tag,b64ToBytes(payload.tagB64))) throw new Error('รหัสออฟไลน์ไม่ถูกต้อง');
+  return new TextDecoder().decode(aes256CtrPure(derived.subarray(0,32),iv,ct));
+}
+export async function makeOfflineCodeVerifier(code:string):Promise<{saltB64:string;verifierB64:string}>{
+  const salt=new Uint8Array(16); globalThis.crypto.getRandomValues(salt);
+  const v=pbkdf2Sha256Pure(new TextEncoder().encode(code.trim()),salt,100_000,32);
+  return {saltB64:bytesToB64(salt),verifierB64:bytesToB64(v)};
+}
+export async function checkOfflineCodeVerifier(code:string,saltB64:string,verifierB64:string):Promise<boolean>{
+  const v=pbkdf2Sha256Pure(new TextEncoder().encode(code.trim()),b64ToBytes(saltB64),100_000,32);
+  return constantTimeEqual(v,b64ToBytes(verifierB64));
 }

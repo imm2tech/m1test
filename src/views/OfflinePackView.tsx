@@ -39,6 +39,7 @@ import {
   OfflinePendingSyncItem,
   PackProgressState,
   clearInstalledOfflinePack,
+  exportEncryptedOfflinePack,
   clearSyncedOfflineOutbox,
   downloadAndInstallOfflinePack,
   fetchOfflinePackBundleFromServer,
@@ -376,7 +377,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
           'ยังไม่มีชุดข้อสอบแบบเข้ารหัส AES-256 ในเครื่อง กรุณากำหนดรหัส PIN และแพ็กลงเครื่องก่อนส่งออกไฟล์ .json'
         );
       }
-      const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json;charset=utf-8' });
+      const blob = new Blob([await exportEncryptedOfflinePack(bundle)], { type: 'application/json;charset=utf-8' });
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerFileDownload(
         blob,

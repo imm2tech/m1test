@@ -9,6 +9,7 @@ import {
   setUserPassword,
   userHasPassword,
 } from './tursoAuth.ts';
+import { getOfflineAccessStatus, setOfflineAccessCode, verifyOfflineAccessCode } from './offlineAccessStore.ts';
 import {
   claimLegacyRecords,
   getBootstrapStatus,
@@ -50,7 +51,6 @@ import {
   saveAnnouncement,
   saveSystemSettings,
 } from './tursoAdminStore.ts';
-import { listIntegrityEvents } from './tursoIntegrityStore.ts';
 import {
   createStudentInviteCode,
   deleteMyAccount,
@@ -429,6 +429,18 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     })
   );
 
+  router.get('/offline-access/status', handle(async (_req, res) => {
+    res.json(await getOfflineAccessStatus());
+  }));
+  router.post('/offline-access/verify', handle(async (req, res) => {
+    const ok = await verifyOfflineAccessCode(String(req.body?.code || ''));
+    if (!ok) return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง' });
+    res.json({ ok: true });
+  }));
+  router.post('/admin/offline-access-code', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await setOfflineAccessCode(req.tursoUser!, String(req.body?.code || '')));
+  }));
+
   router.get(
     '/system-settings',
     requireFirebase,
@@ -532,10 +544,6 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {
     res.json(await adminGetAuditLogs());
-  }));
-
-  router.get('/admin/integrity-events', requireFirebase, requireAdmin, handle(async (_req, res) => {
-    res.json({ events: await listIntegrityEvents(100) });
   }));
 
   router.get('/admin/security-summary', requireFirebase, requireAdmin, handle(async (_req, res) => {

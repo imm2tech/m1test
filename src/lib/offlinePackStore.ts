@@ -10,9 +10,15 @@ import {
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import {
   EncryptedAnswerVault,
+  EncryptedOfflinePayload,
   OFFLINE_VAULT_ALG,
+  checkOfflineCodeVerifier,
   decryptOfflineAnswerVault,
+  decryptOfflinePayload,
+  encryptOfflinePayload,
+  makeOfflineCodeVerifier,
 } from './offlineVaultCrypto';
+import { getSessionToken } from './sessionToken';
 
 export type OfflinePackPresetKey = 'lite' | 'standard' | 'full';
 
@@ -42,7 +48,8 @@ export interface OfflinePackBundle {
   artworkUrls: string[];
   /** Sanitized questions (when isEncrypted=true, contains ZERO plaintext answers, explanations, or hints) */
   questions: Question[];
-  /** AES-256-CTR + HMAC-SHA256 authenticated encrypted answer vault keyed by Parent/Teacher PIN */
+  /** Whole-pack encryption: questions are stored only inside this payload at rest / in exported files */
+  encryptedQuestions?: EncryptedOfflinePayload;
   encryptedAnswerVault?: EncryptedAnswerVault;
 }
 
@@ -268,10 +275,49 @@ export function setOfflineForceModePref(enabled: boolean): void {
   }
 }
 
+/* ===== Offline access code gate (admin-set) ===== */
+const OFFLINE_UNLOCK_CACHE_KEY='smart-m1:offline-unlock-cache';
+let offlineAccessCodeMemory='';
+export function getOfflineAccessCodeMemory(){return offlineAccessCodeMemory;}
+export async function verifyOfflineAccessCode(code:string):Promise<void>{
+  const clean=code.trim(); if(clean.length<4) throw new Error('กรุณาใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้');
+  // Online: server verifies against Turso hash
+  try{
+    const res=await fetch('/api/offline-access/verify',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client'},body:JSON.stringify({code:clean})});
+    const data=await res.json().catch(()=>({}));
+    if(res.ok&&data?.ok){
+      const v=await makeOfflineCodeVerifier(clean);
+      try{window.localStorage.setItem(OFFLINE_UNLOCK_CACHE_KEY,JSON.stringify({...v,expiresAt:Date.now()+7*24*3600*1000}));}catch{}
+      offlineAccessCodeMemory=clean; return;
+    }
+    if(res.status===401||res.status===403) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
+    if(res.status===404) throw new Error('ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์');
+    throw new Error('offline');
+  }catch(err){
+    if(err instanceof Error && err.message!=='offline' && !/fetch|network/i.test(err.message)) throw err;
+    // Offline: check cached verifier with expiry (7 days from last online verify)
+    try{
+      const raw=window.localStorage.getItem(OFFLINE_UNLOCK_CACHE_KEY);
+      const cache=raw?JSON.parse(raw):null;
+      if(cache&&cache.expiresAt>Date.now()&&await checkOfflineCodeVerifier(clean,cache.saltB64,cache.verifierB64)){
+        offlineAccessCodeMemory=clean; return;
+      }
+    }catch{}
+    throw new Error('รหัสออฟไลน์ไม่ถูกต้อง หรือการปลดล็อกในเครื่องหมดอายุ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่');
+  }
+}
+export async function adminSetOfflineAccessCode(code:string):Promise<void>{
+  const token=getSessionToken();
+  const res=await fetch('/api/admin/offline-access-code',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:code.trim()})});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(typeof data?.error==='string'?data.error:'ตั้งรหัสออฟไลน์ไม่สำเร็จ');
+}
 /* ==================== API HELPERS (ADMIN-ONLY + ENCRYPTED) ==================== */
 
 async function buildAdminAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = { 'X-Requested-With': 'SmartM1Client', ...(extra ?? {}) };
+  const sessionToken = getSessionToken();
+  if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
   const fbUser = firebaseAuth.currentUser;
   if (fbUser) {
     try {
@@ -464,14 +510,16 @@ export async function downloadAndInstallOfflinePack(
     estimatedSizeBytes: approxBytes,
   };
 
+  const code = offlineAccessCodeMemory || params.unlockPin;
+  const encryptedQuestions = await encryptOfflinePayload(JSON.stringify(sanitizedQuestions), code);
   const bundle: OfflinePackBundle = {
     meta: fullMeta,
     artworkUrls: fetched.artworkUrls,
     questions: sanitizedQuestions,
+    encryptedQuestions,
     encryptedAnswerVault: fetched.encryptedAnswerVault,
   };
-
-  await idbPut(PACK_KEY_PRIMARY, bundle);
+  await idbPut(PACK_KEY_PRIMARY, { ...bundle, questions: [] });
   saveOfflinePackMetaFast(fullMeta);
 
   onProgress?.({
@@ -485,11 +533,22 @@ export async function downloadAndInstallOfflinePack(
 
 export async function loadInstalledOfflinePack(): Promise<OfflinePackBundle | null> {
   const bundle = await idbGet<OfflinePackBundle>(PACK_KEY_PRIMARY);
-  if (bundle && Array.isArray(bundle.questions) && bundle.questions.length > 0) {
+  if (!bundle) return null;
+  if (bundle.encryptedQuestions) {
+    if (!offlineAccessCodeMemory) return null; // locked until admin code entered
+    const questions = JSON.parse(await decryptOfflinePayload(bundle.encryptedQuestions, offlineAccessCodeMemory)) as Question[];
     saveOfflinePackMetaFast(bundle.meta);
-    return bundle;
+    return { ...bundle, questions };
   }
+  // Legacy plaintext pack in device storage: refuse and clear it
+  await idbDelete(PACK_KEY_PRIMARY); saveOfflinePackMetaFast(null);
   return null;
+}
+export async function exportEncryptedOfflinePack(bundle: OfflinePackBundle): Promise<string> {
+  const code = offlineAccessCodeMemory;
+  if (!code) throw new Error('กรุณาใส่รหัสออฟไลน์ก่อนส่งออกไฟล์');
+  const encryptedQuestions = bundle.encryptedQuestions ?? await encryptOfflinePayload(JSON.stringify(bundle.questions.map(stripPlaintextAnswersForVault)), code);
+  return JSON.stringify({ meta: bundle.meta, artworkUrls: bundle.artworkUrls, encryptedQuestions, encryptedAnswerVault: bundle.encryptedAnswerVault });
 }
 
 export async function loadAllOfflineVaultQuestions(): Promise<Question[]> {
@@ -503,9 +562,11 @@ export async function loadAllOfflineVaultQuestions(): Promise<Question[]> {
 export async function importOfflinePackFromJsonFile(file: File): Promise<OfflinePackBundle> {
   const text = await file.text();
   const parsed = JSON.parse(text) as Partial<OfflinePackBundle>;
-  if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-    throw new Error('ไฟล์ชุดออฟไลน์ไม่ถูกต้อง หรือไม่พบรายการข้อสอบในไฟล์นี้');
+  if (!parsed?.encryptedQuestions?.ctB64) {
+    throw new Error('ปฏิเสธการนำเข้า: ไฟล์แพ็กเก่าไม่ได้เข้ารหัสข้อสอบทั้งชุด กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go');
   }
+  if (!offlineAccessCodeMemory) throw new Error('กรุณาใส่รหัสออฟไลน์ก่อนนำเข้าไฟล์');
+  parsed.questions = JSON.parse(await decryptOfflinePayload(parsed.encryptedQuestions, offlineAccessCodeMemory)) as Question[];
   const vault = parsed.encryptedAnswerVault;
   if (!vault || vault.alg !== OFFLINE_VAULT_ALG || !vault.ctB64 || !vault.tagB64) {
     throw new Error(
@@ -555,9 +616,10 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
     meta,
     artworkUrls: Array.isArray(parsed.artworkUrls) ? parsed.artworkUrls : [],
     questions: normalizedQuestions,
+    encryptedQuestions: parsed.encryptedQuestions,
     encryptedAnswerVault: vault,
   };
-  await idbPut(PACK_KEY_PRIMARY, bundle);
+  await idbPut(PACK_KEY_PRIMARY, { ...bundle, questions: [] });
   saveOfflinePackMetaFast(meta);
   return bundle;
 }
