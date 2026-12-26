@@ -127,6 +127,26 @@ export async function completeScienceVisualLab(
   });
 }
 
+
+export interface HomeworkQuestionItem {
+  id: string;
+  subject: string;
+  topic: string;
+  questionText: string;
+  choices: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export async function fetchStudentAssignmentQuestions(
+  assignmentId: string
+): Promise<{ ok: boolean; targetQuestions: number; questions: HomeworkQuestionItem[] }> {
+  return suiteFetch(
+    `/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/questions`,
+    { method: 'GET' }
+  );
+}
+
 export async function submitStudentAssignment(
   assignmentId: string,
   payload: { score: number; totalQuestions: number }

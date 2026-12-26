@@ -14,7 +14,10 @@ import type {
   LearningSubjectFilter,
   StudentAssignmentView,
 } from '../../lib/learningSuiteTypes';
-import { submitStudentAssignment } from '../../lib/learningSuiteClient';
+import {
+  fetchStudentAssignmentQuestions,
+  submitStudentAssignment,
+} from '../../lib/learningSuiteClient';
 import {
   playCorrectChime,
   playVictoryFanfare,
@@ -115,22 +118,34 @@ function buildHomeworkQuestions(
     explanation: q.explanation || '',
   }));
 
-  // Guarantee minimum count even if local bank hasn't loaded yet
+  // Guarantee the exact assigned count even if the local bank has not
+  // loaded. The fallback bank has only 8 items, so cycle it (subject first,
+  // choices reshuffled) instead of returning a short set that can never
+  // pass the server gate totalQuestions >= targetQuestions.
   if (out.length < assignment.targetQuestions) {
-    for (const trap of MISTAKE_FIXER_FALLBACK_ITEMS) {
-      if (out.length >= assignment.targetQuestions) break;
+    const preferred = MISTAKE_FIXER_FALLBACK_ITEMS.filter(
+      (trap) => assignment.subject === 'all' || trap.subject === assignment.subject
+    );
+    const pool = preferred.length > 0 ? preferred : [...MISTAKE_FIXER_FALLBACK_ITEMS];
+    let cycle = 0;
+    while (out.length < assignment.targetQuestions && pool.length > 0) {
+      const trap = pool[out.length % pool.length];
+      if (out.length > 0 && out.length % pool.length === 0) cycle += 1;
+      const order = trap.choices
+        .map((choice, index) => ({ choice, index }))
+        .sort(() => Math.random() - 0.5);
       out.push({
-        id: trap.questionId,
+        id: cycle === 0 ? trap.questionId : `${trap.questionId}_r${cycle}`,
         subject: trap.subject,
         topic: trap.topic,
         questionText: trap.questionText,
-        choices: [...trap.choices],
-        correctIndex: trap.correctIndex,
+        choices: order.map((x) => x.choice),
+        correctIndex: order.findIndex((x) => x.index === trap.correctIndex),
         explanation: trap.explanationTh,
       });
     }
   }
-  return out;
+  return out.slice(0, assignment.targetQuestions);
 }
 
 export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = ({
@@ -146,6 +161,8 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const [checked, setChecked] = useState(false);
   const [correctCount, setCorrectCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [startingId, setStartingId] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [resultBanner, setResultBanner] = useState<{
     title: string;
@@ -156,15 +173,56 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     coinsAwarded: number;
   } | null>(null);
 
-  const startHomework = (hw: StudentAssignmentView) => {
-    const built = buildHomeworkQuestions(hw, db.questions);
-    setActiveHomework(hw);
-    setQuestions(built);
-    setQIdx(0);
-    setSelectedChoice(null);
-    setChecked(false);
-    setCorrectCount(0);
-    setResultBanner(null);
+  const startHomework = async (hw: StudentAssignmentView) => {
+    setStartingId(hw.id);
+    setStartError(null);
+    try {
+      // The app only holds question metadata, so fetch the real set (exact
+      // assigned count) from the server bank. Fall back to the local exact-
+      // count builder only if that request fails.
+      let built: HomeworkQuizQuestion[] = [];
+      try {
+        const res = await fetchStudentAssignmentQuestions(hw.id);
+        built = (res.questions || []).map((q) => ({
+          id: q.id,
+          subject: q.subject,
+          topic: q.topic,
+          questionText: q.questionText,
+          choices: q.choices.slice(0, 4),
+          correctIndex: q.correctIndex,
+          explanation: q.explanation || '',
+        }));
+      } catch {
+        built = [];
+      }
+      if (built.length < hw.targetQuestions) {
+        const local = buildHomeworkQuestions(hw, db.questions);
+        const seen = new Set(built.map((q) => q.id));
+        for (const q of local) {
+          if (built.length >= hw.targetQuestions) break;
+          if (!seen.has(q.id)) {
+            built.push(q);
+            seen.add(q.id);
+          }
+        }
+      }
+      built = built.slice(0, hw.targetQuestions);
+      if (built.length < hw.targetQuestions) {
+        setStartError(
+          `สร้างชุดการบ้านได้เพียง ${built.length}/${hw.targetQuestions} ข้อ กรุณาแจ้งผู้ดูแลระบบ`
+        );
+        return;
+      }
+      setActiveHomework(hw);
+      setQuestions(built);
+      setQIdx(0);
+      setSelectedChoice(null);
+      setChecked(false);
+      setCorrectCount(0);
+      setResultBanner(null);
+    } finally {
+      setStartingId(null);
+    }
   };
 
   const handleCheck = () => {
@@ -348,6 +406,12 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         </div>
       )}
 
+      {startError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+          {startError}
+        </div>
+      )}
+
       {assignments.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-200 bg-white px-6 py-10 text-center">
           <ClipboardList className="mx-auto h-9 w-9 text-slate-400" />
@@ -409,7 +473,8 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 
                 <button
                   type="button"
-                  onClick={() => startHomework(hw)}
+                  disabled={startingId === hw.id}
+                  onClick={() => void startHomework(hw)}
                   className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold whitespace-nowrap ${
                     isPassed
                       ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
@@ -424,7 +489,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
                   ) : (
                     <>
                       <Play className="h-4 w-4" />
-                      {sub ? 'ทำใหม่ให้ผ่านเกณฑ์' : 'เริ่มทำการบ้าน'}
+                      {startingId === hw.id ? 'กำลังเตรียมข้อ...' : sub ? 'ทำใหม่ให้ผ่านเกณฑ์' : 'เริ่มทำการบ้าน'}
                     </>
                   )}
                 </button>

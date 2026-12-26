@@ -10,6 +10,7 @@ import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermission } from './secondaryAdminService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import { queryProtectedQuestionsPaginated } from './secureQuestionStore.ts';
 import {
   FORMULA_FLASHCARDS,
   SCIENCE_ALL_LABS_BONUS_COINS,
@@ -747,6 +748,99 @@ export function createLearningSuiteRouter(
     }
   );
 
+
+  /* ==========================================================================
+   * STUDENT: GET /api/learning-suite/assignments/:id/questions
+   * The web app only holds question metadata (blank text/choices), so the
+   * homework set must come from the server bank. Always return exactly
+   * assignment.targetQuestions questions; otherwise a perfect score on a
+   * short set can never pass the totalQuestions >= targetQuestions gate.
+   * ========================================================================== */
+  router.get(
+    '/learning-suite/assignments/:id/questions',
+    requireVerifiedUser,
+    async (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const assignmentId = (req.params.id || '').trim();
+      if (!VALID_ID_REGEX.test(assignmentId)) {
+        return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
+      }
+      const tdb = await turso();
+      const row = (
+        await tdb.execute({
+          sql: 'SELECT * FROM daily_assignments WHERE id = ? AND active = 1',
+          args: [assignmentId],
+        })
+      ).rows[0] as unknown as RawAssignmentRow | undefined;
+      if (!row) {
+        return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
+      }
+      const assignment = rowToAssignment(row);
+      if (
+        assignment.targetStudentIds.length > 0 &&
+        !assignment.targetStudentIds.includes(user.id) &&
+        user.role === 'STUDENT'
+      ) {
+        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      }
+
+      const target = Math.max(1, Math.min(50, Math.round(assignment.targetQuestions || 10)));
+      const picked: Array<{
+        id: string;
+        subject: string;
+        topic: string;
+        questionText: string;
+        choices: string[];
+        correctIndex: number;
+        explanation: string;
+      }> = [];
+      const seen = new Set<string>();
+      const collect = (subject: LearningSubjectFilter, search: string) => {
+        if (picked.length >= target) return;
+        const result = queryProtectedQuestionsPaginated(db, {
+          page: 1,
+          limit: 100,
+          subject: subject === 'all' ? 'all' : subject,
+          search,
+          includeAnswerKeys: true,
+        });
+        const items = [...result.items].sort(() => Math.random() - 0.5);
+        for (const q of items) {
+          if (picked.length >= target) break;
+          if (!q.active || seen.has(q.id)) continue;
+          if (!q.question || !Array.isArray(q.choices) || q.choices.length < 4) continue;
+          if (typeof q.correctIndex !== 'number' || q.correctIndex < 0 || q.correctIndex > 3) continue;
+          if (subject !== 'all' && q.subject !== subject) continue;
+          seen.add(q.id);
+          picked.push({
+            id: q.id,
+            subject: q.subject,
+            topic: q.topic || assignment.topic || '',
+            questionText: q.question,
+            choices: q.choices.slice(0, 4),
+            correctIndex: q.correctIndex,
+            explanation: q.explanation || '',
+          });
+        }
+      };
+
+      // Topic first, then the assigned subject, then any subject as a last
+      // resort so the set is never shorter than the assignment requires.
+      if (assignment.topic.trim()) collect(assignment.subject, assignment.topic.trim());
+      collect(assignment.subject, '');
+      if (picked.length < target) collect('all', '');
+
+      if (picked.length < target) {
+        return res.status(409).json({
+          error: `คลังข้อสอบมีข้อพร้อมใช้เพียง ${picked.length}/${target} ข้อ กรุณาแจ้งผู้ดูแลระบบ`,
+          availableQuestions: picked.length,
+          targetQuestions: target,
+        });
+      }
+      return res.json({ ok: true, assignmentId, targetQuestions: target, questions: picked });
+    }
+  );
+
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/submit
    * ========================================================================== */
@@ -799,7 +893,7 @@ export function createLearningSuiteRouter(
             args: [assignmentId, user.id],
           })
         ).rows[0] as unknown as
-          | { id: string; score: number; passed: number; coins_awarded: number }
+          | { id: string; score: number; total_questions: number; accuracy_pct: number; passed: number; coins_awarded: number }
           | undefined;
 
         if (passed && (!prevSub || Number(prevSub.coins_awarded || 0) === 0)) {
@@ -824,9 +918,13 @@ export function createLearningSuiteRouter(
              SET score = ?, total_questions = ?, accuracy_pct = ?, passed = ?, coins_awarded = ?, submitted_at = ?
              WHERE id = ?`,
             args: [
-              Math.max(Number(prevSub.score || 0), score),
-              totalQuestions,
-              accuracyPct,
+              score >= Number(prevSub.score || 0) ? score : Number(prevSub.score || 0),
+              score >= Number(prevSub.score || 0)
+                ? totalQuestions
+                : Number(prevSub.total_questions || totalQuestions),
+              score >= Number(prevSub.score || 0)
+                ? accuracyPct
+                : Number(prevSub.accuracy_pct || accuracyPct),
               bestPassed ? 1 : 0,
               totalCoinsRecorded,
               nowIso,
