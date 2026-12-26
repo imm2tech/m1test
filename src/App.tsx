@@ -2017,6 +2017,7 @@ export default function App() {
         targetBlueprintLabel?: string;
         subjectQuotas?: Partial<Record<SubjectKey, number>>;
         subjectWeights?: Partial<Record<SubjectKey, number>>;
+        excludeQuestionIds?: string[];
       },
       shortfallResolution?: UnseenShortfallResolution
     ) => {
@@ -2025,6 +2026,7 @@ export default function App() {
         !params.questionIds || params.questionIds.length === 0
           ? Array.from(
               new Set([
+                ...(params.excludeQuestionIds ?? []),
                 ...getOfflineSeenQuestionIds(authUser?.id),
                 ...[...db.history, ...db.activeSessions].flatMap((s) =>
                   Array.isArray(s.questionIds) ? s.questionIds : []
@@ -2495,6 +2497,12 @@ export default function App() {
             splitScreenCount: session.integrity.splitScreenCount ?? 0,
             switchAfterRevealAttemptCount: session.integrity.switchAfterRevealAttemptCount ?? 0,
             awayTotalSec: session.integrity.awayTotalSec ?? 0,
+            awayMaxSec: session.integrity.awayMaxSec ?? 0,
+            rapidGuessCount: session.integrity.rapidGuessCount ?? 0,
+            rapidStreakMax: session.integrity.rapidStreakMax ?? 0,
+            rapidClickCount: session.integrity.rapidClickCount ?? 0,
+            refreshCount: session.integrity.refreshCount ?? 0,
+            concurrentCount: session.integrity.concurrentCount ?? 0,
             idleLocked: Boolean(session.integrity.idleLocked),
             violationLocked: Boolean(session.integrity.violationLocked),
           }
@@ -2569,6 +2577,12 @@ export default function App() {
                 splitScreenCount: finalRaw.integrity.splitScreenCount ?? 0,
                 switchAfterRevealAttemptCount: finalRaw.integrity.switchAfterRevealAttemptCount ?? 0,
                 awayTotalSec: finalRaw.integrity.awayTotalSec ?? 0,
+                awayMaxSec: finalRaw.integrity.awayMaxSec ?? 0,
+                rapidGuessCount: finalRaw.integrity.rapidGuessCount ?? 0,
+                rapidStreakMax: finalRaw.integrity.rapidStreakMax ?? 0,
+                rapidClickCount: finalRaw.integrity.rapidClickCount ?? 0,
+                refreshCount: finalRaw.integrity.refreshCount ?? 0,
+                concurrentCount: finalRaw.integrity.concurrentCount ?? 0,
                 idleLocked: Boolean(finalRaw.integrity.idleLocked),
                 violationLocked: Boolean(finalRaw.integrity.violationLocked),
               }
@@ -2606,7 +2620,10 @@ export default function App() {
             const typedErr = submitErr as Error & { status?: number; code?: string };
             // Idempotent recovery: if already submitted (retry after dropped response or other tab),
             // fetch the authoritative server-graded result instead of leaving the session stuck.
-            if (typedErr?.status === 409 || typedErr?.code === 'ALREADY_SUBMITTED') {
+            if (typedErr?.code === 'INTEGRITY_CANCELLED') {
+              handleIntegrityCancel(finalRaw, typedErr.message);
+              return;
+            } else if (typedErr?.status === 409 || typedErr?.code === 'ALREADY_SUBMITTED') {
               const recovered = await getSecureExamResult(finalRaw.id);
               mergeSessionQuestionsIntoMemory(recovered.questions);
               evaluated = recovered.session;
@@ -2846,6 +2863,29 @@ export default function App() {
       }
     },
     [authUser, questionMap, mergeSessionQuestionsIntoMemory, flushStudentStateToCloud]
+  );
+
+  const handleIntegrityCancel = useCallback(
+    (cancelledSession: ExamSession, reasonTh: string) => {
+      setExamErrorBanner(
+        `ชุดข้อสอบถูกยกเลิก: ${reasonTh} — ไม่ให้คะแนน ไม่ปลดล็อก เริ่มชุดใหม่ข้อไม่ซ้ำชุดเดิมให้แล้ว`
+      );
+      setDb((prev) => ({
+        ...prev,
+        activeSessions: prev.activeSessions.filter((s) => s.id !== cancelledSession.id),
+      }));
+      setRunningSessionId(null);
+      void launchServerExam({
+        mode: cancelledSession.mode,
+        title: cancelledSession.title,
+        subject: cancelledSession.subjectFilter,
+        count: cancelledSession.totalQuestions,
+        timeLimitSec: cancelledSession.timeLimitSec,
+        perQuestionTargetSec: cancelledSession.perQuestionTargetSec,
+        excludeQuestionIds: cancelledSession.questionIds,
+      });
+    },
+    [launchServerExam]
   );
 
   const handleStartDailyPretest = (count: number) => {
@@ -3921,6 +3961,7 @@ export default function App() {
               onMarkUnknown={handleMarkServerUnknown}
               onSyncProgress={handleSyncServerProgress}
               onCompleteSession={handleCompleteSession}
+              onIntegrityCancel={handleIntegrityCancel}
               onUnlockOfflinePin={handleUnlockOfflineSessionPin}
               onExitToHub={() => {
                 setRunningSessionId(null);

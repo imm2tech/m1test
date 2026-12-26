@@ -50,6 +50,7 @@ import {
   saveAnnouncement,
   saveSystemSettings,
 } from './tursoAdminStore.ts';
+import { listIntegrityEvents } from './tursoIntegrityStore.ts';
 import {
   createStudentInviteCode,
   deleteMyAccount,
@@ -531,6 +532,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {
     res.json(await adminGetAuditLogs());
+  }));
+
+  router.get('/admin/integrity-events', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json({ events: await listIntegrityEvents(100) });
   }));
 
   router.get('/admin/security-summary', requireFirebase, requireAdmin, handle(async (_req, res) => {

@@ -90,6 +90,8 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../lib/antiGuessingGuard';
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
+import { INTEGRITY_LIMITS, evaluateIntegrity, minReadingSec } from '../lib/integrityPolicy';
+import { heartbeatSecureExamSession } from '../lib/secureExamClient';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -134,6 +136,7 @@ interface ExamRunnerProps {
     pin: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onExitToHub: () => void;
+  onIntegrityCancel?: (cancelledSession: ExamSession, reasonTh: string) => void;
   onNavigateToLearningLab?: (
     module: ModuleKey,
     topicContext?: { subject: SubjectKey; topic: string }
@@ -155,6 +158,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onCompleteSession,
   onUnlockOfflinePin,
   onExitToHub,
+  onIntegrityCancel,
   onNavigateToLearningLab,
 }) => {
   const secureMode =
@@ -187,6 +191,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const saveSeqRef = useRef<number>(0);
   const [textDraft, setTextDraft] = useState<string>('');
   const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
+  const [integrityCancelledReason, setIntegrityCancelledReason] = useState<string | null>(
+    session.integrity?.cancelled ? session.integrity.cancelReasonTh ?? 'เกินเกณฑ์กันทุจริต' : null
+  );
+  const choiceClickTimesRef = useRef<number[]>([]);
+  const rapidStreakRef = useRef<number>(0);
+  const integrityEnforced = secureMode || session.mode === 'daily_pretest';
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   // Daily Pretest เป็นกิจวัตรทุกวัน ข้ามหน้ากติกาให้กดครั้งเดียวเริ่มเลย (โหมดมาตรฐาน log_only)
@@ -383,7 +393,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         splitScreenCount: 0,
         switchAfterRevealAttemptCount: 0,
         awayTotalSec: 0,
+        awayMaxSec: 0,
         rapidGuessCount: 0,
+        rapidStreakMax: 0,
+        rapidClickCount: 0,
+        refreshCount: 0,
+        concurrentCount: 0,
         sameChoiceStreakMax: 0,
         guessingFlag: false,
         idleLocked: false,
@@ -409,11 +424,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       let nextSplit = prev.splitScreenCount ?? 0;
       let nextSwitchAfterReveal = prev.switchAfterRevealAttemptCount ?? 0;
       let nextRapidGuess = prev.rapidGuessCount ?? 0;
+      let nextRapidClick = prev.rapidClickCount ?? 0;
+      let nextRefresh = prev.refreshCount ?? 0;
+      let nextConcurrent = prev.concurrentCount ?? 0;
       let nextAwayTotal = prev.awayTotalSec ?? 0;
+      let nextAwayMax = prev.awayMaxSec ?? 0;
 
       if (type === 'tab_return') {
         const dur = awaySec ?? 1;
         nextAwayTotal += dur;
+        nextAwayMax = Math.max(nextAwayMax, dur);
         let enriched = false;
         for (let i = prevLog.length - 1; i >= 0; i -= 1) {
           if (prevLog[i].type === 'tab_switch' && prevLog[i].durationAwaySec === undefined) {
@@ -447,10 +467,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         else if (type === 'split_screen_resize') nextSplit += 1;
         else if (type === 'switch_after_reveal_attempt') nextSwitchAfterReveal += 1;
         else if (type === 'rapid_guess') nextRapidGuess += 1;
-        if (awaySec !== undefined) nextAwayTotal += awaySec;
+        else if (type === 'rapid_click') nextRapidClick += 1;
+        else if (type === 'page_refresh') nextRefresh += 1;
+        else if (type === 'concurrent_session') nextConcurrent += 1;
+        if (awaySec !== undefined) {
+          nextAwayTotal += awaySec;
+          nextAwayMax = Math.max(nextAwayMax, awaySec);
+        }
 
         const severity: IntegrityEvidenceEvent['severity'] =
-          type === 'copy_attempt' || type === 'fullscreen_exit' || type === 'rapid_guess'
+          type === 'copy_attempt' || type === 'fullscreen_exit' || type === 'rapid_guess' || type === 'rapid_click'
             ? 'warning'
             : 'high';
         prevLog.push({
@@ -466,12 +492,31 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       const combinedViolations = nextTab + nextFs;
-      const latestStrictLockEnabled = (latest.strictPolicy ?? 'log_only') === 'supervised_strict';
-      const reachedViolationLimit =
-        latestStrictLockEnabled &&
+      const enforced =
         isSecureExamMode(latest.mode) &&
-        (type === 'tab_switch' || type === 'fullscreen_exit') &&
-        combinedViolations >= MAX_STRICT_VIOLATIONS;
+        (latest.isSecureMode !== false || latest.mode === 'daily_pretest');
+      const verdict = enforced
+        ? evaluateIntegrity(
+            {
+              ...prev,
+              tabSwitchCount: nextTab,
+              fullscreenExitCount: nextFs,
+              copyAttemptCount: nextCopy,
+              pasteAttemptCount: nextPaste,
+              shortcutAttemptCount: nextShortcut,
+              splitScreenCount: nextSplit,
+              rapidGuessCount: nextRapidGuess,
+              rapidStreakMax: Math.max(prev.rapidStreakMax ?? 0, rapidStreakRef.current),
+              rapidClickCount: nextRapidClick,
+              refreshCount: nextRefresh,
+              concurrentCount: nextConcurrent,
+              awayTotalSec: nextAwayTotal,
+              awayMaxSec: nextAwayMax,
+            },
+            { latestAwaySec: awaySec, rapidStreak: rapidStreakRef.current }
+          )
+        : { cancel: false, reasonCode: null, reasonTh: null };
+      const reachedViolationLimit = verdict.cancel;
 
       const nextLevel: ExamIntegritySummary['integrityLevel'] =
         reachedViolationLimit ||
@@ -498,8 +543,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         splitScreenCount: nextSplit,
         switchAfterRevealAttemptCount: nextSwitchAfterReveal,
         rapidGuessCount: nextRapidGuess,
+        rapidStreakMax: Math.max(prev.rapidStreakMax ?? 0, rapidStreakRef.current),
+        rapidClickCount: nextRapidClick,
+        refreshCount: nextRefresh,
+        concurrentCount: nextConcurrent,
+        cancelled: Boolean(prev.cancelled || reachedViolationLimit),
+        ...(reachedViolationLimit
+          ? {
+              cancelReasonCode: verdict.reasonCode ?? undefined,
+              cancelReasonTh: verdict.reasonTh ?? undefined,
+              cancelledAt: nowIso,
+            }
+          : {}),
         guessingFlag: Boolean(prev.guessingFlag || nextRapidGuess >= 2),
         awayTotalSec: nextAwayTotal,
+        awayMaxSec: nextAwayMax,
         idleLocked: prev.idleLocked || type === 'idle_lock',
         violationLocked: prev.violationLocked || type === 'violation_lock' || reachedViolationLimit,
         integrityLevel: nextLevel,
@@ -507,25 +565,28 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       };
       const updated: ExamSession = {
         ...latest,
+        ...(reachedViolationLimit
+          ? { status: 'cancelled' as const, score: 0, accuracy: 0, completedAt: nowIso }
+          : {}),
         updatedAt: nowIso,
         integrity: nextIntegrity,
       };
 
       const eventPayload: IntegrityEventInput = {
-        type: reachedViolationLimit ? 'violation_lock' : type,
+        type: reachedViolationLimit ? 'integrity_cancel' : type,
         questionIndex: qIndex,
         questionCode: qCode,
         ...(awaySec !== undefined ? { durationAwaySec: awaySec } : {}),
         detail:
           reachedViolationLimit
-            ? `ล็อกข้อสอบอัตโนมัติ: สลับหน้าจอ/ออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง ที่ข้อ ${qIndex}`
+            ? `ยกเลิกชุดข้อสอบ: ${verdict.reasonTh} ไม่ให้คะแนน เด้งไปทำชุดใหม่`
             : (opts?.detail ?? alertText ?? undefined),
         at: nowIso,
       };
 
       void logUserActivityEvent({
         category: 'INTEGRITY',
-        eventType: `EXAM_INTEGRITY_${(reachedViolationLimit ? 'VIOLATION_LOCK' : type).toUpperCase()}`,
+        eventType: `EXAM_INTEGRITY_${(reachedViolationLimit ? 'INTEGRITY_CANCEL' : type).toUpperCase()}`,
         moduleKey: 'exam_runner',
         screenLabel: latest.title,
         activityState: 'IN_EXAM',
@@ -553,13 +614,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         idleLockedTriggeredRef.current = true;
         setIsViolationLocked(true);
         onUpdateSession(updated);
+        setIntegrityCancelledReason(verdict.reasonTh);
         setIntegrityAlert(
-          `ล็อกข้อสอบทันที (Supervised Strict Mode): พบการสลับหน้าจอหรือออกจากเต็มจอครบ ${MAX_STRICT_VIOLATIONS} ครั้ง — ระบบกำลังส่งคำตอบที่ทำไว้เข้าตรวจอัตโนมัติ`
+          `ชุดข้อสอบถูกยกเลิก: ${verdict.reasonTh} — ไม่ให้คะแนน ไม่ปลดล็อก ต้องทำชุดใหม่ข้อไม่ซ้ำชุดเดิม`
         );
         if (updated.serverManaged && onSyncProgress) {
-          onSyncProgress(updated, undefined, eventPayload);
+          onSyncProgress({ ...updated, status: 'in_progress' }, undefined, eventPayload);
         }
-        void onCompleteSession(updated);
         return;
       }
 
@@ -615,8 +676,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         'tab_switch',
         secureMode
           ? strictLock
-            ? `บันทึกหลักฐานครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอที่ข้อ ${qNum} (โหมดเข้มงวดจะล็อกอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
-            : `บันทึกหลักฐานครั้งที่ ${nextTotal}: พบการสลับหน้าจอ/ออกจากหน้าสอบที่ข้อ ${qNum} (ระบบบันทึกเวลาและระยะเวลาที่หายไปไว้ให้ผู้ปกครองตรวจสอบ)`
+            ? `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอที่ข้อ ${qNum} ครบ ${MAX_STRICT_VIOLATIONS} ครั้งชุดนี้จะถูกยกเลิกและต้องทำใหม่`
+            : `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: พบการสลับหน้าจอ/ออกจากหน้าสอบที่ข้อ ${qNum} ครบ ${MAX_STRICT_VIOLATIONS} ครั้งชุดนี้จะถูกยกเลิกและต้องทำใหม่`
           : null,
         { detail: detailText }
       );
@@ -628,11 +689,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       awayStartMsRef.current = null;
       if (awaySec >= 1) {
         const qNum = sessionRef.current.currentIndex + 1;
-        recordIntegrityEvent('tab_return', null, {
-          durationAwaySec: awaySec,
-          detail: `กลับเข้าหน้าทำข้อสอบที่ข้อ ${qNum} (หายไปจากหน้าสอบ ${awaySec} วินาที)`,
-          showBanner: false,
-        });
+        const prevAwayTotal = sessionRef.current.integrity?.awayTotalSec ?? 0;
+        const nextAwayTotal = prevAwayTotal + awaySec;
+        recordIntegrityEvent(
+          'tab_return',
+          secureMode || sessionRef.current.mode === 'daily_pretest'
+            ? `คุณออกจากหน้าสอบไป ${awaySec} วินาที (สะสม ${nextAwayTotal}/${INTEGRITY_LIMITS.awayTotalMaxSec} วินาที) ออกครั้งเดียวเกิน ${INTEGRITY_LIMITS.awaySingleMaxSec} วินาที หรือสะสมเกิน ${INTEGRITY_LIMITS.awayTotalMaxSec} วินาที ชุดนี้จะถูกยกเลิกและต้องทำใหม่`
+            : null,
+          {
+            durationAwaySec: awaySec,
+            detail: `กลับเข้าหน้าทำข้อสอบที่ข้อ ${qNum} (หายไปจากหน้าสอบ ${awaySec} วินาที สะสม ${nextAwayTotal} วินาที)`,
+          }
+        );
       }
     };
 
@@ -711,7 +779,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           'fullscreen_exit',
           secureMode
             ? strictLock
-              ? `บันทึกหลักฐานครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอที่ข้อ ${qNum} (โหมดเข้มงวดจะล็อกอัตโนมัติเมื่อครบ ${MAX_STRICT_VIOLATIONS} ครั้ง)`
+              ? `เตือนครั้งที่ ${nextTotal}/${MAX_STRICT_VIOLATIONS}: ออกจากโหมดเต็มจอที่ข้อ ${qNum} ครบ ${MAX_STRICT_VIOLATIONS} ครั้งชุดนี้จะถูกยกเลิกและต้องทำใหม่`
               : `บันทึกหลักฐานครั้งที่ ${nextTotal}: ออกจากโหมดเต็มจอที่ข้อ ${qNum}`
             : null,
           { detail: `ออกจากโหมดเต็มจอระหว่างทำข้อสอบ ขณะอยู่ข้อ ${qNum}` }
@@ -734,6 +802,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
   }, [secureMode, strictGateCleared, session.status, session.isPaused, isLocked, recordIntegrityEvent]);
+
+  // รีเฟรชหน้าระหว่างสอบเพื่อเปลี่ยนชุดข้อ: เตือนก่อน เกินเกณฑ์ยกเลิกชุด
+  useEffect(() => {
+    if (!integrityEnforced || session.status !== 'in_progress' || !strictGateCleared) return;
+    try {
+      const w = window as unknown as { __smartM1LoadId?: string };
+      if (!w.__smartM1LoadId) w.__smartM1LoadId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const key = `smart-m1:exam-page-load:${session.id}`;
+      const prevLoad = sessionStorage.getItem(key);
+      const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      if (prevLoad && prevLoad !== w.__smartM1LoadId && nav?.type === 'reload') {
+        const nextRefresh = (sessionRef.current.integrity?.refreshCount ?? 0) + 1;
+        recordIntegrityEvent(
+          'page_refresh',
+          `เตือน: รีเฟรชหน้าระหว่างสอบ (ครั้งที่ ${nextRefresh}/${INTEGRITY_LIMITS.refreshMax}) ครบ ${INTEGRITY_LIMITS.refreshMax} ครั้งชุดนี้จะถูกยกเลิกและต้องทำชุดใหม่`,
+          { detail: `รีเฟรชหน้าระหว่างสอบครั้งที่ ${nextRefresh} ที่ข้อ ${sessionRef.current.currentIndex + 1}` }
+        );
+      }
+      sessionStorage.setItem(key, w.__smartM1LoadId);
+    } catch { /* storage unavailable */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, strictGateCleared]);
+
+  // Heartbeat ตรวจล็อกอินสองเครื่อง/สองหน้าต่างเปิดชุดเดียวกันพร้อมกัน
+  useEffect(() => {
+    if (!integrityEnforced || !session.serverManaged || session.status !== 'in_progress' || !strictGateCleared) return;
+    let instanceId = '';
+    try {
+      instanceId = sessionStorage.getItem('smart-m1:exam-instance') || '';
+      if (!instanceId) {
+        instanceId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        sessionStorage.setItem('smart-m1:exam-instance', instanceId);
+      }
+    } catch {
+      instanceId = `${Date.now()}-nostorage`;
+    }
+    let stopped = false;
+    const beat = async () => {
+      try {
+        const res = await heartbeatSecureExamSession(session.id, instanceId);
+        if (!stopped && res.concurrent && res.warningTh) setIntegrityAlert(res.warningTh);
+      } catch (err) {
+        const typed = err as Error & { code?: string; data?: Record<string, unknown> };
+        if (!stopped && typed.code === 'INTEGRITY_CANCELLED') {
+          const reason = typeof typed.data?.reasonTh === 'string' ? typed.data.reasonTh : typed.message;
+          idleLockedTriggeredRef.current = true;
+          setIntegrityCancelledReason(reason);
+          setIntegrityAlert(`ชุดข้อสอบถูกยกเลิก: ${reason} — ไม่ให้คะแนน ไม่ปลดล็อก ต้องทำชุดใหม่`);
+        }
+      }
+    };
+    void beat();
+    const timer = window.setInterval(() => void beat(), 15000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [session.id, session.serverManaged, session.status, strictGateCleared, integrityEnforced]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -1156,6 +1279,24 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
       resetIdleTimer();
 
+      // กดรัว ๆ เปลี่ยนคำตอบไปมา: 6 ครั้งใน 10 วินาที = เหตุการณ์รัว 1 ครั้ง
+      if (integrityEnforced && !isSpeedMode) {
+        choiceClickTimesRef.current = [
+          ...choiceClickTimesRef.current.filter((t) => nowMs - t < 10000),
+          nowMs,
+        ];
+        if (choiceClickTimesRef.current.length >= 6) {
+          choiceClickTimesRef.current = [];
+          const nextRapidClick = (latest.integrity?.rapidClickCount ?? 0) + 1;
+          recordIntegrityEvent(
+            'rapid_click',
+            `เตือน: กดเลือกคำตอบรัวเปลี่ยนไปมา (ครั้งที่ ${nextRapidClick}/${INTEGRITY_LIMITS.rapidClickMax}) เกินเกณฑ์ชุดนี้จะถูกยกเลิกและต้องทำใหม่`,
+            { detail: `กดเลือกคำตอบรัว 6 ครั้งใน 10 วินาทีที่ข้อ ${latest.currentIndex + 1}` }
+          );
+          if (nextRapidClick >= INTEGRITY_LIMITS.rapidClickMax) return;
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const canTriggerGuidedRetry = Boolean(
         isGuidedFunMode && !curAtt.firstAttempt && !curAtt.guidedRetryPending
@@ -1240,6 +1381,30 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         updated,
         latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
       );
+
+      // ตอบเร็วกว่าเวลาอ่านโจทย์ที่เป็นไปได้ต่อเนื่องหลายข้อ
+      if (integrityEnforced && !isSpeedMode && curAtt.selectedIndex === null) {
+        const elapsedEnterSec = Math.max(0.2, (Date.now() - questionEnteredAtMsRef.current) / 1000);
+        const minSec = minReadingSec(currentQuestion.question || '');
+        if (elapsedEnterSec < minSec) {
+          rapidStreakRef.current += 1;
+          setRapidGuessStreak(rapidStreakRef.current);
+          recordIntegrityEvent(
+            'rapid_guess',
+            rapidStreakRef.current >= 3
+              ? `เตือน: ตอบเร็วกว่าเวลาอ่านโจทย์ติดต่อกัน ${rapidStreakRef.current} ข้อ (เกณฑ์ยกเลิก ${INTEGRITY_LIMITS.rapidStreakMax} ข้อติดต่อกัน) อ่านโจทย์ให้จบก่อนตอบ`
+              : null,
+            {
+              detail: `ตอบข้อ ${latest.currentIndex + 1} ใน ${elapsedEnterSec.toFixed(1)} วินาที เร็วกว่าเวลาอ่านขั้นต่ำ ${minSec} วินาที (ติดต่อกัน ${rapidStreakRef.current} ข้อ)`,
+              showBanner: rapidStreakRef.current >= 3,
+            }
+          );
+          if (rapidStreakRef.current >= INTEGRITY_LIMITS.rapidStreakMax) return;
+        } else {
+          rapidStreakRef.current = 0;
+          setRapidGuessStreak(0);
+        }
+      }
 
       // Real-time Anti-Guessing Pattern & Spam Guard (skipped in Speed Drill)
       if (!isSpeedMode) {
@@ -2993,7 +3158,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       </div>
 
       {/* Anti-Cheat & Anti-Guessing Banners in Secure Exam Mode */}
-      {secureMode && integrityAlert && (
+      {integrityEnforced && integrityAlert && (
         <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
           <div className="flex items-start gap-2">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
@@ -3031,8 +3196,28 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
       )}
 
+      {integrityCancelledReason && (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-6 text-center">
+          <ShieldAlert className="h-10 w-10 text-red-600" />
+          <div className="text-base font-bold text-red-800">ชุดข้อสอบนี้ถูกยกเลิก</div>
+          <div className="max-w-md text-sm text-red-900">
+            {integrityCancelledReason} — ไม่ให้คะแนน ไม่ปลดล็อก ต้องทำชุดใหม่ข้อไม่ซ้ำชุดเดิม
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (onIntegrityCancel) onIntegrityCancel(sessionRef.current, integrityCancelledReason);
+              else onExitToHub();
+            }}
+            className="min-h-[44px] rounded-lg bg-red-600 px-5 py-2 text-sm font-bold text-white hover:bg-red-700"
+          >
+            เริ่มทำชุดใหม่
+          </button>
+        </div>
+      )}
+
       {/* 5-Minute Inactivity / 3-Violation Auto-Lock Warning & Lock Banner */}
-      {isLocked && (
+      {isLocked && !integrityCancelledReason && (
         <div className="flex items-start gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3.5 text-xs text-red-900">
           <Lock className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
           <div>

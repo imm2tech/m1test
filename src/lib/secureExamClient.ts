@@ -550,6 +550,12 @@ export async function syncSecureExamProgress(
       splitScreenCount?: number;
       switchAfterRevealAttemptCount?: number;
       awayTotalSec?: number;
+      awayMaxSec?: number;
+      rapidGuessCount?: number;
+      rapidStreakMax?: number;
+      rapidClickCount?: number;
+      refreshCount?: number;
+      concurrentCount?: number;
       idleLocked?: boolean;
       violationLocked?: boolean;
     };
@@ -567,6 +573,16 @@ export async function syncSecureExamProgress(
   });
 }
 
+export async function heartbeatSecureExamSession(
+  sessionId: string,
+  clientInstanceId: string
+): Promise<{ ok: boolean; concurrent: boolean; concurrentCount?: number; warningTh?: string }> {
+  return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/heartbeat`, {
+    method: 'POST',
+    body: { clientInstanceId },
+  });
+}
+
 export async function submitSecureExamSession(
   sessionId: string,
   payload: {
@@ -581,6 +597,12 @@ export async function submitSecureExamSession(
       splitScreenCount?: number;
       switchAfterRevealAttemptCount?: number;
       awayTotalSec?: number;
+      awayMaxSec?: number;
+      rapidGuessCount?: number;
+      rapidStreakMax?: number;
+      rapidClickCount?: number;
+      refreshCount?: number;
+      concurrentCount?: number;
       idleLocked?: boolean;
       violationLocked?: boolean;
     };

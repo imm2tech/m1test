@@ -31,7 +31,11 @@ export const INTEGRITY_EVENT_LABELS: Record<IntegrityEvidenceType, string> = {
   split_screen_resize: 'ย่อหน้าต่าง / แบ่งครึ่งหน้าจอ',
   fullscreen_exit: 'ออกจากโหมดเต็มจอ',
   switch_after_reveal_attempt: 'พยายามเปลี่ยนคำตอบหลังเฉลย',
-  rapid_guess: 'ตอบเร็วผิดปกติ (≤4 วิ/ข้อ)',
+  rapid_guess: 'ตอบเร็วผิดปกติ (เร็วกว่าเวลาอ่านโจทย์)',
+  rapid_click: 'กดเลือกคำตอบรัวเปลี่ยนไปมา',
+  page_refresh: 'รีเฟรชหน้าระหว่างสอบ',
+  concurrent_session: 'เปิดสอบซ้อนสองเครื่อง/สองหน้าต่าง',
+  integrity_cancel: 'ยกเลิกชุด เด้งทำใหม่ (ไม่ให้คะแนน)',
   idle_lock: 'ล็อกอัตโนมัติ (นิ่งเกิน 5 นาที)',
   violation_lock: 'ล็อกอัตโนมัติ (สลับจอครบ 3 ครั้ง)',
 };
@@ -54,7 +58,11 @@ function renderEventIcon(type: IntegrityEvidenceType): React.ReactNode {
     case 'switch_after_reveal_attempt':
       return <Lock className="h-3.5 w-3.5 shrink-0" />;
     case 'rapid_guess':
+    case 'rapid_click':
       return <Zap className="h-3.5 w-3.5 shrink-0" />;
+    case 'page_refresh':
+    case 'concurrent_session':
+    case 'integrity_cancel':
     case 'idle_lock':
     case 'violation_lock':
       return <ShieldAlert className="h-3.5 w-3.5 shrink-0" />;

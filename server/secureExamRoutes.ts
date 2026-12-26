@@ -88,6 +88,8 @@ import {
   selectDailyPretestQuestions,
 } from './governanceService.ts';
 import { grantServerReward } from './economyService.ts';
+import { evaluateIntegrity } from '../src/lib/integrityPolicy.ts';
+import { recordIntegrityEvent } from './tursoIntegrityStore.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -107,7 +109,7 @@ interface SecureExamSessionRow {
   time_limit_sec: number | null;
   per_question_target_sec: number | null;
   is_paused: number;
-  status: 'in_progress' | 'completed';
+  status: 'in_progress' | 'completed' | 'cancelled';
   score: number;
   total_questions: number;
   accuracy: number;
@@ -347,6 +349,10 @@ const VALID_INTEGRITY_EVENT_TYPES = new Set<IntegrityEvidenceType>([
   'fullscreen_exit',
   'switch_after_reveal_attempt',
   'rapid_guess',
+  'rapid_click',
+  'page_refresh',
+  'concurrent_session',
+  'integrity_cancel',
   'idle_lock',
   'violation_lock',
 ]);
@@ -358,12 +364,16 @@ function getIntegrityEventSeverity(type: IntegrityEvidenceType): IntegrityEviden
     case 'shortcut_attempt':
     case 'split_screen_resize':
     case 'switch_after_reveal_attempt':
+    case 'page_refresh':
+    case 'concurrent_session':
+    case 'integrity_cancel':
     case 'violation_lock':
     case 'idle_lock':
       return 'high';
     case 'copy_attempt':
     case 'fullscreen_exit':
     case 'rapid_guess':
+    case 'rapid_click':
       return 'warning';
     default:
       return 'info';
@@ -389,7 +399,15 @@ function getDefaultIntegrityEventDetail(type: IntegrityEvidenceType): string {
     case 'switch_after_reveal_attempt':
       return 'พยายามเปลี่ยนคำตอบหลังจากระบบเฉลยแล้ว (ถูกล็อกไว้ที่คำตอบครั้งแรก)';
     case 'rapid_guess':
-      return 'ตอบเร็วผิดปกติ (ไม่เกิน 4 วินาที/ข้อ)';
+      return 'ตอบเร็วผิดปกติ (เร็วกว่าเวลาอ่านโจทย์ที่เป็นไปได้)';
+    case 'rapid_click':
+      return 'กดเลือกคำตอบรัวเปลี่ยนไปมา';
+    case 'page_refresh':
+      return 'รีเฟรชหน้าระหว่างสอบ';
+    case 'concurrent_session':
+      return 'เปิดสอบซ้อนสองเครื่องหรือสองหน้าต่างพร้อมกัน';
+    case 'integrity_cancel':
+      return 'ยกเลิกชุดข้อสอบเพราะเกินเกณฑ์กันทุจริต เด้งไปทำชุดใหม่';
     case 'idle_lock':
       return 'ระบบล็อกข้อสอบอัตโนมัติเนื่องจากไม่มีกิจกรรมครบ 5 นาที';
     case 'violation_lock':
@@ -465,6 +483,7 @@ function applyIntegrityEvidenceEvent(
   if (input.type === 'tab_return') {
     const awaySec = durationAwaySec ?? 1;
     integrity.awayTotalSec = Math.min(18000, (integrity.awayTotalSec ?? 0) + awaySec);
+    integrity.awayMaxSec = Math.max(integrity.awayMaxSec ?? 0, awaySec);
     // Attach exact away duration onto the latest open tab_switch record (within last 30 minutes)
     const nowMs = Date.parse(nowIso);
     for (let i = log.length - 1; i >= 0; i -= 1) {
@@ -526,6 +545,21 @@ function applyIntegrityEvidenceEvent(
     case 'switch_after_reveal_attempt':
       integrity.switchAfterRevealAttemptCount = (integrity.switchAfterRevealAttemptCount ?? 0) + 1;
       break;
+    case 'rapid_guess':
+      integrity.rapidGuessCount = (integrity.rapidGuessCount ?? 0) + 1;
+      break;
+    case 'rapid_click':
+      integrity.rapidClickCount = (integrity.rapidClickCount ?? 0) + 1;
+      break;
+    case 'page_refresh':
+      integrity.refreshCount = (integrity.refreshCount ?? 0) + 1;
+      break;
+    case 'concurrent_session':
+      integrity.concurrentCount = (integrity.concurrentCount ?? 0) + 1;
+      break;
+    case 'integrity_cancel':
+      integrity.cancelled = true;
+      break;
     case 'idle_lock':
       integrity.idleLocked = true;
       break;
@@ -538,6 +572,7 @@ function applyIntegrityEvidenceEvent(
 
   if (durationAwaySec !== undefined) {
     integrity.awayTotalSec = Math.min(18000, (integrity.awayTotalSec ?? 0) + durationAwaySec);
+    integrity.awayMaxSec = Math.max(integrity.awayMaxSec ?? 0, durationAwaySec);
   }
 
   const evt: IntegrityEvidenceEvent = {
@@ -570,7 +605,13 @@ function createInitialIntegrity(choicesShuffled: boolean): ExamIntegritySummary 
     splitScreenCount: 0,
     switchAfterRevealAttemptCount: 0,
     awayTotalSec: 0,
+    awayMaxSec: 0,
     rapidGuessCount: 0,
+    rapidStreakMax: 0,
+    rapidClickCount: 0,
+    refreshCount: 0,
+    concurrentCount: 0,
+    cancelled: false,
     sameChoiceStreakMax: 0,
     guessingFlag: false,
     idleLocked: false,
@@ -605,7 +646,19 @@ function parseIntegrityState(
         splitScreenCount: Math.max(0, Number(parsed.splitScreenCount) || 0),
         switchAfterRevealAttemptCount: Math.max(0, Number(parsed.switchAfterRevealAttemptCount) || 0),
         awayTotalSec: Math.max(0, Number(parsed.awayTotalSec) || 0),
+        awayMaxSec: Math.max(0, Number(parsed.awayMaxSec) || 0),
         rapidGuessCount: Math.max(0, Number(parsed.rapidGuessCount) || 0),
+        rapidStreakMax: Math.max(0, Number(parsed.rapidStreakMax) || 0),
+        rapidClickCount: Math.max(0, Number(parsed.rapidClickCount) || 0),
+        refreshCount: Math.max(0, Number(parsed.refreshCount) || 0),
+        concurrentCount: Math.max(0, Number(parsed.concurrentCount) || 0),
+        cancelled: Boolean(parsed.cancelled),
+        cancelReasonCode: typeof parsed.cancelReasonCode === 'string' ? parsed.cancelReasonCode : undefined,
+        cancelReasonTh: typeof parsed.cancelReasonTh === 'string' ? parsed.cancelReasonTh : undefined,
+        cancelledAt: typeof parsed.cancelledAt === 'string' ? parsed.cancelledAt : undefined,
+        heartbeatInstanceId: typeof parsed.heartbeatInstanceId === 'string' ? parsed.heartbeatInstanceId : undefined,
+        heartbeatAtMs: Math.max(0, Number(parsed.heartbeatAtMs) || 0) || undefined,
+        lastConcurrentAtMs: Math.max(0, Number(parsed.lastConcurrentAtMs) || 0) || undefined,
         sameChoiceStreakMax: Math.max(0, Number(parsed.sameChoiceStreakMax) || 0),
         guessingFlag: Boolean(parsed.guessingFlag),
         idleLocked: Boolean(parsed.idleLocked),
@@ -622,6 +675,86 @@ function parseIntegrityState(
     // ignore
   }
   return createInitialIntegrity(choicesShuffledFallback);
+}
+
+
+const INTEGRITY_COUNT_FIELDS = [
+  'awayMaxSec','rapidGuessCount','rapidStreakMax','rapidClickCount','refreshCount','concurrentCount',
+] as const;
+
+function mergeExtraIntegrityCounts(
+  integrity: ExamIntegritySummary,
+  counts: Record<string, unknown> | undefined
+): void {
+  if (!counts) return;
+  for (const field of INTEGRITY_COUNT_FIELDS) {
+    const v = counts[field];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      integrity[field] = Math.max(integrity[field] ?? 0, Math.min(18000, Math.floor(v)));
+    }
+  }
+}
+
+/**
+ * เกินเกณฑ์กันทุจริต = ยกเลิกชุดทันที ไม่ให้คะแนน ไม่ปลดล็อก
+ * บันทึกเหตุการณ์ลง Turso ให้แอดมินเห็น คืนเหตุผลภาษาไทยหรือ null ถ้าไม่เกิน
+ */
+function cancelSessionIfIntegrityExceeded(
+  db: DatabaseSync,
+  row: SecureExamSessionRow,
+  integrity: ExamIntegritySummary,
+  nowIso: string
+): { reasonCode: string; reasonTh: string } | null {
+  if (row.status !== 'in_progress' || !(row.is_secure_mode || isSecureExamMode(row.mode))) return null;
+  const verdict = evaluateIntegrity(integrity);
+  if (!verdict.cancel || !verdict.reasonCode || !verdict.reasonTh) return null;
+  integrity.cancelled = true;
+  integrity.cancelReasonCode = verdict.reasonCode;
+  integrity.cancelReasonTh = verdict.reasonTh;
+  integrity.cancelledAt = nowIso;
+  integrity.integrityLevel = 'WARNING';
+  const log = Array.isArray(integrity.evidenceLog) ? [...integrity.evidenceLog] : [];
+  if (!log.some((e) => e.type === 'integrity_cancel')) {
+    log.push({
+      id: `ev-${crypto.randomBytes(5).toString('hex')}`,
+      type: 'integrity_cancel',
+      at: nowIso,
+      detail: `ยกเลิกชุดข้อสอบ: ${verdict.reasonTh} ไม่ให้คะแนน เด้งไปทำชุดใหม่`,
+      severity: 'high',
+    });
+    integrity.evidenceLog = log.slice(-100);
+  }
+  db.prepare(
+    `UPDATE secure_exam_sessions
+     SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
+         integrity_json = ?, updated_at = ?, completed_at = ?
+     WHERE id = ? AND status = 'in_progress'`
+  ).run(JSON.stringify(integrity), nowIso, nowIso, row.id);
+  void recordIntegrityEvent({
+    id: `int-${row.id}-${verdict.reasonCode}`,
+    uid: row.owner_user_id,
+    sessionId: row.id,
+    mode: row.mode,
+    eventType: 'integrity_cancel',
+    reasonCode: verdict.reasonCode,
+    detail: verdict.reasonTh,
+    countsJson: JSON.stringify({
+      tabSwitchCount: integrity.tabSwitchCount,
+      fullscreenExitCount: integrity.fullscreenExitCount,
+      awayTotalSec: integrity.awayTotalSec ?? 0,
+      awayMaxSec: integrity.awayMaxSec ?? 0,
+      copyAttemptCount: integrity.copyAttemptCount,
+      pasteAttemptCount: integrity.pasteAttemptCount ?? 0,
+      shortcutAttemptCount: integrity.shortcutAttemptCount ?? 0,
+      rapidGuessCount: integrity.rapidGuessCount,
+      rapidStreakMax: integrity.rapidStreakMax ?? 0,
+      rapidClickCount: integrity.rapidClickCount ?? 0,
+      refreshCount: integrity.refreshCount ?? 0,
+      concurrentCount: integrity.concurrentCount ?? 0,
+    }),
+    createdAt: nowIso,
+  }).catch((err) => console.error('[integrity] turso record failed', err));
+  return { reasonCode: verdict.reasonCode, reasonTh: verdict.reasonTh };
 }
 
 function parseShortfallMetaFromIntegrityJson(
@@ -1380,7 +1513,7 @@ export function createSecureExamRouter(
       const userSessions = db
         .prepare('SELECT status, is_secure_mode, question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ?')
         .all(principal.id) as Array<{
-        status: 'in_progress' | 'completed';
+        status: 'in_progress' | 'completed' | 'cancelled';
         is_secure_mode: number;
         question_ids_json: string;
       }>;
@@ -2702,7 +2835,7 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cross-user exam access is strictly forbidden' });
     }
-    if (row.status === 'completed') {
+    if ((row.status === 'completed' || row.status === 'cancelled')) {
       return res.status(409).json({ error: 'Exam session is already completed', code: 'SESSION_ALREADY_COMPLETED' });
     }
 
@@ -2780,7 +2913,7 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
-    if (row.status === 'completed') {
+    if ((row.status === 'completed' || row.status === 'cancelled')) {
       return res.status(409).json({
         error: 'Exam session has already been submitted and locked',
         code: 'SESSION_ALREADY_COMPLETED',
@@ -3274,7 +3407,7 @@ export function createSecureExamRouter(
       if (row.is_secure_mode) {
         return res.status(403).json({ error: '50:50 lifeline is disabled in secure exam mode' });
       }
-      if (row.status === 'completed') {
+      if ((row.status === 'completed' || row.status === 'cancelled')) {
         return res.status(409).json({ error: 'Session is already completed' });
       }
 
@@ -3320,7 +3453,7 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
-    if (row.status === 'completed') {
+    if ((row.status === 'completed' || row.status === 'cancelled')) {
       return res.status(409).json({
         error: 'Exam session has already been submitted',
         code: 'SESSION_ALREADY_COMPLETED',
@@ -3404,7 +3537,7 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
-    if (row.status === 'completed') {
+    if ((row.status === 'completed' || row.status === 'cancelled')) {
       return res.status(409).json({
         error: 'Exam session has already been submitted',
         code: 'SESSION_ALREADY_COMPLETED',
@@ -3486,10 +3619,13 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
     }
-    if (row.status === 'completed') {
+    if (row.status === 'completed' || row.status === 'cancelled') {
+      const prevIntegrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
       return res.status(409).json({
-        error: 'Exam session has already been submitted',
-        code: 'SESSION_ALREADY_COMPLETED',
+        error: prevIntegrity.cancelReasonTh || 'Exam session has already been submitted',
+        code: row.status === 'cancelled' ? 'INTEGRITY_CANCELLED' : 'SESSION_ALREADY_COMPLETED',
+        integrityCancelled: row.status === 'cancelled',
+        reasonTh: prevIntegrity.cancelReasonTh ?? null,
       });
     }
 
@@ -3541,6 +3677,19 @@ export function createSecureExamRouter(
           ipAddress: getClientIp(req),
           detail: `${recorded.detail}${recorded.questionCode ? ` [${recorded.questionCode}]` : ''}${recorded.durationAwaySec ? ` (${recorded.durationAwaySec}s)` : ''}`,
         });
+      }
+      if (recorded) {
+        void recordIntegrityEvent({
+          id: `int-${sessionId}-${recorded.id}`,
+          uid: principal.id,
+          sessionId,
+          mode: row.mode,
+          eventType: recorded.type,
+          reasonCode: null,
+          detail: recorded.detail,
+          countsJson: JSON.stringify({ durationAwaySec: recorded.durationAwaySec ?? null }),
+          createdAt: nowIso,
+        }).catch(() => undefined);
       }
     }
 
@@ -3603,6 +3752,18 @@ export function createSecureExamRouter(
       if (c.violationLocked === true) {
         integrity.violationLocked = true;
       }
+      mergeExtraIntegrityCounts(integrity, c);
+    }
+
+    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso);
+    if (cancelVerdict) {
+      return res.status(409).json({
+        error: `ชุดข้อสอบถูกยกเลิก: ${cancelVerdict.reasonTh} ไม่ให้คะแนน กรุณาทำชุดใหม่`,
+        code: 'INTEGRITY_CANCELLED',
+        integrityCancelled: true,
+        reasonCode: cancelVerdict.reasonCode,
+        reasonTh: cancelVerdict.reasonTh,
+      });
     }
 
     const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
@@ -3645,6 +3806,83 @@ export function createSecureExamRouter(
       currentIndex,
       isPaused: Boolean(isPaused),
       updatedAt: nowIso,
+    });
+  });
+
+
+  // Heartbeat ตรวจเปิดสอบซ้อนสองเครื่อง/สองหน้าต่าง (instance ต่อแท็บ รีเฟรชใช้ instance เดิม)
+  router.post('/exam/sessions/:id/heartbeat', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const sessionId = sanitizeText(req.params.id, 128);
+    const instanceId = sanitizeText(req.body?.clientInstanceId || '', 80);
+    if (!instanceId) return res.status(400).json({ error: 'clientInstanceId required' });
+    const row = db
+      .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
+      .get(sessionId) as unknown as SecureExamSessionRow | undefined;
+    if (!row) return res.status(404).json({ error: 'Exam session not found' });
+    if (row.owner_user_id !== principal.id) {
+      return res.status(403).json({ error: 'Cross-user exam mutation is strictly forbidden' });
+    }
+    const integrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
+    if (row.status === 'cancelled') {
+      return res.status(409).json({
+        error: integrity.cancelReasonTh || 'ชุดข้อสอบถูกยกเลิกแล้ว',
+        code: 'INTEGRITY_CANCELLED',
+        integrityCancelled: true,
+        reasonTh: integrity.cancelReasonTh ?? null,
+      });
+    }
+    if (row.status !== 'in_progress') return res.json({ ok: true, concurrent: false });
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const ownerAlive =
+      integrity.heartbeatInstanceId &&
+      integrity.heartbeatInstanceId !== instanceId &&
+      nowMs - (integrity.heartbeatAtMs ?? 0) < 25000;
+    if (!ownerAlive) {
+      integrity.heartbeatInstanceId = instanceId;
+      integrity.heartbeatAtMs = nowMs;
+      db.prepare('UPDATE secure_exam_sessions SET integrity_json = ?, updated_at = ? WHERE id = ?')
+        .run(serializeIntegrityWithMeta(integrity, parseShortfallMetaFromIntegrityJson(row.integrity_json), parseRegradeHistoryFromIntegrityJson(row.integrity_json), parseTargetMetaFromIntegrityJson(row.integrity_json), parsePausedDurationFromIntegrityJson(row.integrity_json), parseGuidedFunModeFromIntegrityJson(row.integrity_json)), nowIso, sessionId);
+      return res.json({ ok: true, concurrent: false, concurrentCount: integrity.concurrentCount ?? 0 });
+    }
+    // พบหน้าต่าง/เครื่องที่สองเปิดชุดเดียวกันพร้อมกัน
+    const shouldCount = nowMs - (integrity.lastConcurrentAtMs ?? 0) > 30000;
+    if (shouldCount) {
+      integrity.lastConcurrentAtMs = nowMs;
+      applyIntegrityEvidenceEvent(integrity, {
+        type: 'concurrent_session',
+        detail: 'เปิดสอบซ้อนสองเครื่องหรือสองหน้าต่างพร้อมกันในชุดเดียวกัน',
+      }, nowIso);
+      void recordIntegrityEvent({
+        id: `int-${sessionId}-concurrent-${nowMs}`,
+        uid: principal.id,
+        sessionId,
+        mode: row.mode,
+        eventType: 'concurrent_session',
+        reasonCode: null,
+        detail: 'เปิดสอบซ้อนสองเครื่องหรือสองหน้าต่างพร้อมกัน',
+        countsJson: JSON.stringify({ concurrentCount: integrity.concurrentCount ?? 0 }),
+        createdAt: nowIso,
+      }).catch(() => undefined);
+    }
+    db.prepare('UPDATE secure_exam_sessions SET integrity_json = ?, updated_at = ? WHERE id = ?')
+      .run(serializeIntegrityWithMeta(integrity, parseShortfallMetaFromIntegrityJson(row.integrity_json), parseRegradeHistoryFromIntegrityJson(row.integrity_json), parseTargetMetaFromIntegrityJson(row.integrity_json), parsePausedDurationFromIntegrityJson(row.integrity_json), parseGuidedFunModeFromIntegrityJson(row.integrity_json)), nowIso, sessionId);
+    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso);
+    if (cancelVerdict) {
+      return res.status(409).json({
+        error: `ชุดข้อสอบถูกยกเลิก: ${cancelVerdict.reasonTh} ไม่ให้คะแนน กรุณาทำชุดใหม่`,
+        code: 'INTEGRITY_CANCELLED',
+        integrityCancelled: true,
+        reasonCode: cancelVerdict.reasonCode,
+        reasonTh: cancelVerdict.reasonTh,
+      });
+    }
+    return res.json({
+      ok: true,
+      concurrent: true,
+      concurrentCount: integrity.concurrentCount ?? 0,
+      warningTh: `ตรวจพบการเปิดสอบซ้อนอีกเครื่องหรืออีกหน้าต่าง (ครั้งที่ ${integrity.concurrentCount ?? 0}) ปิดหน้าต่างที่ซ้อนทันที เกินเกณฑ์ชุดนี้จะถูกยกเลิกและต้องทำใหม่`,
     });
   });
 
@@ -3695,6 +3933,16 @@ export function createSecureExamRouter(
             detail: `Cross-user submit attempt on session ${sessionId}`,
           });
           return res.status(403).json({ error: 'Cross-user exam submission is strictly forbidden' });
+        }
+        if (row.status === 'cancelled') {
+          db.exec('ROLLBACK');
+          const prevIntegrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
+          return res.status(409).json({
+            error: `ชุดข้อสอบถูกยกเลิก: ${prevIntegrity.cancelReasonTh || 'เกินเกณฑ์กันทุจริต'} ไม่ให้คะแนน กรุณาทำชุดใหม่`,
+            code: 'INTEGRITY_CANCELLED',
+            integrityCancelled: true,
+            reasonTh: prevIntegrity.cancelReasonTh ?? null,
+          });
         }
         if (row.status === 'completed') {
           db.exec('ROLLBACK');
@@ -3973,6 +4221,7 @@ export function createSecureExamRouter(
           if (c.violationLocked === true) {
             baseIntegrity.violationLocked = true;
           }
+          mergeExtraIntegrityCounts(baseIntegrity, c);
         }
         if (Array.isArray(req.body?.evidenceEvents)) {
           const existingLog = Array.isArray(baseIntegrity.evidenceLog) ? [...baseIntegrity.evidenceLog] : [];
@@ -3999,6 +4248,26 @@ export function createSecureExamRouter(
           questionIds,
           gradedAttempts
         );
+        finalIntegrity.rapidGuessCount = Math.max(
+          finalIntegrity.rapidGuessCount,
+          baseIntegrity.rapidGuessCount ?? 0
+        );
+        const submitCancel = cancelSessionIfIntegrityExceeded(
+          db,
+          row,
+          finalIntegrity,
+          new Date().toISOString()
+        );
+        if (submitCancel) {
+          db.exec('COMMIT');
+          return res.status(409).json({
+            error: `ชุดข้อสอบถูกยกเลิก: ${submitCancel.reasonTh} ไม่ให้คะแนน ไม่ปลดล็อก กรุณาทำชุดใหม่`,
+            code: 'INTEGRITY_CANCELLED',
+            integrityCancelled: true,
+            reasonCode: submitCancel.reasonCode,
+            reasonTh: submitCancel.reasonTh,
+          });
+        }
 
         const excludedWithdrawnCount = questionIds.filter(
           (qId) => gradedAttempts[qId]?.withdrawn?.effectiveRule === 'exclude_from_total'
@@ -4216,7 +4485,7 @@ export function createSecureExamRouter(
     if (row.owner_user_id !== principal.id) {
       return res.status(403).json({ error: 'Cannot delete another user’s exam session' });
     }
-    if (row.status === 'completed') {
+    if ((row.status === 'completed' || row.status === 'cancelled')) {
       return res.status(409).json({ error: 'Completed exam history records cannot be deleted here' });
     }
     db.prepare('DELETE FROM secure_exam_sessions WHERE id = ?').run(sessionId);

@@ -463,6 +463,26 @@ export async function adminSetUserRoleFirestore(
 export async function adminGetAuditLogsFirestore(): Promise<{ logs: AuditLogItem[] }> {
   return apiFetch<{ logs: AuditLogItem[] }>('/api/admin/audit-logs');
 }
+
+export interface AdminIntegrityEvent {
+  id: string;
+  uid: string;
+  session_id: string;
+  mode: string | null;
+  event_type: string;
+  reason_code: string | null;
+  detail: string | null;
+  counts_json: string | null;
+  created_at: string;
+  display_name: string | null;
+  username: string | null;
+  grade_level: string | null;
+  cancel_total: number;
+}
+
+export async function adminGetIntegrityEventsFirestore(): Promise<{ events: AdminIntegrityEvent[] }> {
+  return apiFetch<{ events: AdminIntegrityEvent[] }>('/api/admin/integrity-events');
+}
 export async function adminGetSecuritySummaryFirestore(): Promise<AdminSecurityDashboardData> {
   return apiFetch<AdminSecurityDashboardData>('/api/admin/security-summary');
 }

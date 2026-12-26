@@ -215,6 +215,19 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT,
     PRIMARY KEY (uid, venue_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS integrity_events (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    mode TEXT,
+    event_type TEXT NOT NULL,
+    reason_code TEXT,
+    detail TEXT,
+    counts_json TEXT,
+    created_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_integrity_events_created ON integrity_events(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_integrity_events_uid ON integrity_events(uid, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

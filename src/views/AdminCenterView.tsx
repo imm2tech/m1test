@@ -71,6 +71,8 @@ import { buildSourceCodeZipBlob } from '../lib/gasPackageBuilder';
 import { runLiveAutomatedQASuite } from '../lib/qaRunner';
 import {
   adminGetAuditLogs,
+  adminGetIntegrityEvents,
+  AdminIntegrityEvent,
   adminGetSecuritySummary,
   adminGetStudentInsight,
   adminListParentLinks,
@@ -216,6 +218,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [integrityEvents, setIntegrityEvents] = useState<AdminIntegrityEvent[]>([]);
   const [auditStatusFilter, setAuditStatusFilter] = useState<'ALL' | 'BLOCKED' | 'FAILURE' | 'SUCCESS'>('ALL');
   const [securityData, setSecurityData] = useState<AdminSecurityDashboardData | null>(null);
   const [adminBusy, setAdminBusy] = useState(false);
@@ -262,7 +265,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminBusy(true);
     setAdminErr(null);
     try {
-      const [usersRes, secRes, logsRes, linksRes, versionRes, myPermRes, subAdminsRes] =
+      const [usersRes, secRes, logsRes, linksRes, versionRes, myPermRes, subAdminsRes, integrityRes] =
         await Promise.all([
           adminListUsers(),
           adminGetSecuritySummary(),
@@ -271,10 +274,12 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           fetchServerSystemVersion(),
           fetchMyAdminPermissions().catch(() => null),
           adminListSecondaryAdminPermissions().catch(() => ({})),
+          adminGetIntegrityEvents().catch(() => ({ events: [] as AdminIntegrityEvent[] })),
         ]);
       setManagedUsers(usersRes.users);
       setSecurityData(secRes);
       setAuditLogs(logsRes.logs);
+      setIntegrityEvents(integrityRes.events);
       setParentLinks(linksRes.links);
       if (versionRes) setSystemVersionInfo(versionRes);
       if (myPermRes) {
@@ -1987,6 +1992,46 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               การเชื่อมผู้ปกครอง) อยู่บน Turso ไม่ใช้ Firebase/Firestore อีก
               ไม่ต้องทำ Migration และไม่มีโควตารายวันให้หมด
             </p>
+          </div>
+
+          <div className="rounded-xl border border-red-200 bg-white p-6">
+            <h2 className="text-base font-semibold text-slate-900">
+              เหตุการณ์กันทุจริตข้อสอบ (เตือน / ยกเลิกชุดเด้งทำใหม่)
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              เกินเกณฑ์สลับแท็บ ออกจากหน้าสอบนาน คัดลอกวาง DevTools ตอบเร็วผิดปกติ กดรัว รีเฟรช หรือเปิดสอบซ้อน ชุดจะถูกยกเลิก ไม่ให้คะแนน
+            </p>
+            <div className="mt-4 max-h-96 overflow-auto rounded-lg border border-slate-100">
+              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">เวลา</th>
+                    <th className="px-3 py-2">นักเรียน</th>
+                    <th className="px-3 py-2">เหตุการณ์</th>
+                    <th className="px-3 py-2">สาเหตุ</th>
+                    <th className="px-3 py-2">ถูกยกเลิกสะสม</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {integrityEvents.length === 0 ? (
+                    <tr><td className="px-3 py-3 text-slate-500" colSpan={5}>ยังไม่มีเหตุการณ์</td></tr>
+                  ) : integrityEvents.map((e) => (
+                    <tr key={e.id} className={e.event_type === 'integrity_cancel' ? 'bg-red-50' : ''}>
+                      <td className="px-3 py-2 font-mono text-slate-500 whitespace-nowrap">{formatDateTimeTh(e.created_at)}</td>
+                      <td className="px-3 py-2 text-slate-800">
+                        {e.display_name || e.username || e.uid}
+                        {e.grade_level ? ` (${e.grade_level})` : ''}
+                      </td>
+                      <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                        {e.event_type === 'integrity_cancel' ? 'ยกเลิกชุด' : e.event_type}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700">{e.detail}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{e.cancel_total} ครั้ง</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-6">

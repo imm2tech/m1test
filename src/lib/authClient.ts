@@ -16,6 +16,7 @@ import { Question } from '../types/exam';
 import {
   adminCreateUserWithPasswordFirestore,
   adminGetAuditLogsFirestore,
+  adminGetIntegrityEventsFirestore,
   adminGetSecuritySummaryFirestore,
   adminGetStudentInsightFirestore,
   adminListParentLinksFirestore,
@@ -207,6 +208,8 @@ export const superAdminDeleteUserAccount = (userId: string) =>
   superAdminDeleteUserAccountFirestore(userId);
 export const adminGetAuditLogs = (): Promise<{ logs: AuditLogItem[] }> =>
   adminGetAuditLogsFirestore();
+export const adminGetIntegrityEvents = adminGetIntegrityEventsFirestore;
+export type { AdminIntegrityEvent } from './firestoreAuthStore';
 export const adminGetSecuritySummary = (): Promise<AdminSecurityDashboardData> =>
   adminGetSecuritySummaryFirestore();
 

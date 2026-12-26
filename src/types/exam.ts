@@ -638,7 +638,7 @@ export interface QuestionWithdrawalSessionImpact {
   ownerUserId: string;
   title: string;
   mode: ExamModeType;
-  status: 'in_progress' | 'completed';
+  status: 'in_progress' | 'completed' | 'cancelled';
   completedAt: string | null;
   originalScore: number;
   newScore: number;
@@ -737,6 +737,10 @@ export type IntegrityEvidenceType =
   | 'fullscreen_exit'
   | 'switch_after_reveal_attempt'
   | 'rapid_guess'
+  | 'rapid_click'
+  | 'page_refresh'
+  | 'concurrent_session'
+  | 'integrity_cancel'
   | 'idle_lock'
   | 'violation_lock';
 
@@ -770,7 +774,19 @@ export interface ExamIntegritySummary {
   splitScreenCount?: number;
   switchAfterRevealAttemptCount?: number;
   awayTotalSec?: number;
+  awayMaxSec?: number;
   rapidGuessCount: number;
+  rapidStreakMax?: number;
+  rapidClickCount?: number;
+  refreshCount?: number;
+  concurrentCount?: number;
+  cancelled?: boolean;
+  cancelReasonCode?: string;
+  cancelReasonTh?: string;
+  cancelledAt?: string;
+  heartbeatInstanceId?: string;
+  heartbeatAtMs?: number;
+  lastConcurrentAtMs?: number;
   sameChoiceStreakMax: number;
   guessingFlag: boolean;
   idleLocked?: boolean;
@@ -832,7 +848,7 @@ export interface ExamSession {
   pausedDurationSec?: number;
   perQuestionTargetSec: number | null;
   isPaused: boolean;
-  status: 'in_progress' | 'completed';
+  status: 'in_progress' | 'completed' | 'cancelled';
   startedAt: string;
   updatedAt: string;
   completedAt: string | null;
