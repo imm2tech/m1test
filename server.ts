@@ -9,6 +9,7 @@ import {
 } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
 import { ensureTursoSchema } from './server/tursoDb.ts';
+import { flushDurableMirror, hydrateDurableTables } from './server/tursoDurableStore.ts';
 
 import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
 
@@ -28,6 +29,11 @@ async function startServer() {
   }
 
   const db = getAuthDatabase();
+  try {
+    await hydrateDurableTables(db);
+  } catch (err) {
+    console.error('[durable] hydrate failed, continuing with local state:', err);
+  }
   const hubHolder: { current: MultiplayerHub | null } = { current: null };
   app.use(
     '/api',
@@ -97,8 +103,14 @@ async function startServer() {
 
   const gracefulShutdown = () => {
     server.close(() => {
-      checkpointAndCloseAuthDb();
-      process.exit(0);
+      // Best effort: push pending durable snapshots before exiting.
+      Promise.race([
+        flushDurableMirror(db),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]).finally(() => {
+        checkpointAndCloseAuthDb();
+        process.exit(0);
+      });
     });
     setTimeout(() => {
       checkpointAndCloseAuthDb();

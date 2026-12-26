@@ -237,6 +237,22 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_by TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS durable_snapshots (
+    table_name TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    rows_json TEXT NOT NULL,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT,
+    PRIMARY KEY (table_name, chunk_index)
+  )`,
+  `CREATE TABLE IF NOT EXISTS durable_rows (
+    table_name TEXT NOT NULL,
+    row_key TEXT NOT NULL,
+    row_hash TEXT NOT NULL,
+    row_json TEXT NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (table_name, row_key)
+  )`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

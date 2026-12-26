@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { installDurableMirror } from './tursoDurableStore.ts';
 
 export type UserRole = 'STUDENT' | 'PARENT' | 'ADMIN' | 'SUPER_ADMIN';
 export type AccountStatus = 'ACTIVE' | 'SUSPENDED' | 'PENDING_APPROVAL';
@@ -660,6 +661,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   if (!customPath) {
     singletonDb = db;
     activeDbPath = dbPath;
+    // Mirror user-visible legacy tables to Turso so deploy/restart on
+    // Render's ephemeral disk does not wipe wallets, governance, etc.
+    installDurableMirror(db);
   }
   return db;
 }
