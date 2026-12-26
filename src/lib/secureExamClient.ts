@@ -485,6 +485,14 @@ export async function saveSecureExamAnswer(
   adaptiveState?: AdaptiveSessionState;
   adaptiveUpdate?: AdaptiveAnswerUpdate;
 }> {
+  // Local backup first: if the server restarts mid-exam, the answer is
+  // still on this device and can be resent. Server (Turso) is primary.
+  try {
+    const key = `smart-m1:exam-answer-backup:${sessionId}`;
+    const prev = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, unknown>;
+    prev[payload.questionId] = { ...payload, backedUpAt: new Date().toISOString() };
+    localStorage.setItem(key, JSON.stringify(prev));
+  } catch { /* storage unavailable */ }
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/answer`, {
     method: 'POST',
     body: payload,

@@ -184,6 +184,15 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT,
     PRIMARY KEY (uid, subject)
   )`,
+  `CREATE TABLE IF NOT EXISTS exam_sessions (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    mode TEXT,
+    status TEXT,
+    data_json TEXT NOT NULL,
+    updated_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_sessions_owner ON exam_sessions(owner_user_id, updated_at)`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

@@ -43,6 +43,7 @@ import type { DbUserRow, UserRole } from './db.ts';
 import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { hydrateExamSessionsIntoSqlite, mirrorExamSessionFromSqlite } from './tursoExamSessionStore.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import {
   ensureProtectedQuestionBankSeeded,
@@ -1078,6 +1079,45 @@ export function createSecureExamRouter(
   options: SecureExamRouterOptions
 ): Router {
   const router = express.Router();
+  // Exam sessions live on Turso so in-progress answers survive deploy/restart.
+  // Hydrate once before first request; mirror every mutation back to Turso.
+  let examHydration: Promise<void> | null = null;
+  router.use(async (req, res, next) => {
+    try {
+      if (!examHydration) {
+        examHydration = hydrateExamSessionsIntoSqlite(db)
+          .then(() => undefined)
+          .catch((err) => {
+            examHydration = null;
+            console.error('[exam-sessions] hydrate failed', err);
+          });
+      }
+      await examHydration;
+    } catch { /* fall through to SQLite-only behaviour */ }
+    if (req.method !== 'GET') {
+      res.on('finish', () => {
+        const m = req.path.match(/\/exam\/sessions\/([^/]+)/);
+        const bodyId = (req as { body?: { sessionId?: string; id?: string } }).body;
+        const id = m ? decodeURIComponent(m[1]) : bodyId?.sessionId || bodyId?.id;
+        if (id) {
+          mirrorExamSessionFromSqlite(db, String(id)).catch((err) =>
+            console.error('[exam-sessions] mirror failed', err)
+          );
+        } else if (req.path.startsWith('/exam/sessions')) {
+          // Create without id in path: mirror newest rows for safety.
+          try {
+            const rows = db
+              .prepare('SELECT id FROM secure_exam_sessions ORDER BY updated_at DESC LIMIT 5')
+              .all() as Array<{ id: string }>;
+            for (const r of rows) {
+              mirrorExamSessionFromSqlite(db, r.id).catch(() => undefined);
+            }
+          } catch { /* ignore */ }
+        }
+      });
+    }
+    next();
+  });
   const questionDispatchTimestamps = new Map<string, { questionId: string; sentAtMs: number }>();
   ensureProtectedQuestionBankSeeded(db);
 
