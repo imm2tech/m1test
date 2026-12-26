@@ -27,8 +27,8 @@ export async function setOfflineAccessCode(actor: TursoAuthUser, code: string, d
   });
   return { ok: true, configured: true };
 }
-export async function verifyOfflineAccessCode(code: string, db: Client = getTursoClient()): Promise<boolean> {
+export async function verifyOfflineAccessCode(code: string, db: Client = getTursoClient()): Promise<'ok' | 'wrong' | 'not_configured'> {
   const rec = await read(db);
-  if (!rec?.hash || !rec?.salt) return false;
-  return verifyPassword(String(code || '').trim(), rec.hash, rec.salt);
+  if (!rec?.hash || !rec?.salt) return 'not_configured';
+  return verifyPassword(String(code || '').trim(), rec.hash, rec.salt) ? 'ok' : 'wrong';
 }

@@ -291,7 +291,7 @@ export async function verifyOfflineAccessCode(code:string):Promise<void>{
       offlineAccessCodeMemory=clean; return;
     }
     if(res.status===401||res.status===403) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
-    if(res.status===404) throw new Error('ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์');
+    if(res.status===404) throw new Error(typeof data?.error==='string'?data.error:'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน');
     throw new Error('offline');
   }catch(err){
     if(err instanceof Error && err.message!=='offline' && !/fetch|network/i.test(err.message)) throw err;
@@ -311,6 +311,8 @@ export async function adminSetOfflineAccessCode(code:string):Promise<void>{
   const res=await fetch('/api/admin/offline-access-code',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:code.trim()})});
   const data=await res.json().catch(()=>({}));
   if(!res.ok) throw new Error(typeof data?.error==='string'?data.error:'ตั้งรหัสออฟไลน์ไม่สำเร็จ');
+  const st=await fetch('/api/offline-access/status',{headers:{'X-Requested-With':'SmartM1Client'}}).then(r=>r.json()).catch(()=>null);
+  if(!st?.configured) throw new Error('บันทึกรหัสออฟไลน์ไม่สำเร็จ กรุณาลองอีกครั้ง');
 }
 /* ==================== API HELPERS (ADMIN-ONLY + ENCRYPTED) ==================== */
 

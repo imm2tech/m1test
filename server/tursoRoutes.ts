@@ -443,9 +443,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await getOfflineAccessStatus());
   }));
   router.post('/offline-access/verify', handle(async (req, res) => {
-    const ok = await verifyOfflineAccessCode(String(req.body?.code || ''));
-    if (!ok) return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง' });
-    res.json({ ok: true });
+    const result = await verifyOfflineAccessCode(String(req.body?.code || ''));
+    if (result === 'not_configured') return res.status(404).json({ error: 'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน', configured: false });
+    if (result !== 'ok') return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง', configured: true });
+    res.json({ ok: true, configured: true });
   }));
   router.post('/admin/offline-access-code', requireFirebase, requireAdmin, handle(async (req, res) => {
     res.json(await setOfflineAccessCode(req.tursoUser!, String(req.body?.code || '')));
