@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   BookMarked,
   BookOpen,
+  GraduationCap,
   Sparkles,
   ChevronRight,
   Eye,
@@ -30,12 +31,15 @@ import {
   ERROR_CAUSE_LABELS,
   ErrorCauseKey,
   ExamSession,
+  ModuleKey,
   Question,
   SUBJECTS,
   SUBJECT_MAP,
   SubjectKey,
   TOPIC_MASTERY_LABELS,
 } from '../types/exam';
+import { TopicMiniLessonModal } from '../components/TopicMiniLessonModal';
+import { buildTopicMiniLesson, type TopicMiniLesson } from '../lib/topicMiniLessonEngine';
 import {
   computePerformanceAnalytics,
   formatDateTimeTh,
@@ -237,6 +241,10 @@ interface WrongBookViewProps {
   onSetErrorCause?: (questionId: string, cause: ErrorCauseKey | null) => void;
   onUpdateNote: (questionId: string, note: string) => void;
   onStartWrongRetest: (questionIds: string[]) => void;
+  onNavigateToLearningLab?: (
+    module: ModuleKey,
+    topicContext?: { subject: SubjectKey; topic: string }
+  ) => void;
 }
 
 export const WrongBookView: React.FC<WrongBookViewProps> = ({
@@ -247,10 +255,16 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   onSetErrorCause,
   onUpdateNote,
   onStartWrongRetest,
+  onNavigateToLearningLab,
 }) => {
   const [filter, setFilter] = useState<
     'due' | 'pending' | 'wrong_only' | 'unknown_only' | 'not_learned_yet' | 'mastered' | 'all'
   >('due');
+  const [lessonModal, setLessonModal] = useState<{
+    lessons: TopicMiniLesson[];
+    reason: 'not_learned_yet' | 'unknown' | 'review';
+    retestIds: string[];
+  } | null>(null);
   const [confirmMasteredTarget, setConfirmMasteredTarget] = useState<{
     kind: 'mastered' | 'self_understood';
     questionId: string;
@@ -461,19 +475,41 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                 เมื่อเรียนบทนั้นที่โรงเรียนแล้ว สามารถกดจัดชุดทบทวนเฉพาะบท หรือทบทวนรวมทุกบทที่บันทึกไว้ได้ทันที
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onStartWrongRetest(
-                  notLearnedPendingIds.length > 0 ? notLearnedPendingIds : notLearnedAllIds
-                )
-              }
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
-            >
-              <Play className="h-3.5 w-3.5" />
-              จัดชุดทบทวนบทที่ยังไม่เคยเรียน (
-              {notLearnedPendingIds.length > 0 ? notLearnedPendingIds.length : notLearnedAllIds.length} ข้อ)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setLessonModal({
+                    lessons: notLearnedTopicGroups.map((g) =>
+                      buildTopicMiniLesson({
+                        subject: g.subject,
+                        topic: g.topic,
+                      })
+                    ),
+                    reason: 'not_learned_yet',
+                    retestIds:
+                      notLearnedPendingIds.length > 0 ? notLearnedPendingIds : notLearnedAllIds,
+                  })
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+              >
+                <GraduationCap className="h-4 w-4 text-amber-700" />
+                เรียนและอธิบายทุกบทก่อน ({notLearnedTopicGroups.length} บท)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onStartWrongRetest(
+                    notLearnedPendingIds.length > 0 ? notLearnedPendingIds : notLearnedAllIds
+                  )
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5" />
+                จัดชุดทบทวนบทที่ยังไม่เคยเรียน (
+                {notLearnedPendingIds.length > 0 ? notLearnedPendingIds.length : notLearnedAllIds.length} ข้อ)
+              </button>
+            </div>
           </div>
 
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -493,14 +529,35 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                       บันทึกไว้ {group.questionIds.length} ข้อ
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onStartWrongRetest(targetIds)}
-                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    ทบทวน ({targetIds.length})
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLessonModal({
+                          lessons: [
+                            buildTopicMiniLesson({
+                              subject: group.subject,
+                              topic: group.topic,
+                            }),
+                          ],
+                          reason: 'not_learned_yet',
+                          retestIds: targetIds,
+                        })
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#0F4C81] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                    >
+                      <GraduationCap className="h-3 w-3" />
+                      เรียนก่อน
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStartWrongRetest(targetIds)}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      ทบทวน ({targetIds.length})
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -613,6 +670,29 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                         }`}
                       >
                         {entry.selfUnderstoodAt ? 'ฉันเข้าใจแล้ว (รอยืนยัน)' : 'ฉันเข้าใจแล้ว'}
+                      </button>
+                    )}
+                    {(isNotLearned || isUnknownEntry) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLessonModal({
+                            lessons: [
+                              buildTopicMiniLesson({
+                                subject: question.subject,
+                                topic: question.topic,
+                                subtopic: question.subtopic,
+                                hint: question.hint,
+                              }),
+                            ],
+                            reason: isNotLearned ? 'not_learned_yet' : 'unknown',
+                            retestIds: [question.id],
+                          })
+                        }
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                      >
+                        <GraduationCap className="h-3.5 w-3.5" />
+                        เรียนบทนี้ก่อน
                       </button>
                     )}
                     <button
@@ -795,6 +875,30 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
         }}
         onCancel={() => setConfirmMasteredTarget(null)}
       />
+
+      {lessonModal && (
+        <TopicMiniLessonModal
+          lessons={lessonModal.lessons}
+          reason={lessonModal.reason}
+          primaryActionLabel="เข้าใจแล้ว! เริ่มทำโจทย์ทบทวนเรื่องนี้เลย"
+          onPrimaryAction={() => {
+            const ids = lessonModal.retestIds;
+            setLessonModal(null);
+            if (ids.length > 0) {
+              onStartWrongRetest(ids);
+            }
+          }}
+          onClose={() => setLessonModal(null)}
+          onNavigateToLearningLab={
+            onNavigateToLearningLab
+              ? (mod, ctx) => {
+                  setLessonModal(null);
+                  onNavigateToLearningLab(mod, ctx);
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };

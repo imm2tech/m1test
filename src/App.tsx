@@ -3503,6 +3503,12 @@ export default function App() {
                 setCompletedPreviewSession(null);
                 setActiveModule('exam_center');
               }}
+              onNavigateToLearningLab={(mod) => {
+                setRunningSessionId(null);
+                setCompletedPreviewSession(null);
+                setActiveModule(mod);
+                setMobileMenuOpen(false);
+              }}
             />
           ) : (
             <>
@@ -3843,6 +3849,12 @@ export default function App() {
                   onStartWrongRetest={(ids) =>
                     handleStartTargetedByIds('wrong_book', `สอบซ่อมสมุดข้อที่ผิด (${ids.length} ข้อ)`, ids)
                   }
+                  onNavigateToLearningLab={(mod) => {
+                    setRunningSessionId(null);
+                    setCompletedPreviewSession(null);
+                    setActiveModule(mod);
+                    setMobileMenuOpen(false);
+                  }}
                 />
               )}
 

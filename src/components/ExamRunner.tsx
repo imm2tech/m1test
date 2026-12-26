@@ -39,12 +39,20 @@ import {
   IntegrityEventInput,
   IntegrityEvidenceEvent,
   IntegrityEvidenceType,
+  ModuleKey,
   Question,
   SUBJECT_MAP,
+  SubjectKey,
   isSecureExamMode,
   isStructuredQuestionType,
   mapDifficultyToLevel6,
 } from '../types/exam';
+import { TopicMiniLessonModal } from './TopicMiniLessonModal';
+import {
+  buildMiniLessonFromQuestion,
+  buildTopicMiniLesson,
+  type TopicMiniLesson,
+} from '../lib/topicMiniLessonEngine';
 import { IntegrityEvidencePanel } from './IntegrityEvidencePanel';
 import {
   deriveThreeStepHints,
@@ -116,6 +124,10 @@ interface ExamRunnerProps {
   ) => void;
   onCompleteSession: (finalSession: ExamSession) => Promise<void> | void;
   onExitToHub: () => void;
+  onNavigateToLearningLab?: (
+    module: ModuleKey,
+    topicContext?: { subject: SubjectKey; topic: string }
+  ) => void;
 }
 
 const IDLE_LOCK_SECONDS = 5 * 60; // 5 minutes (300 seconds) inactivity auto-lock
@@ -132,10 +144,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onSyncProgress,
   onCompleteSession,
   onExitToHub,
+  onNavigateToLearningLab,
 }) => {
   const secureMode = isSecureExamMode(session.mode);
   const [revealedHintStep, setRevealedHintStep] = useState<0 | 1 | 2 | 3>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [miniLessonModal, setMiniLessonModal] = useState<{
+    lessons: TopicMiniLesson[];
+    reason: 'not_learned_yet' | 'unknown' | 'review';
+    secureConceptOnly?: boolean;
+  } | null>(null);
   const [saveStatus, setSaveStatus] = useState<{
     tone: 'idle' | 'saving' | 'saved' | 'error';
     label: string;
@@ -837,7 +855,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       !strictGateCleared ||
       !currentQId ||
       isSubmitting ||
-      isLocked
+      isLocked ||
+      Boolean(miniLessonModal)
     ) {
       return;
     }
@@ -900,6 +919,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     currentQId,
     isSubmitting,
     isLocked,
+    miniLessonModal,
     onUpdateSession,
     onCompleteSession,
   ]);
@@ -1482,6 +1502,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       updated,
       latest.serverManaged ? 'กำลังบันทึกสถานะ "ไม่ทราบคำตอบ"...' : 'ทำเครื่องหมาย "ไม่ทราบคำตอบ" แล้ว'
     );
+    if (currentQuestion) {
+      setMiniLessonModal({
+        lessons: [buildMiniLessonFromQuestion(currentQuestion, !secureMode)],
+        reason: 'unknown',
+        secureConceptOnly: secureMode,
+      });
+    }
     if (latest.serverManaged && onMarkUnknown) {
       const seq = ++saveSeqRef.current;
       void Promise.resolve(
@@ -1506,7 +1533,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleMarkNotYetLearnedAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -1540,6 +1567,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         ? 'กำลังบันทึก "ยังไม่เคยเรียนเรื่องนี้"...'
         : 'บันทึก "ยังไม่เคยเรียนเรื่องนี้" แล้ว (เก็บเข้าคิวทบทวน)'
     );
+    if (currentQuestion) {
+      setMiniLessonModal({
+        lessons: [buildMiniLessonFromQuestion(currentQuestion, !secureMode)],
+        reason: 'not_learned_yet',
+        secureConceptOnly: secureMode,
+      });
+    }
     if (latest.serverManaged && onMarkUnknown) {
       const seq = ++saveSeqRef.current;
       void Promise.resolve(
@@ -1564,7 +1598,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleSkipAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -1622,7 +1656,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   // Phase 4: Keyboard shortcuts (A/B/C/D or 1/2/3/4, U=unknown, S=skip, ArrowLeft/ArrowRight)
   useEffect(() => {
-    if (session.status !== 'in_progress' || session.isPaused || confirmSubmit) return;
+    if (session.status !== 'in_progress' || session.isPaused || confirmSubmit || Boolean(miniLessonModal)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -1721,6 +1755,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     session.status,
     session.isPaused,
     confirmSubmit,
+    miniLessonModal,
     secureMode,
     questionMap,
     recordIntegrityEvent,
@@ -1745,20 +1780,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const notYetLearnedIds = session.questionIds.filter((id) =>
       Boolean(session.attempts[id]?.notYetLearned)
     );
-    const notYetLearnedTopicMap = new Map<string, { subjectName: string; topic: string; count: number }>();
-    for (const qId of notYetLearnedIds) {
+    const needStudyIds = session.questionIds.filter((id) =>
+      Boolean(session.attempts[id]?.notYetLearned || session.attempts[id]?.isUnknown)
+    );
+    const needStudyTopicMap = new Map<
+      string,
+      { subject: SubjectKey; subjectName: string; topic: string; subtopic?: string; hint?: string; count: number }
+    >();
+    for (const qId of needStudyIds) {
       const qObj = questionMap.get(qId);
+      const subject: SubjectKey = qObj?.subject ?? 'math';
       const subjectName = qObj ? SUBJECT_MAP[qObj.subject].nameTh : 'ทั่วไป';
       const topic = qObj?.topic || 'หัวข้อทั่วไป';
-      const key = `${subjectName}::${topic}`;
-      const prev = notYetLearnedTopicMap.get(key);
+      const key = `${subject}::${topic}`;
+      const prev = needStudyTopicMap.get(key);
       if (prev) {
         prev.count += 1;
       } else {
-        notYetLearnedTopicMap.set(key, { subjectName, topic, count: 1 });
+        needStudyTopicMap.set(key, {
+          subject,
+          subjectName,
+          topic,
+          subtopic: qObj?.subtopic,
+          hint: qObj?.hint,
+          count: 1,
+        });
       }
     }
-    const notYetLearnedTopics = Array.from(notYetLearnedTopicMap.values()).sort(
+    const notYetLearnedTopics = Array.from(needStudyTopicMap.values()).sort(
       (a, b) => b.count - a.count
     );
     const grayCount = session.questionIds.filter((id) => {
@@ -1916,27 +1965,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
           </div>
 
-          {notYetLearnedIds.length > 0 && (
+          {needStudyIds.length > 0 && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
                   <BookOpen className="h-4 w-4 text-amber-700" />
-                  บันทึกข้อที่แจ้งว่า “ยังไม่เคยเรียนเรื่องนี้” ({notYetLearnedIds.length} ข้อ)
+                  หัวข้อที่แจ้งว่า “ไม่รู้ / ยังไม่เคยเรียนเรื่องนี้” ({needStudyIds.length} ข้อ ·{' '}
+                  {notYetLearnedTopics.length} บทเรียน)
                 </div>
-                <span className="text-[11px] font-medium text-amber-800">
-                  แยกสถิติไว้ในสมุดบันทึก (Wrong Book) เพื่อจัดชุดทบทวนทีหลังแล้ว
-                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMiniLessonModal({
+                      lessons: notYetLearnedTopics.map((t) =>
+                        buildTopicMiniLesson({
+                          subject: t.subject,
+                          topic: t.topic,
+                          subtopic: t.subtopic,
+                          hint: t.hint,
+                        })
+                      ),
+                      reason: notYetLearnedIds.length > 0 ? 'not_learned_yet' : 'unknown',
+                      secureConceptOnly: false,
+                    })
+                  }
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  เริ่มเรียนและอธิบายบทเหล่านี้ก่อน ({notYetLearnedTopics.length} บท)
+                </button>
               </div>
               <div className="mt-2.5 flex flex-wrap gap-2">
                 {notYetLearnedTopics.map((item) => (
-                  <span
+                  <button
                     key={`${item.subjectName}-${item.topic}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-xs text-amber-950"
+                    type="button"
+                    onClick={() =>
+                      setMiniLessonModal({
+                        lessons: [
+                          buildTopicMiniLesson({
+                            subject: item.subject,
+                            topic: item.topic,
+                            subtopic: item.subtopic,
+                            hint: item.hint,
+                          }),
+                        ],
+                        reason: 'not_learned_yet',
+                        secureConceptOnly: false,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-xs text-amber-950 hover:bg-amber-100/70 transition-colors"
                   >
                     <span className="font-semibold">{item.subjectName}:</span>
                     <span>{item.topic}</span>
-                    <span className="font-mono font-bold text-amber-700">({item.count} ข้อ)</span>
-                  </span>
+                    <span className="font-mono font-bold text-amber-700">({item.count} ข้อ · กดเรียน)</span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -2000,6 +2083,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         </div>
 
         <FiveColumnResultTable session={session} questionMap={questionMap} />
+
+        {miniLessonModal && (
+          <TopicMiniLessonModal
+            lessons={miniLessonModal.lessons}
+            reason={miniLessonModal.reason}
+            secureMode={false}
+            primaryActionLabel="เข้าใจครบแล้ว! ปิดหน้าต่างบทเรียน"
+            onPrimaryAction={() => setMiniLessonModal(null)}
+            onClose={() => setMiniLessonModal(null)}
+            onNavigateToLearningLab={
+              onNavigateToLearningLab
+                ? (mod, ctx) => {
+                    setMiniLessonModal(null);
+                    onNavigateToLearningLab(mod, ctx);
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
     );
   }
@@ -3163,12 +3265,38 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>
               </div>
 
-              {currentAttempt.notYetLearned && (
-                <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
-                  <span>
-                    บันทึกแล้วว่ายังไม่เคยเรียนเรื่อง <strong className="font-semibold">“{currentQuestion.topic}”</strong> — ไม่ต้องกังวลนะ ระบบเก็บสถิติเรื่องนี้ไว้ให้จัดชุดทบทวนทีหลังในหน้าสมุดบันทึก (Wrong Book) แล้ว
-                  </span>
+              {(currentAttempt.notYetLearned || currentAttempt.isUnknown) && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <div className="flex items-start gap-2">
+                    <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                    <span>
+                      {currentAttempt.notYetLearned ? (
+                        <>
+                          บันทึกแล้วว่ายังไม่เคยเรียนเรื่อง{' '}
+                          <strong className="font-semibold">“{currentQuestion.topic}”</strong> — มาทำความเข้าใจหลักการก่อนได้นะ ระบบเก็บสถิติไว้ทบทวนทีหลังให้แล้ว
+                        </>
+                      ) : (
+                        <>
+                          บันทึก “ไม่ทราบคำตอบ” ในเรื่อง{' '}
+                          <strong className="font-semibold">“{currentQuestion.topic}”</strong> — สามารถกดเปิดสรุปหลักการเพื่อทำความเข้าใจก่อนทำต่อได้
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMiniLessonModal({
+                        lessons: [buildMiniLessonFromQuestion(currentQuestion, !secureMode)],
+                        reason: currentAttempt.notYetLearned ? 'not_learned_yet' : 'unknown',
+                        secureConceptOnly: secureMode,
+                      })
+                    }
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    เปิดคำอธิบายบทเรียนเรื่องนี้
+                  </button>
                 </div>
               )}
 
@@ -3523,6 +3651,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }}
         onCancel={() => setConfirmSubmit(false)}
       />
+
+      {miniLessonModal && (
+        <TopicMiniLessonModal
+          lessons={miniLessonModal.lessons}
+          reason={miniLessonModal.reason}
+          secureMode={miniLessonModal.secureConceptOnly}
+          primaryActionLabel="เข้าใจแล้ว! กลับไปลองทำต่อ"
+          onPrimaryAction={() => setMiniLessonModal(null)}
+          onClose={() => setMiniLessonModal(null)}
+          onNavigateToLearningLab={
+            onNavigateToLearningLab
+              ? (mod, ctx) => {
+                  setMiniLessonModal(null);
+                  onNavigateToLearningLab(mod, ctx);
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };
