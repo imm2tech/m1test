@@ -42,7 +42,8 @@ import {
   firebaseAuth,
   firebaseClientConfig,
 } from './firebaseClient';
-import { DEFAULT_P6_M1_EXAM_DATE, normalizeCalendarDateYmd } from './gradePolicy';
+import { DEFAULT_P6_M1_EXAM_DATE } from './gradePolicy';
+import { normalizeCalendarDateYmd } from './dateUtils';
 import {
   GisAuthError,
   requestGoogleIdentityAccessToken,
