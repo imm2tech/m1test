@@ -23,8 +23,7 @@ import {
   registerWithEmailPassword,
   reloadEmailVerificationStatus,
   resendVerificationEmail,
-  sendFirebasePasswordReset,
-  signInWithGooglePersistent,
+  claimOwnerPassword,
 } from '../lib/authClient';
 import {
   DEPLOYMENT_OWNER_EMAIL,
@@ -32,7 +31,6 @@ import {
   diagnoseFirebaseConnectivity,
 } from '../lib/firebaseClient';
 import { APP_BRAND_NAME } from '../lib/appVersion';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
@@ -112,13 +110,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const isNetworkAuthError = Boolean(
-    error &&
-      (error.includes('auth/network-request-failed') ||
-        error.includes('ไม่สามารถเชื่อมต่อเครือข่าย Firebase') ||
-        error.includes('gis/'))
-  );
-
   const handleRunNetworkCheck = async () => {
     setCheckingNetwork(true);
     try {
@@ -149,27 +140,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const handleGoogleUserLogin = async (
-    autoClaimOwner = false,
-    mode: 'auto' | 'direct_gis' | 'firebase_popup' = 'auto'
-  ) => {
+  const [ownerSetupCode, setOwnerSetupCode] = useState('');
+  const [ownerNewPassword, setOwnerNewPassword] = useState('');
+
+  const handleClaimOwnerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
     setNotice(null);
-    setNetworkDiag(null);
     setBusy(true);
     try {
-      const res = await signInWithGooglePersistent({
-        role: tab === 'register' ? regRole : 'STUDENT',
-        gradeLevel: tab === 'register' && regRole === 'STUDENT' ? regGradeLevel : undefined,
-        rememberMe,
-        parentalConsentAccepted: tab === 'register' ? (regRole === 'PARENT' ? true : parentalConsent) : true,
-        autoClaimOwnerBootstrap: autoClaimOwner,
-        preferDirectGis: mode === 'direct_gis',
-        forceFirebasePopup: mode === 'firebase_popup',
+      const res = await claimOwnerPassword({
+        identifier: resetEmail,
+        setupCode: ownerSetupCode,
+        newPassword: ownerNewPassword,
       });
       handleAuthResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'เข้าสู่ระบบด้วย Google ไม่สำเร็จ');
+      setError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านครั้งแรกไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -257,21 +244,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setPendingOwnerBootstrapEmail(null);
       setError(null);
       setNotice(null);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendPasswordReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const msg = await sendFirebasePasswordReset(resetEmail);
-      setNotice(msg);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'ส่งคำขอรีเซ็ตรหัสผ่านไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -482,51 +454,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <span>{error}</span>
               </div>
 
-              {isNetworkAuthError && (
-                <div className="space-y-2 border-t border-red-200/80 pt-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleGoogleUserLogin(false, 'direct_gis')}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-60"
-                    >
-                      <LogIn className="h-3.5 w-3.5" />
-                      เข้าสู่ระบบ Google (โหมดตรง ไม่ผ่าน Iframe)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleGoogleUserLogin(false, 'firebase_popup')}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
-                    >
-                      โหมดป๊อปอัปมาตรฐาน
-                    </button>
-                    <button
-                      type="button"
-                      disabled={checkingNetwork}
-                      onClick={() => void handleRunNetworkCheck()}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1 text-xs font-semibold text-red-900 hover:bg-red-100/60 disabled:opacity-60"
-                    >
-                      <Wifi className={`h-3.5 w-3.5 ${checkingNetwork ? 'animate-pulse' : ''}`} />
-                      {checkingNetwork ? 'กำลังตรวจสอบ...' : 'ตรวจสอบการเชื่อมต่อ Firebase'}
-                    </button>
-                  </div>
-
-                  {networkDiag && (
-                    <div className="rounded-md border border-slate-200 bg-white p-2.5 text-[11px] text-slate-700 space-y-1">
-                      <div className="font-semibold text-slate-900">{networkDiag.summaryTh}</div>
-                      <div className="grid grid-cols-2 gap-1 text-[11px]">
-                        <span>อินเทอร์เน็ต: {networkDiag.browserOnline ? 'ปกติ' : 'ออฟไลน์'}</span>
-                        <span>Firebase Auth: {networkDiag.identityToolkitReachable ? 'ปกติ' : 'ติดขัด'}</span>
-                        <span>Google โหมดตรง (GIS): {networkDiag.gisReachable ? 'ปกติ' : 'ถูกบล็อก'}</span>
-                        <span>โดเมนล็อกอิน: {networkDiag.authDomainReachable ? 'ปกติ' : 'ถูกบล็อก'}</span>
-                      </div>
-                      <p className="text-slate-600">{networkDiag.recommendationTh}</p>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
@@ -540,22 +467,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {/* TAB 1: LOGIN */}
           {tab === 'login' && (
             <div className="mt-5 space-y-4">
-              {/* Primary Recommended: Google Sign-In (Basic Identity Only — Zero Drive/Sheets Scopes) */}
-              <div className="flex flex-col items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/70 p-3.5">
-                <GoogleSignInButton
-                  onClick={() => void handleGoogleUserLogin(false)}
-                  disabled={busy}
-                  label="Sign in with Google"
-                />
-                <span className="text-center text-[11px] text-slate-500">
-                  สำหรับนักเรียน ผู้ปกครอง และเจ้าของระบบ · ใช้ยืนยันตัวตนพื้นฐานเท่านั้น ไม่ขอสิทธิ์ Drive หรือ Sheets
-                </span>
-              </div>
-
-              <div className="relative py-1 text-center text-xs text-slate-400">
-                <span className="bg-white px-2">หรือเข้าสู่ระบบด้วยชื่อผู้ใช้/อีเมลและรหัสผ่าน</span>
-              </div>
-
               <form onSubmit={handlePasswordLogin} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ หรือ อีเมล</label>
@@ -589,7 +500,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
                   />
-                  จดจำการเข้าสู่ระบบบนอุปกรณ์นี้ (Firebase Persistent Session)
+                  จดจำการเข้าสู่ระบบบนอุปกรณ์นี้
                 </label>
 
                 <button
@@ -607,11 +518,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleGoogleUserLogin(true)}
+                  onClick={() => setTab('recovery')}
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#0F4C81]"
                 >
                   <Crown className="h-3.5 w-3.5" />
-                  เจ้าของระบบตั้งค่า SUPER_ADMIN ครั้งแรก (Verified Google Owner)
+                  เจ้าของระบบตั้งรหัสผ่านครั้งแรก (ใช้รหัสตั้งค่า OWNER_SETUP_CODE)
                 </button>
               </div>
             </div>
@@ -695,16 +606,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/70 p-3">
-                <GoogleSignInButton
-                  onClick={() => void handleGoogleUserLogin(false)}
-                  disabled={busy || (regRole === 'STUDENT' && !parentalConsent)}
-                  label={`สมัครด้วย Google (${regRole})`}
-                />
-              </div>
-
               <div className="relative py-0.5 text-center text-xs text-slate-400">
-                <span className="bg-white px-2">หรือสมัครด้วยอีเมลและรหัสผ่าน</span>
+                <span className="bg-white px-2">สมัครด้วยชื่อผู้ใช้ อีเมล และรหัสผ่าน</span>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -768,32 +671,55 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </form>
           )}
 
-          {/* TAB 3: FIREBASE PASSWORD RECOVERY */}
+          {/* TAB 3: OWNER FIRST PASSWORD / RECOVERY NOTE */}
           {tab === 'recovery' && (
-            <form onSubmit={handleSendPasswordReset} className="mt-5 space-y-3.5">
+            <form onSubmit={handleClaimOwnerPassword} className="mt-5 space-y-3.5">
               <p className="text-xs text-slate-600">
-                กรอกอีเมลที่ลงทะเบียนไว้ ระบบ Firebase Authentication จะส่งลิงก์ตั้งรหัสผ่านใหม่ที่ปลอดภัยไปยังกล่องจดหมายของคุณทันที (รองรับบัญชีที่ย้ายมาจากระบบเดิมด้วย)
+                ระบบใหม่ไม่มีลิงก์รีเซ็ตรหัสผ่านทางอีเมล ผู้ใช้ทั่วไปให้ผู้ดูแลระบบตั้งรหัสผ่านใหม่ให้ใน Admin Center
+                ส่วนเจ้าของระบบที่ยังไม่เคยตั้งรหัสผ่านในระบบใหม่ ใช้ฟอร์มนี้พร้อมรหัสตั้งค่า OWNER_SETUP_CODE ที่ตั้งไว้บนเซิร์ฟเวอร์
               </p>
-
               <div>
-                <label className="block text-xs font-semibold text-slate-700">อีเมลบัญชีของคุณ</label>
+                <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ หรือ อีเมลเจ้าของระบบ</label>
                 <input
                   required
-                  type="email"
+                  type="text"
+                  autoComplete="username"
                   value={resetEmail}
                   onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="email@example.com"
+                  placeholder="username หรือ email@example.com"
                   className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                 />
               </div>
-
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">รหัสตั้งค่าครั้งแรก (OWNER_SETUP_CODE)</label>
+                <input
+                  required
+                  type="password"
+                  value={ownerSetupCode}
+                  onChange={(e) => setOwnerSetupCode(e.target.value)}
+                  placeholder="••••••••"
+                  className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)</label>
+                <input
+                  required
+                  type="password"
+                  autoComplete="new-password"
+                  value={ownerNewPassword}
+                  onChange={(e) => setOwnerNewPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={busy}
                 className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
               >
                 <KeyRound className="h-4 w-4" />
-                {busy ? 'กำลังส่งลิงก์...' : 'ส่งลิงก์ตั้งรหัสผ่านใหม่ทางอีเมล'}
+                {busy ? 'กำลังตั้งรหัสผ่าน...' : 'ตั้งรหัสผ่านครั้งแรกและเข้าสู่ระบบ'}
               </button>
             </form>
           )}

@@ -3,6 +3,8 @@ import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getStudentState, getTursoUser, isUsernameTaken, sanitizeUsername } from './tursoStore.ts';
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
+import { hashPassword, validatePasswordStrength } from './authCrypto.ts';
+import { revokeAllSessions } from './tursoAuth.ts';
 
 /**
  * Phase 2 admin domain logic on Turso.
@@ -262,9 +264,32 @@ export async function adminAuthorizePasswordReset(
   return { ok: true, email: target.email.trim().toLowerCase() };
 }
 
+/** Admin sets/resets a user's own password (phase 3, no Firebase email link). */
+export async function adminSetUserPassword(
+  actor: TursoAuthUser,
+  targetUid: string,
+  newPassword: string,
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  const target = await requireTarget(targetUid, db);
+  assertCanManageTarget(actor, target);
+  const passwordError = validatePasswordStrength(newPassword || '');
+  if (passwordError) throw new Error(passwordError);
+  const { hash, salt } = hashPassword(newPassword);
+  const now = nowIso();
+  await db.execute({
+    sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
+    args: [hash, salt, now, target.id],
+  });
+  await revokeAllSessions(target.id, db);
+  await writeAudit(db, actor, 'ADMIN_SET_PASSWORD', target.id, `Set password for ${target.username}`);
+  return { ok: true, message: `ตั้งรหัสผ่านใหม่ให้ ${target.username} สำเร็จ` };
+}
+
 export async function adminCreateUserRecord(
   actor: TursoAuthUser,
-  payload: { uid: string; email: string; username: string; displayName: string; role: string; gradeLevel?: string },
+  payload: { uid?: string; email: string; username: string; displayName: string; role: string; gradeLevel?: string; password?: string },
   db: Client = getTursoClient()
 ) {
   await ensureTursoSchema(db);
@@ -273,9 +298,12 @@ export async function adminCreateUserRecord(
   if (role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
     throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่สร้างบัญชี ADMIN ได้');
   }
-  const uid = String(payload.uid || '').trim();
+  const uid = String(payload.uid || '').trim() || `usr_${crypto.randomUUID()}`;
   const email = String(payload.email || '').trim().toLowerCase();
-  if (!uid || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('ข้อมูลบัญชีไม่ถูกต้อง');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('ข้อมูลบัญชีไม่ถูกต้อง');
+  const passwordError = validatePasswordStrength(payload.password || '');
+  if (passwordError) throw new Error(passwordError);
+  const { hash: passwordHash, salt: passwordSalt } = hashPassword(payload.password as string);
   const username = sanitizeUsername(payload.username || email.split('@')[0], uid);
   if (await isUsernameTaken(username, uid, db)) throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
   const displayName = String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) || username;
@@ -286,15 +314,64 @@ export async function adminCreateUserRecord(
   await db.execute({
     sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
             email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
-            created_at, updated_at, last_login_at)
-          VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'password', 0, ?, ?, ?, 1, ?, ?, ?)`,
+            password_hash, password_salt, created_at, updated_at, last_login_at)
+          VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'password', 0, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
     args: [uid, username, email, displayName, role, now,
       role === 'STUDENT' ? gradeLevel : null,
-      role === 'STUDENT' ? bangkokAcademicYear() : null, now, now, now],
+      role === 'STUDENT' ? bangkokAcademicYear() : null, passwordHash, passwordSalt, now, now, now],
   });
   await writeAudit(db, actor, 'ADMIN_CREATE_USER', uid, `Created ${role} account ${username} (${email})`);
   const user = await getTursoUser(uid, db);
   return { ok: true, user, message: `สร้างบัญชี ${username} สำเร็จ ใช้งานได้ทันที` };
+}
+
+/**
+ * Permanent delete: removes the user row and everything keyed by uid in
+ * Turso, freeing username/email for immediate reuse. Audit log is kept
+ * (and records the deletion). SUPER_ADMIN can delete anyone except
+ * themselves and the deployment owner; ADMIN only STUDENT/PARENT.
+ */
+export async function adminDeleteUser(
+  actor: TursoAuthUser,
+  targetUid: string,
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  const target = await requireTarget(targetUid, db);
+  if (target.id === actor.id) throw new Error('ไม่สามารถลบบัญชีของตัวเองได้');
+  if (target.email.trim().toLowerCase() === OWNER_EMAIL) {
+    throw new Error('ไม่สามารถลบบัญชีเจ้าของระบบได้');
+  }
+  assertCanManageTarget(actor, target);
+  if (target.role === 'SUPER_ADMIN') {
+    const remaining = await countActiveSuperAdmins(db);
+    if (target.status === 'ACTIVE' && remaining <= 1) {
+      throw new Error('ไม่สามารถลบ SUPER_ADMIN คนสุดท้ายได้');
+    }
+  }
+  await db.batch(
+    [
+      { sql: 'DELETE FROM auth_sessions WHERE user_uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM exam_history WHERE uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM student_states WHERE uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM parent_links WHERE parent_uid = ? OR student_uid = ?', args: [target.id, target.id] },
+      { sql: 'DELETE FROM parent_invites WHERE student_uid = ? OR created_by_uid = ?', args: [target.id, target.id] },
+      { sql: 'UPDATE shared_questions SET created_by_uid = NULL WHERE created_by_uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM users WHERE uid = ?', args: [target.id] },
+    ],
+    'write'
+  );
+  await writeAudit(
+    db,
+    actor,
+    'ADMIN_DELETE_USER',
+    target.id,
+    `Permanently deleted ${target.role} account ${target.username} (${target.email})`
+  );
+  return {
+    ok: true,
+    message: `ลบบัญชี ${target.username} ถาวรแล้ว ชื่อผู้ใช้และอีเมลนี้สร้างใหม่ได้ทันที`,
+  };
 }
 
 export async function adminSetUsername(

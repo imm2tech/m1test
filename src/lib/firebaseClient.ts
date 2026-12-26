@@ -1,23 +1,18 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
-
 /**
- * Phase 1 Turso migration: Firebase is kept for Auth only.
- * Firestore SDK is no longer initialized on the client; all data goes
- * through the Render server API backed by Turso.
+ * Phase 3: Firebase removed entirely. This stub keeps old import sites
+ * compiling; firebaseAuth.currentUser is always null so every legacy
+ * Firestore mirror block guarded by it is dead code. New code must use
+ * sessionToken.ts + the Render/Turso API instead.
  */
 
 export const DEPLOYMENT_OWNER_EMAIL = 'immb251@gmail.com';
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-export const firebaseClientConfig = Object.freeze({ ...firebaseConfig });
+export const FIREBASE_PROJECT_ID = '';
+export const FIRESTORE_DATABASE_ID = 'turso';
+export const firebaseClientConfig = Object.freeze({}) as Record<string, string>;
 
-export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const firebaseAuth = getAuth(firebaseApp);
-// คง export ไว้ให้โมดูลเฟส 2 (Fun Lab progress ฯลฯ) build ผ่าน เส้นทางเฟส 1 ไม่เรียกใช้แล้ว
-export const firestoreDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+export const firebaseApp = null;
+export const firebaseAuth: { currentUser: null } = { currentUser: null };
+export const firestoreDb = null;
 
 export enum OperationType {
   CREATE = 'create',
@@ -44,10 +39,6 @@ export interface FirestoreConnectivityStatus {
   message: string;
 }
 
-/**
- * Kept for interface compatibility with App.tsx. Now checks the Render
- * server health endpoint instead of reading Firestore.
- */
 export async function testFirestoreConnection(): Promise<FirestoreConnectivityStatus> {
   try {
     const res = await fetch('/api/health', { method: 'GET' });
@@ -56,7 +47,7 @@ export async function testFirestoreConnection(): Promise<FirestoreConnectivitySt
       ok: true,
       offline: false,
       databaseId: 'turso',
-      projectId: FIREBASE_PROJECT_ID,
+      projectId: '',
       message: 'เชื่อมต่อเซิร์ฟเวอร์สำเร็จ',
     };
   } catch {
@@ -64,10 +55,11 @@ export async function testFirestoreConnection(): Promise<FirestoreConnectivitySt
       ok: false,
       offline: true,
       databaseId: 'turso',
-      projectId: FIREBASE_PROJECT_ID,
+      projectId: '',
       message: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต',
     };
   }
 }
 
 export const diagnoseFirebaseConnectivity = testFirestoreConnection;
+export type FirebaseConnectivityDiagnostic = FirestoreConnectivityStatus;

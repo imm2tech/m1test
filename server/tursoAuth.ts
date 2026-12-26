@@ -1,0 +1,374 @@
+import crypto from 'node:crypto';
+import type { Client } from '@libsql/client';
+import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
+import {
+  getTursoUser,
+  isUsernameTaken,
+  rowToUser,
+  sanitizeUsername,
+} from './tursoStore.ts';
+import type { TursoAuthUser } from './tursoStore.ts';
+import {
+  generateOpaqueToken,
+  hashPassword,
+  normalizeEmail,
+  sha256Hex,
+  timingSafeStringEqual,
+  validateEmail,
+  validatePasswordStrength,
+  validateUsername,
+  verifyPassword,
+} from './authCrypto.ts';
+
+/**
+ * Phase 3: own username/password auth on Turso. No Firebase.
+ *
+ * Session token is JWT-shaped (header.payload.signature, HMAC-SHA256) so the
+ * existing governance / secure-exam / legacy routers, which route 3-part
+ * tokens to resolveFirebaseBearerPrincipal(), keep working unchanged; that
+ * resolver now verifies THIS token plus the auth_sessions row in Turso.
+ * Sessions live in Turso, so deploys/restarts do not log anyone out.
+ *
+ * Signing secret: SESSION_SECRET, falling back to PRETEST_PASS_SECRET
+ * (already set on Render). Set SESSION_SECRET to rotate independently.
+ */
+
+const SESSION_TTL_REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+function sessionSecret(): string {
+  const secret = (process.env.SESSION_SECRET || process.env.PRETEST_PASS_SECRET || '').trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_SECRET (or PRETEST_PASS_SECRET) is not configured');
+  }
+  return 'dev-only-session-secret-change-me';
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function b64url(input: string): string {
+  return Buffer.from(input, 'utf8').toString('base64url');
+}
+
+function signToken(payload: Record<string, unknown>): string {
+  const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'SM1' }));
+  const body = b64url(JSON.stringify(payload));
+  const sig = crypto
+    .createHmac('sha256', sessionSecret())
+    .update(`${header}.${body}`)
+    .digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
+
+export interface SessionPayload {
+  sid: string;
+  uid: string;
+  exp: number;
+}
+
+export function verifySessionTokenSignature(token: string): SessionPayload | null {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  let expected: string;
+  try {
+    expected = crypto
+      .createHmac('sha256', sessionSecret())
+      .update(`${header}.${body}`)
+      .digest('base64url');
+  } catch {
+    return null;
+  }
+  if (!timingSafeStringEqual(sig, expected)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
+    if (!payload.sid || !payload.uid || typeof payload.exp !== 'number') return null;
+    if (payload.exp <= Date.now()) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function writeAudit(
+  db: Client,
+  actorUid: string,
+  actorRole: string,
+  eventType: string,
+  targetId: string,
+  detail: string
+): Promise<void> {
+  try {
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO audit_logs (id, actor_uid, actor_role, event_type, target_id, status, detail, created_at)
+            VALUES (?, ?, ?, ?, ?, 'SUCCESS', ?, ?)`,
+      args: [
+        `log_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
+        actorUid,
+        actorRole.slice(0, 32),
+        eventType.slice(0, 64),
+        targetId.slice(0, 128),
+        detail.slice(0, 500),
+        nowIso(),
+      ],
+    });
+  } catch {
+    // best-effort
+  }
+}
+
+export async function createSession(
+  uid: string,
+  rememberMe: boolean,
+  db: Client = getTursoClient()
+): Promise<{ token: string; expiresAt: string }> {
+  await ensureTursoSchema(db);
+  const sid = `ses_${crypto.randomUUID()}`;
+  const ttl = rememberMe ? SESSION_TTL_REMEMBER_MS : SESSION_TTL_MS;
+  const expiresAtMs = Date.now() + ttl;
+  const token = signToken({ sid, uid, exp: expiresAtMs });
+  await db.execute({
+    sql: `INSERT INTO auth_sessions (id, user_uid, token_hash, expires_at, revoked_at, created_at, last_seen_at)
+          VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+    args: [sid, uid, sha256Hex(token), new Date(expiresAtMs).toISOString(), nowIso(), nowIso()],
+  });
+  return { token, expiresAt: new Date(expiresAtMs).toISOString() };
+}
+
+/** Resolves a session token to the Turso user, or null. Checks signature + DB row. */
+export async function resolveSessionUser(
+  token: string,
+  db: Client = getTursoClient()
+): Promise<TursoAuthUser | null> {
+  const payload = verifySessionTokenSignature(token);
+  if (!payload) return null;
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: 'SELECT user_uid, token_hash, expires_at, revoked_at FROM auth_sessions WHERE id = ?',
+    args: [payload.sid],
+  });
+  const row = res.rows[0];
+  if (!row || row.revoked_at) return null;
+  if (String(row.user_uid) !== payload.uid) return null;
+  if (!timingSafeStringEqual(String(row.token_hash || ''), sha256Hex(token))) return null;
+  if (new Date(String(row.expires_at)).getTime() <= Date.now()) return null;
+  return getTursoUser(payload.uid, db);
+}
+
+export async function revokeSession(
+  token: string,
+  db: Client = getTursoClient()
+): Promise<void> {
+  const payload = verifySessionTokenSignature(token);
+  if (!payload) return;
+  await ensureTursoSchema(db);
+  await db.execute({
+    sql: 'UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+    args: [nowIso(), payload.sid],
+  });
+}
+
+export async function revokeAllSessions(
+  uid: string,
+  db: Client = getTursoClient()
+): Promise<void> {
+  await ensureTursoSchema(db);
+  await db.execute({
+    sql: 'UPDATE auth_sessions SET revoked_at = ? WHERE user_uid = ? AND revoked_at IS NULL',
+    args: [nowIso(), uid],
+  });
+}
+
+async function findUserRowByIdentifier(identifier: string, db: Client) {
+  const clean = String(identifier || '').trim().toLowerCase();
+  if (!clean) return null;
+  const res = clean.includes('@')
+    ? await db.execute({
+        sql: 'SELECT * FROM users WHERE lower(email) = ? LIMIT 1',
+        args: [normalizeEmail(clean)],
+      })
+    : await db.execute({
+        sql: 'SELECT * FROM users WHERE username = ? LIMIT 1',
+        args: [sanitizeUsername(clean, '')],
+      });
+  return res.rows[0] || null;
+}
+
+export interface LoginResult {
+  token: string;
+  expiresAt: string;
+  user: TursoAuthUser;
+}
+
+export async function loginWithPassword(
+  identifier: string,
+  password: string,
+  rememberMe: boolean,
+  db: Client = getTursoClient()
+): Promise<LoginResult> {
+  await ensureTursoSchema(db);
+  const row = await findUserRowByIdentifier(identifier, db);
+  // Same generic error for unknown user / wrong password.
+  if (!row) throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+  const hash = typeof row.password_hash === 'string' ? row.password_hash : '';
+  const salt = typeof row.password_salt === 'string' ? row.password_salt : '';
+  if (!hash || !salt) {
+    throw new Error(
+      'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่านในระบบใหม่ กรุณาให้ผู้ดูแลระบบตั้งรหัสผ่านให้ก่อน (เจ้าของระบบใช้รหัสตั้งค่าครั้งแรก)'
+    );
+  }
+  if (!verifyPassword(String(password || ''), hash, salt)) {
+    throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+  }
+  const user = rowToUser(row);
+  if (user.status === 'SUSPENDED') throw new Error('บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
+  if (user.status !== 'ACTIVE') {
+    throw new Error('บัญชีนี้อยู่ระหว่างรอผู้ดูแลระบบอนุมัติ');
+  }
+  const now = nowIso();
+  await db.execute({
+    sql: "UPDATE users SET last_login_at = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
+    args: [now, now, user.id],
+  });
+  const session = await createSession(user.id, rememberMe, db);
+  await writeAudit(db, user.id, user.role, 'LOGIN', user.id, `Login as ${user.username}`);
+  return { token: session.token, expiresAt: session.expiresAt, user: { ...user, lastLoginAt: now } };
+}
+
+export async function registerWithPassword(
+  payload: {
+    username: string;
+    email: string;
+    displayName: string;
+    password: string;
+    role: 'STUDENT' | 'PARENT';
+    gradeLevel?: 'P4' | 'P5' | 'P6';
+    parentalConsentAccepted: boolean;
+  },
+  db: Client = getTursoClient()
+): Promise<{ user: TursoAuthUser; message: string }> {
+  await ensureTursoSchema(db);
+  const role = payload.role === 'PARENT' ? 'PARENT' : 'STUDENT';
+  const username = sanitizeUsername(payload.username || '', '');
+  const usernameError = validateUsername(username);
+  if (usernameError) throw new Error(usernameError);
+  const email = normalizeEmail(payload.email || '');
+  const emailError = validateEmail(email);
+  if (emailError) throw new Error(emailError);
+  const passwordError = validatePasswordStrength(payload.password || '');
+  if (passwordError) throw new Error(passwordError);
+  if (role === 'STUDENT' && !payload.parentalConsentAccepted) {
+    throw new Error('กรุณายืนยันความยินยอมจากผู้ปกครองก่อนสมัครบัญชีนักเรียน');
+  }
+  if (await isUsernameTaken(username, null, db)) {
+    throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  }
+  const emailTaken = await db.execute({
+    sql: 'SELECT uid FROM users WHERE lower(email) = ? LIMIT 1',
+    args: [email],
+  });
+  if (emailTaken.rows[0]) throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบแทน');
+  const uid = `usr_${crypto.randomUUID()}`;
+  const displayName =
+    String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) ||
+    username;
+  const gradeLevel = ['P4', 'P5', 'P6'].includes(String(payload.gradeLevel))
+    ? String(payload.gradeLevel)
+    : 'P6';
+  const { hash, salt } = hashPassword(payload.password);
+  const now = nowIso();
+  await db.execute({
+    sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
+            email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
+            password_hash, password_salt, created_at, updated_at, last_login_at)
+          VALUES (?, ?, ?, ?, ?, 'PENDING_APPROVAL', 'password', 0, ?, ?, ?, 1, ?, ?, ?, ?, NULL)`,
+    args: [
+      uid,
+      username,
+      email,
+      displayName,
+      role,
+      payload.parentalConsentAccepted ? now : null,
+      role === 'STUDENT' ? gradeLevel : null,
+      null,
+      hash,
+      salt,
+      now,
+      now,
+    ],
+  });
+  await writeAudit(db, uid, role, 'REGISTER', uid, `Self-registered ${username} (${email}) pending approval`);
+  const user = await getTursoUser(uid, db);
+  if (!user) throw new Error('สมัครบัญชีไม่สำเร็จ');
+  return { user, message: 'สมัครบัญชีสำเร็จ กรุณารอผู้ดูแลระบบอนุมัติก่อนเข้าสู่ระบบ' };
+}
+
+/** Sets a user's password hash and revokes all their sessions. */
+export async function setUserPassword(
+  uid: string,
+  newPassword: string,
+  db: Client = getTursoClient()
+): Promise<void> {
+  await ensureTursoSchema(db);
+  const passwordError = validatePasswordStrength(newPassword || '');
+  if (passwordError) throw new Error(passwordError);
+  const { hash, salt } = hashPassword(newPassword);
+  const now = nowIso();
+  await db.execute({
+    sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
+    args: [hash, salt, now, uid],
+  });
+  await revokeAllSessions(uid, db);
+}
+
+/**
+ * One-time transition for the deployment owner, whose account predates own
+ * passwords. Requires OWNER_SETUP_CODE env (set a random code on Render,
+ * claim once, then remove the env var). Only works while the SUPER_ADMIN
+ * account has no password yet; afterwards this endpoint is dead.
+ */
+export async function claimOwnerPassword(
+  identifier: string,
+  setupCode: string,
+  newPassword: string,
+  db: Client = getTursoClient()
+): Promise<LoginResult> {
+  await ensureTursoSchema(db);
+  const expected = (process.env.OWNER_SETUP_CODE || '').trim();
+  if (!expected) {
+    throw new Error('ยังไม่ได้ตั้งค่า OWNER_SETUP_CODE บนเซิร์ฟเวอร์ กรุณาตั้งค่าก่อนตั้งรหัสผ่านครั้งแรก');
+  }
+  if (!setupCode || !timingSafeStringEqual(String(setupCode).trim(), expected)) {
+    throw new Error('รหัสตั้งค่าครั้งแรกไม่ถูกต้อง');
+  }
+  const row = await findUserRowByIdentifier(identifier, db);
+  if (!row) throw new Error('ไม่พบบัญชีเจ้าของระบบ');
+  const user = rowToUser(row);
+  if (user.role !== 'SUPER_ADMIN' || user.status !== 'ACTIVE') {
+    throw new Error('อนุญาตเฉพาะบัญชีเจ้าของระบบ (SUPER_ADMIN) เท่านั้น');
+  }
+  if (typeof row.password_hash === 'string' && row.password_hash) {
+    throw new Error('บัญชีนี้ตั้งรหัสผ่านแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านเดิม');
+  }
+  await setUserPassword(user.id, newPassword, db);
+  await writeAudit(db, user.id, user.role, 'OWNER_PASSWORD_CLAIMED', user.id, 'Owner set first own password');
+  return loginWithPassword(identifier, newPassword, true, db);
+}
+
+export async function userHasPassword(
+  uid: string,
+  db: Client = getTursoClient()
+): Promise<boolean> {
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: 'SELECT password_hash FROM users WHERE uid = ?',
+    args: [uid],
+  });
+  const hash = res.rows[0]?.password_hash;
+  return typeof hash === 'string' && hash.length > 0;
+}
+
+export { generateOpaqueToken };

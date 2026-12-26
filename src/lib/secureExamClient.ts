@@ -24,7 +24,7 @@ import {
   UnseenShortfallProposal,
   UnseenShortfallResolution,
 } from '../types/exam';
-import { firebaseAuth } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 import { getStoredPretestPassToken } from './pretestPassToken';
 
 export interface QuestionMetadataIndexItem {
@@ -137,16 +137,9 @@ async function buildAuthHeaders(isMutation: boolean): Promise<Record<string, str
   if (passToken) {
     headers['X-Pretest-Pass-Token'] = passToken;
   }
-  const fbUser = firebaseAuth.currentUser;
-  if (fbUser) {
-    try {
-      const idToken = await fbUser.getIdToken();
-      if (idToken) {
-        headers['Authorization'] = `Bearer ${idToken}`;
-      }
-    } catch {
-      // Fall back to HttpOnly session cookie if present
-    }
+  const idToken = getSessionToken();
+  if (idToken) {
+    headers['Authorization'] = `Bearer ${idToken}`;
   }
   return headers;
 }

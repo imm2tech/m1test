@@ -1,4 +1,4 @@
-import { firebaseAuth } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 import { getStoredPretestPassToken } from './pretestPassToken';
 import type { GradeLevel, Question, SubjectKey } from '../types/exam';
 import type { EnabledGameModesMap, GradeGamePolicyMap } from './gameModeToggles';
@@ -188,12 +188,9 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
     headers['X-Pretest-Pass-Token'] = passToken;
   }
   try {
-    const current = firebaseAuth?.currentUser;
-    if (current) {
-      const token = await current.getIdToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
+    const token = getSessionToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
   } catch {
     // Fallback to session cookie

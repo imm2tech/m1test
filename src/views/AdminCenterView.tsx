@@ -37,7 +37,8 @@ import {
   Power,
   Shield,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
+// Phase 3: structural type for the Google Workspace OAuth user shape.
+type User = { email: string | null };
 import {
   AdminSecurityState,
   AppDatabase,
@@ -1477,7 +1478,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                       const isTargetPrivileged = u.role === 'ADMIN' || u.role === 'SUPER_ADMIN';
                       const canManageProfile = isSuperAdmin || isSelf || !isTargetPrivileged;
                       const canSuspend = !isSelf && (isSuperAdmin || !isTargetPrivileged);
-                      const canDelete = isSuperAdmin && !isSelf;
+                      const canDelete = !isSelf && (isSuperAdmin || !isTargetPrivileged);
                       return (
                         <tr key={u.id}>
                           <td className="px-3 py-3">
@@ -1644,9 +1645,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                   disabled={adminBusy}
                                   onClick={() =>
                                     setConfirmAction({
-                                      title: `ลบข้อมูลบัญชี @${u.username} ถาวร (SUPER_ADMIN)`,
+                                      title: `ลบข้อมูลบัญชี @${u.username} ถาวร`,
                                       description:
-                                        'จะลบโปรไฟล์ ข้อมูลการเรียน ประวัติการสอบ และการเชื่อมผู้ปกครองทั้งหมดออกจากฐานข้อมูลถาวร (ไม่สามารถกู้คืนได้ — หากต้องการเพียงบล็อกการเข้าใช้งานให้กดปุ่ม "ระงับ" แทน)',
+                                        'จะลบโปรไฟล์ ข้อมูลการเรียน ประวัติการสอบ และการเชื่อมผู้ปกครองทั้งหมดออกจากฐานข้อมูลถาวร ชื่อผู้ใช้และอีเมลนี้จะสร้างใหม่ได้ทันที (ไม่สามารถกู้คืนได้ — หากต้องการเพียงบล็อกการเข้าใช้งานให้กดปุ่ม "ระงับ" แทน)',
                                       details: [
                                         `ผู้ใช้: ${u.displayName} (${u.email})`,
                                         `บทบาท: ${u.role}`,

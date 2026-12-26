@@ -1,14 +1,4 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-} from 'firebase/firestore';
-import { firebaseAuth, firestoreDb } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 import { recordFirestoreRead, recordFirestoreWrite } from './firestoreUsage';
 import {
   MATH_QUEST_STAGE_IDS,
@@ -21,18 +11,32 @@ import {
   normalizeMathFoundationProgress,
 } from './mathFunLabTypes';
 
+// Phase 3: Firestore mirror removed. These stubs keep the old guarded
+// mirror blocks compiling; they are never reached because
+// firebaseAuth.currentUser is always null in the stub firebaseClient.
+const _fsStub = (..._args: unknown[]): never => {
+  throw new Error('Firestore removed in phase 3');
+};
+const doc = _fsStub as (...args: unknown[]) => unknown;
+const collection = _fsStub as (...args: unknown[]) => unknown;
+const getDoc = _fsStub as (...args: unknown[]) => Promise<never>;
+const getDocs = _fsStub as (...args: unknown[]) => Promise<never>;
+const setDoc = _fsStub as (...args: unknown[]) => Promise<never>;
+const updateDoc = _fsStub as (...args: unknown[]) => Promise<never>;
+const onSnapshot = _fsStub as (...args: unknown[]) => () => void;
+const serverTimestamp = _fsStub as (...args: unknown[]) => unknown;
+const query = _fsStub as (...args: unknown[]) => unknown;
+const limit = _fsStub as (...args: unknown[]) => unknown;
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'SmartM1Client',
   };
   try {
-    const current = firebaseAuth?.currentUser;
-    if (current) {
-      const token = await current.getIdToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
+    const token = getSessionToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
   } catch {
     // Fallback to session cookie

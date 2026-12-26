@@ -1,10 +1,16 @@
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
-import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
-import type { VerifiedFirebaseIdToken } from './googleTokenVerify.ts';
+import {
+  claimOwnerPassword,
+  loginWithPassword,
+  registerWithPassword,
+  resolveSessionUser,
+  revokeSession,
+  setUserPassword,
+  userHasPassword,
+} from './tursoAuth.ts';
 import {
   claimLegacyRecords,
-  claimOwnerBootstrap,
   getBootstrapStatus,
   getExamHistoryPage,
   getStudentState,
@@ -13,12 +19,12 @@ import {
   importFirestoreBackup,
   listAnnouncements,
   lookupEmailByUsername,
-  resolveProfile,
   saveStudentState,
 } from './tursoStore.ts';
-import type { FirestoreImportPayload, SignupDefaults, TursoAuthUser } from './tursoStore.ts';
+import type { FirestoreImportPayload, TursoAuthUser } from './tursoStore.ts';
 import {
   adminAuthorizePasswordReset,
+  adminDeleteUser,
   adminCreateUserRecord,
   adminSetUsername,
   adminGetAuditLogs,
@@ -29,6 +35,7 @@ import {
   adminSetParentLinkStatus,
   adminSetUserGrade,
   adminSetUserRole,
+  adminSetUserPassword,
   adminSetUserStatus,
   adminUpdateDisplayName,
   approveSharedQuestion,
@@ -42,38 +49,60 @@ import {
 } from './tursoAdminStore.ts';
 
 /**
- * Phase 1+2 Turso API. Mounted under /api by server/routes.ts.
- * Identity: Firebase ID token (Bearer). Role/status come from Turso users.
+ * Phase 3 Turso API. Mounted under /api by server/routes.ts.
+ * Identity: our own session token (Bearer or smart_m1_sid cookie).
+ * Role/status come from Turso users. No Firebase.
  */
 
 interface TursoRequest extends Request {
-  verified?: VerifiedFirebaseIdToken;
+  verified?: { sub: string };
   tursoUser?: TursoAuthUser;
+  sessionToken?: string;
 }
 
 export interface TursoRouterOptions {
-  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  // Kept for call-site compatibility; phase 3 ignores Firebase options.
+  googleTokenVerifier?: unknown;
 }
 
 function bearerToken(req: Request): string {
   const header = req.headers.authorization;
-  return typeof header === 'string' && header.startsWith('Bearer ')
-    ? header.slice(7).trim()
-    : '';
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    return header.slice(7).trim();
+  }
+  const cookie = String(req.headers.cookie || '');
+  const match = cookie.match(/(?:^|;\s*)smart_m1_sid=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+function setSessionCookie(res: Response, token: string, expiresAt: string): void {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `smart_m1_sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}${secure}`
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.setHeader('Set-Cookie', 'smart_m1_sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
 }
 
 export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   const router = express.Router();
-  const verifier = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
+  void options;
 
   const requireFirebase = async (req: TursoRequest, res: Response, next: NextFunction) => {
     const token = bearerToken(req);
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     try {
-      req.verified = await verifier(token);
+      const user = await resolveSessionUser(token);
+      if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
+      req.sessionToken = token;
+      req.verified = { sub: user.id };
+      req.tursoUser = user;
       return next();
-    } catch {
-      return res.status(401).json({ error: 'Invalid or expired authentication token' });
+    } catch (err) {
+      return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
     }
   };
 
@@ -118,7 +147,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
           });
         }
         const message = err instanceof Error ? err.message : 'Internal error';
-        const code = /ถูกใช้แล้ว/.test(message) ? 409 : /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
+        const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(message) ? 401 : /ถูกใช้แล้ว|มีบัญชีอยู่แล้ว/.test(message) ? 409 : /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
           ? 403
           : /ไม่พบ/.test(message)
             ? 404
@@ -126,6 +155,76 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         return res.status(code).json({ error: message });
       }
     };
+
+
+  const loginHits = new Map<string, number[]>();
+  const loginRateLimit = (req: TursoRequest, res: Response): boolean => {
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const hits = (loginHits.get(ip) || []).filter((ts) => now - ts < 10 * 60_000);
+    if (hits.length >= 20) {
+      res.status(429).json({ error: 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+      return false;
+    }
+    hits.push(now); loginHits.set(ip, hits);
+    return true;
+  };
+
+  router.post('/auth/login', handle(async (req, res) => {
+    if (!loginRateLimit(req, res)) return;
+    const result = await loginWithPassword(
+      String(req.body?.identifier || ''),
+      String(req.body?.password || ''),
+      req.body?.rememberMe !== false
+    );
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.json(result);
+  }));
+
+  router.post('/auth/register', handle(async (req, res) => {
+    if (!loginRateLimit(req, res)) return;
+    res.json(await registerWithPassword(req.body || {}));
+  }));
+
+  router.post('/auth/claim-owner-password', handle(async (req, res) => {
+    if (!loginRateLimit(req, res)) return;
+    const result = await claimOwnerPassword(
+      String(req.body?.identifier || ''),
+      String(req.body?.setupCode || ''),
+      String(req.body?.newPassword || '')
+    );
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.json(result);
+  }));
+
+  router.post('/auth/logout', handle(async (req, res) => {
+    const token = bearerToken(req);
+    if (token) await revokeSession(token);
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  }));
+
+  router.get('/auth/me', requireFirebase, handle(async (req, res) => {
+    res.json({ user: req.tursoUser });
+  }));
+
+  router.post('/auth/set-password', requireFirebase, handle(async (req, res) => {
+    const user = req.tursoUser!;
+    // Changing an existing password requires the current one; first-time
+    // set (no password yet) is allowed with a valid session.
+    const current = String(req.body?.currentPassword || '');
+    if ((await userHasPassword(user.id)) && !current) {
+      throw new Error('กรุณากรอกรหัสผ่านเดิมเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่าน');
+    }
+    if (current) {
+      await loginWithPassword(user.username || user.email, current, false).catch(() => {
+        throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+      });
+    }
+    await setUserPassword(user.id, String(req.body?.newPassword || ''));
+    clearSessionCookie(res);
+    res.json({ ok: true, message: 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง' });
+  }));
 
   const lookupHits = new Map<string, number[]>();
   router.post('/auth/username-lookup', handle(async (req, res) => {
@@ -143,15 +242,19 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     '/auth/resolve-profile',
     requireFirebase,
     handle(async (req, res) => {
-      const defaults = (req.body?.signupDefaults || {}) as SignupDefaults;
-      const result = await resolveProfile(req.verified!, defaults);
-      res.json(result);
+      const user = req.tursoUser!;
+      if (user.status === 'SUSPENDED') {
+        return res.json({ user: null, message: 'บัญชีนี้ถูกระงับการใช้งาน' });
+      }
+      if (user.status !== 'ACTIVE') {
+        return res.json({ user: null, requiresAdminApproval: true, message: 'บัญชีอยู่ระหว่างรอผู้ดูแลระบบอนุมัติ' });
+      }
+      res.json({ user });
     })
   );
 
   router.get(
     '/bootstrap-status',
-    requireFirebase,
     handle(async (_req, res) => {
       res.json(await getBootstrapStatus());
     })
@@ -161,8 +264,9 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     '/bootstrap/claim-owner',
     requireFirebase,
     handle(async (req, res) => {
-      const user = await claimOwnerBootstrap(req.verified!);
-      res.json({ user });
+      // Phase 3: owner already exists in Turso; first password is set via
+      // /auth/claim-owner-password with OWNER_SETUP_CODE.
+      res.json({ user: req.tursoUser });
     })
   );
 
@@ -270,6 +374,14 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, handle(async (req, res) => {
     res.json(await adminAuthorizePasswordReset(req.tursoUser!, req.params.uid));
+  }));
+
+  router.delete('/admin/users/:uid', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminDeleteUser(req.tursoUser!, req.params.uid));
+  }));
+
+  router.post('/admin/users/:uid/set-password', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUserPassword(req.tursoUser!, req.params.uid, String(req.body?.newPassword || '')));
   }));
 
   router.post('/admin/users/create-record', requireFirebase, requireAdmin, handle(async (req, res) => {

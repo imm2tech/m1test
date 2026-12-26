@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
-import type { VerifiedFirebaseIdToken } from './googleTokenVerify.ts';
 
 /**
  * Phase 1 domain logic on Turso. Every function takes an optional client so
@@ -50,10 +49,6 @@ export interface SignupDefaults {
   autoClaimOwnerBootstrap?: boolean;
 }
 
-const OWNER_EMAIL = (
-  process.env.DEPLOYMENT_OWNER_EMAIL || 'immb251@gmail.com'
-).trim().toLowerCase();
-
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -75,7 +70,7 @@ export function sanitizeUsername(raw: string, fallbackUid: string): string {
   return cleaned || `user_${fallbackUid.slice(0, 8).toLowerCase()}`;
 }
 
-function rowToUser(row: Row): TursoAuthUser {
+export function rowToUser(row: Row): TursoAuthUser {
   const grade = typeof row.grade_level === 'string' ? row.grade_level : null;
   return {
     id: String(row.uid),
@@ -256,196 +251,6 @@ export async function getBootstrapStatus(db: Client = getTursoClient()) {
     totalUsers: Number(count.rows[0]?.c || 0),
   };
 }
-
-function isOwner(verified: VerifiedFirebaseIdToken): boolean {
-  return verified.emailVerified && verified.email.trim().toLowerCase() === OWNER_EMAIL;
-}
-
-export async function claimOwnerBootstrap(
-  verified: VerifiedFirebaseIdToken,
-  db: Client = getTursoClient()
-): Promise<TursoAuthUser> {
-  await ensureTursoSchema(db);
-  if (!isOwner(verified)) {
-    throw new Error('อนุญาตเฉพาะบัญชีเจ้าของระบบที่ยืนยันอีเมลแล้วเท่านั้น');
-  }
-  const status = await getBootstrapStatus(db);
-  const existing = await getTursoUser(verified.sub, db);
-  if (status.hasSuperAdmin && existing?.role !== 'SUPER_ADMIN') {
-    throw new Error('ระบบตั้งค่า SUPER_ADMIN คนแรกไปแล้ว');
-  }
-  const now = nowIso();
-  const email = verified.email.trim().toLowerCase();
-  const displayName = (verified.name || 'Super Admin').slice(0, 80);
-  await db.batch(
-    [
-      {
-        sql: `INSERT INTO system_config (key, value_json, updated_by_uid, updated_at)
-              VALUES ('bootstrap', ?, ?, ?)
-              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
-                updated_by_uid = excluded.updated_by_uid, updated_at = excluded.updated_at`,
-        args: [
-          JSON.stringify({ initialized: true, superAdminUid: verified.sub, lockedAt: now }),
-          verified.sub,
-          now,
-        ],
-      },
-      {
-        sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
-                email_verified, parental_consent_at, created_at, updated_at, last_login_at)
-              VALUES (?, ?, ?, ?, 'SUPER_ADMIN', 'ACTIVE', 'google', 1, ?, ?, ?, ?)
-              ON CONFLICT(uid) DO UPDATE SET role = 'SUPER_ADMIN', status = 'ACTIVE',
-                email_verified = 1, updated_at = excluded.updated_at,
-                last_login_at = excluded.last_login_at`,
-        args: [
-          verified.sub,
-          sanitizeUsername(email.split('@')[0] || 'superadmin', verified.sub),
-          email,
-          displayName,
-          now,
-          existing?.createdAt || now,
-          now,
-          now,
-        ],
-      },
-    ],
-    'write'
-  );
-  await insertDefaultStudentState(db, verified.sub, displayName, 'P6');
-  await writeAudit(db, verified.sub, 'SUPER_ADMIN', 'OWNER_BOOTSTRAP_CLAIMED', verified.sub, 'Owner claimed SUPER_ADMIN via Turso');
-  const user = await getTursoUser(verified.sub, db);
-  if (!user) throw new Error('Bootstrap failed');
-  return user;
-}
-
-/**
- * Mirrors the old Firestore resolveFirebaseUserProfile rules on Turso:
- * SUSPENDED rejected, PENDING_APPROVAL auto-activates when email verified,
- * ADMIN/SUPER_ADMIN require verified email, new users are STUDENT/PARENT only,
- * verified deployment owner can claim one-time SUPER_ADMIN bootstrap.
- */
-export async function resolveProfile(
-  verified: VerifiedFirebaseIdToken,
-  defaults: SignupDefaults = {},
-  db: Client = getTursoClient()
-): Promise<ResolveProfileResult> {
-  await ensureTursoSchema(db);
-  const existing = await getTursoUser(verified.sub, db);
-
-  if (existing) {
-    if (existing.status === 'SUSPENDED') {
-      throw new Error('บัญชีนี้ถูกระงับการใช้งานโดยผู้ดูแลระบบ กรุณาติดต่อผู้ดูแลระบบ');
-    }
-    if (existing.status === 'PENDING_APPROVAL') {
-      if (!verified.emailVerified) {
-        return {
-          user: null,
-          requiresEmailVerification: true,
-          requiresAdminApproval: true,
-          firebaseEmail: verified.email,
-          message:
-            'บัญชีนี้อยู่ในสถานะรออนุมัติ — สามารถกดลิงก์ยืนยันในอีเมลเพื่อเข้าใช้งานทันที หรือแจ้งผู้ดูแลระบบ (ADMIN) กดอนุมัติในหน้า Admin Center',
-        };
-      }
-      await db.execute({
-        sql: `UPDATE users SET status = 'ACTIVE', email_verified = 1, updated_at = ?, last_login_at = ? WHERE uid = ?`,
-        args: [nowIso(), nowIso(), verified.sub],
-      });
-      existing.status = 'ACTIVE';
-      existing.emailVerified = true;
-    }
-    if ((existing.role === 'ADMIN' || existing.role === 'SUPER_ADMIN') && !verified.emailVerified) {
-      return {
-        user: null,
-        requiresEmailVerification: true,
-        firebaseEmail: verified.email,
-        message: 'บัญชีผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) ต้องยืนยันอีเมลก่อนเข้าใช้งาน',
-      };
-    }
-    // Throttle last_login writes: only when older than one hour.
-    const lastMs = existing.lastLoginAt ? Date.parse(existing.lastLoginAt) : 0;
-    if (!lastMs || Date.now() - lastMs > 60 * 60 * 1000) {
-      await db.execute({
-        sql: 'UPDATE users SET last_login_at = ?, email_verified = ? WHERE uid = ?',
-        args: [nowIso(), verified.emailVerified ? 1 : 0, verified.sub],
-      });
-      existing.lastLoginAt = nowIso();
-    }
-    existing.emailVerified = verified.emailVerified;
-    return { user: existing };
-  }
-
-  // New account. Owner bootstrap first (cutover before Firestore restore:
-  // the owner must be able to regain SUPER_ADMIN on the empty Turso DB).
-  if (isOwner(verified)) {
-    const status = await getBootstrapStatus(db);
-    if (!status.hasSuperAdmin) {
-      if (defaults.autoClaimOwnerBootstrap) {
-        return { user: await claimOwnerBootstrap(verified, db) };
-      }
-      return {
-        user: null,
-        needsOwnerBootstrap: true,
-        firebaseEmail: verified.email,
-        message: 'ตรวจพบเจ้าของระบบที่ยืนยันตัวตนแล้ว พร้อมตั้งค่า SUPER_ADMIN คนแรกอย่างปลอดภัย',
-      };
-    }
-  }
-
-  const safeRole: 'STUDENT' | 'PARENT' = defaults.role === 'PARENT' ? 'PARENT' : 'STUDENT';
-  const gradeLevel: 'P4' | 'P5' | 'P6' =
-    defaults.gradeLevel === 'P4' || defaults.gradeLevel === 'P5' ? defaults.gradeLevel : 'P6';
-  const email = (verified.email || `${verified.sub}@users.local`).trim().toLowerCase();
-  const displayName = (defaults.displayName || verified.name || email.split('@')[0] || 'นักเรียน').slice(0, 80);
-  const username = await makeUniqueUsername(
-    sanitizeUsername(defaults.username || email.split('@')[0] || verified.sub, verified.sub),
-    verified.sub,
-    db
-  );
-  const provider = defaults.authProvider || 'google';
-  const now = nowIso();
-  const status: TursoStatus = verified.emailVerified ? 'ACTIVE' : 'PENDING_APPROVAL';
-
-  await db.execute({
-    sql: `INSERT OR IGNORE INTO users (uid, username, email, display_name, role, status, auth_provider,
-            email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
-            created_at, updated_at, last_login_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-    args: [
-      verified.sub,
-      username,
-      email,
-      displayName,
-      safeRole,
-      status,
-      provider,
-      verified.emailVerified ? 1 : 0,
-      now,
-      safeRole === 'STUDENT' ? gradeLevel : null,
-      safeRole === 'STUDENT' ? bangkokAcademicYear() : null,
-      now,
-      now,
-      now,
-    ],
-  });
-  await insertDefaultStudentState(db, verified.sub, displayName, gradeLevel);
-  await writeAudit(db, verified.sub, safeRole, 'USER_REGISTERED', verified.sub, `New ${safeRole} account provisioned via ${provider}`);
-
-  if (!verified.emailVerified) {
-    return {
-      user: null,
-      requiresEmailVerification: true,
-      requiresAdminApproval: true,
-      firebaseEmail: verified.email,
-      message:
-        'สร้างบัญชีสำเร็จแล้ว (สถานะ: รออนุมัติ) — สามารถคลิกลิงก์ยืนยันในอีเมล หรือแจ้งผู้ดูแลระบบ (ADMIN) กดอนุมัติในหน้า Admin Center ได้ทันที',
-    };
-  }
-  const created = await getTursoUser(verified.sub, db);
-  return { user: created };
-}
-
-/* ==================== STUDENT STATE ==================== */
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;

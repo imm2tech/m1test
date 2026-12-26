@@ -26,7 +26,6 @@ import {
   validateUsername,
   verifyPassword,
 } from './authCrypto.ts';
-import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createTursoRouter } from './tursoRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
@@ -65,7 +64,7 @@ interface RateBucket {
 
 export interface ApiRouterOptions {
   /** Optional override for Google ID token verifier in automated tests */
-  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  googleTokenVerifier?: unknown;
   /** Optional override for Firebase Bearer principal resolver in automated tests */
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
   /** Optional callback invoked with the MultiplayerHub so server.ts can attach WebSocket upgrades */
@@ -126,7 +125,6 @@ function clearSessionCookie(res: Response): void {
 export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}): Router {
   const router = express.Router();
   const rateBuckets = new Map<string, RateBucket>();
-  const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
 
   const logAudit = (params: {
     actorUserId?: string | null;
@@ -418,6 +416,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     };
   };
 
+  // Turso API mounted BEFORE legacy routes so migrated endpoints win
+  // collisions (auth login/register/logout/me, admin users/audit/security).
+  // Unmatched paths fall through to the legacy routes below.
+  router.use(
+    createTursoRouter({
+      googleTokenVerifier: options.googleTokenVerifier,
+    })
+  );
+
   /* ==================== HEALTH & BOOTSTRAP ==================== */
   const serverStartedAt = new Date().toISOString();
   let serverAppVersion = '3.3.0';
@@ -571,17 +578,9 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
     if (envSecret.length > 0) {
       const secretOk = providedSecret.length > 0 && timingSafeStringEqual(providedSecret, envSecret);
-      let ownerTokenOk = false;
-      if (!secretOk && googleIdToken.length > 0) {
-        try {
-          const verified = await verifyGoogleToken(googleIdToken);
-          ownerTokenOk =
-            verified.emailVerified === true &&
-            verified.email.trim().toLowerCase() === deploymentOwnerEmail;
-        } catch {
-          ownerTokenOk = false;
-        }
-      }
+      const ownerTokenOk = false;
+      void googleIdToken;
+      void deploymentOwnerEmail;
       if (!secretOk && !ownerTokenOk) {
         logAudit({
           eventType: 'BOOTSTRAP_SECRET_INVALID',
@@ -890,127 +889,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
    * Google Sign-In for Students/Parents/Users (STRICTLY separate from Admin Drive/Sheets OAuth).
    * Verifies real Firebase ID Token RS256 signature against Google public x509 certs.
    */
-  router.post('/auth/google', async (req, res) => {
-    const ip = getClientIp(req);
-    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-    const requestedRole = String(req.body?.role || 'STUDENT').toUpperCase();
-    const rememberMe = Boolean(req.body?.rememberMe);
-    const parentalConsentAccepted = Boolean(req.body?.parentalConsentAccepted);
-
-    if (!idToken) {
-      return res.status(400).json({ error: 'Missing Google ID token' });
-    }
-    if (requestedRole !== 'STUDENT' && requestedRole !== 'PARENT') {
-      logAudit({
-        eventType: 'PRIVILEGE_ESCALATION_GOOGLE',
-        status: 'BLOCKED',
-        ipAddress: ip,
-        detail: `Blocked Google sign-in role escalation attempt: ${requestedRole}`,
-      });
-      return res.status(403).json({ error: 'Cannot self-assign privileged role via Google Sign-In' });
-    }
-
-    try {
-      const verified = await verifyGoogleToken(idToken);
-      let userRow = db
-        .prepare('SELECT * FROM users WHERE google_sub = ? OR email = ?')
-        .get(verified.sub, verified.email) as unknown as DbUserRow | undefined;
-
-      const nowIso = new Date().toISOString();
-      let isNewAccount = false;
-
-      if (!userRow) {
-        isNewAccount = true;
-        const userId = `usr_${crypto.randomUUID()}`;
-        const baseUsername = normalizeUsername(verified.email.split('@')[0].replace(/[^a-z0-9._-]/g, '')) || 'user';
-        let candidate = baseUsername.slice(0, 24);
-        if (candidate.length < 3) candidate = `${candidate}_u1`;
-        const dupUser = db.prepare('SELECT id FROM users WHERE username = ?').get(candidate);
-        if (dupUser) {
-          candidate = `${candidate.slice(0, 20)}_${crypto.randomBytes(2).toString('hex')}`;
-        }
-
-        db.prepare(`
-          INSERT INTO users (
-            id, username, email, display_name, role, status, auth_provider, google_sub,
-            email_verified, parental_consent_accepted, parental_consent_at,
-            created_at, updated_at, last_login_at
-          ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'google', ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          userId,
-          candidate,
-          verified.email,
-          verified.name,
-          requestedRole,
-          verified.sub,
-          verified.emailVerified ? 1 : 0,
-          parentalConsentAccepted ? 1 : 0,
-          parentalConsentAccepted ? nowIso : null,
-          nowIso,
-          nowIso,
-          nowIso
-        );
-
-        if (requestedRole === 'STUDENT') {
-          ensureStudentStateRow(userId, verified.name);
-        }
-        userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as DbUserRow;
-      } else {
-        if (userRow.status === 'SUSPENDED') {
-          logAudit({
-            actorUserId: userRow.id,
-            actorRole: userRow.role,
-            eventType: 'GOOGLE_LOGIN_SUSPENDED',
-            targetId: userRow.id,
-            status: 'BLOCKED',
-            ipAddress: ip,
-            detail: 'Suspended user attempted Google Sign-In',
-          });
-          return res.status(403).json({ error: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' });
-        }
-
-        const nextProvider = userRow.auth_provider === 'password' ? 'hybrid' : userRow.auth_provider;
-        db.prepare(`
-          UPDATE users
-          SET google_sub = COALESCE(google_sub, ?),
-              auth_provider = ?,
-              email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
-              last_login_at = ?,
-              updated_at = ?
-          WHERE id = ?
-        `).run(verified.sub, nextProvider, verified.emailVerified ? 1 : 0, nowIso, nowIso, userRow.id);
-        userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id) as unknown as DbUserRow;
-      }
-
-      const session = createSession(userRow.id, rememberMe, req);
-      setSessionCookie(res, session.token, rememberMe);
-
-      logAudit({
-        actorUserId: userRow.id,
-        actorRole: userRow.role,
-        eventType: 'GOOGLE_LOGIN_SUCCESS',
-        targetId: userRow.id,
-        status: 'SUCCESS',
-        ipAddress: ip,
-        detail: `Google Sign-In verified (${userRow.email}, new=${isNewAccount})`,
-      });
-
-      return res.json({
-        user: toPublicUser(userRow),
-        sessionToken: session.token,
-        expiresAt: session.expiresAt,
-        isNewAccount,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google token verification failed';
-      logAudit({
-        eventType: 'GOOGLE_LOGIN_FAILED',
-        status: 'FAILURE',
-        ipAddress: ip,
-        detail: msg,
-      });
-      return res.status(401).json({ error: `ยืนยันตัวตน Google ไม่สำเร็จ: ${msg}` });
-    }
+  router.post('/auth/google', async (_req, res) => {
+    return res.status(410).json({ error: 'ปิดการเข้าสู่ระบบด้วย Google แล้ว กรุณาใช้ชื่อผู้ใช้และรหัสผ่าน' });
   });
 
   /* ==================== SESSION, VERIFICATION & RECOVERY ==================== */
@@ -2516,22 +2396,22 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       .toLowerCase();
     const authHeader = req.headers.authorization || '';
     if (!authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Firebase ID token required for migration export' });
+      return res.status(401).json({ error: 'Session token required for migration export' });
     }
     const idToken = authHeader.slice(7).trim();
     try {
-      const verified = await verifyGoogleToken(idToken);
-      if (!verified.emailVerified || verified.email.trim().toLowerCase() !== deploymentOwnerEmail) {
+      const principal = await resolveFirebaseBearerPrincipal(idToken);
+      if (principal.role !== 'SUPER_ADMIN' || principal.email.trim().toLowerCase() !== deploymentOwnerEmail) {
         logAudit({
           eventType: 'MIGRATION_EXPORT_DENIED',
           status: 'BLOCKED',
           ipAddress: getClientIp(req),
-          detail: `Unauthorized migration export attempt by ${verified.email}`,
+          detail: `Unauthorized migration export attempt by ${principal.email}`,
         });
-        return res.status(403).json({ error: 'Only the verified deployment owner may export SQLite migration data' });
+        return res.status(403).json({ error: 'Only the deployment owner may export SQLite migration data' });
       }
     } catch {
-      return res.status(401).json({ error: 'Invalid or expired Firebase ID token' });
+      return res.status(401).json({ error: 'Invalid or expired session' });
     }
 
     const userRows = db
@@ -2590,13 +2470,6 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const checksum = sha256Hex(JSON.stringify(payloadBody));
     return res.json({ ...payloadBody, checksum });
   });
-
-  // Phase 1 Turso API (profile / student state / settings / announcements / restore import)
-  router.use(
-    createTursoRouter({
-      googleTokenVerifier: options.googleTokenVerifier,
-    })
-  );
 
   // V3.0.4 Server-Only Protected Question Bank & Secure Exam Engine API
   router.use(

@@ -133,6 +133,16 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_parent_links_student ON parent_links(student_uid, status)`,
   `CREATE INDEX IF NOT EXISTS idx_parent_links_parent ON parent_links(parent_uid, status)`,
+  `CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY,
+    user_uid TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT,
+    last_seen_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_uid, revoked_at)`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,
@@ -150,6 +160,18 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
     schemaReady = (async () => {
       for (const sql of TURSO_SCHEMA_STATEMENTS) {
         await db.execute(sql);
+      }
+      // Phase 3 own-auth columns; ALTER is not idempotent in SQLite, so
+      // ignore duplicate-column errors on already-migrated databases.
+      for (const sql of [
+        'ALTER TABLE users ADD COLUMN password_hash TEXT',
+        'ALTER TABLE users ADD COLUMN password_salt TEXT',
+      ]) {
+        try {
+          await db.execute(sql);
+        } catch (err) {
+          if (!/duplicate column/i.test(err instanceof Error ? err.message : '')) throw err;
+        }
       }
     })().catch((err) => {
       schemaReady = null;

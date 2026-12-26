@@ -42,6 +42,7 @@ import {
   linkParentWithCodeFirestore,
   listCurrentFirebaseSessionSummary,
   loadStudentStateFirestore,
+  claimOwnerPasswordPersistent,
   loginEmailPasswordPersistent,
   logoutPersistent,
   queueAdminQuestionsFirestore,
@@ -82,6 +83,7 @@ export const claimOwnerSuperAdminBootstrap = (): Promise<AuthUser> =>
 export const signInWithGooglePersistent = signInGooglePersistent;
 export const registerWithEmailPassword = registerEmailPasswordPersistent;
 export const loginWithEmailPassword = loginEmailPasswordPersistent;
+export const claimOwnerPassword = claimOwnerPasswordPersistent;
 export const resendVerificationEmail = resendVerificationEmailPersistent;
 export const reloadEmailVerificationStatus = reloadEmailVerificationStatusPersistent;
 export const sendFirebasePasswordReset = sendPasswordResetPersistent;
