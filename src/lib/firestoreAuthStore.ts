@@ -526,14 +526,65 @@ export async function adminSendUserPasswordResetFirestore(
   }
   return { ok: true, message: `ส่งลิงก์ตั้งรหัสผ่านใหม่ไปยัง ${res.email} เรียบร้อยแล้ว` };
 }
-export async function adminCreateUserWithPasswordFirestore(_payload: {
+export async function adminCreateUserWithPasswordFirestore(payload: {
   username: string;
   email: string;
   displayName: string;
   password: string;
   role: 'STUDENT' | 'PARENT' | 'ADMIN';
 }): Promise<{ ok: true; user: AuthUser; message: string }> {
-  throw phase2Error();
+  const actor = cachedCurrentUser;
+  if (!firebaseAuth.currentUser || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
+    throw new Error('เฉพาะผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) เท่านั้นที่สร้างบัญชีผู้ใช้พร้อมรหัสผ่านได้');
+  }
+  if (payload.role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
+    throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่สร้างบัญชี ADMIN ได้');
+  }
+  const email = payload.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+    throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+  }
+  if (!payload.displayName.trim()) throw new Error('กรุณาระบุชื่อแสดงผลของผู้ใช้');
+  if (payload.password.length < 6) throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  if (payload.password.length > 128) throw new Error('รหัสผ่านต้องไม่เกิน 128 ตัวอักษร');
+  const apiKey = (firebaseClientConfig as { apiKey?: string }).apiKey;
+  if (!apiKey) throw new Error('ไม่พบการตั้งค่า Firebase สำหรับสร้างบัญชี');
+  // REST signUp creates the Firebase account without touching the admin session.
+  const signUpRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: payload.password, returnSecureToken: false }),
+    }
+  );
+  const signUpData = await signUpRes.json().catch(() => ({}));
+  if (!signUpRes.ok || typeof signUpData.localId !== 'string') {
+    const code = String(signUpData?.error?.message || '');
+    if (code.includes('EMAIL_EXISTS')) throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาใช้อีเมลอื่นหรืออนุมัติบัญชีเดิมในรายชื่อผู้ใช้');
+    if (code.includes('WEAK_PASSWORD')) throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+    throw new Error('สร้างบัญชีใน Firebase ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+  }
+  return apiFetch<{ ok: true; user: AuthUser; message: string }>('/api/admin/users/create-record', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: signUpData.localId,
+      email,
+      username: payload.username,
+      displayName: payload.displayName,
+      role: payload.role,
+    }),
+  });
+}
+
+export async function adminSetUsernameFirestore(
+  userId: string,
+  username: string
+): Promise<{ ok: boolean; user: AuthUser }> {
+  return apiFetch<{ ok: boolean; user: AuthUser }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/username`,
+    { method: 'POST', body: JSON.stringify({ username }) }
+  );
 }
 export async function adminListParentLinksFirestore(): Promise<{
   links: AdminParentLinkRecord[];
@@ -876,9 +927,22 @@ export async function loginEmailPasswordPersistent(payload: {
   rememberMe: boolean;
 }): Promise<PersistentAuthResult> {
   checkClientLoginRateLimit();
-  const email = payload.identifier.trim().toLowerCase();
+  let email = payload.identifier.trim().toLowerCase();
   if (!email.includes('@')) {
-    throw new Error('กรุณากรอกอีเมลที่ใช้สมัครสมาชิก (เช่น student@example.com) หรือใช้ปุ่ม Sign in with Google');
+    const lookupRes = await fetch('/api/auth/username-lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+      body: JSON.stringify({ username: email }),
+    }).catch(() => null);
+    const lookupData = lookupRes ? await lookupRes.json().catch(() => ({})) : {};
+    if (!lookupRes?.ok || typeof lookupData.email !== 'string') {
+      throw new Error(
+        typeof lookupData.error === 'string'
+          ? lookupData.error
+          : 'ไม่พบชื่อผู้ใช้นี้ กรุณาตรวจสอบชื่อผู้ใช้หรือใช้อีเมลเข้าสู่ระบบ'
+      );
+    }
+    email = lookupData.email.trim().toLowerCase();
   }
   try {
     await applySafeAuthPersistence(firebaseAuth, payload.rememberMe);

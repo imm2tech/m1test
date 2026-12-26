@@ -66,7 +66,7 @@ function bangkokAcademicYear(now = new Date()): number {
   return month >= 5 ? year : year - 1;
 }
 
-function sanitizeUsername(raw: string, fallbackUid: string): string {
+export function sanitizeUsername(raw: string, fallbackUid: string): string {
   const cleaned = (raw || '')
     .trim()
     .toLowerCase()
@@ -100,6 +100,42 @@ function rowToUser(row: Row): TursoAuthUser {
     updatedAt: String(row.updated_at || nowIso()),
     lastLoginAt: typeof row.last_login_at === 'string' ? row.last_login_at : null,
   };
+}
+
+export async function lookupEmailByUsername(
+  usernameRaw: string,
+  db: Client = getTursoClient()
+): Promise<string | null> {
+  await ensureTursoSchema(db);
+  const username = sanitizeUsername(usernameRaw || '', '');
+  if (!username || username.startsWith('user_')) return null;
+  const res = await db.execute({
+    sql: `SELECT email FROM users WHERE username = ? AND email IS NOT NULL AND email <> '' LIMIT 1`,
+    args: [username],
+  });
+  const email = res.rows[0]?.email;
+  return typeof email === 'string' && email ? email.trim().toLowerCase() : null;
+}
+
+export async function isUsernameTaken(
+  username: string,
+  exceptUid: string | null,
+  db: Client = getTursoClient()
+): Promise<boolean> {
+  await ensureTursoSchema(db);
+  const res = exceptUid
+    ? await db.execute({ sql: 'SELECT uid FROM users WHERE username = ? AND uid <> ? LIMIT 1', args: [username, exceptUid] })
+    : await db.execute({ sql: 'SELECT uid FROM users WHERE username = ? LIMIT 1', args: [username] });
+  return Boolean(res.rows[0]);
+}
+
+async function makeUniqueUsername(base: string, uid: string, db: Client): Promise<string> {
+  let candidate = base;
+  for (let i = 2; i <= 50; i++) {
+    if (!(await isUsernameTaken(candidate, uid, db))) return candidate;
+    candidate = `${base.slice(0, 34)}_${i}`;
+  }
+  return sanitizeUsername(`${base}_${uid.slice(0, 8)}`, uid);
 }
 
 export async function getTursoUser(
@@ -361,7 +397,11 @@ export async function resolveProfile(
     defaults.gradeLevel === 'P4' || defaults.gradeLevel === 'P5' ? defaults.gradeLevel : 'P6';
   const email = (verified.email || `${verified.sub}@users.local`).trim().toLowerCase();
   const displayName = (defaults.displayName || verified.name || email.split('@')[0] || 'นักเรียน').slice(0, 80);
-  const username = sanitizeUsername(defaults.username || email.split('@')[0] || verified.sub, verified.sub);
+  const username = await makeUniqueUsername(
+    sanitizeUsername(defaults.username || email.split('@')[0] || verified.sub, verified.sub),
+    verified.sub,
+    db
+  );
   const provider = defaults.authProvider || 'google';
   const now = nowIso();
   const status: TursoStatus = verified.emailVerified ? 'ACTIVE' : 'PENDING_APPROVAL';

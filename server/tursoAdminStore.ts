@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
-import { getStudentState, getTursoUser } from './tursoStore.ts';
+import { getStudentState, getTursoUser, isUsernameTaken, sanitizeUsername } from './tursoStore.ts';
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
 
 /**
@@ -260,6 +260,63 @@ export async function adminAuthorizePasswordReset(
     `Authorized Firebase password reset link for ${target.email}`
   );
   return { ok: true, email: target.email.trim().toLowerCase() };
+}
+
+export async function adminCreateUserRecord(
+  actor: TursoAuthUser,
+  payload: { uid: string; email: string; username: string; displayName: string; role: string; gradeLevel?: string },
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  const role = String(payload.role || 'STUDENT');
+  if (!['STUDENT', 'PARENT', 'ADMIN'].includes(role)) throw new Error('บทบาทผู้ใช้ไม่ถูกต้อง');
+  if (role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
+    throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่สร้างบัญชี ADMIN ได้');
+  }
+  const uid = String(payload.uid || '').trim();
+  const email = String(payload.email || '').trim().toLowerCase();
+  if (!uid || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('ข้อมูลบัญชีไม่ถูกต้อง');
+  const username = sanitizeUsername(payload.username || email.split('@')[0], uid);
+  if (await isUsernameTaken(username, uid, db)) throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  const displayName = String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) || username;
+  const gradeLevel = ['P4', 'P5', 'P6'].includes(String(payload.gradeLevel)) ? String(payload.gradeLevel) : 'P6';
+  const now = nowIso();
+  const existing = await getTursoUser(uid, db);
+  if (existing) throw new Error('บัญชีนี้มีอยู่ในระบบแล้ว');
+  await db.execute({
+    sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
+            email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
+            created_at, updated_at, last_login_at)
+          VALUES (?, ?, ?, ?, ?, 'ACTIVE', 'password', 0, ?, ?, ?, 1, ?, ?, ?)`,
+    args: [uid, username, email, displayName, role, now,
+      role === 'STUDENT' ? gradeLevel : null,
+      role === 'STUDENT' ? bangkokAcademicYear() : null, now, now, now],
+  });
+  await writeAudit(db, actor, 'ADMIN_CREATE_USER', uid, `Created ${role} account ${username} (${email})`);
+  const user = await getTursoUser(uid, db);
+  return { ok: true, user, message: `สร้างบัญชี ${username} สำเร็จ ใช้งานได้ทันที` };
+}
+
+export async function adminSetUsername(
+  actor: TursoAuthUser,
+  targetUid: string,
+  usernameRaw: string,
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  const target = await requireTarget(targetUid, db);
+  assertCanManageTarget(actor, target);
+  const username = sanitizeUsername(String(usernameRaw || ''), '');
+  if (!username || username.startsWith('user_') || username.length < 3) {
+    throw new Error('ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร ใช้ a-z 0-9 _ . - เท่านั้น');
+  }
+  if (await isUsernameTaken(username, target.id, db)) {
+    throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  }
+  const now = nowIso();
+  await db.execute({ sql: 'UPDATE users SET username = ?, updated_at = ? WHERE uid = ?', args: [username, now, target.id] });
+  await writeAudit(db, actor, 'ADMIN_SET_USERNAME', target.id, `Set username of ${target.email} to ${username}`);
+  return { ok: true, user: { ...target, username, updatedAt: now } };
 }
 
 /* ==================== AUDIT / SECURITY ==================== */

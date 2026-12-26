@@ -12,12 +12,15 @@ import {
   getTursoUser,
   importFirestoreBackup,
   listAnnouncements,
+  lookupEmailByUsername,
   resolveProfile,
   saveStudentState,
 } from './tursoStore.ts';
 import type { FirestoreImportPayload, SignupDefaults, TursoAuthUser } from './tursoStore.ts';
 import {
   adminAuthorizePasswordReset,
+  adminCreateUserRecord,
+  adminSetUsername,
   adminGetAuditLogs,
   adminGetSecuritySummary,
   adminGetStudentInsight,
@@ -115,7 +118,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
           });
         }
         const message = err instanceof Error ? err.message : 'Internal error';
-        const code = /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
+        const code = /ถูกใช้แล้ว/.test(message) ? 409 : /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
           ? 403
           : /ไม่พบ/.test(message)
             ? 404
@@ -123,6 +126,18 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         return res.status(code).json({ error: message });
       }
     };
+
+  const lookupHits = new Map<string, number[]>();
+  router.post('/auth/username-lookup', handle(async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const hits = (lookupHits.get(ip) || []).filter((ts) => now - ts < 60_000);
+    if (hits.length >= 20) return res.status(429).json({ error: 'ลองบ่อยเกินไป กรุณารอสักครู่' });
+    hits.push(now); lookupHits.set(ip, hits);
+    const email = await lookupEmailByUsername(String(req.body?.username || ''));
+    if (!email) return res.status(404).json({ error: 'ไม่พบชื่อผู้ใช้นี้ กรุณาตรวจสอบชื่อผู้ใช้หรือใช้อีเมลเข้าสู่ระบบ' });
+    res.json({ email });
+  }));
 
   router.post(
     '/auth/resolve-profile',
@@ -255,6 +270,14 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, handle(async (req, res) => {
     res.json(await adminAuthorizePasswordReset(req.tursoUser!, req.params.uid));
+  }));
+
+  router.post('/admin/users/create-record', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminCreateUserRecord(req.tursoUser!, req.body || {}));
+  }));
+
+  router.post('/admin/users/:uid/username', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUsername(req.tursoUser!, req.params.uid, req.body?.username));
   }));
 
   router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {

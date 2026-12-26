@@ -553,15 +553,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
 
               <div className="relative py-1 text-center text-xs text-slate-400">
-                <span className="bg-white px-2">หรือเข้าสู่ระบบด้วยอีเมลและรหัสผ่าน</span>
+                <span className="bg-white px-2">หรือเข้าสู่ระบบด้วยชื่อผู้ใช้/อีเมลและรหัสผ่าน</span>
               </div>
 
               <form onSubmit={handlePasswordLogin} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">อีเมล</label>
+                  <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ หรือ อีเมล</label>
                   <input
                     required
-                    type="email"
+                    type="text" autoComplete="username"
                     autoComplete="email"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
@@ -598,7 +598,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
                 >
                   <LogIn className="h-4 w-4" />
-                  {busy ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบด้วยอีเมล'}
+                  {busy ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบ'}
                 </button>
               </form>
 

@@ -49,6 +49,7 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     last_login_at TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(username) WHERE username IS NOT NULL AND username <> ''`,
   `CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status)`,
   `CREATE TABLE IF NOT EXISTS student_states (
     uid TEXT PRIMARY KEY,
