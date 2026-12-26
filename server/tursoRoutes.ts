@@ -157,42 +157,126 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     };
 
 
-  const loginHits = new Map<string, number[]>();
-  const loginRateLimit = (req: TursoRequest, res: Response): boolean => {
-    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
-    const now = Date.now();
-    const hits = (loginHits.get(ip) || []).filter((ts) => now - ts < 10 * 60_000);
-    if (hits.length >= 20) {
-      res.status(429).json({ error: 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+  // Family-friendly login limiter: count only FAILED attempts, keyed by
+  // username+IP so one person's typos never lock out the other person on
+  // the same home IP. 10 failures within 5 minutes locks that
+  // username+IP for 2 minutes; a successful login clears the counter.
+  const LOGIN_FAIL_LIMIT = 10;
+  const LOGIN_FAIL_WINDOW_MS = 5 * 60_000;
+  const LOGIN_LOCK_MS = 2 * 60_000;
+  interface LoginFailBucket { failures: number[]; lockedUntil: number }
+  const loginFailures = new Map<string, LoginFailBucket>();
+
+  const clientIp = (req: TursoRequest): string =>
+    String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+
+  const loginKey = (req: TursoRequest, identifier: string): string =>
+    `${clientIp(req)}:${String(identifier || '').trim().toLowerCase()}`;
+
+  const sendLoginLocked = (res: Response, lockedUntil: number): void => {
+    const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+    const minutes = Math.floor(retryAfterSeconds / 60);
+    const seconds = retryAfterSeconds % 60;
+    const waitText = minutes > 0 ? `${minutes} นาที ${seconds} วินาที` : `${seconds} วินาที`;
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      error: `พยายามเข้าสู่ระบบผิดหลายครั้ง กรุณารออีก ${waitText}แล้วลองใหม่`,
+      retryAfterSeconds,
+    });
+  };
+
+  // Returns false (and responds 429) when this username+IP is locked.
+  const checkLoginLock = (req: TursoRequest, res: Response, identifier: string): boolean => {
+    const bucket = loginFailures.get(loginKey(req, identifier));
+    if (bucket && bucket.lockedUntil > Date.now()) {
+      sendLoginLocked(res, bucket.lockedUntil);
       return false;
     }
-    hits.push(now); loginHits.set(ip, hits);
     return true;
   };
 
+  // Records one failed attempt. Returns true when this failure just
+  // triggered the lock (caller should respond 429 instead of 401).
+  const recordLoginFailure = (req: TursoRequest, res: Response, identifier: string): boolean => {
+    const key = loginKey(req, identifier);
+    const now = Date.now();
+    const bucket = loginFailures.get(key) || { failures: [], lockedUntil: 0 };
+    bucket.failures = bucket.failures.filter((ts) => now - ts < LOGIN_FAIL_WINDOW_MS);
+    bucket.failures.push(now);
+    if (bucket.failures.length >= LOGIN_FAIL_LIMIT) {
+      bucket.lockedUntil = now + LOGIN_LOCK_MS;
+      bucket.failures = [];
+      loginFailures.set(key, bucket);
+      sendLoginLocked(res, bucket.lockedUntil);
+      return true;
+    }
+    loginFailures.set(key, bucket);
+    // Opportunistic prune so the map cannot grow unbounded.
+    if (loginFailures.size > 1000) {
+      for (const [k, v] of loginFailures) {
+        if (v.lockedUntil <= now && v.failures.every((ts) => now - ts >= LOGIN_FAIL_WINDOW_MS)) {
+          loginFailures.delete(k);
+        }
+      }
+    }
+    return false;
+  };
+
+  const clearLoginFailures = (req: TursoRequest, identifier: string): void => {
+    loginFailures.delete(loginKey(req, identifier));
+  };
+
+  const isCredentialFailure = (err: unknown): boolean =>
+    err instanceof Error && /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(err.message);
+
   router.post('/auth/login', handle(async (req, res) => {
-    if (!loginRateLimit(req, res)) return;
-    const result = await loginWithPassword(
-      String(req.body?.identifier || ''),
-      String(req.body?.password || ''),
-      req.body?.rememberMe !== false
-    );
+    const identifier = String(req.body?.identifier || '');
+    if (!checkLoginLock(req, res, identifier)) return;
+    let result;
+    try {
+      result = await loginWithPassword(
+        identifier,
+        String(req.body?.password || ''),
+        req.body?.rememberMe !== false
+      );
+    } catch (err) {
+      if (isCredentialFailure(err) && recordLoginFailure(req, res, identifier)) return;
+      throw err;
+    }
+    clearLoginFailures(req, identifier);
     setSessionCookie(res, result.token, result.expiresAt);
     res.json(result);
   }));
 
+  // Registration keeps its own generous per-IP attempt cap so it can
+  // never consume or trigger the login lock.
+  const registerHits = new Map<string, number[]>();
   router.post('/auth/register', handle(async (req, res) => {
-    if (!loginRateLimit(req, res)) return;
+    const ip = clientIp(req);
+    const now = Date.now();
+    const hits = (registerHits.get(ip) || []).filter((ts) => now - ts < 10 * 60_000);
+    if (hits.length >= 20) {
+      return res.status(429).json({ error: 'สมัครสมาชิกบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+    }
+    hits.push(now); registerHits.set(ip, hits);
     res.json(await registerWithPassword(req.body || {}));
   }));
 
   router.post('/auth/claim-owner-password', handle(async (req, res) => {
-    if (!loginRateLimit(req, res)) return;
-    const result = await claimOwnerPassword(
-      String(req.body?.identifier || ''),
-      String(req.body?.setupCode || ''),
-      String(req.body?.newPassword || '')
-    );
+    const identifier = String(req.body?.identifier || '');
+    if (!checkLoginLock(req, res, identifier)) return;
+    let result;
+    try {
+      result = await claimOwnerPassword(
+        identifier,
+        String(req.body?.setupCode || ''),
+        String(req.body?.newPassword || '')
+      );
+    } catch (err) {
+      if (isCredentialFailure(err) && recordLoginFailure(req, res, identifier)) return;
+      throw err;
+    }
+    clearLoginFailures(req, identifier);
     setSessionCookie(res, result.token, result.expiresAt);
     res.json(result);
   }));
@@ -226,15 +310,26 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json({ ok: true, message: 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง' });
   }));
 
-  const lookupHits = new Map<string, number[]>();
+  // Username lookup: count only misses (60/minute/IP) so normal family
+  // use is never blocked; found lookups clear nothing and cost nothing.
+  const lookupMisses = new Map<string, number[]>();
   router.post('/auth/username-lookup', handle(async (req, res) => {
-    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const ip = clientIp(req);
     const now = Date.now();
-    const hits = (lookupHits.get(ip) || []).filter((ts) => now - ts < 60_000);
-    if (hits.length >= 20) return res.status(429).json({ error: 'ลองบ่อยเกินไป กรุณารอสักครู่' });
-    hits.push(now); lookupHits.set(ip, hits);
+    const misses = (lookupMisses.get(ip) || []).filter((ts) => now - ts < 60_000);
+    if (misses.length >= 60) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((misses[0] + 60_000 - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        error: `ลองบ่อยเกินไป กรุณารออีก ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
+        retryAfterSeconds,
+      });
+    }
     const email = await lookupEmailByUsername(String(req.body?.username || ''));
-    if (!email) return res.status(404).json({ error: 'ไม่พบชื่อผู้ใช้นี้ กรุณาตรวจสอบชื่อผู้ใช้หรือใช้อีเมลเข้าสู่ระบบ' });
+    if (!email) {
+      misses.push(now); lookupMisses.set(ip, misses);
+      return res.status(404).json({ error: 'ไม่พบชื่อผู้ใช้นี้ กรุณาตรวจสอบชื่อผู้ใช้หรือใช้อีเมลเข้าสู่ระบบ' });
+    }
     res.json({ email });
   }));
 
