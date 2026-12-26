@@ -1,4 +1,4 @@
-import { ModuleKey, Question, SUBJECT_MAP, SubjectKey } from '../types/exam';
+import { ModuleKey, Question, SUBJECT_MAP, SubjectKey } from '../types/exam.ts';
 
 export interface TopicMiniLesson {
   id: string;
