@@ -17,6 +17,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
   Target,
   ToggleLeft,
@@ -37,6 +38,7 @@ import {
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
   DEFAULT_USER_GAME_GOAL,
+  ForceRefreshMode,
   GlobalLiveControlRecord,
   UserAlertSeverity,
   UserControlRecord,
@@ -167,6 +169,12 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   const [globalKillReason, setGlobalKillReason] = useState(
     'ผู้ดูแลระบบปิดลานเกมทั้งระบบชั่วคราว กรุณากลับไปทำข้อสอบก่อนครับ'
   );
+  const [forceRefreshModeDraft, setForceRefreshModeDraft] =
+    useState<ForceRefreshMode>('safe_after_exam');
+  const [forceRefreshReasonDraft, setForceRefreshReasonDraft] = useState(
+    'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ'
+  );
+  const [confirmForceRefreshOpen, setConfirmForceRefreshOpen] = useState(false);
 
   // Per-user modals: Alert Composer, Lock Modal, Per-User Game Access Modal, Game Goals Modal
   const [alertTargetUser, setAlertTargetUser] = useState<AuthUser | null>(null);
@@ -405,6 +413,32 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
       setNotice(`ส่งข้อความเตือนด่วนขึ้นหน้าจอทุกคนทันทีแล้ว (${res.connectedUsersCount} บัญชีออนไลน์)`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'ส่งข้อความเตือนทุกคนไม่สำเร็จ');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBroadcastForceRefresh = async () => {
+    setBusyKey('global_force_refresh');
+    setNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await adminUpdateGlobalLiveControl({
+        triggerForceRefresh: true,
+        forceRefreshMode: forceRefreshModeDraft,
+        forceRefreshReason:
+          forceRefreshReasonDraft.trim() ||
+          'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+      });
+      setGlobalControl(res.globalControl);
+      setConfirmForceRefreshOpen(false);
+      setNotice(
+        forceRefreshModeDraft === 'safe_after_exam'
+          ? `ส่งคำสั่งรีเฟรชหน้าจอนักเรียนทุกคนแบบปลอดภัย (รอส่งข้อสอบก่อน) เรียบร้อยแล้ว — ส่งสดถึง ${res.connectedUsersCount} บัญชีออนไลน์ + ซิงก์ผ่าน Cloud`
+          : `ส่งคำสั่งรีเฟรชด่วนทุกหน้าจอทันทีเรียบร้อยแล้ว — ส่งสดถึง ${res.connectedUsersCount} บัญชีออนไลน์ + ซิงก์ผ่าน Cloud`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ส่งคำสั่งรีเฟรชหน้าจอนักเรียนไม่สำเร็จ');
     } finally {
       setBusyKey(null);
     }
@@ -1035,6 +1069,171 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
               เขียนข้อความเตือนถึงทุกคนทันที
             </button>
           </div>
+        </div>
+
+        {/* Force Refresh Student Screens Broadcast + Auto-Update Status */}
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+            <div className="max-w-2xl space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-indigo-950">
+                <RefreshCw className="h-4 w-4 text-indigo-700" />
+                <span>สั่งรีเฟรชหน้าจอนักเรียนทุกคนรับโปรแกรมอัปเดต (Force Refresh Broadcast)</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600">
+                สั่งล้างแคช PWA และโหลดหน้าจอใหม่ให้เครื่องนักเรียน/ผู้ปกครองทุกคนแบบเรียลไทม์ (ไม่ส่งผลกับหน้าจอแอดมิน) พร้อมระบบตรวจจับเวอร์ชันใหม่อัตโนมัติเมื่อสลับแท็บหรือทุก 3 นาที
+              </p>
+              {globalControl.forceRefreshSeq > 0 && globalControl.forceRefreshTriggeredAt && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-indigo-800 tabular-nums">
+                  <span>
+                    ส่งคำสั่งรีเฟรชล่าสุด: <strong>{formatDateTimeTh(globalControl.forceRefreshTriggeredAt)}</strong>
+                  </span>
+                  <span>
+                    โหมด:{' '}
+                    <strong>
+                      {globalControl.forceRefreshMode === 'immediate_all'
+                        ? 'ด่วนทันทีทุกหน้าจอ'
+                        : 'ปลอดภัย (รอส่งข้อสอบก่อน)'}
+                    </strong>
+                  </span>
+                  {globalControl.forceRefreshByName && (
+                    <span>โดย: {globalControl.forceRefreshByName}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {canManageLiveControl && !confirmForceRefreshOpen && (
+                <button
+                  type="button"
+                  disabled={busyKey === 'global_force_refresh'}
+                  onClick={() => setConfirmForceRefreshOpen(true)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  สั่งรีเฟรชหน้าจอนักเรียนทุกคน
+                </button>
+              )}
+            </div>
+          </div>
+
+          {canManageLiveControl && (
+            <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-12">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-7">
+                <button
+                  type="button"
+                  onClick={() => setForceRefreshModeDraft('safe_after_exam')}
+                  className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition ${
+                    forceRefreshModeDraft === 'safe_after_exam'
+                      ? 'border-indigo-500 bg-white ring-1 ring-indigo-500'
+                      : 'border-slate-200 bg-white/70 hover:bg-white'
+                  }`}
+                >
+                  <ShieldCheck
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      forceRefreshModeDraft === 'safe_after_exam'
+                        ? 'text-indigo-700'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      ปลอดภัย: รอส่งข้อสอบก่อน (แนะนำ)
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600">
+                      หน้าปกติรีเฟรชทันทีใน 5 วิ · คนกำลังทำข้อสอบจะรีเฟรชให้อัตโนมัติทันทีหลังส่งข้อสอบ
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setForceRefreshModeDraft('immediate_all')}
+                  className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition ${
+                    forceRefreshModeDraft === 'immediate_all'
+                      ? 'border-rose-500 bg-white ring-1 ring-rose-500'
+                      : 'border-slate-200 bg-white/70 hover:bg-white'
+                  }`}
+                >
+                  <AlertTriangle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      forceRefreshModeDraft === 'immediate_all'
+                        ? 'text-rose-600'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      ด่วนพิเศษ: รีเฟรชทันทีทุกหน้าจอ
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600">
+                      นับถอยหลัง 5 วิแล้วล้างแคชรีเฟรชทุกหน้าจอนักเรียน/ผู้ปกครองทันที (รวมหน้าสอบ)
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              <div className="lg:col-span-5">
+                <label className="block text-[11px] font-semibold text-slate-700">
+                  ข้อความสั้นแจ้งอัปเดตบนหน้าจอนักเรียน
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={forceRefreshReasonDraft}
+                  onChange={(e) => setForceRefreshReasonDraft(e.target.value)}
+                  placeholder="เช่น อัปเดตฟีเจอร์และคลังโจทย์ใหม่..."
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-600"
+                />
+              </div>
+            </div>
+          )}
+
+          {canManageLiveControl && confirmForceRefreshOpen && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-300 bg-white px-3.5 py-2.5">
+              <div className="text-xs text-slate-800">
+                ยืนยันส่งคำสั่งล้างแคชและรีเฟรชหน้าจอนักเรียนทุกคนด้วยโหมด{' '}
+                <strong
+                  className={
+                    forceRefreshModeDraft === 'immediate_all' ? 'text-rose-700' : 'text-indigo-800'
+                  }
+                >
+                  {forceRefreshModeDraft === 'immediate_all'
+                    ? 'ด่วนพิเศษ (รีเฟรชทันทีทุกหน้าจอ)'
+                    : 'ปลอดภัย (รอส่งข้อสอบก่อน)'}
+                </strong>{' '}
+                ใช่หรือไม่?
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmForceRefreshOpen(false)}
+                  className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={busyKey === 'global_force_refresh'}
+                  onClick={() => void handleBroadcastForceRefresh()}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50 ${
+                    forceRefreshModeDraft === 'immediate_all'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-indigo-700 hover:bg-indigo-800'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      busyKey === 'global_force_refresh' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {busyKey === 'global_force_refresh'
+                    ? 'กำลังส่งคำสั่ง...'
+                    : 'ยืนยันส่งคำสั่งรีเฟรชทันที'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Mandatory Math Foundation Global Policy Bar */}

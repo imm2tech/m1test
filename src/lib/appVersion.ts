@@ -1,5 +1,6 @@
 import type { AcademicQcStatus } from '../types/exam';
 import { SCHEMA_VERSION } from './storageEngine';
+import type { ForceRefreshMode } from './userControlTypes';
 
 declare const __APP_VERSION__: string | undefined;
 declare const __APP_REVISION__: string | undefined;
@@ -17,6 +18,14 @@ export interface ClientBuildInfo {
   deployEnv: string;
 }
 
+export interface ServerForceRefreshInfo {
+  seq: number;
+  mode: ForceRefreshMode;
+  reason: string;
+  triggeredAt: string;
+  byName: string;
+}
+
 export interface ServerSystemVersionInfo {
   appVersion: string;
   appRevision?: string;
@@ -24,11 +33,13 @@ export interface ServerSystemVersionInfo {
   schemaVersion?: string;
   runtimeEnv: string;
   commitSha: string;
+  clientBundleHash?: string;
   startedAt: string;
   lastUpdatedAt?: string;
   lastBankUpdatedAt?: string | null;
   lastMigrationKey?: string | null;
   lastMigrationAppliedAt?: string | null;
+  forceRefresh?: ServerForceRefreshInfo;
   questionBank: {
     total: number;
     activeCount: number;
@@ -63,7 +74,13 @@ export const CLIENT_BUILD_INFO: ClientBuildInfo = {
 
 export async function fetchServerSystemVersion(): Promise<ServerSystemVersionInfo | null> {
   try {
-    const res = await fetch('/api/system/version', { credentials: 'include' });
+    const res = await fetch(`/api/system/version?_t=${Date.now()}`, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+      },
+    });
     if (!res.ok) return null;
     return (await res.json()) as ServerSystemVersionInfo;
   } catch {

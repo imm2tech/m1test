@@ -30,7 +30,7 @@ import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
 import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
-import { createUserControlRouter } from './userControlRoutes.ts';
+import { createUserControlRouter, getGlobalLiveControlFromDb } from './userControlRoutes.ts';
 import { createMathFoundationRouter } from './mathFoundationRoutes.ts';
 import { createEnglishFoundationRouter } from './englishFoundationRoutes.ts';
 import { createScienceFoundationRouter } from './scienceFoundationRoutes.ts';
@@ -432,6 +432,34 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const lastUpdatedAt =
       timestampCandidates.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? serverStartedAt;
 
+    let clientBundleHash = '';
+    try {
+      const distIndexPath = path.resolve(process.cwd(), 'dist', 'index.html');
+      if (fs.existsSync(distIndexPath)) {
+        const html = fs.readFileSync(distIndexPath, 'utf8');
+        const assetMatches = Array.from(
+          html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/gi),
+          (m) => m[1]
+        );
+        const uniqueSorted = Array.from(new Set(assetMatches)).sort();
+        if (uniqueSorted.length > 0) {
+          clientBundleHash = crypto
+            .createHash('sha256')
+            .update(uniqueSorted.join('|'))
+            .digest('hex')
+            .slice(0, 12);
+        }
+      }
+    } catch {
+      clientBundleHash = '';
+    }
+
+    const globalLive = getGlobalLiveControlFromDb(db);
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     res.json({
       appVersion: serverAppVersion,
       appRevision: serverAppRevision,
@@ -439,11 +467,19 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       schemaVersion: LEGACY_SCHEMA_VERSION,
       runtimeEnv,
       commitSha,
+      clientBundleHash,
       startedAt: serverStartedAt,
       lastUpdatedAt,
       lastBankUpdatedAt,
       lastMigrationKey,
       lastMigrationAppliedAt,
+      forceRefresh: {
+        seq: globalLive.forceRefreshSeq,
+        mode: globalLive.forceRefreshMode,
+        reason: globalLive.forceRefreshReason,
+        triggeredAt: globalLive.forceRefreshTriggeredAt,
+        byName: globalLive.forceRefreshByName,
+      },
       questionBank: {
         total: stats.total,
         activeCount: stats.activeCount,

@@ -15,6 +15,7 @@ import {
   getBangkokDateKeyFromIso,
   mapLoggedGameModeToToggleKey,
   normalizeAlertSeverity,
+  normalizeForceRefreshMode,
   normalizeGlobalLiveControl,
   normalizeLockScope,
   normalizeUserControlRecord,
@@ -22,6 +23,7 @@ import {
   sanitizeControlText,
 } from '../src/lib/userControlTypes.ts';
 import type {
+  ForceRefreshMode,
   GlobalLiveControlRecord,
   UserControlRecord,
   UserDailyGameGoalProgress,
@@ -897,6 +899,9 @@ export function createUserControlRouter(
         severity?: string;
       };
       clearGlobalAlert?: boolean;
+      triggerForceRefresh?: boolean;
+      forceRefreshMode?: ForceRefreshMode;
+      forceRefreshReason?: string;
     };
 
     const touchesSystemLock =
@@ -904,6 +909,7 @@ export function createUserControlRouter(
     const touchesOtherLiveControl =
       typeof body.globalGameKillSwitch === 'boolean' ||
       Boolean(body.triggerForceCloseAllGames) ||
+      Boolean(body.triggerForceRefresh) ||
       Boolean(body.sendGlobalAlert) ||
       Boolean(body.clearGlobalAlert) ||
       typeof body.mathFoundationMandatory === 'boolean' ||
@@ -1031,6 +1037,24 @@ export function createUserControlRouter(
       next.globalAlertSentByName = sanitizeControlText(actor.displayName || actor.email || 'ผู้ดูแลระบบ', 80);
     }
 
+    if (body.triggerForceRefresh) {
+      next.forceRefreshSeq = Math.max(
+        current.forceRefreshSeq + 1,
+        Math.floor(Date.now() / 1000)
+      );
+      next.forceRefreshMode = normalizeForceRefreshMode(body.forceRefreshMode);
+      next.forceRefreshReason = sanitizeControlText(
+        body.forceRefreshReason ||
+          'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+        300
+      );
+      next.forceRefreshTriggeredAt = nowIso;
+      next.forceRefreshByName = sanitizeControlText(
+        actor.displayName || actor.email || 'ผู้ดูแลระบบ',
+        80
+      );
+    }
+
     const saved = saveGlobalLiveControlToDb(db, next, actor.id);
     pushGlobalControlUpdate(saved);
 
@@ -1044,11 +1068,15 @@ export function createUserControlRouter(
         nowIso,
         actor.id,
         actor.role,
-        touchesSystemLock ? 'ADMIN_SYSTEM_LOCK_TOGGLED' : 'ADMIN_GLOBAL_LIVE_CONTROL',
+        touchesSystemLock
+          ? 'ADMIN_SYSTEM_LOCK_TOGGLED'
+          : body.triggerForceRefresh
+            ? 'ADMIN_FORCE_REFRESH_BROADCAST'
+            : 'ADMIN_GLOBAL_LIVE_CONTROL',
         'system_global',
         String(req.ip || ''),
         sanitizeText(
-          `systemLocked=${saved.systemLocked}, reason="${saved.systemLockReason}", gameKill=${saved.globalGameKillSwitch}`,
+          `systemLocked=${saved.systemLocked}, reason="${saved.systemLockReason}", gameKill=${saved.globalGameKillSwitch}, forceRefreshSeq=${saved.forceRefreshSeq}, forceRefreshMode=${saved.forceRefreshMode}`,
           400
         )
       );

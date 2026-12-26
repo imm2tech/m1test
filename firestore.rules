@@ -135,6 +135,8 @@ service cloud.firestore {
           'scienceFoundationMandatory', 'scienceFoundationMessageTh',
           'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
           'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
+          'forceRefreshSeq', 'forceRefreshMode', 'forceRefreshReason',
+          'forceRefreshTriggeredAt', 'forceRefreshByName',
           'updatedByUid', 'updatedAt'
         ]) &&
         (!('systemLocked' in data) || data.systemLocked is bool) &&
@@ -157,6 +159,11 @@ service cloud.firestore {
         data.globalAlertSeverity in ['info', 'warning', 'urgent'] &&
         data.globalAlertSentAt is string && data.globalAlertSentAt.size() <= 64 &&
         data.globalAlertSentByName is string && data.globalAlertSentByName.size() <= 80 &&
+        (!('forceRefreshSeq' in data) || (data.forceRefreshSeq is number && data.forceRefreshSeq >= 0)) &&
+        (!('forceRefreshMode' in data) || data.forceRefreshMode in ['safe_after_exam', 'immediate_all']) &&
+        (!('forceRefreshReason' in data) || (data.forceRefreshReason is string && data.forceRefreshReason.size() <= 300)) &&
+        (!('forceRefreshTriggeredAt' in data) || (data.forceRefreshTriggeredAt is string && data.forceRefreshTriggeredAt.size() <= 64)) &&
+        (!('forceRefreshByName' in data) || (data.forceRefreshByName is string && data.forceRefreshByName.size() <= 80)) &&
         isValidId(data.updatedByUid) &&
         data.updatedByUid == request.auth.uid &&
         data.updatedAt == request.time;
@@ -610,6 +617,8 @@ service cloud.firestore {
             'scienceFoundationMandatory', 'scienceFoundationMessageTh',
             'globalAlertId', 'globalAlertTitle', 'globalAlertBody',
             'globalAlertSeverity', 'globalAlertSentAt', 'globalAlertSentByName',
+            'forceRefreshSeq', 'forceRefreshMode', 'forceRefreshReason',
+            'forceRefreshTriggeredAt', 'forceRefreshByName',
             'updatedByUid', 'updatedAt'
           ]) &&
           (

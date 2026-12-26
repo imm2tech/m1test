@@ -18,6 +18,7 @@ import {
 import { recordFirestoreRead, recordFirestoreWrite } from './firestoreUsage';
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
+  ForceRefreshMode,
   GlobalLiveControlRecord,
   UserAlertSeverity,
   UserControlRecord,
@@ -137,7 +138,7 @@ function pickFresherUserControl(
   return current;
 }
 
-function pickFresherGlobalControl(
+export function pickFresherGlobalControl(
   current: GlobalLiveControlRecord | null,
   incoming: GlobalLiveControlRecord
 ): GlobalLiveControlRecord {
@@ -145,15 +146,26 @@ function pickFresherGlobalControl(
   const curMs = parseTimestampMs(current.updatedAt);
   const incMs = parseTimestampMs(incoming.updatedAt);
   if (incMs === 0 && curMs > 0) return current;
-  if (incMs >= curMs) return incoming;
-  if (incoming.forceCloseAllGamesSeq > current.forceCloseAllGamesSeq) {
-    return {
-      ...current,
-      forceCloseAllGamesSeq: incoming.forceCloseAllGamesSeq,
-      forceCloseAllReason: incoming.forceCloseAllReason || current.forceCloseAllReason,
+  let winner = incMs >= curMs ? incoming : current;
+  const other = winner === incoming ? current : incoming;
+  if (other.forceCloseAllGamesSeq > winner.forceCloseAllGamesSeq) {
+    winner = {
+      ...winner,
+      forceCloseAllGamesSeq: other.forceCloseAllGamesSeq,
+      forceCloseAllReason: other.forceCloseAllReason || winner.forceCloseAllReason,
     };
   }
-  return current;
+  if (other.forceRefreshSeq > winner.forceRefreshSeq) {
+    winner = {
+      ...winner,
+      forceRefreshSeq: other.forceRefreshSeq,
+      forceRefreshMode: other.forceRefreshMode,
+      forceRefreshReason: other.forceRefreshReason || winner.forceRefreshReason,
+      forceRefreshTriggeredAt: other.forceRefreshTriggeredAt || winner.forceRefreshTriggeredAt,
+      forceRefreshByName: other.forceRefreshByName || winner.forceRefreshByName,
+    };
+  }
+  return winner;
 }
 
 export interface LiveControlSnapshot {
@@ -530,6 +542,9 @@ export interface AdminUpdateGlobalControlPatch {
     severity: UserAlertSeverity;
   };
   clearGlobalAlert?: boolean;
+  triggerForceRefresh?: boolean;
+  forceRefreshMode?: ForceRefreshMode;
+  forceRefreshReason?: string;
 }
 
 export async function adminUpdateGlobalLiveControl(
@@ -570,6 +585,11 @@ export async function adminUpdateGlobalLiveControl(
         globalAlertSeverity: saved.globalAlertSeverity,
         globalAlertSentAt: saved.globalAlertSentAt,
         globalAlertSentByName: saved.globalAlertSentByName,
+        forceRefreshSeq: saved.forceRefreshSeq,
+        forceRefreshMode: saved.forceRefreshMode,
+        forceRefreshReason: saved.forceRefreshReason,
+        forceRefreshTriggeredAt: saved.forceRefreshTriggeredAt,
+        forceRefreshByName: saved.forceRefreshByName,
         updatedByUid: fbUid,
         updatedAt: serverTimestamp(),
       });

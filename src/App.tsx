@@ -180,6 +180,15 @@ import {
   selectEncryptedOfflineExamSet,
 } from './lib/offlinePackStore';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
+import { AppUpdateOverlay } from './components/AppUpdateOverlay';
+import {
+  PendingAppRefreshRequest,
+  canAutoReloadNow,
+  checkForServerAppUpdate,
+  getHandledForceRefreshSeq,
+  isRecentForceRefresh,
+  performHardAppRefresh,
+} from './lib/appUpdater';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
 import type { GlobalLiveControlRecord, UserControlRecord } from './lib/userControlTypes';
@@ -443,8 +452,12 @@ export default function App() {
   const [forceCloseSignal, setForceCloseSignal] = useState<{ seq: number; reason: string } | null>(null);
   const [forceCloseNotice, setForceCloseNotice] = useState<{ seq: number; reason: string } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const [pendingAppRefresh, setPendingAppRefresh] = useState<PendingAppRefreshRequest | null>(null);
   const seenUserForceSeqRef = useRef<number | null>(null);
   const seenGlobalForceSeqRef = useRef<number | null>(null);
+  const seenGlobalForceRefreshSeqRef = useRef<number | null>(null);
+  const autoUpdateSnoozedUntilRef = useRef<number>(0);
+  const lastVersionCheckMsRef = useRef<number>(0);
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
   const [offlinePackMeta, setOfflinePackMeta] = useState<OfflinePackMeta | null>(() =>
@@ -673,6 +686,7 @@ export default function App() {
       setForceCloseNotice(null);
       seenUserForceSeqRef.current = null;
       seenGlobalForceSeqRef.current = null;
+      seenGlobalForceRefreshSeqRef.current = null;
       return;
     }
 
@@ -680,6 +694,7 @@ export default function App() {
     const isExempt = authUser.role === 'ADMIN' || authUser.role === 'SUPER_ADMIN';
     seenUserForceSeqRef.current = null;
     seenGlobalForceSeqRef.current = null;
+    seenGlobalForceRefreshSeqRef.current = null;
 
     const unsub = subscribeLiveUserControl(uid, ({ userControl, globalControl }) => {
       setLiveUserControl(userControl);
@@ -718,12 +733,142 @@ export default function App() {
           setActiveModule((prev) => (prev === 'game_arena' ? 'dashboard' : prev));
         }
       }
+
+      // Detect Admin Force-Refresh Broadcast (real-time push OR recent missed broadcast on stale tab)
+      const incomingRefreshSeq = globalControl.forceRefreshSeq || 0;
+      const handledRefreshSeq = getHandledForceRefreshSeq();
+      const prevSeenRefreshSeq = seenGlobalForceRefreshSeqRef.current;
+      if (prevSeenRefreshSeq === null) {
+        seenGlobalForceRefreshSeqRef.current = incomingRefreshSeq;
+        if (
+          incomingRefreshSeq > handledRefreshSeq &&
+          isRecentForceRefresh(globalControl.forceRefreshTriggeredAt)
+        ) {
+          setPendingAppRefresh({
+            source: 'admin_force',
+            mode: globalControl.forceRefreshMode,
+            seq: incomingRefreshSeq,
+            reason:
+              globalControl.forceRefreshReason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
+            triggeredAt: globalControl.forceRefreshTriggeredAt,
+          });
+        }
+      } else if (incomingRefreshSeq > prevSeenRefreshSeq) {
+        seenGlobalForceRefreshSeqRef.current = incomingRefreshSeq;
+        if (incomingRefreshSeq > handledRefreshSeq) {
+          setPendingAppRefresh({
+            source: 'admin_force',
+            mode: globalControl.forceRefreshMode,
+            seq: incomingRefreshSeq,
+            reason:
+              globalControl.forceRefreshReason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
+            triggeredAt: globalControl.forceRefreshTriggeredAt,
+          });
+        }
+      }
     });
 
     return () => {
       unsub();
     };
   }, [authUser?.id, authUser?.role]);
+
+  // Automatic Version Detection + fallback Force-Refresh polling (focus + every 3 minutes)
+  useEffect(() => {
+    if (isAdminRole) return;
+    let cancelled = false;
+
+    const runCheck = async (forceCheck = false) => {
+      if (cancelled || isBrowserOffline()) return;
+      const now = Date.now();
+      if (!forceCheck && now - lastVersionCheckMsRef.current < 45_000) return;
+      lastVersionCheckMsRef.current = now;
+
+      const result = await checkForServerAppUpdate();
+      if (cancelled) return;
+
+      const srvForce = result.serverForceRefresh;
+      if (
+        srvForce &&
+        srvForce.seq > getHandledForceRefreshSeq() &&
+        isRecentForceRefresh(srvForce.triggeredAt)
+      ) {
+        setPendingAppRefresh((prev) => {
+          if (prev?.source === 'admin_force' && (prev.seq ?? 0) >= srvForce.seq) {
+            return prev;
+          }
+          return {
+            source: 'admin_force',
+            mode: srvForce.mode,
+            seq: srvForce.seq,
+            reason:
+              srvForce.reason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+            triggeredBy: srvForce.byName || 'ผู้ดูแลระบบ',
+            triggeredAt: srvForce.triggeredAt,
+            versionTag: result.serverVersionTag,
+          };
+        });
+        return;
+      }
+
+      if (
+        result.updateAvailable &&
+        canAutoReloadNow() &&
+        Date.now() >= autoUpdateSnoozedUntilRef.current
+      ) {
+        setPendingAppRefresh((prev) => {
+          if (prev?.source === 'admin_force') return prev;
+          return {
+            source: 'auto_version',
+            mode: 'safe_after_exam',
+            reason: result.reason,
+            versionTag: result.serverVersionTag,
+          };
+        });
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void runCheck(true);
+    }, 12_000);
+    const intervalTimer = window.setInterval(() => {
+      void runCheck(true);
+    }, 180_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runCheck(false);
+      }
+    };
+    const onOnline = () => {
+      void runCheck(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [isAdminRole]);
+
+  const handleExecuteAppRefresh = useCallback(() => {
+    void performHardAppRefresh({ handledForceRefreshSeq: pendingAppRefresh?.seq });
+  }, [pendingAppRefresh?.seq]);
+
+  const handleSnoozeAutoUpdate = useCallback(() => {
+    autoUpdateSnoozedUntilRef.current = Date.now() + 10 * 60 * 1000;
+    setPendingAppRefresh((prev) => (prev?.source === 'auto_version' ? null : prev));
+  }, []);
 
   const activeLiveAlert = useMemo<ActiveLiveAlert | null>(() => {
     if (!authUser || isAdminRole) return null;
@@ -3117,6 +3262,12 @@ export default function App() {
           initialPendingState={pendingAuthState}
           onAuthenticated={handleAuthenticated}
         />
+        <AppUpdateOverlay
+          request={pendingAppRefresh}
+          isInActiveExam={false}
+          onExecuteRefresh={handleExecuteAppRefresh}
+          onSnoozeAutoUpdate={handleSnoozeAutoUpdate}
+        />
         <OfflineIndicator packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0} />
       </>
     );
@@ -4155,6 +4306,13 @@ export default function App() {
         onAcknowledgeAlert={handleAcknowledgeLiveAlert}
         onDismissForceCloseNotice={() => setForceCloseNotice(null)}
         onLogout={() => void handleLogout()}
+      />
+
+      <AppUpdateOverlay
+        request={isAdminRole ? null : pendingAppRefresh}
+        isInActiveExam={Boolean(runningSessionId)}
+        onExecuteRefresh={handleExecuteAppRefresh}
+        onSnoozeAutoUpdate={handleSnoozeAutoUpdate}
       />
 
       <OfflineIndicator

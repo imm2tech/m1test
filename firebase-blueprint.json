@@ -328,6 +328,11 @@
         "globalAlertSeverity": { "type": "string", "enum": ["info", "warning", "urgent"] },
         "globalAlertSentAt": { "type": "string", "maxLength": 64 },
         "globalAlertSentByName": { "type": "string", "maxLength": 80 },
+        "forceRefreshSeq": { "type": "number" },
+        "forceRefreshMode": { "type": "string", "enum": ["safe_after_exam", "immediate_all"] },
+        "forceRefreshReason": { "type": "string", "maxLength": 300 },
+        "forceRefreshTriggeredAt": { "type": "string", "maxLength": 64 },
+        "forceRefreshByName": { "type": "string", "maxLength": 80 },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

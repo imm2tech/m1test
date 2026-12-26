@@ -25,6 +25,7 @@ import type {
 
 export type UserLockScope = 'NONE' | 'GAME_ONLY' | 'FULL_APP';
 export type UserAlertSeverity = 'info' | 'warning' | 'urgent';
+export type ForceRefreshMode = 'safe_after_exam' | 'immediate_all';
 
 export interface UserGameGoalConfig {
   enabled: boolean;
@@ -121,6 +122,11 @@ export interface GlobalLiveControlRecord {
   globalAlertSeverity: UserAlertSeverity;
   globalAlertSentAt: string;
   globalAlertSentByName: string;
+  forceRefreshSeq: number;
+  forceRefreshMode: ForceRefreshMode;
+  forceRefreshReason: string;
+  forceRefreshTriggeredAt: string;
+  forceRefreshByName: string;
   updatedByUid: string;
   updatedAt: string;
 }
@@ -149,6 +155,11 @@ export const DEFAULT_GLOBAL_LIVE_CONTROL: GlobalLiveControlRecord = {
   globalAlertSeverity: 'info',
   globalAlertSentAt: '',
   globalAlertSentByName: '',
+  forceRefreshSeq: 0,
+  forceRefreshMode: 'safe_after_exam',
+  forceRefreshReason: '',
+  forceRefreshTriggeredAt: '',
+  forceRefreshByName: '',
   updatedByUid: '',
   updatedAt: '',
 };
@@ -226,6 +237,11 @@ export function normalizeAlertSeverity(raw: unknown): UserAlertSeverity {
   return 'info';
 }
 
+export function normalizeForceRefreshMode(raw: unknown): ForceRefreshMode {
+  if (raw === 'immediate_all') return 'immediate_all';
+  return 'safe_after_exam';
+}
+
 export function normalizeUserControlRecord(uid: string, raw: unknown): UserControlRecord {
   const base = createDefaultUserControl(uid);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -264,6 +280,7 @@ export function normalizeGlobalLiveControl(raw: unknown): GlobalLiveControlRecor
   }
   const d = raw as Record<string, unknown>;
   const seqNum = Number(d.forceCloseAllGamesSeq);
+  const refreshSeqNum = Number(d.forceRefreshSeq);
   return {
     systemLocked: Boolean(d.systemLocked),
     systemLockReason: sanitizeControlText(d.systemLockReason, 300),
@@ -295,6 +312,14 @@ export function normalizeGlobalLiveControl(raw: unknown): GlobalLiveControlRecor
     globalAlertSeverity: normalizeAlertSeverity(d.globalAlertSeverity),
     globalAlertSentAt: sanitizeControlText(d.globalAlertSentAt, 64),
     globalAlertSentByName: sanitizeControlText(d.globalAlertSentByName, 80),
+    forceRefreshSeq:
+      Number.isFinite(refreshSeqNum) && refreshSeqNum >= 0
+        ? Math.min(9_999_999_999, Math.floor(refreshSeqNum))
+        : 0,
+    forceRefreshMode: normalizeForceRefreshMode(d.forceRefreshMode),
+    forceRefreshReason: sanitizeControlText(d.forceRefreshReason, 300),
+    forceRefreshTriggeredAt: sanitizeControlText(d.forceRefreshTriggeredAt, 64),
+    forceRefreshByName: sanitizeControlText(d.forceRefreshByName, 80),
     updatedByUid: sanitizeControlText(d.updatedByUid, 128),
     updatedAt: sanitizeControlText(d.updatedAt, 64),
   };

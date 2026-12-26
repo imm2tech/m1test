@@ -1,0 +1,316 @@
+/**
+ * Client-side Auto-Update Version Detector & Cache-Clearing Hard Reloader.
+ *
+ * Guarantees:
+ * 1. Anti-loop safety: persists handled admin `forceRefreshSeq` AND enforces a 90s
+ *    cooldown on automatic version-check reloads so reload loops are impossible.
+ * 2. Offline-pack safety: clears Service Worker / Workbox CacheStorage buckets only
+ *    (student answers & encrypted Offline Pack live in localStorage/IndexedDB and are never touched).
+ * 3. Zero false positives in dev: bundle asset hashing only compares when live DOM
+ *    actually serves production `/assets/*` bundles.
+ */
+
+import { CLIENT_BUILD_INFO, fetchServerSystemVersion } from './appVersion';
+import type { ServerForceRefreshInfo, ServerSystemVersionInfo } from './appVersion';
+import type { ForceRefreshMode } from './userControlTypes';
+
+export const HANDLED_FORCE_REFRESH_SEQ_KEY = 'smart_m1_handled_force_refresh_seq_v1';
+export const LAST_AUTO_RELOAD_MS_KEY = 'smart_m1_last_auto_reload_ms_v1';
+export const AUTO_RELOAD_COOLDOWN_MS = 90_000;
+export const FORCE_REFRESH_RECENT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+export interface PendingAppRefreshRequest {
+  source: 'admin_force' | 'auto_version';
+  mode: ForceRefreshMode;
+  seq?: number;
+  reason: string;
+  triggeredBy?: string;
+  triggeredAt?: string;
+  versionTag?: string;
+}
+
+export interface ServerUpdateCheckResult {
+  updateAvailable: boolean;
+  reason: string;
+  serverVersionTag: string;
+  serverForceRefresh: ServerForceRefreshInfo | null;
+}
+
+function readStorageNumber(storage: Storage | undefined, key: string): number {
+  if (!storage) return 0;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getHandledForceRefreshSeq(): number {
+  if (typeof window === 'undefined') return 0;
+  const fromLocal = readStorageNumber(window.localStorage, HANDLED_FORCE_REFRESH_SEQ_KEY);
+  const fromSession = readStorageNumber(window.sessionStorage, HANDLED_FORCE_REFRESH_SEQ_KEY);
+  return Math.max(fromLocal, fromSession);
+}
+
+export function markForceRefreshSeqHandled(seq: number): void {
+  if (typeof window === 'undefined' || !Number.isFinite(seq) || seq <= 0) return;
+  const next = Math.max(Math.floor(seq), getHandledForceRefreshSeq());
+  try {
+    window.localStorage.setItem(HANDLED_FORCE_REFRESH_SEQ_KEY, String(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    window.sessionStorage.setItem(HANDLED_FORCE_REFRESH_SEQ_KEY, String(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function canAutoReloadNow(
+  nowMs: number = Date.now(),
+  lastReloadMsOverride?: number
+): boolean {
+  const lastReloadMs =
+    typeof lastReloadMsOverride === 'number'
+      ? lastReloadMsOverride
+      : typeof window !== 'undefined'
+        ? readStorageNumber(window.sessionStorage, LAST_AUTO_RELOAD_MS_KEY)
+        : 0;
+  if (lastReloadMs <= 0) return true;
+  return nowMs - lastReloadMs >= AUTO_RELOAD_COOLDOWN_MS;
+}
+
+export function markAutoReloadTriggered(nowMs: number = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(LAST_AUTO_RELOAD_MS_KEY, String(Math.floor(nowMs)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function isRecentForceRefresh(
+  triggeredAt: string | undefined | null,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = FORCE_REFRESH_RECENT_WINDOW_MS
+): boolean {
+  if (!triggeredAt) return false;
+  const ts = Date.parse(triggeredAt);
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts >= -60_000 && nowMs - ts <= maxAgeMs;
+}
+
+let cachedDomBundleHashPromise: Promise<string> | null = null;
+
+async function computeCurrentDomBundleHash(): Promise<string> {
+  if (typeof document === 'undefined' || typeof crypto === 'undefined' || !crypto.subtle) {
+    return '';
+  }
+  if (cachedDomBundleHashPromise) return cachedDomBundleHashPromise;
+
+  cachedDomBundleHashPromise = (async () => {
+    try {
+      const refs = new Set<string>();
+      const nodes = document.querySelectorAll('script[src], link[href]');
+      nodes.forEach((el) => {
+        const raw = el.getAttribute('src') || el.getAttribute('href') || '';
+        if (!raw) return;
+        try {
+          const url = new URL(raw, window.location.origin);
+          if (url.origin === window.location.origin && url.pathname.startsWith('/assets/')) {
+            refs.add(url.pathname);
+          }
+        } catch {
+          if (raw.startsWith('/assets/')) {
+            refs.add(raw);
+          }
+        }
+      });
+
+      const sorted = Array.from(refs).sort();
+      if (sorted.length === 0) return '';
+
+      const bytes = new TextEncoder().encode(sorted.join('|'));
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return hex.slice(0, 12);
+    } catch {
+      return '';
+    }
+  })();
+
+  return cachedDomBundleHashPromise;
+}
+
+/**
+ * Pure version comparator (exported for unit tests).
+ */
+export function evaluateServerVersionMismatch(params: {
+  clientAppVersion: string;
+  clientAppRevision: string;
+  clientCommitSha: string;
+  clientBundleHash: string;
+  server: Pick<
+    ServerSystemVersionInfo,
+    'appVersion' | 'appRevision' | 'commitSha' | 'clientBundleHash' | 'versionTag'
+  >;
+  hasWaitingServiceWorker?: boolean;
+}): { updateAvailable: boolean; reason: string } {
+  const {
+    clientAppVersion,
+    clientAppRevision,
+    clientCommitSha,
+    clientBundleHash,
+    server,
+    hasWaitingServiceWorker,
+  } = params;
+
+  if (server.appVersion && clientAppVersion && server.appVersion !== clientAppVersion) {
+    return {
+      updateAvailable: true,
+      reason: `พบโปรแกรมเวอร์ชันใหม่ (${server.versionTag || `v.${server.appVersion}`}) ระบบจะรีเฟรชเพื่อรับอัปเดตล่าสุดครับ`,
+    };
+  }
+
+  if (server.appRevision && clientAppRevision && server.appRevision !== clientAppRevision) {
+    return {
+      updateAvailable: true,
+      reason: `พบอัปเดตระบบใหม่ (${server.versionTag || `${server.appVersion} ${server.appRevision}`}) ระบบจะรีเฟรชให้อัตโนมัติครับ`,
+    };
+  }
+
+  if (server.commitSha && clientCommitSha && server.commitSha !== clientCommitSha) {
+    return {
+      updateAvailable: true,
+      reason: 'ระบบมีการปล่อยอัปเดตเวอร์ชันใหม่ล่าสุด กรุณารีเฟรชหน้าจอเพื่อใช้งานเวอร์ชันใหม่ครับ',
+    };
+  }
+
+  if (server.clientBundleHash && clientBundleHash && server.clientBundleHash !== clientBundleHash) {
+    return {
+      updateAvailable: true,
+      reason: 'ตรวจพบไฟล์โปรแกรมรุ่นใหม่บนเซิร์ฟเวอร์ ระบบจะล้างแคชและรีเฟรชหน้าจอให้อัตโนมัติครับ',
+    };
+  }
+
+  if (hasWaitingServiceWorker) {
+    return {
+      updateAvailable: true,
+      reason: 'พร้อมอัปเดตแอปเป็นเวอร์ชันใหม่ล่าสุดแล้ว ระบบจะรีเฟรชหน้าจอให้อัตโนมัติครับ',
+    };
+  }
+
+  return { updateAvailable: false, reason: '' };
+}
+
+export async function checkForServerAppUpdate(): Promise<ServerUpdateCheckResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      updateAvailable: false,
+      reason: '',
+      serverVersionTag: CLIENT_BUILD_INFO.versionTag,
+      serverForceRefresh: null,
+    };
+  }
+
+  let hasWaitingServiceWorker = false;
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.update().catch(() => undefined);
+        if (reg.waiting) {
+          hasWaitingServiceWorker = true;
+        }
+      }
+    } catch {
+      // Ignore SW check errors
+    }
+  }
+
+  const server = await fetchServerSystemVersion();
+  if (!server) {
+    return {
+      updateAvailable: hasWaitingServiceWorker,
+      reason: hasWaitingServiceWorker
+        ? 'พร้อมอัปเดตแอปเป็นเวอร์ชันใหม่ล่าสุดแล้ว ระบบจะรีเฟรชหน้าจอให้อัตโนมัติครับ'
+        : '',
+      serverVersionTag: CLIENT_BUILD_INFO.versionTag,
+      serverForceRefresh: null,
+    };
+  }
+
+  const clientBundleHash = await computeCurrentDomBundleHash();
+  const cmp = evaluateServerVersionMismatch({
+    clientAppVersion: CLIENT_BUILD_INFO.appVersion,
+    clientAppRevision: CLIENT_BUILD_INFO.appRevision,
+    clientCommitSha: CLIENT_BUILD_INFO.commitSha,
+    clientBundleHash,
+    server,
+    hasWaitingServiceWorker,
+  });
+
+  return {
+    updateAvailable: cmp.updateAvailable,
+    reason: cmp.reason,
+    serverVersionTag: server.versionTag || `v.${server.appVersion}`,
+    serverForceRefresh: server.forceRefresh ?? null,
+  };
+}
+
+let hardRefreshInFlight = false;
+
+/**
+ * Clears Service Worker / Workbox caches (never touching localStorage/IndexedDB
+ * exam answers or Offline Pack) and performs a clean hard page reload.
+ */
+export async function performHardAppRefresh(options?: {
+  handledForceRefreshSeq?: number;
+}): Promise<void> {
+  if (typeof window === 'undefined' || hardRefreshInFlight) return;
+  hardRefreshInFlight = true;
+
+  if (options?.handledForceRefreshSeq && options.handledForceRefreshSeq > 0) {
+    markForceRefreshSeqHandled(options.handledForceRefreshSeq);
+  }
+  markAutoReloadTriggered(Date.now());
+
+  try {
+    if ('caches' in window && typeof window.caches?.keys === 'function') {
+      const keys = await window.caches.keys();
+      await Promise.all(
+        keys.map((key) => window.caches.delete(key).catch(() => false))
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(
+        regs.map(async (reg) => {
+          try {
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            await reg.unregister();
+          } catch {
+            // Non-fatal
+          }
+        })
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  window.location.reload();
+}
