@@ -511,6 +511,7 @@ export async function markSecureExamUnknown(
     questionId: string;
     timeSpentSec?: number;
     elapsedSec?: number;
+    notYetLearned?: boolean;
   }
 ): Promise<{ ok: boolean; attempt: QuestionAttempt }> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/unknown`, {
@@ -583,6 +584,7 @@ export async function submitSecureExamSession(
         confidence?: 'confident' | 'unsure' | 'guess' | null;
         hintsUsedCount?: 0 | 1 | 2 | 3;
         isUnknown?: boolean;
+        notYetLearned?: boolean;
         skipped?: boolean;
         flagged?: boolean;
         timeSpentSec?: number;

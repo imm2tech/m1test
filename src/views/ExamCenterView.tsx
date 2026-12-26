@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Play,
   Clock,
@@ -97,6 +97,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const [gradeLevel, setGradeLevel] = useState<GradeLevel | 'all'>(() =>
     normalizeGradeLevel(db.profile.grade)
   );
+  useEffect(() => {
+    setGradeLevel(normalizeGradeLevel(db.profile.grade));
+  }, [db.profile.grade]);
   const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
   const [difficulty, setDifficulty] = useState<Difficulty | 'all'>('all');
   const [examTrack, setExamTrack] = useState<'all' | 'gifted'>('all');
@@ -147,9 +150,16 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const subjectMatchedQuestions = gradeMatchedQuestions.filter(
     (q) => mode === 'full_mock' || mode === 'daily_pretest' || subject === 'all' || q.subject === subject
   );
+  const isLowerPrimaryStandardCurriculum =
+    (gradeLevel === 'P4' || gradeLevel === 'P5') &&
+    examTrack === 'all' &&
+    difficulty === 'all';
   const availableQuestions = subjectMatchedQuestions.filter((q) => {
     if (examTrack === 'gifted') {
       return q.difficulty === 'HARD' || q.difficulty === 'EXPERT';
+    }
+    if (isLowerPrimaryStandardCurriculum) {
+      return q.difficulty === 'BASIC' || q.difficulty === 'NORMAL';
     }
     return difficulty === 'all' || q.difficulty === difficulty;
   });

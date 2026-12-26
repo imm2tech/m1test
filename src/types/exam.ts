@@ -73,6 +73,7 @@ export type ExamStrictPolicy = 'log_only' | 'supervised_strict';
 
 /** P3-LEARNING: Structured error root-cause taxonomy (student-selected strictly separated from system-inferred). */
 export type ErrorCauseKey =
+  | 'not_learned_yet'
   | 'concept'
   | 'calculation'
   | 'misread'
@@ -81,6 +82,7 @@ export type ErrorCauseKey =
   | 'unknown';
 
 export const ERROR_CAUSE_LABELS: Record<ErrorCauseKey, string> = {
+  not_learned_yet: 'ยังไม่เคยเรียนบทนี้ที่โรงเรียน',
   concept: 'ยังไม่แม่นแนวคิด/หลักการ',
   calculation: 'คิดเลข/คำนวณพลาด',
   misread: 'อ่านโจทย์/เงื่อนไขไม่ครบ',
@@ -545,6 +547,8 @@ export interface QuestionAttempt {
   textAnswer?: string | null;
   structuredAnswer?: Record<string, unknown> | null;
   isUnknown?: boolean;
+  /** Marked when student clicks "ยังไม่เคยเรียนเรื่องนี้" so system tracks topics for later review. */
+  notYetLearned?: boolean;
   skipped?: boolean;
   isCorrect: boolean | null;
   timeSpentSec: number;
@@ -888,8 +892,8 @@ export interface WrongAnswerEntry {
   lastReviewedAt?: string | null;
   correctStreak?: number;
   repeatMistakeCount?: number;
-  /** P3-LEARNING: Separates wrong attempt vs explicit "ไม่รู้" self-report */
-  entryReason?: 'wrong' | 'unknown';
+  /** P3-LEARNING: Separates wrong attempt vs explicit "ไม่รู้" vs "ยังไม่เคยเรียนเรื่องนี้" */
+  entryReason?: 'wrong' | 'unknown' | 'not_learned_yet';
   /** P3-LEARNING: Student self-selected error root cause (strictly separated from system-inferred) */
   studentErrorCause?: ErrorCauseKey | null;
   /** P3-LEARNING: System-inferred error cause hint */

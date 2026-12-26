@@ -6,6 +6,7 @@ import {
   Download,
   AlertTriangle,
   BookMarked,
+  BookOpen,
   Sparkles,
   ChevronRight,
   Eye,
@@ -247,7 +248,9 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   onUpdateNote,
   onStartWrongRetest,
 }) => {
-  const [filter, setFilter] = useState<'due' | 'pending' | 'wrong_only' | 'unknown_only' | 'mastered' | 'all'>('due');
+  const [filter, setFilter] = useState<
+    'due' | 'pending' | 'wrong_only' | 'unknown_only' | 'not_learned_yet' | 'mastered' | 'all'
+  >('due');
   const [confirmMasteredTarget, setConfirmMasteredTarget] = useState<{
     kind: 'mastered' | 'self_understood';
     questionId: string;
@@ -290,14 +293,53 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
       });
   }, [db.wrongBook, questionMap, dueIdSet]);
 
+  const isNotLearnedEntry = (entry: ReturnType<typeof normalizeWrongEntry>) =>
+    entry.entryReason === 'not_learned_yet' || entry.studentErrorCause === 'not_learned_yet';
+
   const pendingIds = entries.filter((e) => !e.entry.mastered).map((e) => e.question.id);
-  const wrongOnlyCount = entries.filter((e) => e.entry.entryReason !== 'unknown').length;
-  const unknownOnlyCount = entries.filter((e) => e.entry.entryReason === 'unknown').length;
+  const notLearnedEntries = entries.filter((e) => isNotLearnedEntry(e.entry));
+  const notLearnedPendingIds = notLearnedEntries
+    .filter((e) => !e.entry.mastered)
+    .map((e) => e.question.id);
+  const notLearnedAllIds = notLearnedEntries.map((e) => e.question.id);
+  const notLearnedTopicGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; subject: SubjectKey; topic: string; questionIds: string[]; pendingIds: string[] }
+    >();
+    for (const item of notLearnedEntries) {
+      const key = `${item.question.subject}::${item.question.topic}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.questionIds.push(item.question.id);
+        if (!item.entry.mastered) existing.pendingIds.push(item.question.id);
+      } else {
+        map.set(key, {
+          key,
+          subject: item.question.subject,
+          topic: item.question.topic,
+          questionIds: [item.question.id],
+          pendingIds: item.entry.mastered ? [] : [item.question.id],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.questionIds.length - a.questionIds.length);
+  }, [notLearnedEntries]);
+
+  const wrongOnlyCount = entries.filter(
+    (e) => !isNotLearnedEntry(e.entry) && e.entry.entryReason !== 'unknown'
+  ).length;
+  const unknownOnlyCount = entries.filter(
+    (e) => !isNotLearnedEntry(e.entry) && e.entry.entryReason === 'unknown'
+  ).length;
+  const notLearnedCount = notLearnedEntries.length;
+
   const visible = entries.filter((e) => {
     if (filter === 'due') return dueIdSet.has(e.question.id);
     if (filter === 'pending') return !e.entry.mastered;
-    if (filter === 'wrong_only') return e.entry.entryReason !== 'unknown';
-    if (filter === 'unknown_only') return e.entry.entryReason === 'unknown';
+    if (filter === 'wrong_only') return !isNotLearnedEntry(e.entry) && e.entry.entryReason !== 'unknown';
+    if (filter === 'unknown_only') return !isNotLearnedEntry(e.entry) && e.entry.entryReason === 'unknown';
+    if (filter === 'not_learned_yet') return isNotLearnedEntry(e.entry);
     if (filter === 'mastered') return e.entry.mastered;
     return true;
   });
@@ -385,6 +427,7 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
           [
             { key: 'due', label: `ครบกำหนดวันนี้ (${dueIds.length})` },
             { key: 'pending', label: `รอทบทวน (${pendingIds.length})` },
+            { key: 'not_learned_yet', label: `ยังไม่เคยเรียน (${notLearnedCount})` },
             { key: 'wrong_only', label: `ตอบผิด (${wrongOnlyCount})` },
             { key: 'unknown_only', label: `กดไม่รู้ (${unknownOnlyCount})` },
             { key: 'mastered', label: `ผ่านยืนยัน/ปิดคิว (${entries.length - pendingIds.length})` },
@@ -405,6 +448,65 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
           </button>
         ))}
       </div>
+
+      {notLearnedCount > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                <BookOpen className="h-4 w-4 text-amber-700" />
+                สถิติบทเรียนที่แจ้งว่า “ยังไม่เคยเรียนเรื่องนี้” ({notLearnedCount} ข้อ · {notLearnedTopicGroups.length} บทเรียน)
+              </div>
+              <p className="mt-0.5 text-xs text-amber-900/80">
+                เมื่อเรียนบทนั้นที่โรงเรียนแล้ว สามารถกดจัดชุดทบทวนเฉพาะบท หรือทบทวนรวมทุกบทที่บันทึกไว้ได้ทันที
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onStartWrongRetest(
+                  notLearnedPendingIds.length > 0 ? notLearnedPendingIds : notLearnedAllIds
+                )
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap"
+            >
+              <Play className="h-3.5 w-3.5" />
+              จัดชุดทบทวนบทที่ยังไม่เคยเรียน (
+              {notLearnedPendingIds.length > 0 ? notLearnedPendingIds.length : notLearnedAllIds.length} ข้อ)
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {notLearnedTopicGroups.map((group) => {
+              const targetIds = group.pendingIds.length > 0 ? group.pendingIds : group.questionIds;
+              return (
+                <div
+                  key={group.key}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-amber-800">
+                      {SUBJECT_MAP[group.subject].nameTh}
+                    </div>
+                    <div className="truncate text-xs font-medium text-slate-900">{group.topic}</div>
+                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      บันทึกไว้ {group.questionIds.length} ข้อ
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStartWrongRetest(targetIds)}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    ทบทวน ({targetIds.length})
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {visible.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-200 bg-white p-10 text-center">
@@ -430,7 +532,8 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
             const correctIdx =
               typeof rev?.correctIndex === 'number' ? rev.correctIndex : question.correctIndex;
             const explanation = rev?.explanation ?? question.explanation ?? '';
-            const isUnknownEntry = entry.entryReason === 'unknown';
+            const isNotLearned = isNotLearnedEntry(entry);
+            const isUnknownEntry = entry.entryReason === 'unknown' && !isNotLearned;
             const verifiedPasses = entry.verifiedPassCount ?? 0;
 
             return (
@@ -443,10 +546,20 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{question.topic}</span>
                     <span aria-hidden="true">·</span>
-                    <span className={isUnknownEntry ? 'font-semibold text-sky-700' : 'font-semibold text-red-600'}>
-                      {isUnknownEntry
-                        ? `กด “ไม่รู้” (${entry.wrongCount} ครั้ง)`
-                        : `ตอบผิด ${entry.wrongCount} ครั้ง${entry.repeatMistakeCount > 0 ? ` (ซ้ำ ${entry.repeatMistakeCount})` : ''}`}
+                    <span
+                      className={
+                        isNotLearned
+                          ? 'font-semibold text-amber-700'
+                          : isUnknownEntry
+                            ? 'font-semibold text-sky-700'
+                            : 'font-semibold text-red-600'
+                      }
+                    >
+                      {isNotLearned
+                        ? `ยังไม่เคยเรียนเรื่องนี้ (${entry.wrongCount} ครั้ง)`
+                        : isUnknownEntry
+                          ? `กด “ไม่รู้” (${entry.wrongCount} ครั้ง)`
+                          : `ตอบผิด ${entry.wrongCount} ครั้ง${entry.repeatMistakeCount > 0 ? ` (ซ้ำ ${entry.repeatMistakeCount})` : ''}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-medium text-[#0F4C81]">
@@ -550,13 +663,21 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
                 )}
 
                 <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                  <div className="rounded-lg border border-red-200 bg-red-50/60 px-3 py-2 text-red-900">
+                  <div
+                    className={`rounded-lg border px-3 py-2 ${
+                      isNotLearned
+                        ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                        : 'border-red-200 bg-red-50/60 text-red-900'
+                    }`}
+                  >
                     <span className="font-semibold">
-                      {isUnknownEntry ? 'บันทึกตอนทำ: ' : 'คำตอบที่เคยเลือกผิด: '}
+                      {isNotLearned || isUnknownEntry ? 'บันทึกตอนทำ: ' : 'คำตอบที่เคยเลือกผิด: '}
                     </span>
-                    {isUnknownEntry
-                      ? 'กด “ไม่ทราบคำตอบ”'
-                      : `${CHOICE_LABELS[entry.lastSelectedIndex]}. ${choices[entry.lastSelectedIndex] ?? '-'}`}
+                    {isNotLearned
+                      ? 'กด “ยังไม่เคยเรียนเรื่องนี้” (เก็บเข้าคิวทบทวนบทเรียน)'
+                      : isUnknownEntry
+                        ? 'กด “ไม่ทราบคำตอบ”'
+                        : `${CHOICE_LABELS[entry.lastSelectedIndex]}. ${choices[entry.lastSelectedIndex] ?? '-'}`}
                   </div>
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-emerald-900">
                     <span className="font-semibold">เฉลยที่ถูกต้อง: </span>

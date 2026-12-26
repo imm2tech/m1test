@@ -1873,6 +1873,9 @@ function fetchEligibleQuestions(
   if (difficulty) {
     conditions.push('difficulty = ?');
     binds.push(difficulty);
+  } else if (!cleanSourceTag && (gradeLevel === 'P4' || gradeLevel === 'P5')) {
+    // For P4 & P5 standard mode (no explicit difficulty or gifted track), serve BASIC + NORMAL school curriculum only
+    conditions.push("difficulty IN ('BASIC', 'NORMAL')");
   }
   if (gradeLevel) {
     conditions.push('grade_level = ?');

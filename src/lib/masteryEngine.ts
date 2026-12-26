@@ -330,6 +330,7 @@ export function inferSystemErrorCause(
   attempt: QuestionAttempt,
   question?: Question | null
 ): ErrorCauseKey {
+  if (attempt.notYetLearned) return 'not_learned_yet';
   if (attempt.isUnknown) return 'unknown';
   const recSec = question?.recommendedSeconds ?? 60;
   if (attempt.timeSpentSec > 0 && attempt.timeSpentSec <= 4) {

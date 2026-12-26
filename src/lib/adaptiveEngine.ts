@@ -84,14 +84,19 @@ export function applySpacedRepetitionResult(
   nowIso: string = new Date().toISOString(),
   meta?: {
     isUnknown?: boolean;
+    notYetLearned?: boolean;
     inferredErrorCause?: ErrorCauseKey | null;
     wasIndependentCorrect?: boolean;
   }
 ): WrongAnswerEntry | null {
   if (!isCorrect) {
-    // Wrong or "ไม่รู้" answer: enter or reset to Stage 0 (1-day interval), reschedule automatically
+    // Wrong, "ไม่รู้", or "ยังไม่เคยเรียนเรื่องนี้" answer: enter or reset to Stage 0 (1-day interval)
     const prev = existing ? normalizeWrongEntry(existing) : null;
-    const entryReason: 'wrong' | 'unknown' = meta?.isUnknown ? 'unknown' : 'wrong';
+    const entryReason: 'wrong' | 'unknown' | 'not_learned_yet' = meta?.notYetLearned
+      ? 'not_learned_yet'
+      : meta?.isUnknown
+        ? 'unknown'
+        : 'wrong';
     return {
       questionId,
       wrongCount: (prev?.wrongCount ?? 0) + 1,
@@ -106,8 +111,12 @@ export function applySpacedRepetitionResult(
       correctStreak: 0,
       repeatMistakeCount: prev ? prev.repeatMistakeCount + 1 : 0,
       entryReason,
-      studentErrorCause: prev?.studentErrorCause ?? null,
-      inferredErrorCause: meta?.inferredErrorCause ?? prev?.inferredErrorCause ?? null,
+      studentErrorCause: meta?.notYetLearned
+        ? 'not_learned_yet'
+        : (prev?.studentErrorCause ?? null),
+      inferredErrorCause: meta?.notYetLearned
+        ? 'not_learned_yet'
+        : (meta?.inferredErrorCause ?? prev?.inferredErrorCause ?? null),
       selfUnderstoodAt: null,
       verifiedPassCount: prev?.verifiedPassCount ?? 0,
       lastVerifiedPassAt: prev?.lastVerifiedPassAt ?? null,

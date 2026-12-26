@@ -511,10 +511,17 @@ export function selectDailyPretestQuestions(
   const picked: ProtectedQuestion[] = [];
   const pickedIds = new Set<string>();
 
-  const loadCandidates = (subject: SubjectKey, matchGrade: boolean): ProtectedQuestion[] => {
+  const isStrictLowerPrimary = gradeLevel === 'P4' || gradeLevel === 'P5';
+
+  const loadCandidates = (
+    subject: SubjectKey,
+    matchGrade: boolean,
+    schoolCurriculumOnly = false
+  ): ProtectedQuestion[] => {
+    const diffClause = schoolCurriculumOnly ? " AND difficulty IN ('BASIC', 'NORMAL')" : '';
     const sql = matchGrade
-      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ? AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`
-      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`;
+      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ?${diffClause} AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`
+      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ?${diffClause} AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`;
     const rows = (
       matchGrade ? db.prepare(sql).all(subject, gradeLevel) : db.prepare(sql).all(subject)
     ) as Array<Record<string, unknown>>;
@@ -560,15 +567,25 @@ export function selectDailyPretestQuestions(
   };
 
   for (const [subject, quota] of Object.entries(DAILY_PRETEST_QUOTA) as Array<[SubjectKey, number]>) {
-    const gradePool = shuffleInPlace(loadCandidates(subject, true));
-    const fallbackPool = shuffleInPlace(loadCandidates(subject, false));
-
-    const tiers = [
-      gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
-      fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
-      gradePool.filter((q) => !pickedIds.has(q.id)),
-      fallbackPool.filter((q) => !pickedIds.has(q.id)),
-    ];
+    let tiers: ProtectedQuestion[][];
+    if (isStrictLowerPrimary) {
+      // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY (never P6 or Gifted/Olympiad)
+      const curriculumPool = shuffleInPlace(loadCandidates(subject, true, true));
+      tiers = [
+        curriculumPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+        curriculumPool.filter((q) => !pickedIds.has(q.id)),
+      ];
+    } else {
+      // P6: keep existing behavior unchanged
+      const gradePool = shuffleInPlace(loadCandidates(subject, true, false));
+      const fallbackPool = shuffleInPlace(loadCandidates(subject, false, false));
+      tiers = [
+        gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+        fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+        gradePool.filter((q) => !pickedIds.has(q.id)),
+        fallbackPool.filter((q) => !pickedIds.has(q.id)),
+      ];
+    }
 
     let needed = quota;
     for (const tier of tiers) {

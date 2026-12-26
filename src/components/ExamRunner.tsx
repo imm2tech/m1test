@@ -26,6 +26,7 @@ import {
   TrendingUp,
   TrendingDown,
   Target,
+  BookOpen,
 } from 'lucide-react';
 import {
   AttemptConfidence,
@@ -106,6 +107,7 @@ interface ExamRunnerProps {
     questionId: string;
     timeSpentSec: number;
     elapsedSec: number;
+    notYetLearned?: boolean;
   }) => Promise<boolean> | boolean | void;
   onSyncProgress?: (
     session: ExamSession,
@@ -1125,6 +1127,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             assistanceTracked: true,
             hintsUsedCount: hintsUsed,
             isUnknown: false,
+            notYetLearned: false,
             skipped: false,
             isCorrect: localCorrect,
             answeredAt: nowIso,
@@ -1278,6 +1281,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           assistanceTracked: true,
           hintsUsedCount: secureMode ? 0 : (curAtt.hintsUsedCount ?? revealedHintStep),
           isUnknown: false,
+          notYetLearned: false,
           skipped: false,
           isCorrect: null,
           answeredAt: new Date().toISOString(),
@@ -1379,6 +1383,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             assistanceTracked: true,
             hintsUsedCount: hintsUsed,
             isUnknown: false,
+            notYetLearned: false,
             skipped: false,
             isCorrect: localCorrect,
             answeredAt: nowIso,
@@ -1466,6 +1471,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           textAnswer: null,
           structuredAnswer: null,
           isUnknown: true,
+          notYetLearned: false,
           skipped: false,
           isCorrect: null,
           answeredAt: new Date().toISOString(),
@@ -1484,6 +1490,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           questionId: currentQId,
           timeSpentSec: curAtt.timeSpentSec,
           elapsedSec: updated.elapsedSec,
+          notYetLearned: false,
         })
       )
         .then((ok) => {
@@ -1492,6 +1499,64 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
           } else {
             setSaveIndicator('saved', 'บันทึก "ไม่ทราบคำตอบ" บนเซิร์ฟเวอร์แล้ว', 2000);
+          }
+        })
+        .catch(() => {
+          if (seq !== saveSeqRef.current) return;
+          setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+        });
+    }
+  }, [currentQId, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+
+  const handleMarkNotYetLearnedAction = useCallback(() => {
+    if (idleLockedTriggeredRef.current) return;
+    const latest = sessionRef.current;
+    if (latest.isPaused || latest.status !== 'in_progress' || !currentQId) return;
+    const curAtt = latest.attempts[currentQId];
+    if (!curAtt) return;
+    if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    resetIdleTimer();
+
+    const updated: ExamSession = {
+      ...latest,
+      attempts: {
+        ...latest.attempts,
+        [currentQId]: {
+          ...curAtt,
+          selectedIndex: null,
+          textAnswer: null,
+          structuredAnswer: null,
+          isUnknown: true,
+          notYetLearned: true,
+          skipped: false,
+          isCorrect: null,
+          answeredAt: new Date().toISOString(),
+        },
+      },
+    };
+    triggerAutoSave(
+      updated,
+      latest.serverManaged
+        ? 'กำลังบันทึก "ยังไม่เคยเรียนเรื่องนี้"...'
+        : 'บันทึก "ยังไม่เคยเรียนเรื่องนี้" แล้ว (เก็บเข้าคิวทบทวน)'
+    );
+    if (latest.serverManaged && onMarkUnknown) {
+      const seq = ++saveSeqRef.current;
+      void Promise.resolve(
+        onMarkUnknown({
+          session: updated,
+          questionId: currentQId,
+          timeSpentSec: curAtt.timeSpentSec,
+          elapsedSec: updated.elapsedSec,
+          notYetLearned: true,
+        })
+      )
+        .then((ok) => {
+          if (seq !== saveSeqRef.current) return;
+          if (ok === false) {
+            setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          } else {
+            setSaveIndicator('saved', 'บันทึก "ยังไม่เคยเรียนเรื่องนี้" แล้ว (เก็บสถิติเพื่อจัดชุดทบทวน)', 2200);
           }
         })
         .catch(() => {
@@ -1522,6 +1587,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           textAnswer: null,
           structuredAnswer: null,
           isUnknown: false,
+          notYetLearned: false,
           skipped: true,
           isCorrect: null,
           answeredAt: null,
@@ -1635,6 +1701,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       } else if (key === 'u') {
         e.preventDefault();
         handleMarkUnknownAction();
+      } else if (key === 'l') {
+        e.preventDefault();
+        handleMarkNotYetLearnedAction();
       } else if (key === 's') {
         e.preventDefault();
         handleSkipAction();
@@ -1657,6 +1726,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     recordIntegrityEvent,
     handleSelectChoice,
     handleMarkUnknownAction,
+    handleMarkNotYetLearnedAction,
     handleSkipAction,
     handleGoTo,
   ]);
@@ -1672,6 +1742,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           return curIdx > bestIdx ? entry.difficulty : best;
         }, session.adaptiveState.startingDifficulty)
       : session.adaptiveState?.currentDifficulty;
+    const notYetLearnedIds = session.questionIds.filter((id) =>
+      Boolean(session.attempts[id]?.notYetLearned)
+    );
+    const notYetLearnedTopicMap = new Map<string, { subjectName: string; topic: string; count: number }>();
+    for (const qId of notYetLearnedIds) {
+      const qObj = questionMap.get(qId);
+      const subjectName = qObj ? SUBJECT_MAP[qObj.subject].nameTh : 'ทั่วไป';
+      const topic = qObj?.topic || 'หัวข้อทั่วไป';
+      const key = `${subjectName}::${topic}`;
+      const prev = notYetLearnedTopicMap.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        notYetLearnedTopicMap.set(key, { subjectName, topic, count: 1 });
+      }
+    }
+    const notYetLearnedTopics = Array.from(notYetLearnedTopicMap.values()).sort(
+      (a, b) => b.count - a.count
+    );
     const grayCount = session.questionIds.filter((id) => {
       const a = session.attempts[id];
       return (
@@ -1785,21 +1874,25 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   (att.selectedIndex === null &&
                     !att.textAnswer &&
                     !hasStructuredAnswerValue(att.structuredAnswer));
-                const tileClass = isGrayTile
-                  ? 'border-slate-200 bg-white text-slate-500'
-                  : att.isCorrect
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                    : 'border-red-200 bg-red-50 text-red-900';
+                const tileClass = att?.notYetLearned
+                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                  : isGrayTile
+                    ? 'border-slate-200 bg-white text-slate-500'
+                    : att.isCorrect
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-red-200 bg-red-50 text-red-900';
                 const ansTag =
                   att?.selectedIndex !== null && att?.selectedIndex !== undefined
                     ? CHOICE_LABELS[att.selectedIndex]
-                    : att?.isUnknown
-                      ? '?'
-                      : att?.skipped
-                        ? 'ข้าม'
-                        : att?.textAnswer || hasStructuredAnswerValue(att?.structuredAnswer)
-                          ? '✓'
-                          : '';
+                    : att?.notYetLearned
+                      ? 'รอเรียน'
+                      : att?.isUnknown
+                        ? '?'
+                        : att?.skipped
+                          ? 'ข้าม'
+                          : att?.textAnswer || hasStructuredAnswerValue(att?.structuredAnswer)
+                            ? '✓'
+                            : '';
                 return (
                   <div
                     key={qId}
@@ -1822,6 +1915,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               })}
             </div>
           </div>
+
+          {notYetLearnedIds.length > 0 && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                  <BookOpen className="h-4 w-4 text-amber-700" />
+                  บันทึกข้อที่แจ้งว่า “ยังไม่เคยเรียนเรื่องนี้” ({notYetLearnedIds.length} ข้อ)
+                </div>
+                <span className="text-[11px] font-medium text-amber-800">
+                  แยกสถิติไว้ในสมุดบันทึก (Wrong Book) เพื่อจัดชุดทบทวนทีหลังแล้ว
+                </span>
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {notYetLearnedTopics.map((item) => (
+                  <span
+                    key={`${item.subjectName}-${item.topic}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-xs text-amber-950"
+                  >
+                    <span className="font-semibold">{item.subjectName}:</span>
+                    <span>{item.topic}</span>
+                    <span className="font-mono font-bold text-amber-700">({item.count} ข้อ)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {(session.targetBlueprintLabel || session.targetPassPct !== undefined) && (
             <div
@@ -2991,7 +3110,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>
               </div>
 
-              {/* Phase 4: Unknown Answer ("ไม่ทราบคำตอบ") & Skip Question controls */}
+              {/* Phase 4: Unknown Answer ("ไม่ทราบคำตอบ"), Not Yet Learned ("ยังไม่เคยเรียนเรื่องนี้") & Skip controls */}
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -2999,13 +3118,27 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
                     onClick={handleMarkUnknownAction}
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
-                      currentAttempt.isUnknown
+                      currentAttempt.isUnknown && !currentAttempt.notYetLearned
                         ? 'border-slate-500 bg-slate-200 text-slate-900 font-semibold'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
                     <HelpCircle className="h-3.5 w-3.5" />
                     ไม่ทราบคำตอบ (U)
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                    onClick={handleMarkNotYetLearnedAction}
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
+                      currentAttempt.notYetLearned
+                        ? 'border-amber-500 bg-amber-100 text-amber-950 font-semibold'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    ยังไม่เคยเรียนเรื่องนี้ (L)
                   </button>
 
                   <button
@@ -3025,10 +3158,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
                 <span className="hidden text-[11px] text-slate-400 sm:inline">
                   {isTextInputQuestion || isStructuredQuestion
-                    ? 'คีย์ลัด: U ไม่ทราบ · S ข้าม · ←/→ เปลี่ยนข้อ'
-                    : 'คีย์ลัด: A/B/C/D ตอบ · U ไม่ทราบ · S ข้าม · ←/→ เปลี่ยนข้อ'}
+                    ? 'คีย์ลัด: U ไม่ทราบ · L ยังไม่เรียน · S ข้าม · ←/→ เปลี่ยนข้อ'
+                    : 'คีย์ลัด: A/B/C/D ตอบ · U ไม่ทราบ · L ยังไม่เรียน · S ข้าม · ←/→ เปลี่ยนข้อ'}
                 </span>
               </div>
+
+              {currentAttempt.notYetLearned && (
+                <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                  <span>
+                    บันทึกแล้วว่ายังไม่เคยเรียนเรื่อง <strong className="font-semibold">“{currentQuestion.topic}”</strong> — ไม่ต้องกังวลนะ ระบบเก็บสถิติเรื่องนี้ไว้ให้จัดชุดทบทวนทีหลังในหน้าสมุดบันทึก (Wrong Book) แล้ว
+                  </span>
+                </div>
+              )}
 
               {/* Instant Explanation in Practice / Learning / Weak / Wrong / Adaptive Mode (Server-Revealed ONLY) */}
               {showInstantFeedback && revealedForCurrent && (
@@ -3218,18 +3360,22 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 const ansBadge =
                   att?.selectedIndex !== null && att?.selectedIndex !== undefined
                     ? CHOICE_LABELS[att.selectedIndex]
-                    : att?.isUnknown
-                      ? '?'
-                      : att?.skipped
-                        ? '—'
-                        : answered
-                          ? '✓'
-                          : '';
+                    : att?.notYetLearned
+                      ? 'รอ'
+                      : att?.isUnknown
+                        ? '?'
+                        : att?.skipped
+                          ? '—'
+                          : answered
+                            ? '✓'
+                            : '';
 
                 let cellClass = 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
                 if (isCurrent) {
                   cellClass = 'border-[#0F4C81] bg-[#0F4C81] text-white font-semibold';
                 } else if (flagged) {
+                  cellClass = 'border-amber-300 bg-amber-50 text-amber-900 font-medium';
+                } else if (att?.notYetLearned) {
                   cellClass = 'border-amber-300 bg-amber-50 text-amber-900 font-medium';
                 } else if (isGray) {
                   cellClass = 'border-slate-300 bg-slate-200 text-slate-700 font-medium';
@@ -3330,6 +3476,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           textAnswer: null,
                           structuredAnswer: null,
                           isUnknown: false,
+                          notYetLearned: false,
                           skipped: false,
                           isCorrect: null,
                           answeredAt: null,

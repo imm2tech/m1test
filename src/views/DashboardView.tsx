@@ -280,11 +280,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Count matching questions in the active bank for the selected grade + subject + difficulty filter
   const matchingQuestionCount = useMemo(() => {
+    const isLowerPrimaryDefault =
+      (filterGrade === 'P4' || filterGrade === 'P5') && filterDifficulty === 'all';
     return db.questions.filter((q) => {
       if (!q.active) return false;
       if (filterGrade !== 'all' && normalizeGradeLevel(q.gradeLevel) !== filterGrade) return false;
       if (filterSubject !== 'all' && q.subject !== filterSubject) return false;
       if (filterDifficulty !== 'all' && q.difficulty !== filterDifficulty) return false;
+      if (isLowerPrimaryDefault && q.difficulty !== 'BASIC' && q.difficulty !== 'NORMAL') return false;
       return true;
     }).length;
   }, [db.questions, filterGrade, filterSubject, filterDifficulty]);

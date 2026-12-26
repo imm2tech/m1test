@@ -1961,7 +1961,17 @@ export function createSecureExamRouter(
       const difficulty = (typeof req.body?.difficulty === 'string' ? req.body.difficulty : 'all') as
         | Difficulty
         | 'all';
-      const gradeLevel = normalizeGradeLevelFilter(req.body?.gradeLevel);
+      const requestedGradeLevel = normalizeGradeLevelFilter(req.body?.gradeLevel);
+      const studentGradeRecord =
+        principal.role === 'STUDENT' ? getStudentGradeRecord(db, principal.id) : null;
+      const isP4OrP5Student =
+        studentGradeRecord !== null &&
+        (studentGradeRecord.effectiveGrade === 'P4' || studentGradeRecord.effectiveGrade === 'P5');
+      // For P4 & P5 students, strictly enforce their own grade level (never serve P6 or higher-grade questions); P6 remains unchanged.
+      const gradeLevel =
+        isP4OrP5Student && !(Array.isArray(req.body?.questionIds) && req.body.questionIds.length > 0)
+          ? studentGradeRecord.effectiveGrade
+          : requestedGradeLevel;
       const rawTrack = typeof req.body?.examTrack === 'string' ? req.body.examTrack : 'all';
       const examTrack: 'all' | 'pretest' | 'general' | 'gifted' =
         rawTrack === 'pretest' || rawTrack === 'general' || rawTrack === 'gifted'
@@ -2354,6 +2364,7 @@ export function createSecureExamRouter(
           selectedIndex: selIdx,
           textAnswer: txtAns,
           isUnknown: Boolean(rawAtt?.isUnknown) && selIdx === null && !txtAns,
+          notYetLearned: Boolean((rawAtt as { notYetLearned?: boolean } | undefined)?.notYetLearned) && selIdx === null && !txtAns,
           skipped: Boolean(rawAtt?.skipped) && selIdx === null && !txtAns,
           isCorrect: null, // Server NEVER trusts client correctness
           timeSpentSec: Math.max(0, Math.min(7200, Math.round(Number(rawAtt?.timeSpentSec ?? 0)))),
@@ -3246,12 +3257,14 @@ export function createSecureExamRouter(
     }
 
     const nowIso = new Date().toISOString();
+    const notYetLearned = Boolean(req.body?.notYetLearned);
     attempts[questionId] = {
       ...(prev ?? {
         questionId,
         selectedIndex: null,
         textAnswer: null,
         isUnknown: true,
+        notYetLearned,
         skipped: false,
         isCorrect: null,
         timeSpentSec,
@@ -3262,6 +3275,7 @@ export function createSecureExamRouter(
       textAnswer: null,
       structuredAnswer: null,
       isUnknown: true,
+      notYetLearned,
       skipped: false,
       isCorrect: null,
       timeSpentSec,
@@ -3559,6 +3573,7 @@ export function createSecureExamRouter(
                 ? raw.textAnswer.trim().slice(0, 160)
                 : null;
             const rawIsUnknown = Boolean(raw.isUnknown);
+            const rawNotYetLearned = Boolean(raw.notYetLearned);
             const rawSkipped = Boolean(raw.skipped);
             const timeSec =
               typeof raw.timeSpentSec === 'number' && Number.isFinite(raw.timeSpentSec)
@@ -3575,7 +3590,7 @@ export function createSecureExamRouter(
             // Multi-tab safety: if a stale tab sends a completely blank attempt while the server
             // already holds a persisted answer for this question, preserve the server's saved answer.
             const incomingBlank =
-              sel === null && !txt && !hasIncomingStructured && !rawIsUnknown && !rawSkipped;
+              sel === null && !txt && !hasIncomingStructured && !rawIsUnknown && !rawNotYetLearned && !rawSkipped;
             const serverHasAnswer =
               cur.selectedIndex !== null ||
               (typeof cur.textAnswer === 'string' && cur.textAnswer.trim().length > 0) ||
@@ -3590,6 +3605,7 @@ export function createSecureExamRouter(
               attempts[qId] = {
                 ...cur,
                 flagged: Boolean(raw.flagged) || cur.flagged,
+                notYetLearned: Boolean(cur.notYetLearned || rawNotYetLearned),
                 timeSpentSec: timeSec,
                 confidence: raw.confidence !== undefined ? sanitizeConfidence(raw.confidence) : (cur.confidence ?? null),
                 assistanceTracked: true,
@@ -3598,6 +3614,8 @@ export function createSecureExamRouter(
                   : sanitizeHintsUsedCount(raw.hintsUsedCount, cur.hintsUsedCount ?? 0),
               };
             } else {
+              const effectiveUnknown =
+                (rawIsUnknown || rawNotYetLearned) && sel === null && !txt && !hasIncomingStructured;
               attempts[qId] = {
                 ...cur,
                 selectedIndex: sel,
@@ -3608,8 +3626,9 @@ export function createSecureExamRouter(
                 hintsUsedCount: Boolean(row.is_secure_mode)
                   ? 0
                   : sanitizeHintsUsedCount(raw.hintsUsedCount, cur.hintsUsedCount ?? 0),
-                isUnknown: rawIsUnknown && sel === null && !txt && !hasIncomingStructured,
-                skipped: rawSkipped && sel === null && !txt && !hasIncomingStructured && !rawIsUnknown,
+                isUnknown: effectiveUnknown,
+                notYetLearned: rawNotYetLearned && sel === null && !txt && !hasIncomingStructured,
+                skipped: rawSkipped && sel === null && !txt && !hasIncomingStructured && !effectiveUnknown,
                 flagged: Boolean(raw.flagged),
                 timeSpentSec: timeSec,
                 answeredAt:

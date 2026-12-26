@@ -40,6 +40,7 @@ import {
   ErrorCauseKey,
   ExamModeType,
   ExamSession,
+  GRADE_LEVEL_FULL_LABELS,
   GRADE_LEVEL_LABELS,
   GradeLevel,
   LearningResourceItem,
@@ -823,10 +824,15 @@ export default function App() {
         return next;
       });
       freshBase.questions = vaultQuestions;
+      const syncedLowerGrade =
+        user.role === 'STUDENT' && (user.gradeLevel === 'P4' || user.gradeLevel === 'P5')
+          ? GRADE_LEVEL_FULL_LABELS[user.gradeLevel]
+          : null;
       freshBase.profile = {
         ...freshBase.profile,
         ...(localBackup?.profile ?? {}),
         name: localBackup?.profile?.name || user.displayName,
+        ...(syncedLowerGrade ? { grade: syncedLowerGrade } : {}),
       };
       if (Array.isArray(localBackup?.history)) freshBase.history = localBackup.history;
       if (Array.isArray(localBackup?.activeSessions)) {
@@ -1010,6 +1016,11 @@ export default function App() {
       freshBase.profile.name = user.displayName;
       firestoreLoadError =
         err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลบัญชีจากคลาวด์ได้';
+    }
+
+    // Keep P4/P5 student accounts strictly aligned with their assigned grade (P6 remains unchanged)
+    if (user.role === 'STUDENT' && (user.gradeLevel === 'P4' || user.gradeLevel === 'P5')) {
+      freshBase.profile.grade = GRADE_LEVEL_FULL_LABELS[user.gradeLevel];
     }
 
     // Merge any unsynced offline outbox sessions for this user so offline exams are preserved & synced
@@ -1796,9 +1807,17 @@ export default function App() {
             )
           : undefined;
 
+      const activeStudentGrade =
+        authUser?.role === 'STUDENT' ? normalizeGradeLevel(db.profile.grade) : null;
+      const effectiveParams =
+        (!params.questionIds || params.questionIds.length === 0) &&
+        (activeStudentGrade === 'P4' || activeStudentGrade === 'P5')
+          ? { ...params, gradeLevel: activeStudentGrade }
+          : params;
+
       if (isOfflineUser(authUser) || isBrowserOffline() || getOfflineForceModePref()) {
         await launchFromOfflineVault({
-          ...params,
+          ...effectiveParams,
           seenQuestionIds: clientSeenIds,
         });
         return;
@@ -1806,7 +1825,7 @@ export default function App() {
 
       try {
         const res = await createSecureExamSession({
-          ...params,
+          ...effectiveParams,
           ...(clientSeenIds && clientSeenIds.length > 0 ? { seenQuestionIds: clientSeenIds } : {}),
           ...(shortfallResolution ? { shortfallResolution } : {}),
         });
@@ -1840,7 +1859,7 @@ export default function App() {
           typedErr.shortfall
         ) {
           setPendingShortfall({
-            params,
+            params: effectiveParams,
             proposal: typedErr.shortfall,
           });
           return;
@@ -1854,7 +1873,7 @@ export default function App() {
           rawMsg.includes('network');
         if (isNetworkDrop) {
           await launchFromOfflineVault({
-            ...params,
+            ...effectiveParams,
             seenQuestionIds: clientSeenIds,
           });
           return;
@@ -1864,7 +1883,15 @@ export default function App() {
         appendLog('ERROR', 'SecureExamEngine', 'START_SESSION_FAIL', msg);
       }
     },
-    [authUser, db.history, db.activeSessions, launchFromOfflineVault, mergeSessionQuestionsIntoMemory, appendLog]
+    [
+      authUser,
+      db.profile.grade,
+      db.history,
+      db.activeSessions,
+      launchFromOfflineVault,
+      mergeSessionQuestionsIntoMemory,
+      appendLog,
+    ]
   );
 
   const handleResolveShortfall = useCallback(
@@ -1924,10 +1951,15 @@ export default function App() {
 
   const handleStartOfflinePractice = () => {
     setExamErrorBanner(null);
+    const activeGrade = normalizeGradeLevel(db.profile.grade);
+    const lockedLowerGrade =
+      authUser?.role === 'STUDENT' && (activeGrade === 'P4' || activeGrade === 'P5')
+        ? activeGrade
+        : 'all';
     void loadAllOfflineVaultQuestions().then((vaultQuestions) => {
       const picked = selectQuestionsFromOfflineVault(vaultQuestions, {
         subject: 'all',
-        gradeLevel: 'all',
+        gradeLevel: lockedLowerGrade,
         count: Math.min(20, vaultQuestions.length),
       });
       mergeSessionQuestionsIntoMemory(picked);
@@ -2146,6 +2178,7 @@ export default function App() {
       questionId: string;
       timeSpentSec: number;
       elapsedSec: number;
+      notYetLearned?: boolean;
     }): Promise<boolean> => {
       if (!params.session.serverManaged) return true;
       try {
@@ -2153,11 +2186,16 @@ export default function App() {
           questionId: params.questionId,
           timeSpentSec: params.timeSpentSec,
           elapsedSec: params.elapsedSec,
+          ...(params.notYetLearned ? { notYetLearned: true } : {}),
         });
         return true;
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะ "ไม่ทราบคำตอบ" บนเซิร์ฟเวอร์ได้';
+          err instanceof Error
+            ? err.message
+            : params.notYetLearned
+              ? 'ไม่สามารถบันทึกสถานะ "ยังไม่เคยเรียนเรื่องนี้" บนเซิร์ฟเวอร์ได้'
+              : 'ไม่สามารถบันทึกสถานะ "ไม่ทราบคำตอบ" บนเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
         return false;
       }
@@ -2227,6 +2265,7 @@ export default function App() {
               confidence?: 'confident' | 'unsure' | 'guess' | null;
               hintsUsedCount?: 0 | 1 | 2 | 3;
               isUnknown?: boolean;
+              notYetLearned?: boolean;
               skipped?: boolean;
               flagged?: boolean;
               timeSpentSec?: number;
@@ -2242,6 +2281,7 @@ export default function App() {
               confidence: att.confidence ?? null,
               hintsUsedCount: att.hintsUsedCount ?? 0,
               isUnknown: Boolean(att.isUnknown),
+              notYetLearned: Boolean(att.notYetLearned),
               skipped: Boolean(att.skipped),
               flagged: Boolean(att.flagged),
               timeSpentSec: att.timeSpentSec,
@@ -2327,6 +2367,7 @@ export default function App() {
             completedIso,
             {
               isUnknown: Boolean(att.isUnknown),
+              notYetLearned: Boolean(att.notYetLearned),
               inferredErrorCause: !att.isCorrect ? inferSystemErrorCause(att, qObj) : null,
               wasIndependentCorrect: wasIndependent,
             }
@@ -2393,14 +2434,19 @@ export default function App() {
 
   const handleStartDailyPretest = (count: number) => {
     setPretestFeedback(null);
-    const useAuthoritativeServer20 = count === 20;
+    const activeGrade = normalizeGradeLevel(db.profile.grade);
+    const isLowerPrimary = activeGrade === 'P4' || activeGrade === 'P5';
+    const useAuthoritativeServer20 = count === 20 || isLowerPrimary;
     const qs = useAuthoritativeServer20 ? [] : buildDailyPretestQuestions(db, count);
     void launchServerExam({
       mode: 'daily_pretest',
       title: useAuthoritativeServer20
-        ? 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
+        ? isLowerPrimary
+          ? `Daily Pretest ${GRADE_LEVEL_LABELS[activeGrade]} ตรงหลักสูตร (${count} ข้อ · ครบ 6 วิชา)`
+          : 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
         : `Daily Pretest ประจำวัน (${count} ข้อ · ครบ 6 วิชา)`,
       subject: 'all',
+      ...(isLowerPrimary ? { gradeLevel: activeGrade } : {}),
       count,
       questionIds:
         !useAuthoritativeServer20 && qs.length === count ? qs.map((q) => q.id) : undefined,

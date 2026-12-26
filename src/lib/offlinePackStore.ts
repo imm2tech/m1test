@@ -541,6 +541,10 @@ export function selectQuestionsFromOfflineVault(
     if (exact.length > 0) return exact;
   }
 
+  const isStrictLowerPrimary =
+    (params.gradeLevel === 'P4' || params.gradeLevel === 'P5') &&
+    (!params.difficulty || params.difficulty === 'all');
+
   let filtered = pool.filter((q) => {
     if (params.subjects && params.subjects.length > 0) {
       if (!params.subjects.includes(q.subject)) return false;
@@ -552,18 +556,22 @@ export function selectQuestionsFromOfflineVault(
     }
     if (params.difficulty && params.difficulty !== 'all') {
       if (q.difficulty !== params.difficulty) return false;
+    } else if (isStrictLowerPrimary) {
+      if (q.difficulty !== 'BASIC' && q.difficulty !== 'NORMAL') return false;
     }
     return true;
   });
 
   if (filtered.length === 0) {
-    // Relax difficulty/grade filters if the pack was filtered narrowly
+    // Relax difficulty filter while still respecting grade for P4/P5
     filtered = pool.filter((q) => {
       if (params.subjects && params.subjects.length > 0) {
-        return params.subjects.includes(q.subject);
+        if (!params.subjects.includes(q.subject)) return false;
+      } else if (params.subject && params.subject !== 'all') {
+        if (q.subject !== params.subject) return false;
       }
-      if (params.subject && params.subject !== 'all') {
-        return q.subject === params.subject;
+      if (params.gradeLevel === 'P4' || params.gradeLevel === 'P5') {
+        return (q.gradeLevel ?? 'P6') === params.gradeLevel;
       }
       return true;
     });
