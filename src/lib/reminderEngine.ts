@@ -95,7 +95,17 @@ export function evaluateExamReminders(
 } {
   const today = getLocalDateKey(now);
   const dp = db.dailyPretest;
-  const dailyCompletedToday = dp.lastCompletedDate === today;
+  const dailyCompletedToday =
+    dp.lastCompletedDate === today ||
+    dp.passTokenDate === today ||
+    (dp.records ?? []).some((r) => r.date === today) ||
+    (db.history ?? []).some(
+      (h) =>
+        h.mode === 'daily_pretest' &&
+        h.status === 'completed' &&
+        typeof h.completedAt === 'string' &&
+        getLocalDateKey(new Date(h.completedAt)) === today
+    );
 
   const currentMinutes = getBangkokTimeMinutes(now);
   const targetMinutes = parseTimeMinutes(dp.reminderTime || '18:00');

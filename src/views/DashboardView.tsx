@@ -148,7 +148,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
   const planOverview = buildStudyPlanOverview(db);
   const today = getBangkokDateKey();
-  const dailyDoneToday = db.dailyPretest.lastCompletedDate === today;
+  const dailyDoneToday =
+    db.dailyPretest.lastCompletedDate === today ||
+    db.dailyPretest.passTokenDate === today ||
+    (db.dailyPretest.records ?? []).some((r) => r.date === today) ||
+    (db.history ?? []).some(
+      (h) =>
+        h.mode === 'daily_pretest' &&
+        h.status === 'completed' &&
+        typeof h.completedAt === 'string' &&
+        getBangkokDateKey(new Date(h.completedAt)) === today
+    );
   const dueReviewCount = getDueReviewEntries(db.wrongBook).length;
   const unmasteredWrongCount = Object.values(db.wrongBook).filter((w) => !w.mastered).length;
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
