@@ -1248,6 +1248,21 @@ export default function App() {
     let active = true;
     let connectionChecked = false;
     let authSettled = false;
+    let optimisticUserId: string | null = null;
+
+    // แสดงหน้าแรกทันทีจากบัญชีที่จำไว้ในเครื่อง แล้วตรวจเซสชันจริงตามหลัง
+    const cachedUserNow = getLastAuthenticatedUserForOffline();
+    if (cachedUserNow) {
+      optimisticUserId = cachedUserNow.id;
+      setAuthUser(cachedUserNow);
+      setActiveModule((prev) =>
+        isModuleAllowedForRole(prev, cachedUserNow.role)
+          ? prev
+          : getDefaultModuleForRole(cachedUserNow.role)
+      );
+      void hydrateUserWorkspace(cachedUserNow);
+      setAuthChecked(true);
+    }
 
     const offlineTimeout = isBrowserOffline()
       ? window.setTimeout(() => {
@@ -1305,7 +1320,9 @@ export default function App() {
             }
           });
         }
-        void hydrateUserWorkspace(res.user);
+        if (optimisticUserId !== res.user.id) {
+          void hydrateUserWorkspace(res.user);
+        }
       } else {
         setAuthUser(null);
         setHydratedUserId(null);
