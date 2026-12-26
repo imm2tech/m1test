@@ -69,6 +69,15 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   const passedToday = gate.pretest.passedToday || Boolean(localPassedRecord);
   const bestScoreToday = gate.pretest.bestScoreToday ?? localPassedRecord?.score ?? null;
   const gradeLabel = gate.grade.thaiLabel;
+  const onet = gate.onetCountdown;
+  const dual = gate.dualTrackPlan;
+  const onetCountdownLabel = !onet
+    ? null
+    : onet.examStatus === 'PASSED'
+      ? 'สอบ O-NET แล้ว'
+      : onet.examStatus === 'EXAM_DAY'
+        ? 'วันนี้วันสอบ O-NET'
+        : `O-NET เหลือ ${onet.daysRemaining} วัน`;
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (
@@ -109,10 +118,17 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  นับถอยหลังสอบเข้า ม.1 ({gradeLabel}) — เหลือ {gate.countdown.daysRemaining} วัน
+                  นับถอยหลังสองสนาม ({gradeLabel})
+                  {onetCountdownLabel ? ` — ${onetCountdownLabel} · ` : ' — '}
+                  สอบเข้า ม.1 เหลือ {gate.countdown.daysRemaining} วัน
                 </span>
+                {onet && (
+                  <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5">
+                    วันสอบ O-NET {onet.targetExamDate}
+                  </span>
+                )}
                 <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
-                  วันสอบ {gate.countdown.targetExamDate}
+                  วันสอบเข้า ม.1 {gate.countdown.targetExamDate}
                 </span>
                 {gate.grade.wasAutoPromoted && (
                   <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
@@ -122,7 +138,16 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
               </div>
               {!compact && (
                 <p className="text-xs text-slate-600 mt-1">
-                  <strong>{gate.countdown.phaseLabelTh}:</strong> {gate.countdown.dailyPlanSummaryTh} · เวลาไทย{' '}
+                  {dual ? (
+                    <>
+                      <strong>แผนสองสนาม · {dual.focusLabelTh}:</strong> {dual.summaryTh}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{gate.countdown.phaseLabelTh}:</strong> {gate.countdown.dailyPlanSummaryTh}
+                    </>
+                  )}{' '}
+                  · เวลาไทย{' '}
                   {bangkokTimeLabel} · โควต้ารายวันเซิร์ฟเวอร์ {wallet.dailyCoinsEarned}/
                   {wallet.dailyCaps?.maxCoins ?? wallet.dailyCoinsCap ?? 600}{' '}
                   เหรียญ · {wallet.dailyXpEarned}/{wallet.dailyCaps?.maxXp ?? wallet.dailyXpCap ?? 900} XP

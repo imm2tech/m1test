@@ -1126,7 +1126,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             },
             {
               key: 'governance',
-              label: 'วันสอบ ม.1 · Pretest · เคอร์ฟิว · CSV',
+              label: 'วันสอบ O-NET/ม.1 · Pretest · เคอร์ฟิว · CSV',
             },
             {
               key: 'users',
@@ -1271,7 +1271,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           />
         ) : (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
-            บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "ตั้งค่าวันสอบ ม.1 · Pretest · เคอร์ฟิว" จากแอดมินหลัก
+            บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "ตั้งค่าวันสอบ O-NET/ม.1 · Pretest · เคอร์ฟิว" จากแอดมินหลัก
           </div>
         ))}
 

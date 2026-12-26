@@ -8,8 +8,11 @@ import {
 } from '../src/lib/dateUtils.ts';
 import {
   DEFAULT_P6_M1_EXAM_DATE,
+  DEFAULT_P6_ONET_EXAM_DATE,
+  computeDualTrackDailyPlan,
   computeEffectiveGradeLevel,
   computeM1ExamCountdown,
+  computeOnetCountdown,
   getBangkokAcademicYear,
   normalizeStudentGradeLevel,
 } from '../src/lib/gradePolicy.ts';
@@ -107,6 +110,7 @@ export const DAILY_PRETEST_REWARD_XP = getDailyPretestPolicy('P6').rewardXp;
 
 export interface SystemGovernanceSettings {
   m1ExamDateP6: string;
+  onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
   pretestPassScore: number;
@@ -121,6 +125,7 @@ export interface SystemGovernanceSettings {
 
 export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+  onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
   pretestEnabled: true,
   pretestStartHour: 18,
   pretestPassScore: 14,
@@ -164,6 +169,7 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
     const parsed = JSON.parse(row.value_json) as Partial<SystemGovernanceSettings>;
     return {
       m1ExamDateP6: normalizeCalendarDateYmd(parsed.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE),
+      onetExamDateP6: normalizeCalendarDateYmd(parsed.onetExamDateP6, DEFAULT_P6_ONET_EXAM_DATE),
       pretestEnabled:
         typeof parsed.pretestEnabled === 'boolean'
           ? parsed.pretestEnabled
@@ -217,6 +223,10 @@ export function updateSystemSettings(
       patch.m1ExamDateP6 !== undefined
         ? normalizeCalendarDateYmd(patch.m1ExamDateP6, current.m1ExamDateP6)
         : current.m1ExamDateP6,
+    onetExamDateP6:
+      patch.onetExamDateP6 !== undefined
+        ? normalizeCalendarDateYmd(patch.onetExamDateP6, current.onetExamDateP6)
+        : current.onetExamDateP6,
     pretestEnabled:
       typeof patch.pretestEnabled === 'boolean' ? patch.pretestEnabled : current.pretestEnabled,
     pretestStartHour:
@@ -374,6 +384,8 @@ export interface AccessGateEvaluation {
   };
   grade: ReturnType<typeof getStudentGradeRecord>;
   countdown: ReturnType<typeof computeM1ExamCountdown>;
+  onetCountdown: ReturnType<typeof computeOnetCountdown>;
+  dualTrackPlan: ReturnType<typeof computeDualTrackDailyPlan>;
   settings: SystemGovernanceSettings;
 }
 
@@ -413,6 +425,12 @@ export function evaluateAccessGate(
   const pretestPassScore =
     grade.effectiveGrade === 'P6' ? settings.pretestPassScore : pretestPolicy.passScore;
   const countdown = computeM1ExamCountdown(grade.effectiveGrade, settings.m1ExamDateP6, now);
+  const onetCountdown = computeOnetCountdown(grade.effectiveGrade, settings.onetExamDateP6, now);
+  const dualTrackPlan = computeDualTrackDailyPlan(
+    grade.effectiveGrade,
+    { m1ExamDateP6: settings.m1ExamDateP6, onetExamDateP6: settings.onetExamDateP6 },
+    now
+  );
 
   const pretestRows = db
     .prepare(
@@ -582,6 +600,8 @@ export function evaluateAccessGate(
     },
     grade,
     countdown,
+    onetCountdown,
+    dualTrackPlan,
     settings,
   };
 }

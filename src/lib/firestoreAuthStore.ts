@@ -19,7 +19,7 @@ import {
   getSessionToken,
   setSessionToken,
 } from './sessionToken';
-import { DEFAULT_P6_M1_EXAM_DATE } from './gradePolicy';
+import { DEFAULT_P6_M1_EXAM_DATE, DEFAULT_P6_ONET_EXAM_DATE } from './gradePolicy';
 import { normalizeCalendarDateYmd } from './dateUtils';
 
 /**
@@ -227,6 +227,7 @@ export async function claimLegacyRecordsFirestore(payload: {
 
 export interface FirestoreSystemSettings {
   m1ExamDateP6: string;
+  onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
   pretestPassScore: number;
@@ -241,6 +242,7 @@ export interface FirestoreSystemSettings {
 export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSettings> {
   const defaults: FirestoreSystemSettings = {
     m1ExamDateP6: DEFAULT_P6_M1_EXAM_DATE,
+    onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
     pretestEnabled: true,
     pretestStartHour: 18,
     pretestPassScore: 14,
@@ -254,6 +256,7 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
       ...defaults,
       ...d,
       m1ExamDateP6: normalizeCalendarDateYmd(d.m1ExamDateP6, DEFAULT_P6_M1_EXAM_DATE),
+      onetExamDateP6: normalizeCalendarDateYmd(d.onetExamDateP6, DEFAULT_P6_ONET_EXAM_DATE),
     };
   } catch {
     return defaults;

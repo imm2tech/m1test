@@ -67,6 +67,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
 }) => {
   const [settings, setSettings] = useState<GovernanceSettingsDto>({
     m1ExamDateP6: '2027-03-20',
+    onetExamDateP6: '2027-01-30',
     pretestEnabled: true,
     pretestStartHour: 18,
     pretestPassScore: 14,
@@ -127,6 +128,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       ]);
       setSettings({
         ...statusRes.gate.settings,
+        onetExamDateP6: statusRes.gate.settings.onetExamDateP6 ?? '2027-01-30',
         enabledGameModes: normalizeEnabledGameModes(statusRes.gate.settings.enabledGameModes),
         gradeGamePolicies: normalizeGradeGamePolicies(statusRes.gate.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(statusRes.gate.settings.antiGuessingPolicy),
@@ -261,13 +263,14 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       });
       setSettings({
         ...res.settings,
+        onetExamDateP6: res.settings.onetExamDateP6 ?? settings.onetExamDateP6,
         enabledGameModes: normalizeEnabledGameModes(res.settings.enabledGameModes),
         gradeGamePolicies: normalizeGradeGamePolicies(res.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy),
       });
       setNotice(
         customNotice ??
-          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมรายระดับชั้นเรียบร้อยแล้ว'
+          'บันทึกวันสอบ O-NET ป.6 วันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมรายระดับชั้นเรียบร้อยแล้ว'
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ');
@@ -379,7 +382,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-extrabold text-slate-900">
-            ศูนย์ควบคุมระบบ: วันสอบ ม.1 · Daily Pretest · เคอร์ฟิว · ชั้นเรียน · CSV
+            ศูนย์ควบคุมระบบ: วันสอบ O-NET/ม.1 · Daily Pretest · เคอร์ฟิว · ชั้นเรียน · CSV
           </h3>
           <p className="text-xs text-slate-500">
             การตั้งค่าทั้งหมดมีผลบังคับใช้จริงฝั่งเซิร์ฟเวอร์ตามเวลาไทย (Asia/Bangkok)
@@ -411,9 +414,23 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
           <Calendar className="w-4 h-4 text-indigo-600" />
-          กำหนดวันสอบเข้า ม.1 และนโยบาย Daily Pretest / เคอร์ฟิว
+          กำหนดวันสอบ O-NET ป.6 / สอบเข้า ม.1 และนโยบาย Daily Pretest / เคอร์ฟิว
         </h4>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              วันสอบ O-NET รุ่น ป.6 (ป.5 บวก 1 ปี, ป.4 บวก 2 ปี)
+            </label>
+            <input
+              type="date"
+              value={settings.onetExamDateP6}
+              onChange={(e) => setSettings((s) => ({ ...s, onetExamDateP6: e.target.value }))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              ค่าเริ่มต้น 30 ม.ค. 2570 ตามปฏิทิน สทศ. (4 วิชา คณิต ไทย วิทย์ อังกฤษ)
+            </p>
+          </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
               วันสอบเข้า ม.1 รุ่น ป.6 (ป.5 บวก 1 ปี, ป.4 บวก 2 ปี)

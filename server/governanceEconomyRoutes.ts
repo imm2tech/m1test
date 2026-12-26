@@ -290,6 +290,7 @@ export function createGovernanceEconomyRouter(
     }
     const body = (req.body ?? {}) as Partial<{
       m1ExamDateP6: string;
+      onetExamDateP6: string;
       pretestEnabled: boolean;
       pretestStartHour: number;
       pretestPassScore: number;

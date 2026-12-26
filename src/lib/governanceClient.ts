@@ -6,6 +6,7 @@ import type { AntiGuessingPolicy } from './antiGuessingGuard';
 
 export interface GovernanceSettingsDto {
   m1ExamDateP6: string;
+  onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
   pretestPassScore: number;
@@ -58,6 +59,34 @@ export interface AccessGateDto {
     phaseLabelTh: string;
     dailyPlanSummaryTh: string;
     recommendedDailyQuestions: number;
+  };
+  /** สนาม O-NET ป.6 — optional เพื่อรองรับเซิร์ฟเวอร์รุ่นก่อนหน้าระหว่างทยอย deploy */
+  onetCountdown?: {
+    targetExamDate: string;
+    daysRemaining: number;
+    weeksRemaining: number;
+    examStatus: 'UPCOMING' | 'EXAM_DAY' | 'PASSED';
+    phaseLabelTh: string;
+    dailyPlanSummaryTh: string;
+    subjectsTh: string[];
+  };
+  /** แผนรายวันสองสนาม เพดานข้อรวมเท่าเดิม แค่แบ่ง O-NET / สอบเข้า ม.1 */
+  dualTrackPlan?: {
+    focus: string;
+    focusLabelTh: string;
+    onetTargetExamDate: string;
+    m1TargetExamDate: string;
+    onetDaysRemaining: number;
+    m1DaysRemaining: number;
+    totalDailyQuestions: number;
+    onetDailyQuestions: number;
+    m1DailyQuestions: number;
+    dailyPretestQuestions: number;
+    dailyPretestPassScore: number;
+    totalWeeklyMocks: number;
+    onetWeeklyMocks: number;
+    m1WeeklyMocks: number;
+    summaryTh: string;
   };
   pretest: {
     enabled: boolean;
