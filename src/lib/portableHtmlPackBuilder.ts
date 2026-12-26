@@ -198,7 +198,7 @@ export function buildPortableOfflineHtml(params: {
     <div>
       <h1>SMART M.1 EXAM MASTER — Encrypted Offline Pack &amp; Go</h1>
       <p id="packSubtitle">พร้อมใช้งาน 100% แบบไม่ต้องใช้อินเทอร์เน็ต</p>
-      <div class="lock-tag">🔒 เข้ารหัสเฉลย AES-256 · ล็อกการตรวจผลด้วยรหัสผู้ปกครอง/ครู (PIN)</div>
+      <div class="lock-tag">🔒 เข้ารหัสเฉลย AES-256 · ล็อกการตรวจผลด้วยรหัสออฟไลน์ของแอดมิน (รหัสเดียวกัน)</div>
     </div>
     <div class="row">
       <button class="btn" id="btnHome" onclick="showHome()">หน้าหลักชุดข้อสอบ</button>
@@ -209,7 +209,7 @@ export function buildPortableOfflineHtml(params: {
   <!-- HOME / CONFIG -->
   <section id="viewHome" class="card">
     <div class="shield-box">
-      <b>ระบบป้องกันการแอบดูเฉลยเปิดใช้งานอยู่:</b> เฉลยและคำอธิบายทั้งหมดถูกเข้ารหัสด้วยมาตรฐาน AES-256 ไม่สามารถเปิดดูจากโค้ดหรือเบราว์เซอร์ได้ นักเรียนสามารถทำข้อสอบออฟไลน์ได้ทันที และเมื่อส่งข้อสอบแล้วให้ <b>ผู้ปกครองหรือครูกรอกรหัสปลดล็อก (PIN)</b> เพื่อตรวจคะแนนและดูเฉลยละเอียดได้ทันทีโดยไม่ต้องต่อเน็ต
+      <b>ระบบป้องกันการแอบดูเฉลยเปิดใช้งานอยู่:</b> เฉลยและคำอธิบายทั้งหมดถูกเข้ารหัสด้วยมาตรฐาน AES-256 ไม่สามารถเปิดดูจากโค้ดหรือเบราว์เซอร์ได้ นักเรียนสามารถทำข้อสอบออฟไลน์ได้ทันที และเมื่อส่งข้อสอบแล้วให้ <b>ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมิน</b> เพื่อตรวจคะแนนและดูเฉลยละเอียดได้ทันทีโดยไม่ต้องต่อเน็ต
     </div>
 
     <h2 style="margin:0 0 12px;font-size:18px;">ตั้งค่าชุดข้อสอบออฟไลน์</h2>
@@ -297,7 +297,7 @@ export function buildPortableOfflineHtml(params: {
       <p class="muted" id="pinGateSummary" style="margin:0 0 14px;"></p>
       <p id="pinHintLine" class="hide" style="margin:0 0 14px;padding:10px 12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:13px;"></p>
 
-      <label for="pinInput">รหัสปลดล็อกของผู้ปกครอง / ครู (PIN)</label>
+      <label for="pinInput">รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ)</label>
       <input type="password" id="pinInput" autocomplete="off" placeholder="กรอกรหัสปลดล็อกที่แอดมินตั้งไว้..." onkeydown="if(event.key==='Enter') unlockAndGradeOffline()" />
 
       <div id="pinError" class="err-box hide"></div>
@@ -307,7 +307,7 @@ export function buildPortableOfflineHtml(params: {
         <button class="btn" onclick="showHome()">ยกเลิก / กลับหน้าหลัก</button>
       </div>
       <p class="muted" style="margin:12px 0 0;font-size:12px;">
-        ระบบจะถอดรหัสเฉลยในหน่วยความจำชั่วคราวเพื่อตรวจผลทันทีโดยไม่ใช้อินเทอร์เน็ต และไม่บันทึกรหัส PIN ลงในเครื่อง
+        ระบบจะถอดรหัสเฉลยในหน่วยความจำชั่วคราวเพื่อตรวจผลทันทีโดยไม่ใช้อินเทอร์เน็ต และไม่บันทึกรหัสออฟไลน์ลงในเครื่อง
       </p>
     </div>
   </section>

@@ -360,7 +360,7 @@ export async function fetchOfflinePackBundleFromServer(params: {
 }> {
   const pin = params.unlockPin.trim();
   if (pin.length < 4) {
-    throw new Error('กรุณากำหนดรหัสปลดล็อก (PIN) สำหรับผู้ปกครอง/ครูอย่างน้อย 4 ตัวอักษร');
+    throw new Error('กรุณาใส่รหัสออฟไลน์ของแอดมินอย่างน้อย 6 ตัวอักษร');
   }
   const headers = await buildAdminAuthHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch('/api/offline-pack/bundle', {
@@ -841,7 +841,7 @@ export function selectQuestionsFromOfflineVault(
 }
 
 /**
- * Decrypts the locally stored AES-256 answer vault in memory using Parent/Teacher PIN
+ * Decrypts the locally stored AES-256 answer vault in memory using the unified admin offline code
  * and hydrates the session's questions (remapping correctIndex through choiceOrders).
  * Never writes plaintext answers back to IndexedDB or localStorage.
  */

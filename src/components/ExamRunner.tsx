@@ -2096,7 +2096,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   ส่งข้อสอบออฟไลน์เรียบร้อยแล้ว — รอผู้ปกครอง/ครูปลดล็อกตรวจคะแนน
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  เฉลยชุดนี้ถูกเข้ารหัสไว้เพื่อป้องกันการแอบดูระหว่างสอบ กรุณาให้ผู้ปกครองหรือครูกรอกรหัสปลดล็อก (PIN) เพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้ไม่มีอินเทอร์เน็ต
+                  เฉลยชุดนี้ถูกเข้ารหัสไว้เพื่อป้องกันการแอบดูระหว่างสอบ กรุณาให้ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ) เพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้ไม่มีอินเทอร์เน็ต
                 </p>
               </div>
             </div>
@@ -2125,7 +2125,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             <form onSubmit={(e) => void handlePinUnlockSubmit(e)} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-slate-800">
-                  รหัสปลดล็อกของผู้ปกครอง / ครู (PIN)
+                  รหัสออฟไลน์ของแอดมิน (รหัสเดียวกัน)
                 </label>
                 <input
                   type="password"

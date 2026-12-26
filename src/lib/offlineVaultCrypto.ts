@@ -343,7 +343,7 @@ export async function decryptOfflineAnswerVault(
 ): Promise<OfflineAnswerKeyMap> {
   const pin = String(rawPin || '').trim();
   if (!pin) {
-    throw new Error('กรุณากรอกรหัสปลดล็อก (PIN) ของผู้ปกครอง/ครู');
+    throw new Error('กรุณากรอกรหัสออฟไลน์ของแอดมิน');
   }
   if (!vault || vault.alg !== OFFLINE_VAULT_ALG || !vault.ctB64 || !vault.saltB64 || !vault.ivB64 || !vault.tagB64) {
     throw new Error('ข้อมูลคลังเฉลยเข้ารหัสไม่สมบูรณ์');
@@ -365,13 +365,13 @@ export async function decryptOfflineAnswerVault(
     }
   } catch (err) {
     if (err instanceof Error && err.message === 'INVALID_PIN') {
-      throw new Error('รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาให้ผู้ปกครองหรือครูลองใหม่อีกครั้ง');
+      throw new Error('รหัสออฟไลน์ของแอดมินไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
     }
     // If WebCrypto fails on an exotic environment, fall back cleanly to pure JS before giving up
     try {
       plainBytes = decryptViaPureJs(pinBytes, salt, iv, expectedTag, ciphertext, iterations);
     } catch {
-      throw new Error('รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาให้ผู้ปกครองหรือครูลองใหม่อีกครั้ง');
+      throw new Error('รหัสออฟไลน์ของแอดมินไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
     }
   }
 
@@ -409,7 +409,7 @@ function _eb(bl,rk){const s=new Uint8Array(bl);for(let i=0;i<16;i++)s[i]^=rk[i];
 function _ctr(k,iv,inp){const rk=_ek(k),c=new Uint8Array(iv),out=new Uint8Array(inp.length);for(let o=0;o<inp.length;o+=16){const ks=_eb(c,rk),l=Math.min(16,inp.length-o);for(let i=0;i<l;i++)out[o+i]=inp[o+i]^ks[i];for(let j=15;j>=0;j--){c[j]=(c[j]+1)&0xff;if(c[j]!==0)break;}}return out;}
 async function decryptVaultOffline(vault, rawPin){
   const pin=String(rawPin||'').trim();
-  if(!pin)throw new Error('กรุณากรอกรหัสปลดล็อก (PIN) ของผู้ปกครอง/ครู');
+  if(!pin)throw new Error('กรุณากรอกรหัสออฟไลน์ของแอดมิน');
   const pw=new TextEncoder().encode(pin),sa=b64ToU8(vault.saltB64),iv=b64ToU8(vault.ivB64),tg=b64ToU8(vault.tagB64),ct=b64ToU8(vault.ctB64),it=Number(vault.iterations)||100000;
   const pr=new TextEncoder().encode(VAULT_PREFIX);
   let pt;
@@ -424,14 +424,14 @@ async function decryptVaultOffline(vault, rawPin){
       const ak=await crypto.subtle.importKey('raw',ek,{name:'AES-CTR'},false,['decrypt']);
       pt=new Uint8Array(await crypto.subtle.decrypt({name:'AES-CTR',counter:iv,length:128},ak,ct));
     }catch(e){
-      if(e&&e.message==='INVALID_PIN')throw new Error('รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+      if(e&&e.message==='INVALID_PIN')throw new Error('รหัสออฟไลน์ของแอดมินไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
       const dk=_pbkdf2(pw,sa,it,64);
-      if(!ctEq(_hmac(dk.subarray(32,64),catU8([pr,sa,iv,ct])),tg))throw new Error('รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+      if(!ctEq(_hmac(dk.subarray(32,64),catU8([pr,sa,iv,ct])),tg))throw new Error('รหัสออฟไลน์ของแอดมินไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
       pt=_ctr(dk.subarray(0,32),iv,ct);
     }
   }else{
     const dk=_pbkdf2(pw,sa,it,64);
-    if(!ctEq(_hmac(dk.subarray(32,64),catU8([pr,sa,iv,ct])),tg))throw new Error('รหัสปลดล็อก (PIN) ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+    if(!ctEq(_hmac(dk.subarray(32,64),catU8([pr,sa,iv,ct])),tg))throw new Error('รหัสออฟไลน์ของแอดมินไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
     pt=_ctr(dk.subarray(0,32),iv,ct);
   }
   return JSON.parse(new TextDecoder().decode(pt));

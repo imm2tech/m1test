@@ -47,6 +47,8 @@ import {
   getLastAuthenticatedUserForOffline,
   getOfflineForceModePref,
   getOfflineSeenQuestionIds,
+  getOfflineAccessCodeMemory,
+  verifyOfflineAccessCode,
   getStoredOfflinePackMeta,
   importOfflinePackFromJsonFile,
   listOfflinePendingSyncItems,
@@ -115,11 +117,10 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
   );
   const [cacheArtwork, setCacheArtwork] = useState<boolean>(true);
 
-  // Parent/Teacher PIN Encryption config (never persisted anywhere in localStorage/IndexedDB)
-  const [unlockPin, setUnlockPin] = useState<string>('');
-  const [confirmPin, setConfirmPin] = useState<string>('');
-  const [pinHint, setPinHint] = useState<string>('');
-  const [showPin, setShowPin] = useState<boolean>(false);
+  // Unified admin offline code: same code as login offline unlock and answer reveal.
+  // Never persisted anywhere in localStorage/IndexedDB.
+  const [offlineCode, setOfflineCode] = useState<string>(() => getOfflineAccessCodeMemory());
+  const [showCode, setShowCode] = useState<boolean>(false);
 
   // Instant Offline Exam Runner config
   const [runSubject, setRunSubject] = useState<SubjectKey | 'all'>('all');
@@ -187,22 +188,12 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
     );
   }
 
-  const validatePinInputs = (): { ok: true; pin: string } | { ok: false; error: string } => {
-    const p = unlockPin.trim();
-    const c = confirmPin.trim();
-    if (p.length < 4) {
-      return {
-        ok: false,
-        error: 'กรุณากำหนดรหัสปลดล็อกของผู้ปกครอง/ครู (PIN) อย่างน้อย 4 ตัวอักษร',
-      };
+  const validateOfflineCode = (): { ok: true; code: string } | { ok: false; error: string } => {
+    const code = offlineCode.trim();
+    if (code.length < 6) {
+      return { ok: false, error: 'กรุณาใส่รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ) อย่างน้อย 6 ตัวอักษร หากยังไม่ตั้ง ให้ตั้งใน Admin Center แผงศูนย์ควบคุมระบบก่อน' };
     }
-    if (p.length > 32) {
-      return { ok: false, error: 'รหัสปลดล็อก (PIN) ต้องไม่เกิน 32 ตัวอักษร' };
-    }
-    if (p !== c) {
-      return { ok: false, error: 'รหัสปลดล็อก (PIN) และยืนยันรหัสไม่ตรงกัน' };
-    }
-    return { ok: true, pin: p };
+    return { ok: true, code };
   };
 
   const toggleSubject = (key: SubjectKey) => {
@@ -223,22 +214,23 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       });
       return;
     }
-    const pinCheck = validatePinInputs();
-    if (!pinCheck.ok) {
-      setNotice({ kind: 'err', text: pinCheck.error });
+    const codeCheck = validateOfflineCode();
+    if (!codeCheck.ok) {
+      setNotice({ kind: 'err', text: codeCheck.error });
       return;
     }
 
     setNotice(null);
     setPacking(true);
     try {
+      await verifyOfflineAccessCode(codeCheck.code);
       const bundle = await downloadAndInstallOfflinePack(
         {
           preset,
           grade: gradeFilter,
           subjects: selectedSubjects,
-          unlockPin: pinCheck.pin,
-          pinHint: pinHint.trim() || undefined,
+          unlockPin: codeCheck.code,
+          pinHint: 'รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ)',
           cacheArtwork,
         },
         (progress) => setPackProgress(progress)
@@ -248,7 +240,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       onPackUpdated?.(bundle.meta);
       setNotice({
         kind: 'ok',
-        text: `แพ็กและเข้ารหัส AES-256 สำเร็จ! บันทึกข้อสอบ ${bundle.meta.totalQuestions.toLocaleString()} ข้อ (ไม่มีเฉลยธรรมดาในเครื่อง) — กรุณาจดรหัสปลดล็อกไว้ให้ผู้ปกครอง/ครูสำหรับตรวจคะแนนออฟไลน์`,
+        text: `แพ็กและเข้ารหัส AES-256 สำเร็จ! บันทึกข้อสอบ ${bundle.meta.totalQuestions.toLocaleString()} ข้อ (ไม่มีเฉลยธรรมดาในเครื่อง) — ใช้รหัสออฟไลน์ของแอดมินรหัสเดียวกันนี้เปิดเฉลยตรวจคะแนนออฟไลน์`,
       });
     } catch (err) {
       setNotice({
@@ -266,7 +258,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
     if (pool.length === 0) {
       setNotice({
         kind: 'err',
-        text: 'ยังไม่มีชุดข้อสอบในเครื่อง กรุณากำหนดรหัส PIN แล้วกดปุ่ม "แพ็กลงเครื่องทันที" ก่อนครับ',
+        text: 'ยังไม่มีชุดข้อสอบในเครื่อง กรุณาใส่รหัสออฟไลน์ของแอดมินแล้วกดปุ่ม "แพ็กลงเครื่องทันที" ก่อนครับ',
       });
       return;
     }
@@ -306,21 +298,22 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       if (!bundle || !bundle.encryptedAnswerVault) {
         if (!isOnline) {
           throw new Error(
-            'ยังไม่มีชุดข้อสอบแบบเข้ารหัสในเครื่อง กรุณาเชื่อมต่ออินเทอร์เน็ต ตั้งรหัส PIN และแพ็กชุดใหม่ก่อนสร้างไฟล์ .html'
+            'ยังไม่มีชุดข้อสอบแบบเข้ารหัสในเครื่อง กรุณาเชื่อมต่ออินเทอร์เน็ต ใส่รหัสออฟไลน์ของแอดมิน และแพ็กชุดใหม่ก่อนสร้างไฟล์ .html'
           );
         }
-        const pinCheck = validatePinInputs();
-        if (!pinCheck.ok) {
+        const codeCheck = validateOfflineCode();
+        if (!codeCheck.ok) {
           throw new Error(
-            `กรุณากำหนดรหัสปลดล็อก (PIN) ในแท็บที่ 1 ก่อนสร้างไฟล์พกพาแบบเข้ารหัส (${pinCheck.error})`
+            `กรุณาใส่รหัสออฟไลน์ของแอดมินในแท็บที่ 1 ก่อนสร้างไฟล์พกพาแบบเข้ารหัส (${codeCheck.error})`
           );
         }
+        await verifyOfflineAccessCode(codeCheck.code);
         const fetched = await fetchOfflinePackBundleFromServer({
           preset,
           grade: gradeFilter,
           subjects: selectedSubjects,
-          unlockPin: pinCheck.pin,
-          pinHint: pinHint.trim() || undefined,
+          unlockPin: codeCheck.code,
+          pinHint: 'รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ)',
         });
         bundle = {
           meta: {
@@ -355,7 +348,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       );
       setNotice({
         kind: 'ok',
-        text: `สร้างไฟล์พกพาแบบเข้ารหัส AES-256 (.html) บรรจุ ${bundle.questions.length.toLocaleString()} ข้อเรียบร้อย! เปิดดูโค้ดไม่เห็นเฉลย และตรวจผลออฟไลน์ได้ทันทีเมื่อผู้ปกครอง/ครูกรอก PIN`,
+        text: `สร้างไฟล์พกพาแบบเข้ารหัส AES-256 (.html) บรรจุ ${bundle.questions.length.toLocaleString()} ข้อเรียบร้อย! เปิดดูโค้ดไม่เห็นเฉลย และตรวจผลออฟไลน์ได้ทันทีเมื่อกรอกรหัสออฟไลน์ของแอดมิน`,
       });
     } catch (err) {
       setNotice({
@@ -374,7 +367,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       const bundle = installedBundle ?? (await loadInstalledOfflinePack());
       if (!bundle || !bundle.encryptedAnswerVault) {
         throw new Error(
-          'ยังไม่มีชุดข้อสอบแบบเข้ารหัส AES-256 ในเครื่อง กรุณากำหนดรหัส PIN และแพ็กลงเครื่องก่อนส่งออกไฟล์ .json'
+          'ยังไม่มีชุดข้อสอบแบบเข้ารหัส AES-256 ในเครื่อง กรุณาใส่รหัสออฟไลน์ของแอดมินและแพ็กลงเครื่องก่อนส่งออกไฟล์ .json'
         );
       }
       const blob = new Blob([await exportEncryptedOfflinePack(bundle)], { type: 'application/json;charset=utf-8' });
@@ -477,7 +470,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
               ระบบพกพาออฟไลน์แบบเข้ารหัสเฉลย (Offline Pack &amp; Go)
             </h1>
             <p className="max-w-2xl text-sm text-slate-600">
-              สร้างชุดข้อสอบออฟไลน์พร้อมเข้ารหัสเฉลย AES-256 + ล็อกรหัสปลดล็อก (PIN) ของผู้ปกครอง/ครู ป้องกันการแอบดูเฉลยจากโค้ดหรือเบราว์เซอร์ 100% แต่ยังตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้อยู่ในที่ไม่มีอินเทอร์เน็ต
+              สร้างชุดข้อสอบออฟไลน์พร้อมเข้ารหัสเฉลย AES-256 + ล็อกด้วยรหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบและเปิดเฉลย) ป้องกันการแอบดูเฉลยจากโค้ดหรือเบราว์เซอร์ 100% แต่ยังตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้อยู่ในที่ไม่มีอินเทอร์เน็ต
             </p>
           </div>
 
@@ -502,7 +495,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
             <div className="flex items-start gap-2">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <span>
-                <b>พบชุดออฟไลน์เวอร์ชันเก่าในเครื่องนี้ (ยังไม่ได้เข้ารหัสเฉลย):</b> แนะนำให้ตั้งรหัสปลดล็อก (PIN) ด้านล่างแล้วกด "อัปเดตชุดออฟไลน์ลงเครื่อง" หรือล้างชุดเก่าออกเพื่อให้เฉลยปลอดภัย 100%
+                <b>พบชุดออฟไลน์เวอร์ชันเก่าในเครื่องนี้ (ยังไม่ได้เข้ารหัสเฉลย):</b> แนะนำให้ใส่รหัสออฟไลน์ของแอดมินด้านล่างแล้วกด "อัปเดตชุดออฟไลน์ลงเครื่อง" หรือล้างชุดเก่าออกเพื่อให้เฉลยปลอดภัย 100%
               </span>
             </div>
             <button
@@ -535,7 +528,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
               }`}
             >
               {isInstalledEncrypted
-                ? '🔒 เข้ารหัส AES-256 + PIN'
+                ? '🔒 เข้ารหัส AES-256 + รหัสออฟไลน์แอดมิน'
                 : installedMeta
                   ? '⚠ ชุดเก่า (ควรแพ็กใหม่)'
                   : 'ยังไม่ได้ตั้งค่า'}
@@ -603,75 +596,44 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
           <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-7">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                1) เลือกชุดข้อสอบและกำหนดรหัสปลดล็อก (PIN) ของผู้ปกครอง/ครู
+                1) เลือกชุดข้อสอบและใส่รหัสออฟไลน์ของแอดมิน
               </h2>
               <p className="mt-1 text-xs text-slate-600">
-                เซิร์ฟเวอร์จะเข้ารหัสเฉลย คำอธิบาย และคำใบ้ทั้งหมดด้วยรหัส PIN ที่คุณตั้งก่อนส่งลงเครื่อง เพื่อไม่ให้มีเฉลยแบบอ่านออกได้หลงเหลืออยู่ในเครื่องหรือไฟล์พกพา
+                เซิร์ฟเวอร์จะเข้ารหัสเฉลย คำอธิบาย และคำใบ้ทั้งหมดด้วยรหัสออฟไลน์ของแอดมิน ซึ่งเป็นรหัสเดียวกันกับที่ใช้ปลดล็อกเข้าโหมดออฟไลน์จากหน้าเข้าสู่ระบบ และใช้เปิดเฉลยหลังสอบ เพื่อไม่ให้มีเฉลยแบบอ่านออกได้หลงเหลืออยู่ในเครื่องหรือไฟล์พกพา
               </p>
             </div>
 
-            {/* Parent/Teacher PIN Lock Box */}
+            {/* Unified admin offline code box */}
             <div className="rounded-xl border-2 border-[#0F4C81]/30 bg-sky-50/60 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-[#0F4C81]">
                   <KeyRound className="h-4 w-4" />
-                  <span>ตั้งรหัสปลดล็อกเฉลยสำหรับผู้ปกครอง / ครู (บังคับตั้งทุกครั้ง)</span>
+                  <span>รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันทุกจุด)</span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowPin((v) => !v)}
+                  onClick={() => setShowCode((v) => !v)}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  {showPin ? 'ซ่อนรหัส' : 'แสดงรหัส'}
+                  {showCode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  {showCode ? 'ซ่อนรหัส' : 'แสดงรหัส'}
                 </button>
               </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800">
-                    รหัสปลดล็อก (PIN 4–32 ตัวอักษร) *
-                  </label>
-                  <input
-                    type={showPin ? 'text' : 'password'}
-                    value={unlockPin}
-                    onChange={(e) => setUnlockPin(e.target.value)}
-                    placeholder="เช่น 2569 หรือรหัสครู/ผู้ปกครอง"
-                    autoComplete="new-password"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800">
-                    ยืนยันรหัสปลดล็อก (PIN) *
-                  </label>
-                  <input
-                    type={showPin ? 'text' : 'password'}
-                    value={confirmPin}
-                    onChange={(e) => setConfirmPin(e.target.value)}
-                    placeholder="กรอกรหัสเดิมอีกครั้ง"
-                    autoComplete="new-password"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  คำช่วยจำรหัส (ไม่เป็นความลับ — แสดงบนหน้าจอรอปลดล็อก)
+                <label className="block text-xs font-semibold text-slate-800">
+                  รหัสออฟไลน์ที่ตั้งไว้ใน Admin Center *
                 </label>
                 <input
-                  type="text"
-                  value={pinHint}
-                  onChange={(e) => setPinHint(e.target.value)}
-                  maxLength={120}
-                  placeholder="เช่น ขอรหัสตรวจคะแนนจากคุณครูประจำห้องสอบ หรือผู้ปกครอง"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  type={showCode ? 'text' : 'password'}
+                  value={offlineCode}
+                  onChange={(e) => setOfflineCode(e.target.value)}
+                  placeholder="รหัสเดียวกันกับหน้าเข้าสู่ระบบโหมดออฟไลน์"
+                  autoComplete="off"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
                 />
               </div>
-
               <p className="text-[11px] text-slate-600">
-                ระบบจะไม่บันทึกรหัส PIN นี้ไว้บนเซิร์ฟเวอร์หรือในเครื่องนักเรียน หากลืมรหัสสามารถสร้างชุดแพ็กใหม่ด้วยรหัสใหม่ได้ทันที
+                รหัสเดียวใช้ทั้งปลดล็อกเข้าโหมดออฟไลน์ เข้ารหัสชุดข้อสอบ และเปิดเฉลยหลังสอบ ไม่มี PIN แยกอีกต่อไป หากยังไม่ตั้งรหัส ให้ตั้งใน Admin Center แผงศูนย์ควบคุมระบบก่อน ระบบเก็บเฉพาะ hash บนเซิร์ฟเวอร์ ไม่เก็บรหัสจริง
               </p>
             </div>
 
@@ -834,7 +796,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 <Database className="h-4 w-4 text-[#0F4C81]" />
               </div>
               <p className="text-xs text-slate-600">
-                ดึงโจทย์จากคลังเข้ารหัสในเครื่องโดยตรง ระหว่างทำข้อสอบจะไม่มีเฉลยในหน่วยความจำ เมื่อส่งข้อสอบแล้วให้ผู้ปกครองหรือครูกรอก PIN เพื่อตรวจคะแนนและเปิดเฉลยทันทีแบบไม่ต้องต่อเน็ต
+                ดึงโจทย์จากคลังเข้ารหัสในเครื่องโดยตรง ระหว่างทำข้อสอบจะไม่มีเฉลยในหน่วยความจำ เมื่อส่งข้อสอบแล้วให้ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมิน (รหัสเดียวกัน) เพื่อตรวจคะแนนและเปิดเฉลยทันทีแบบไม่ต้องต่อเน็ต
               </p>
 
               <div className="space-y-3">
@@ -888,10 +850,10 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950">
                   <div className="flex items-center gap-1.5 font-bold">
                     <ShieldCheck className="h-4 w-4 text-emerald-700" />
-                    <span>โหมดสอบออฟไลน์ปลอดภัย (ล็อกเฉลยด้วย PIN)</span>
+                    <span>โหมดสอบออฟไลน์ปลอดภัย (ล็อกเฉลยด้วยรหัสออฟไลน์แอดมิน)</span>
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-emerald-900">
-                    จับเวลาอัตโนมัติ + สุ่มลำดับตัวเลือก + ปิดการดูเฉลยระหว่างสอบ และเปิดตรวจคะแนนทันทีหลังส่งข้อสอบเมื่อกรอกรหัส PIN
+                    จับเวลาอัตโนมัติ + สุ่มลำดับตัวเลือก + ปิดการดูเฉลยระหว่างสอบ และเปิดตรวจคะแนนทันทีหลังส่งข้อสอบเมื่อกรอกรหัสออฟไลน์ของแอดมิน
                   </p>
                 </div>
               </div>
@@ -905,7 +867,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Play className="h-4 w-4" />
-                เริ่มทำข้อสอบออฟไลน์ (ล็อกเฉลย PIN)
+                เริ่มทำข้อสอบออฟไลน์ (ล็อกเฉลยด้วยรหัสออฟไลน์แอดมิน)
               </button>
 
               <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -940,14 +902,14 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 สร้างไฟล์พกพาแบบเข้ารหัส (.html)
               </h2>
               <p className="text-xs leading-relaxed text-slate-600">
-                รวมคลังข้อสอบที่เข้ารหัสแล้ว ({isInstalledEncrypted && installedMeta ? installedMeta.totalQuestions.toLocaleString() : 'หรือโหลดใหม่ตาม PIN ที่ตั้งในแท็บ 1'} ข้อ) พร้อมระบบจับเวลา กระดาษทด และหน้าปลดล็อกตรวจคะแนนด้วยรหัส PIN ของผู้ปกครอง/ครู
+                รวมคลังข้อสอบที่เข้ารหัสแล้ว ({isInstalledEncrypted && installedMeta ? installedMeta.totalQuestions.toLocaleString() : 'หรือโหลดใหม่ด้วยรหัสออฟไลน์แอดมินในแท็บ 1'} ข้อ) พร้อมระบบจับเวลา กระดาษทด และหน้าปลดล็อกตรวจคะแนนด้วยรหัสออฟไลน์ของแอดมิน
               </p>
               <ul className="space-y-1.5 pt-2 text-xs text-slate-700 list-disc pl-5">
                 <li>
                   <b>ไม่มีเฉลยธรรมดาในไฟล์:</b> ต่อให้เปิดดูซอร์สโค้ด HTML หรือ DevTools ก็เห็นเพียงข้อมูลเข้ารหัส AES-256 อ่านไม่ออก
                 </li>
                 <li>
-                  <b>ตรวจคะแนนออฟไลน์ได้ทันที:</b> หลังนักเรียนกดส่งข้อสอบ ผู้ปกครองหรือครูกรอกรหัส PIN เพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้โดยไม่ต้องมีอินเทอร์เน็ต
+                  <b>ตรวจคะแนนออฟไลน์ได้ทันที:</b> หลังนักเรียนกดส่งข้อสอบ ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมินเพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้โดยไม่ต้องมีอินเทอร์เน็ต
                 </li>
                 <li>รองรับ Windows, Mac, Chromebook, Android และ iPad (Chrome / Safari / Edge)</li>
               </ul>
@@ -1033,7 +995,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                   desc:
                     installedMeta && isInstalledEncrypted
                       ? `เข้ารหัสแล้ว ${installedMeta.totalQuestions.toLocaleString()} ข้อ (${formatBytes(installedMeta.estimatedSizeBytes)}) · ไม่มีเฉลยธรรมดาในเครื่อง`
-                      : 'ยังไม่ได้แพ็กชุดเข้ารหัส — ไปแท็บ 1 ตั้งรหัส PIN แล้วกดแพ็กลงเครื่อง',
+                      : 'ยังไม่ได้แพ็กชุดเข้ารหัส — ไปแท็บ 1 ใส่รหัสออฟไลน์แอดมินแล้วกดแพ็กลงเครื่อง',
                 },
                 {
                   ok: Boolean(installedMeta && installedMeta.cachedArtworkCount > 0),
@@ -1070,7 +1032,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <Smartphone className="h-4 w-4 text-[#0F4C81]" />
-                <span>แนะนำ: ทดสอบเปิดโหมดเครื่องบิน ทำสอบ แล้วลองกรอก PIN ปลดล็อก 1 รอบก่อนเดินทาง</span>
+                <span>แนะนำ: ทดสอบเปิดโหมดเครื่องบิน ทำสอบ แล้วลองกรอกรหัสออฟไลน์แอดมินปลดล็อก 1 รอบก่อนเดินทาง</span>
               </div>
               {installedMeta && (
                 <button
