@@ -189,9 +189,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [integrityAlert, setIntegrityAlert] = useState<string | null>(null);
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [strictGateCleared, setStrictGateCleared] = useState<boolean>(
-    () => !secureMode || session.status === 'completed'
-  );
+  // Daily Pretest เป็นกิจวัตรทุกวัน ข้ามหน้ากติกาให้กดครั้งเดียวเริ่มเลย (โหมดมาตรฐาน log_only)
+  // ส่วนข้อสอบจริงยังต้องอ่านกติกาและเลือกโหมดคุมสอบก่อนทุกครั้ง
+  // ถ้าเคยเลือกโหมดไว้แล้ว (กลับมาทำชุดเดิมต่อ) ไม่ต้องกดยอมรับซ้ำ
+  const skipRulesGate =
+    !secureMode ||
+    session.status === 'completed' ||
+    session.mode === 'daily_pretest' ||
+    Boolean(session.strictPolicy);
+  const [strictGateCleared, setStrictGateCleared] = useState<boolean>(() => skipRulesGate);
   const [fullscreenUnsupportedNote, setFullscreenUnsupportedNote] = useState<boolean>(false);
   const [idleRemainingSec, setIdleRemainingSec] = useState<number>(IDLE_LOCK_SECONDS);
   const [isIdleLocked, setIsIdleLocked] = useState<boolean>(false);
@@ -775,10 +781,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     setIsViolationLocked(false);
     setFullscreenUnsupportedNote(false);
     setSelectedStrictPolicy(session.strictPolicy ?? 'log_only');
-    setStrictGateCleared(!secureMode || session.status === 'completed');
+    setStrictGateCleared(skipRulesGate);
     lastActivityMsRef.current = Date.now();
     setIdleRemainingSec(IDLE_LOCK_SECONDS);
-  }, [session.id, session.mode, session.status, session.strictPolicy, secureMode]);
+  }, [session.id, session.mode, session.status, session.strictPolicy, secureMode, skipRulesGate]);
 
   // 5-minute inactivity auto-lock strictly applies ONLY in opted-in supervised_strict mode (P2-TIME)
   useEffect(() => {

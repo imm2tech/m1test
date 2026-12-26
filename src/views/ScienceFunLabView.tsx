@@ -445,7 +445,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              2. บันไดไต่ระดับวิทย์ 5 ขั้น ({gate.stagesPassedCount}/{gate.stagesTotal})
+              2. บันไดไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 5 ด่าน ({gate.stagesPassedCount}/{gate.stagesTotal} · พิเศษ {gate.bonusStagesPassedCount}/{gate.bonusStagesTotal})
             </button>
           </div>
 
@@ -547,7 +547,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                เลือกด่านไต่ระดับวิทยาศาสตร์ 5 ขั้น (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
+                เลือกด่านไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 6–10 (ไม่บังคับ เก็บเหรียญเพิ่ม) (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
               </h2>
               <p className="text-xs text-slate-600 tabular-nums">
                 เกณฑ์ผ่านชุด {selectedQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {selectedQuestionCount} ข้อ (75%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม

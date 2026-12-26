@@ -6,7 +6,7 @@
  */
 
 export type MathVisualLabId = 'balance_scale' | 'pizza_fraction' | 'geometry_grid';
-export type MathQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5';
+export type MathQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5' | 'stage_6' | 'stage_7' | 'stage_8' | 'stage_9' | 'stage_10';
 
 export const MATH_VISUAL_LAB_IDS: readonly MathVisualLabId[] = [
   'balance_scale',
@@ -19,8 +19,29 @@ export const MATH_QUEST_STAGE_IDS: readonly MathQuestStageId[] = [
   'stage_2',
   'stage_3',
   'stage_4',
-  'stage_5',
+  'stage_5',,
+  'stage_6',
+  'stage_7',
+  'stage_8',
+  'stage_9',
+  'stage_10',
 ] as const;
+
+/** ด่านบังคับปูพื้นฐาน (ปลดล็อกเกม/ข้อสอบ) — ด่านพิเศษ 6-10 เป็นด่านเสริม ไม่บังคับ */
+export const MATH_REQUIRED_STAGE_IDS: readonly MathQuestStageId[] = [
+  'stage_1',
+  'stage_2',
+  'stage_3',
+  'stage_4',
+  'stage_5',
+];
+export const MATH_BONUS_STAGE_IDS: readonly MathQuestStageId[] = [
+  'stage_6',
+  'stage_7',
+  'stage_8',
+  'stage_9',
+  'stage_10',
+];
 
 export interface MathVisualLabMeta {
   id: MathVisualLabId;
@@ -522,6 +543,616 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
       },
     ],
   },
+{
+  id: "stage_6",
+  order: 6,
+  titleTh: "ด่านพิเศษ 6 · คิดเลขเร็วสายฟ้า",
+  shortTitleTh: "คิดเลขเร็วสายฟ้า",
+  subtitleTh: "ลำดับการคำนวณขั้นท้าทาย วงเล็บ คูณหารก่อนบวกลบ",
+  topicTagTh: "ลำดับการคำนวณ",
+  passMinCorrect: 8,
+  rewardCoins: 50,
+  questions: [
+    {
+      id: "mf_s6_q1",
+      stageId: "stage_6",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "48 ÷ 6 + 7 × 3 เท่ากับเท่าใด",
+      visualCueTh: "🧮 คูณหารก่อนบวก",
+      choices: ["27", "29", "31", "45"],
+      correctIndex: 1,
+      hints: ["ทำคูณและหารก่อนบวก", "48÷6 ได้ 8 และ 7×3 ได้ 21", "นำผลทั้งสองมาบวกกัน"],
+      explanationTh: "48÷6=8, 7×3=21 รวม 8+21=29"
+    },
+    {
+      id: "mf_s6_q2",
+      stageId: "stage_6",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "(35 − 11) ÷ 4 + 9 เท่ากับเท่าใด",
+      visualCueTh: "🧮 วงเล็บมาก่อน",
+      choices: ["13", "17", "15", "21"],
+      correctIndex: 2,
+      hints: ["ทำในวงเล็บก่อน", "35−11 เหลือ 24", "24÷4 แล้วบวก 9"],
+      explanationTh: "(35−11)÷4+9=24÷4+9=6+9=15"
+    },
+    {
+      id: "mf_s6_q3",
+      stageId: "stage_6",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "120 − 45 ÷ 5 × 4 เท่ากับเท่าใด",
+      visualCueTh: "🧮 ซ้ายไปขวา",
+      choices: ["84", "60", "96", "100"],
+      correctIndex: 0,
+      hints: ["หารและคูณจากซ้ายไปขวา", "45÷5=9 แล้ว 9×4=36", "นำ 36 ไปลบออกจาก 120"],
+      explanationTh: "45÷5×4=36 ดังนั้น 120−36=84"
+    },
+    {
+      id: "mf_s6_q4",
+      stageId: "stage_6",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "6 × (18 − 7) + 14 เท่ากับเท่าใด",
+      visualCueTh: "🧮 กระจายวงเล็บ",
+      choices: ["74", "86", "110", "80"],
+      correctIndex: 3,
+      hints: ["ทำในวงเล็บก่อน", "18−7 เหลือ 11", "6×11 แล้วบวก 14"],
+      explanationTh: "6×11+14=66+14=80"
+    },
+    {
+      id: "mf_s6_q5",
+      stageId: "stage_6",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "96 ÷ (4 × 3) + 17 เท่ากับเท่าใด",
+      visualCueTh: "🧮 ตัวหารเป็นกลุ่ม",
+      choices: ["23", "25", "29", "41"],
+      correctIndex: 1,
+      hints: ["ทำในวงเล็บก่อน", "4×3=12", "96÷12 แล้วบวก 17"],
+      explanationTh: "96÷12+17=8+17=25"
+    },
+    {
+      id: "mf_s6_q6",
+      stageId: "stage_6",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "250 − (38 + 27) × 2 เท่ากับเท่าใด",
+      visualCueTh: "🧮 ลบผลคูณ",
+      choices: ["110", "130", "185", "120"],
+      correctIndex: 3,
+      hints: ["บวกในวงเล็บก่อน", "38+27=65", "65×2 แล้วนำไปลบจาก 250"],
+      explanationTh: "250−65×2=250−130=120"
+    },
+    {
+      id: "mf_s6_q7",
+      stageId: "stage_6",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "9 × 14 − 56 ÷ 7 เท่ากับเท่าใด",
+      visualCueTh: "🧮 คูณหารก่อนลบ",
+      choices: ["112", "120", "118", "126"],
+      correctIndex: 2,
+      hints: ["ทำคูณและหารก่อนลบ", "9×14=126 และ 56÷7=8", "นำผลหารไปลบจากผลคูณ"],
+      explanationTh: "126−8=118"
+    },
+    {
+      id: "mf_s6_q8",
+      stageId: "stage_6",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "(72 + 28) ÷ 5 × 3 เท่ากับเท่าใด",
+      visualCueTh: "🧮 หารแล้วคูณ",
+      choices: ["60", "50", "66", "100"],
+      correctIndex: 0,
+      hints: ["ทำในวงเล็บก่อน", "72+28=100", "100÷5 แล้วคูณ 3"],
+      explanationTh: "100÷5×3=20×3=60"
+    },
+    {
+      id: "mf_s6_q9",
+      stageId: "stage_6",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "400 ÷ 25 + 13 × 6 เท่ากับเท่าใด",
+      visualCueTh: "🧮 เลขกลมช่วยคิด",
+      choices: ["88", "96", "94", "110"],
+      correctIndex: 2,
+      hints: ["ทำหารและคูณก่อนบวก", "400÷25=16 และ 13×6=78", "บวกผลทั้งสองเข้าด้วยกัน"],
+      explanationTh: "16+78=94"
+    },
+    {
+      id: "mf_s6_q10",
+      stageId: "stage_6",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "15 × 8 − (64 ÷ 8 + 12) เท่ากับเท่าใด",
+      visualCueTh: "🧮 วงเล็บซ้อนการหาร",
+      choices: ["92", "100", "104", "112"],
+      correctIndex: 1,
+      hints: ["ทำในวงเล็บก่อน", "64÷8=8 แล้วบวก 12 เป็น 20", "15×8 แล้วลบด้วยผลในวงเล็บ"],
+      explanationTh: "120−20=100"
+    }
+  ]
+},
+{
+  id: "stage_7",
+  order: 7,
+  titleTh: "ด่านพิเศษ 7 · เศษส่วนและทศนิยม",
+  shortTitleTh: "เศษส่วนทศนิยม",
+  subtitleTh: "บวกลบคูณหารเศษส่วนและทศนิยมอย่างคล่องแคล่ว",
+  topicTagTh: "เศษส่วนและทศนิยม",
+  passMinCorrect: 8,
+  rewardCoins: 50,
+  questions: [
+    {
+      id: "mf_s7_q1",
+      stageId: "stage_7",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "3/4 + 5/8 เท่ากับเท่าใด",
+      visualCueTh: "🍰 เศษส่วนตัวส่วนไม่เท่ากัน",
+      choices: ["7/8", "1 1/8", "1 3/8", "1 5/8"],
+      correctIndex: 2,
+      hints: ["ทำตัวส่วนให้เป็น 8", "3/4 เท่ากับ 6/8", "บวกตัวเศษ 6 กับ 5 แล้วแปลงเป็นจำนวนคละ"],
+      explanationTh: "6/8+5/8=11/8=1 3/8"
+    },
+    {
+      id: "mf_s7_q2",
+      stageId: "stage_7",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "7/9 − 2/3 เท่ากับเท่าใด",
+      visualCueTh: "🍰 ลบเศษส่วน",
+      choices: ["1/9", "2/9", "5/9", "1/3"],
+      correctIndex: 0,
+      hints: ["ทำตัวส่วนให้เป็น 9", "2/3 เท่ากับ 6/9", "ลบตัวเศษ 7 ด้วย 6"],
+      explanationTh: "7/9−6/9=1/9"
+    },
+    {
+      id: "mf_s7_q3",
+      stageId: "stage_7",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "2.75 + 3.48 เท่ากับเท่าใด",
+      visualCueTh: "🔢 บวกทศนิยม",
+      choices: ["6.13", "6.23", "6.33", "7.23"],
+      correctIndex: 1,
+      hints: ["ตั้งจุดทศนิยมให้ตรงกัน", "บวกหลักส่วนร้อยก่อน 5+8", "ทดไปหลักส่วนสิบแล้วบวกต่อ"],
+      explanationTh: "2.75+3.48=6.23"
+    },
+    {
+      id: "mf_s7_q4",
+      stageId: "stage_7",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "9.6 − 4.85 เท่ากับเท่าใด",
+      visualCueTh: "🔢 ลบทศนิยม",
+      choices: ["4.65", "4.85", "5.75", "4.75"],
+      correctIndex: 3,
+      hints: ["เขียน 9.6 เป็น 9.60", "ลบหลักส่วนร้อยโดยยืมจากหลักส่วนสิบ", "ลบต่อจนครบทุกหลัก"],
+      explanationTh: "9.60−4.85=4.75"
+    },
+    {
+      id: "mf_s7_q5",
+      stageId: "stage_7",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "5/6 ของ 18 เท่ากับเท่าใด",
+      visualCueTh: "🍰 เศษส่วนของจำนวน",
+      choices: ["12", "14", "15", "16"],
+      correctIndex: 2,
+      hints: ["คำว่า ของ หมายถึงคูณ", "18÷6 ได้ 3", "นำ 3 ไปคูณตัวเศษ 5"],
+      explanationTh: "18×5/6=15"
+    },
+    {
+      id: "mf_s7_q6",
+      stageId: "stage_7",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "3/5 ÷ 9/10 เท่ากับเท่าใด",
+      visualCueTh: "🍰 หารเศษส่วน",
+      choices: ["27/50", "2/3", "3/5", "5/6"],
+      correctIndex: 1,
+      hints: ["หารเศษส่วนให้กลับเศษส่วนตัวหาร", "เปลี่ยนเป็น 3/5 × 10/9", "ตัดทอนก่อนคูณ"],
+      explanationTh: "3/5×10/9=30/45=2/3"
+    },
+    {
+      id: "mf_s7_q7",
+      stageId: "stage_7",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "4.2 × 0.5 เท่ากับเท่าใด",
+      visualCueTh: "🔢 คูณทศนิยม",
+      choices: ["2.1", "0.21", "2.01", "21"],
+      correctIndex: 0,
+      hints: ["0.5 คือครึ่งหนึ่ง", "หาครึ่งหนึ่งของ 4.2", "จุดทศนิยมอยู่หลังเลขหลักหน่วย"],
+      explanationTh: "4.2×0.5=2.1"
+    },
+    {
+      id: "mf_s7_q8",
+      stageId: "stage_7",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "7.5 ÷ 0.25 เท่ากับเท่าใด",
+      visualCueTh: "🔢 หารทศนิยม",
+      choices: ["3", "25", "75", "30"],
+      correctIndex: 3,
+      hints: ["0.25 คือหนึ่งในสี่", "ถามว่า 7.5 มีกี่ช่วงละ 0.25", "คูณทั้งตัวตั้งและตัวหารด้วย 100"],
+      explanationTh: "7.5÷0.25=750÷25=30"
+    },
+    {
+      id: "mf_s7_q9",
+      stageId: "stage_7",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "จำนวนใดมีค่ามากที่สุด",
+      visualCueTh: "⚖️ เทียบค่า",
+      choices: ["0.75", "0.8", "7/10", "2/3"],
+      correctIndex: 1,
+      hints: ["แปลงทุกจำนวนเป็นทศนิยม", "7/10=0.70 และ 2/3≈0.67", "เทียบหลักส่วนสิบของแต่ละจำนวน"],
+      explanationTh: "0.8 มากกว่า 0.75, 0.70 และประมาณ 0.67"
+    },
+    {
+      id: "mf_s7_q10",
+      stageId: "stage_7",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "มีน้ำ 1.25 ลิตร เติมอีก 3/4 ลิตร จะมีน้ำกี่ลิตร",
+      visualCueTh: "🥤 ผสมปริมาตร",
+      choices: ["1.75 ลิตร", "2.25 ลิตร", "2 ลิตร", "2.5 ลิตร"],
+      correctIndex: 2,
+      hints: ["แปลง 3/4 เป็นทศนิยม", "3/4 เท่ากับ 0.75", "บวก 1.25 กับ 0.75"],
+      explanationTh: "1.25+0.75=2 ลิตร"
+    }
+  ]
+},
+{
+  id: "stage_8",
+  order: 8,
+  titleTh: "ด่านพิเศษ 8 · ร้อยละในชีวิตจริง",
+  shortTitleTh: "ร้อยละชีวิตจริง",
+  subtitleTh: "ส่วนลด กำไร ขาดทุน ดอกเบี้ย และภาษี",
+  topicTagTh: "ร้อยละและกำไรขาดทุน",
+  passMinCorrect: 8,
+  rewardCoins: 50,
+  questions: [
+    {
+      id: "mf_s8_q1",
+      stageId: "stage_8",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "25% ของ 240 เท่ากับเท่าใด",
+      visualCueTh: "🏷️ ร้อยละของจำนวน",
+      choices: ["60", "50", "70", "75"],
+      correctIndex: 0,
+      hints: ["25% คือหนึ่งในสี่", "แบ่ง 240 ออกเป็น 4 ส่วนเท่า ๆ กัน", "หาค่าหนึ่งส่วน"],
+      explanationTh: "240÷4=60"
+    },
+    {
+      id: "mf_s8_q2",
+      stageId: "stage_8",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "เสื้อราคา 800 บาท ลดราคา 15% ต้องจ่ายกี่บาท",
+      visualCueTh: "🏷️ ส่วนลด",
+      choices: ["660 บาท", "680 บาท", "700 บาท", "720 บาท"],
+      correctIndex: 1,
+      hints: ["หาส่วนลดก่อน", "15% ของ 800 คือ 120 บาท", "นำส่วนลดไปลบจากราคาเดิม"],
+      explanationTh: "800−120=680 บาท"
+    },
+    {
+      id: "mf_s8_q3",
+      stageId: "stage_8",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "ซื้อของมา 450 บาท ขายไป 540 บาท ได้กำไรร้อยละเท่าใด",
+      visualCueTh: "💰 กำไรเทียบทุน",
+      choices: ["15%", "18%", "20%", "25%"],
+      correctIndex: 2,
+      hints: ["กำไรคือ 540−450", "กำไร 90 บาทเทียบกับทุน 450 บาท", "คิด 90/450 แล้วแปลงเป็นร้อยละ"],
+      explanationTh: "90/450=0.20 จึงกำไร 20%"
+    },
+    {
+      id: "mf_s8_q4",
+      stageId: "stage_8",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "นักเรียน 40 คน ขาดเรียน 5 คน คิดเป็นร้อยละเท่าใด",
+      visualCueTh: "🏫 ร้อยละในห้องเรียน",
+      choices: ["10%", "15%", "20%", "12.5%"],
+      correctIndex: 3,
+      hints: ["เทียบจำนวนขาดกับนักเรียนทั้งหมด", "เขียนเป็น 5/40", "แปลงเศษส่วนเป็นร้อยละ"],
+      explanationTh: "5/40=0.125=12.5%"
+    },
+    {
+      id: "mf_s8_q5",
+      stageId: "stage_8",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "จำนวนหนึ่งเพิ่มจาก 50 เป็น 65 เพิ่มขึ้นร้อยละเท่าใด",
+      visualCueTh: "📈 เพิ่มขึ้นร้อยละ",
+      choices: ["15%", "30%", "25%", "35%"],
+      correctIndex: 1,
+      hints: ["ส่วนที่เพิ่มคือ 65−50", "เพิ่ม 15 เทียบกับค่าเดิม 50", "คิด 15/50 เป็นร้อยละ"],
+      explanationTh: "15/50=0.30 จึงเพิ่มขึ้น 30%"
+    },
+    {
+      id: "mf_s8_q6",
+      stageId: "stage_8",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "สินค้าราคา 200 บาท บวกภาษี 7% ต้องจ่ายกี่บาท",
+      visualCueTh: "🧾 ภาษีมูลค่าเพิ่ม",
+      choices: ["214 บาท", "207 บาท", "210 บาท", "220 บาท"],
+      correctIndex: 0,
+      hints: ["หาภาษีก่อน", "7% ของ 200 คือ 14 บาท", "บวกภาษีเข้ากับราคาเดิม"],
+      explanationTh: "200+14=214 บาท"
+    },
+    {
+      id: "mf_s8_q7",
+      stageId: "stage_8",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "ของชิ้นหนึ่งลดจาก 1,200 บาท เหลือ 900 บาท ลดลงร้อยละเท่าใด",
+      visualCueTh: "🏷️ ลดลงร้อยละ",
+      choices: ["20%", "30%", "33%", "25%"],
+      correctIndex: 3,
+      hints: ["ส่วนลดคือ 1,200−900", "ลด 300 เทียบกับราคาเดิม 1,200", "คิด 300/1,200 เป็นร้อยละ"],
+      explanationTh: "300/1,200=0.25 จึงลดลง 25%"
+    },
+    {
+      id: "mf_s8_q8",
+      stageId: "stage_8",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "ฝากเงิน 10,000 บาท ดอกเบี้ยปีละ 3% ครบ 1 ปีจะมีเงินกี่บาท",
+      visualCueTh: "🏦 ดอกเบี้ยเงินฝาก",
+      choices: ["10,030 บาท", "10,600 บาท", "10,300 บาท", "13,000 บาท"],
+      correctIndex: 2,
+      hints: ["หาดอกเบี้ยหนึ่งปีก่อน", "3% ของ 10,000 คือ 300 บาท", "บวกดอกเบี้ยกับเงินต้น"],
+      explanationTh: "10,000+300=10,300 บาท"
+    },
+    {
+      id: "mf_s8_q9",
+      stageId: "stage_8",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "ซื้อของมา 600 บาท ขายไป 510 บาท ขาดทุนร้อยละเท่าใด",
+      visualCueTh: "💰 ขาดทุนเทียบทุน",
+      choices: ["10%", "15%", "12%", "18%"],
+      correctIndex: 1,
+      hints: ["ขาดทุนคือ 600−510", "ขาดทุน 90 บาทเทียบกับทุน 600 บาท", "คิด 90/600 เป็นร้อยละ"],
+      explanationTh: "90/600=0.15 จึงขาดทุน 15%"
+    },
+    {
+      id: "mf_s8_q10",
+      stageId: "stage_8",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "ของราคา 1,000 บาท ลด 10% แล้วลดอีก 10% จากราคาที่ลดแล้ว ต้องจ่ายกี่บาท",
+      visualCueTh: "🏷️ ลดสองชั้น",
+      choices: ["810 บาท", "800 บาท", "820 บาท", "900 บาท"],
+      correctIndex: 0,
+      hints: ["ลดครั้งแรกก่อน", "หลังลดครั้งแรกเหลือ 900 บาท", "ลดอีก 10% จาก 900 ไม่ใช่จาก 1,000"],
+      explanationTh: "1,000→900→810 บาท"
+    }
+  ]
+},
+{
+  id: "stage_9",
+  order: 9,
+  titleTh: "ด่านพิเศษ 9 · สมการนักสืบ",
+  shortTitleTh: "สมการนักสืบ",
+  subtitleTh: "แก้สมการหนึ่งตัวแปรและโจทย์ปัญหารอบตัว",
+  topicTagTh: "สมการหนึ่งตัวแปร",
+  passMinCorrect: 8,
+  rewardCoins: 50,
+  questions: [
+    {
+      id: "mf_s9_q1",
+      stageId: "stage_9",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "ถ้า x + 17 = 42 แล้ว x เท่ากับเท่าใด",
+      visualCueTh: "✏️ สมการบวก",
+      choices: ["23", "27", "59", "25"],
+      correctIndex: 3,
+      hints: ["ย้าย 17 ไปอีกข้างโดยเปลี่ยนเครื่องหมาย", "x = 42 − 17", "ลบเลขสองจำนวนนั้น"],
+      explanationTh: "x=42−17=25"
+    },
+    {
+      id: "mf_s9_q2",
+      stageId: "stage_9",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "ถ้า 5x = 85 แล้ว x เท่ากับเท่าใด",
+      visualCueTh: "✏️ สมการคูณ",
+      choices: ["15", "17", "16", "18"],
+      correctIndex: 1,
+      hints: ["5x หมายถึง 5 คูณ x", "หารทั้งสองข้างด้วย 5", "85÷5 คือคำตอบ"],
+      explanationTh: "x=85÷5=17"
+    },
+    {
+      id: "mf_s9_q3",
+      stageId: "stage_9",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "ถ้า 3x − 9 = 24 แล้ว x เท่ากับเท่าใด",
+      visualCueTh: "✏️ สมการสองขั้น",
+      choices: ["9", "10", "11", "13"],
+      correctIndex: 2,
+      hints: ["ย้าย −9 ไปบวกอีกข้าง", "ได้ 3x = 33", "หารทั้งสองข้างด้วย 3"],
+      explanationTh: "3x=33 ดังนั้น x=11"
+    },
+    {
+      id: "mf_s9_q4",
+      stageId: "stage_9",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "ถ้า x ÷ 4 + 6 = 15 แล้ว x เท่ากับเท่าใด",
+      visualCueTh: "✏️ สมการหาร",
+      choices: ["36", "24", "32", "44"],
+      correctIndex: 0,
+      hints: ["ย้าย 6 ไปลบอีกข้าง", "ได้ x÷4 = 9", "คูณทั้งสองข้างด้วย 4"],
+      explanationTh: "x=9×4=36"
+    },
+    {
+      id: "mf_s9_q5",
+      stageId: "stage_9",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "ถ้า 2(x + 5) = 34 แล้ว x เท่ากับเท่าใด",
+      visualCueTh: "✏️ สมการวงเล็บ",
+      choices: ["10", "12", "11", "14"],
+      correctIndex: 1,
+      hints: ["หารทั้งสองข้างด้วย 2 ก่อน", "ได้ x+5 = 17", "ย้าย 5 ไปลบอีกข้าง"],
+      explanationTh: "x+5=17 ดังนั้น x=12"
+    },
+    {
+      id: "mf_s9_q6",
+      stageId: "stage_9",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "ปากกาแท่งละ 12 บาท ซื้อ x แท่งจ่ายเงิน 180 บาท ซื้อปากกากี่แท่ง",
+      visualCueTh: "🖊️ โจทย์ปัญหาราคา",
+      choices: ["12 แท่ง", "14 แท่ง", "16 แท่ง", "15 แท่ง"],
+      correctIndex: 3,
+      hints: ["เขียนสมการ 12x = 180", "หารทั้งสองข้างด้วย 12", "180÷12 คือจำนวนแท่ง"],
+      explanationTh: "x=180÷12=15 แท่ง"
+    },
+    {
+      id: "mf_s9_q7",
+      stageId: "stage_9",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "แม่มีอายุมากกว่าลูก 24 ปี อายุรวมกัน 52 ปี ลูกอายุเท่าใด",
+      visualCueTh: "👩‍👧 โจทย์ปัญหาอายุ",
+      choices: ["14 ปี", "12 ปี", "16 ปี", "38 ปี"],
+      correctIndex: 0,
+      hints: ["ให้ลูกอายุ x ปี แม่จึงอายุ x+24 ปี", "เขียน x + (x+24) = 52", "รวมพจน์แล้วแก้สมการ 2x+24=52"],
+      explanationTh: "2x=28 ดังนั้นลูกอายุ 14 ปี"
+    },
+    {
+      id: "mf_s9_q8",
+      stageId: "stage_9",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "สี่เหลี่ยมผืนผ้ากว้าง 9 เซนติเมตร ยาว x เซนติเมตร พื้นที่ 126 ตารางเซนติเมตร x เท่ากับเท่าใด",
+      visualCueTh: "▭ สมการกับพื้นที่",
+      choices: ["12 เซนติเมตร", "13 เซนติเมตร", "14 เซนติเมตร", "15 เซนติเมตร"],
+      correctIndex: 2,
+      hints: ["พื้นที่เท่ากับกว้างคูณยาว", "เขียนสมการ 9x = 126", "หารทั้งสองข้างด้วย 9"],
+      explanationTh: "x=126÷9=14 เซนติเมตร"
+    },
+    {
+      id: "mf_s9_q9",
+      stageId: "stage_9",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "ออมเงินสัปดาห์ละ 50 บาท เป็นเวลา 4 สัปดาห์ รวมกับเงินเดิม x บาท เป็น 700 บาท เดิมมีเงินกี่บาท",
+      visualCueTh: "🐷 โจทย์ปัญหาเงินออม",
+      choices: ["450 บาท", "550 บาท", "650 บาท", "500 บาท"],
+      correctIndex: 3,
+      hints: ["เงินที่ออมเพิ่มคือ 50×4", "เขียนสมการ x + 200 = 700", "ย้าย 200 ไปลบอีกข้าง"],
+      explanationTh: "x=700−200=500 บาท"
+    },
+    {
+      id: "mf_s9_q10",
+      stageId: "stage_9",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "จำนวนหนึ่งคูณด้วย 3 แล้วลบออก 8 ได้ผลลัพธ์ 37 จำนวนนั้นคือเท่าใด",
+      visualCueTh: "🔎 ทายจำนวนจากสมการ",
+      choices: ["13", "15", "14", "16"],
+      correctIndex: 1,
+      hints: ["ให้จำนวนนั้นเป็น x", "เขียนสมการ 3x − 8 = 37", "ย้าย 8 ไปบวกแล้วหารด้วย 3"],
+      explanationTh: "3x=45 ดังนั้น x=15"
+    }
+  ]
+},
+{
+  id: "stage_10",
+  order: 10,
+  titleTh: "ด่านพิเศษ 10 · เรขาคณิตพิชิตพื้นที่",
+  shortTitleTh: "เรขาคณิตพิชิต",
+  subtitleTh: "พื้นที่ เส้นรอบรูป ปริมาตร และมุม",
+  topicTagTh: "เรขาคณิตและปริมาตร",
+  passMinCorrect: 8,
+  rewardCoins: 50,
+  questions: [
+    {
+      id: "mf_s10_q1",
+      stageId: "stage_10",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "สี่เหลี่ยมผืนผ้ายาว 14 เซนติเมตร กว้าง 9 เซนติเมตร มีพื้นที่เท่าใด",
+      visualCueTh: "▭ พื้นที่ผืนผ้า",
+      choices: ["112 ตารางเซนติเมตร", "126 ตารางเซนติเมตร", "120 ตารางเซนติเมตร", "140 ตารางเซนติเมตร"],
+      correctIndex: 1,
+      hints: ["พื้นที่ผืนผ้าคือยาวคูณกว้าง", "คูณ 14 ด้วย 9", "หน่วยของพื้นที่เป็นตารางเซนติเมตร"],
+      explanationTh: "14×9=126 ตารางเซนติเมตร"
+    },
+    {
+      id: "mf_s10_q2",
+      stageId: "stage_10",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "สี่เหลี่ยมจัตุรัสมีเส้นรอบรูป 52 เซนติเมตร ด้านแต่ละด้านยาวเท่าใด",
+      visualCueTh: "⬜ เส้นรอบรูปจัตุรัส",
+      choices: ["11 เซนติเมตร", "12 เซนติเมตร", "26 เซนติเมตร", "13 เซนติเมตร"],
+      correctIndex: 3,
+      hints: ["จัตุรัสมี 4 ด้านเท่ากัน", "แบ่งเส้นรอบรูปออกเป็น 4 ส่วน", "52÷4 คือความยาวหนึ่งด้าน"],
+      explanationTh: "52÷4=13 เซนติเมตร"
+    },
+    {
+      id: "mf_s10_q3",
+      stageId: "stage_10",
+      levelTag: "พื้นฐานง่าย",
+      promptTh: "สามเหลี่ยมฐานยาว 16 เซนติเมตร สูง 9 เซนติเมตร มีพื้นที่เท่าใด",
+      visualCueTh: "△ พื้นที่สามเหลี่ยม",
+      choices: ["64 ตารางเซนติเมตร", "80 ตารางเซนติเมตร", "72 ตารางเซนติเมตร", "144 ตารางเซนติเมตร"],
+      correctIndex: 2,
+      hints: ["พื้นที่สามเหลี่ยมคือครึ่งหนึ่งของฐานคูณสูง", "16×9 ได้ 144", "หารผลคูณด้วย 2"],
+      explanationTh: "16×9÷2=72 ตารางเซนติเมตร"
+    },
+    {
+      id: "mf_s10_q4",
+      stageId: "stage_10",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "วงกลมรัศมี 7 เซนติเมตร มีเส้นรอบวงเท่าใด (ใช้ π = 22/7)",
+      visualCueTh: "⭕ เส้นรอบวง",
+      choices: ["44 เซนติเมตร", "22 เซนติเมตร", "38 เซนติเมตร", "154 เซนติเมตร"],
+      correctIndex: 0,
+      hints: ["เส้นรอบวงคือ 2πr", "แทน r ด้วย 7 และ π ด้วย 22/7", "ตัดทอน 7 ก่อนคูณ"],
+      explanationTh: "2×22/7×7=44 เซนติเมตร"
+    },
+    {
+      id: "mf_s10_q5",
+      stageId: "stage_10",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "วงกลมเส้นผ่านศูนย์กลาง 14 เซนติเมตร มีพื้นที่เท่าใด (ใช้ π = 22/7)",
+      visualCueTh: "⭕ พื้นที่วงกลม",
+      choices: ["44 ตารางเซนติเมตร", "132 ตารางเซนติเมตร", "154 ตารางเซนติเมตร", "616 ตารางเซนติเมตร"],
+      correctIndex: 2,
+      hints: ["รัศมีคือครึ่งหนึ่งของเส้นผ่านศูนย์กลาง", "รัศมีเท่ากับ 7 เซนติเมตร", "ใช้สูตร πr²"],
+      explanationTh: "22/7×7×7=154 ตารางเซนติเมตร"
+    },
+    {
+      id: "mf_s10_q6",
+      stageId: "stage_10",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "กล่องทรงสี่เหลี่ยมมุมฉากยาว 8 กว้าง 5 สูง 4 เซนติเมตร มีปริมาตรเท่าใด",
+      visualCueTh: "📦 ปริมาตรกล่อง",
+      choices: ["80 ลูกบาศก์เซนติเมตร", "160 ลูกบาศก์เซนติเมตร", "120 ลูกบาศก์เซนติเมตร", "200 ลูกบาศก์เซนติเมตร"],
+      correctIndex: 1,
+      hints: ["ปริมาตรคือยาวคูณกว้างคูณสูง", "8×5 ได้ 40", "คูณผลนั้นด้วยความสูง 4"],
+      explanationTh: "8×5×4=160 ลูกบาศก์เซนติเมตร"
+    },
+    {
+      id: "mf_s10_q7",
+      stageId: "stage_10",
+      levelTag: "ฝึกคล่อง",
+      promptTh: "ลูกบาศก์ด้านยาว 6 เซนติเมตร มีปริมาตรเท่าใด",
+      visualCueTh: "🧊 ปริมาตรลูกบาศก์",
+      choices: ["36 ลูกบาศก์เซนติเมตร", "180 ลูกบาศก์เซนติเมตร", "256 ลูกบาศก์เซนติเมตร", "216 ลูกบาศก์เซนติเมตร"],
+      correctIndex: 3,
+      hints: ["ปริมาตรลูกบาศก์คือด้านยกกำลังสาม", "คูณ 6×6 ก่อน", "คูณผลนั้นด้วย 6 อีกครั้ง"],
+      explanationTh: "6×6×6=216 ลูกบาศก์เซนติเมตร"
+    },
+    {
+      id: "mf_s10_q8",
+      stageId: "stage_10",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "สามเหลี่ยมมีมุมสองมุมคือ 55° และ 65° มุมที่สามเท่ากับเท่าใด",
+      visualCueTh: "△ มุมในสามเหลี่ยม",
+      choices: ["60°", "50°", "70°", "120°"],
+      correctIndex: 0,
+      hints: ["มุมภายในสามเหลี่ยมรวมกัน 180°", "55+65 เท่ากับ 120", "นำ 120 ไปลบออกจาก 180"],
+      explanationTh: "180−120=60°"
+    },
+    {
+      id: "mf_s10_q9",
+      stageId: "stage_10",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "มุมหนึ่งมีขนาด 128° มุมประชิดบนเส้นตรงเดียวกันมีขนาดเท่าใด",
+      visualCueTh: "📐 มุมบนเส้นตรง",
+      choices: ["42°", "52°", "62°", "232°"],
+      correctIndex: 1,
+      hints: ["มุมบนเส้นตรงรวมกัน 180°", "ตั้งสมการ 128 + มุมที่หา = 180", "ย้าย 128 ไปลบอีกข้าง"],
+      explanationTh: "180−128=52°"
+    },
+    {
+      id: "mf_s10_q10",
+      stageId: "stage_10",
+      levelTag: "ท้าทาย ม.1",
+      promptTh: "สี่เหลี่ยมคางหมูมีด้านคู่ขนานยาว 10 และ 16 เซนติเมตร สูง 6 เซนติเมตร พื้นที่เท่าใด",
+      visualCueTh: "⏢ พื้นที่คางหมู",
+      choices: ["66 ตารางเซนติเมตร", "84 ตารางเซนติเมตร", "78 ตารางเซนติเมตร", "156 ตารางเซนติเมตร"],
+      correctIndex: 2,
+      hints: ["บวกด้านคู่ขนานเข้าด้วยกันก่อน", "10+16 เท่ากับ 26", "คูณด้วยสูงแล้วหารด้วย 2"],
+      explanationTh: "(10+16)×6÷2=78 ตารางเซนติเมตร"
+    }
+  ]
+},
 ] as const;
 
 export const MATH_FOUNDATION_COMPLETION_BONUS_COINS = 100;
@@ -563,6 +1194,8 @@ export interface MathFoundationGateEvaluation {
   stagesTotal: number;
   totalPassedUnits: number;
   totalRequiredUnits: number;
+  bonusStagesPassedCount: number;
+  bonusStagesTotal: number;
   overallPercent: number;
   isPassed: boolean;
   isUnlocked: boolean;
@@ -584,6 +1217,11 @@ export function createDefaultMathFoundationProgress(uid: string): UserMathFounda
       stage_3: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
       stage_4: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
       stage_5: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_6: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_7: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_8: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_9: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_10: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
     },
     completed: false,
     completedAt: '',
@@ -646,7 +1284,7 @@ export function normalizeMathFoundationProgress(
   }
 
   const allLabsPassed = MATH_VISUAL_LAB_IDS.every((id) => base.labs[id].passed);
-  const allStagesPassed = MATH_QUEST_STAGE_IDS.every((id) => base.stages[id].passed);
+  const allStagesPassed = MATH_REQUIRED_STAGE_IDS.every((id) => base.stages[id].passed);
   base.completed = allLabsPassed && allStagesPassed;
   base.completedAt = base.completed ? safeStr(d.completedAt, 64) : '';
   base.completionBonusClaimed = Boolean(d.completionBonusClaimed);
@@ -670,9 +1308,11 @@ export function evaluateMathFoundationGate(params: {
   const p = params.progress ?? createDefaultMathFoundationProgress('guest');
 
   const labsPassedCount = MATH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.passed).length;
-  const stagesPassedCount = MATH_QUEST_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const stagesPassedCount = MATH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const bonusStagesPassedCount = MATH_BONUS_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
   const labsTotal = MATH_VISUAL_LAB_IDS.length;
-  const stagesTotal = MATH_QUEST_STAGE_IDS.length;
+  const stagesTotal = MATH_REQUIRED_STAGE_IDS.length;
+  const bonusStagesTotal = MATH_BONUS_STAGE_IDS.length;
   const totalPassedUnits = labsPassedCount + stagesPassedCount;
   const totalRequiredUnits = labsTotal + stagesTotal;
   const overallPercent = Math.round((totalPassedUnits / totalRequiredUnits) * 100);
@@ -694,6 +1334,8 @@ export function evaluateMathFoundationGate(params: {
     stagesTotal,
     totalPassedUnits,
     totalRequiredUnits,
+    bonusStagesPassedCount,
+    bonusStagesTotal,
     overallPercent,
     isPassed,
     isUnlocked,

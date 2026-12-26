@@ -6,7 +6,7 @@
  */
 
 export type EnglishVisualLabId = 'sentence_builder' | 'tense_timeline' | 'vocab_context';
-export type EnglishQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5';
+export type EnglishQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5' | 'stage_6' | 'stage_7' | 'stage_8' | 'stage_9' | 'stage_10';
 
 export const ENGLISH_VISUAL_LAB_IDS: readonly EnglishVisualLabId[] = [
   'sentence_builder',
@@ -19,8 +19,29 @@ export const ENGLISH_QUEST_STAGE_IDS: readonly EnglishQuestStageId[] = [
   'stage_2',
   'stage_3',
   'stage_4',
-  'stage_5',
+  'stage_5',,
+  'stage_6',
+  'stage_7',
+  'stage_8',
+  'stage_9',
+  'stage_10',
 ] as const;
+
+/** ด่านบังคับปูพื้นฐาน (ปลดล็อกเกม/ข้อสอบ) — ด่านพิเศษ 6-10 เป็นด่านเสริม ไม่บังคับ */
+export const ENGLISH_REQUIRED_STAGE_IDS: readonly EnglishQuestStageId[] = [
+  'stage_1',
+  'stage_2',
+  'stage_3',
+  'stage_4',
+  'stage_5',
+];
+export const ENGLISH_BONUS_STAGE_IDS: readonly EnglishQuestStageId[] = [
+  'stage_6',
+  'stage_7',
+  'stage_8',
+  'stage_9',
+  'stage_10',
+];
 
 export interface EnglishVisualLabMeta {
   id: EnglishVisualLabId;
@@ -537,6 +558,66 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
       },
     ],
   },
+{ id: 'stage_6', order: 6, titleTh: 'ด่านพิเศษ 6 · a/an/the และคำนามขั้นท้าทาย', shortTitleTh: 'a/an/the ขั้นท้าทาย', subtitleTh: 'some/any/much/many และพหูพจน์พิเศษ', topicTagTh: 'Articles & Nouns', passMinCorrect: 8, rewardCoins: 50, questions: [
+{ id: 'ef_s6_q1', stageId: 'stage_6', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: I have ___ umbrella.', visualCueTh: '☂️ ร่มหนึ่งคัน', choices: ['a', 'an', 'the', 'some'], correctIndex: 1, hints: ['umbrella ขึ้นต้นด้วยเสียงสระ', 'คำนามเอกพจน์นับได้ที่กล่าวถึงครั้งแรกใช้ a หรือ an', 'หน้าเสียงสระใช้ an'], explanationTh: 'umbrella ขึ้นต้นด้วยเสียงสระ จึงใช้ an umbrella' },
+{ id: 'ef_s6_q2', stageId: 'stage_6', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: She is ___ honest girl.', visualCueTh: '👧 เด็กผู้หญิงซื่อสัตย์', choices: ['a', 'the', 'an', 'any'], correctIndex: 2, hints: ['honest อ่านว่า ออนเนสต์ ตัว h ไม่ออกเสียง', 'เสียงแรกของ honest คือเสียงสระ', 'หน้าเสียงสระใช้ an แม้ตัวอักษรแรกเป็นพยัญชนะ'], explanationTh: 'honest ขึ้นต้นด้วยเสียงสระเพราะ h ไม่ออกเสียง จึงใช้ an honest girl' },
+{ id: 'ef_s6_q3', stageId: 'stage_6', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: ___ sun rises in the east.', visualCueTh: '🌅 พระอาทิตย์ขึ้นทางทิศตะวันออก', choices: ['A', 'An', 'Some', 'The'], correctIndex: 3, hints: ['พระอาทิตย์มีเพียงดวงเดียว', 'สิ่งที่รู้กันว่ามีหนึ่งเดียวใช้ the', 'The sun เป็นสำนวนที่ใช้เสมอ'], explanationTh: 'พระอาทิตย์มีเพียงหนึ่งเดียว จึงใช้ The sun' },
+{ id: 'ef_s6_q4', stageId: 'stage_6', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: There is not ___ milk in the fridge.', visualCueTh: '🥛 ตู้เย็นไม่มีนมเหลือ', choices: ['any', 'some', 'many', 'a'], correctIndex: 0, hints: ['ประโยคนี้เป็นประโยคปฏิเสธ มีคำว่า not', 'milk เป็นคำนามนับไม่ได้', 'ประโยคปฏิเสธใช้ any'], explanationTh: 'ประโยคปฏิเสธใช้ any กับคำนามนับไม่ได้ จึงเป็น not any milk' },
+{ id: 'ef_s6_q5', stageId: 'stage_6', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: How ___ students are in your class?', visualCueTh: '🧑‍🎓 นักเรียนในห้องเรียน', choices: ['much', 'many', 'some', 'any'], correctIndex: 1, hints: ['students นับจำนวนได้', 'ถามจำนวนคำนามนับได้พหูพจน์', 'How many ใช้กับคำนามนับได้'], explanationTh: 'students เป็นคำนามนับได้พหูพจน์ จึงถาม How many students' },
+{ id: 'ef_s6_q6', stageId: 'stage_6', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: How ___ water do you drink every day?', visualCueTh: '💧 น้ำดื่มทุกวัน', choices: ['many', 'few', 'much', 'an'], correctIndex: 2, hints: ['water นับเป็นชิ้นไม่ได้', 'ถามปริมาณของสิ่งนับไม่ได้', 'How much ใช้กับคำนามนับไม่ได้'], explanationTh: 'water เป็นคำนามนับไม่ได้ จึงถาม How much water' },
+{ id: 'ef_s6_q7', stageId: 'stage_6', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: I need ___ advice from my teacher.', visualCueTh: '🧑‍🏫 ขอคำแนะนำจากครู', choices: ['an', 'many', 'a', 'some'], correctIndex: 3, hints: ['advice เป็นคำนามนับไม่ได้ ไม่มีรูปพหูพจน์', 'ประโยคบอกเล่าใช้ some', 'some ใช้ได้ทั้งคำนามนับได้พหูพจน์และนับไม่ได้'], explanationTh: 'advice นับไม่ได้และเป็นประโยคบอกเล่า จึงใช้ some advice' },
+{ id: 'ef_s6_q8', stageId: 'stage_6', levelTag: 'ฝึกคล่อง', promptTh: 'รูปพหูพจน์ของ child คือข้อใด?', visualCueTh: '👶 เด็กหนึ่งคน → เด็กหลายคน', choices: ['children', 'childs', 'childes', 'childrens'], correctIndex: 0, hints: ['child เป็นคำนามพหูพจน์พิเศษ', 'ไม่เติม s ท้ายคำ', 'รูปพิเศษคือ children'], explanationTh: 'child เปลี่ยนเป็น children ในรูปพหูพจน์ ไม่เติม s' },
+{ id: 'ef_s6_q9', stageId: 'stage_6', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: I brush my ___ every morning.', visualCueTh: '🦷 แปรงฟันทุกเช้า', choices: ['tooth', 'teeth', 'tooths', 'teeths'], correctIndex: 1, hints: ['ฟันในปากมีหลายซี่ ต้องใช้พหูพจน์', 'tooth เป็นพหูพจน์พิเศษ', 'tooth เปลี่ยนเป็น teeth'], explanationTh: 'ฟันหลายซี่ใช้ teeth ซึ่งเป็นพหูพจน์พิเศษของ tooth' },
+{ id: 'ef_s6_q10', stageId: 'stage_6', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: There are ten ___ on the farm.', visualCueTh: '🐑 แกะสิบตัวในฟาร์ม', choices: ['sheeps', 'sheepes', 'sheep', 'a sheep'], correctIndex: 2, hints: ['จำนวนสิบตัวต้องใช้พหูพจน์', 'sheep เป็นคำที่เอกพจน์และพหูพจน์เขียนเหมือนกัน', 'ไม่เติม s ท้าย sheep'], explanationTh: 'sheep ใช้รูปเดียวกันทั้งเอกพจน์และพหูพจน์ จึงเป็น ten sheep' },
+] },
+{ id: 'stage_7', order: 7, titleTh: 'ด่านพิเศษ 7 · ประธาน กริยา และสรรพนามขั้นท้าทาย', shortTitleTh: 'สรรพนามขั้นท้าทาย', subtitleTh: 'possessive, object pronoun และ there is/are', topicTagTh: 'Pronouns & Agreement', passMinCorrect: 8, rewardCoins: 50, questions: [
+{ id: 'ef_s7_q1', stageId: 'stage_7', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: She ___ to school by bus every day.', visualCueTh: '🚌 เธอนั่งรถไปโรงเรียนทุกวัน', choices: ['go', 'goes', 'going', 'gone'], correctIndex: 1, hints: ['ประธาน She เป็นเอกพจน์บุรุษที่สาม', 'กิจวัตรทุกวันใช้ Present Simple', 'กริยาหลัง She ต้องเติม es'], explanationTh: 'ประธานเอกพจน์ She ใน Present Simple ใช้ goes' },
+{ id: 'ef_s7_q2', stageId: 'stage_7', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: They ___ very happy today.', visualCueTh: '😊 พวกเขามีความสุขวันนี้', choices: ['is', 'am', 'are', 'be'], correctIndex: 2, hints: ['ประธาน They เป็นพหูพจน์', 'verb to be สำหรับ They ในปัจจุบัน', 'They ใช้ are'], explanationTh: 'ประธานพหูพจน์ They ใช้ are' },
+{ id: 'ef_s7_q3', stageId: 'stage_7', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: This book is ___. I bought it yesterday.', visualCueTh: '📖 หนังสือเล่มนี้เป็นของฉัน', choices: ['my', 'me', 'I', 'mine'], correctIndex: 3, hints: ['หลัง is ไม่มีคำนามตามมา', 'ต้องใช้สรรพนามแสดงความเป็นเจ้าของที่ยืนเดี่ยวได้', 'mine แปลว่า ของฉัน'], explanationTh: 'ไม่มีคำนามตามหลัง จึงใช้ mine ไม่ใช่ my' },
+{ id: 'ef_s7_q4', stageId: 'stage_7', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: Please give the pen to ___.', visualCueTh: '🖊️ ส่งปากกาให้ฉันหน่อย', choices: ['me', 'I', 'my', 'mine'], correctIndex: 0, hints: ['หลังบุพบท to ต้องใช้กรรม', 'สรรพนามกรรมของ I คือ me', 'give to me แปลว่า ให้ฉัน'], explanationTh: 'หลัง to ใช้สรรพนามกรรม me' },
+{ id: 'ef_s7_q5', stageId: 'stage_7', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: ___ house is near the school.', visualCueTh: '🏠 บ้านของพวกเขาอยู่ใกล้โรงเรียน', choices: ['They', 'Their', 'Them', 'Theirs'], correctIndex: 1, hints: ['หน้าคำนาม house ต้องมีคำแสดงความเป็นเจ้าของ', 'ของพวกเขาใช้ their', 'their วางหน้าคำนามเสมอ'], explanationTh: 'หน้าคำนาม house ใช้ their แปลว่า ของพวกเขา' },
+{ id: 'ef_s7_q6', stageId: 'stage_7', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: There ___ two cats under the tree.', visualCueTh: '🐱🐱 แมวสองตัวใต้ต้นไม้', choices: ['is', 'am', 'are', 'be'], correctIndex: 2, hints: ['หลังช่องว่างคือ two cats เป็นพหูพจน์', 'There ตามด้วยคำนามพหูพจน์ใช้ are', 'There are แปลว่า มี หลายสิ่ง'], explanationTh: 'two cats เป็นพหูพจน์ จึงใช้ There are' },
+{ id: 'ef_s7_q7', stageId: 'stage_7', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: There ___ a book on the desk.', visualCueTh: '📚 หนังสือหนึ่งเล่มบนโต๊ะ', choices: ['are', 'were', 'am', 'is'], correctIndex: 3, hints: ['หลังช่องว่างคือ a book เป็นเอกพจน์', 'There ตามด้วยคำนามเอกพจน์ใช้ is', 'There is แปลว่า มี หนึ่งสิ่ง'], explanationTh: 'a book เป็นเอกพจน์ จึงใช้ There is' },
+{ id: 'ef_s7_q8', stageId: 'stage_7', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: He and I ___ good friends.', visualCueTh: '🤝 เขาและฉันเป็นเพื่อนที่ดีต่อกัน', choices: ['are', 'is', 'am', 'be'], correctIndex: 0, hints: ['He and I รวมกันเป็นสองคน', 'ประธานพหูพจน์ใช้ are', 'คิดเหมือน We are'], explanationTh: 'He and I เป็นประธานพหูพจน์ จึงใช้ are' },
+{ id: 'ef_s7_q9', stageId: 'stage_7', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: The dog wagged ___ tail happily.', visualCueTh: '🐕 สุนัขกระดิกหางอย่างมีความสุข', choices: ['it', 'its', 'it is', 'their'], correctIndex: 1, hints: ['หน้าคำนาม tail ต้องแสดงความเป็นเจ้าของ', 'ของมัน ใช้ its ไม่มีเครื่องหมายอะพอสทรอฟี', 'it is ย่อเป็นรูปอื่นและใช้หน้าคำนามไม่ได้'], explanationTh: 'แสดงความเป็นเจ้าของของสัตว์ใช้ its วางหน้าคำนาม tail' },
+{ id: 'ef_s7_q10', stageId: 'stage_7', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: Anna is my sister. I play with ___ every day.', visualCueTh: '👧 เล่นกับแอนนาทุกวัน', choices: ['she', 'hers', 'her', 'herself'], correctIndex: 2, hints: ['หลังบุพบท with ต้องใช้กรรม', 'สรรพนามกรรมของ she คือ her', 'play with her แปลว่า เล่นกับเธอ'], explanationTh: 'หลัง with ใช้สรรพนามกรรม her' },
+] },
+{ id: 'stage_8', order: 8, titleTh: 'ด่านพิเศษ 8 · Tenses ขั้นท้าทาย', shortTitleTh: 'Tenses ขั้นท้าทาย', subtitleTh: 'Present, Past, Future และคำบอกเวลา', topicTagTh: 'Tenses', passMinCorrect: 8, rewardCoins: 50, questions: [
+{ id: 'ef_s8_q1', stageId: 'stage_8', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: Yesterday, we ___ football in the park.', visualCueTh: '⚽ เมื่อวานเล่นฟุตบอลในสวน', choices: ['play', 'plays', 'played', 'will play'], correctIndex: 2, hints: ['Yesterday คือเมื่อวาน เป็นอดีต', 'กริยาต้องเป็นรูปอดีต', 'play เติม ed เป็น played'], explanationTh: 'Yesterday บอกอดีต จึงใช้ played' },
+{ id: 'ef_s8_q2', stageId: 'stage_8', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: She ___ TV every evening.', visualCueTh: '📺 เธอดูทีวีทุกเย็น', choices: ['watch', 'watches', 'watched', 'will watch'], correctIndex: 1, hints: ['every evening คือกิจวัตร', 'ประธาน She เป็นเอกพจน์', 'watch เติม es หลัง She'], explanationTh: 'กิจวัตรกับประธาน She ใช้ watches' },
+{ id: 'ef_s8_q3', stageId: 'stage_8', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: Tomorrow, they ___ visit their grandmother.', visualCueTh: '👵 พรุ่งนี้ไปเยี่ยมคุณย่า', choices: ['will', 'did', 'are', 'was'], correctIndex: 0, hints: ['Tomorrow คือพรุ่งนี้ เป็นอนาคต', 'อนาคตใช้ will ตามด้วยกริยาช่องหนึ่ง', 'will visit แปลว่า จะไปเยี่ยม'], explanationTh: 'Tomorrow บอกอนาคต จึงใช้ will visit' },
+{ id: 'ef_s8_q4', stageId: 'stage_8', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: I ___ at home last night.', visualCueTh: '🏠 เมื่อคืนฉันอยู่บ้าน', choices: ['am', 'is', 'are', 'was'], correctIndex: 3, hints: ['last night เป็นอดีต', 'ประธาน I ในอดีตใช้ was', 'I was แปลว่า ฉันอยู่หรือเป็นในอดีต'], explanationTh: 'ประธาน I ในอดีตใช้ was' },
+{ id: 'ef_s8_q5', stageId: 'stage_8', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: They ___ at school yesterday.', visualCueTh: '🏫 เมื่อวานพวกเขาอยู่ที่โรงเรียน', choices: ['was', 'were', 'are', 'is'], correctIndex: 1, hints: ['yesterday เป็นอดีต', 'ประธาน They เป็นพหูพจน์', 'They ในอดีตใช้ were'], explanationTh: 'ประธานพหูพจน์ They ในอดีตใช้ were' },
+{ id: 'ef_s8_q6', stageId: 'stage_8', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: Did you ___ your homework last night?', visualCueTh: '📝 เมื่อคืนทำการบ้านหรือเปล่า', choices: ['did', 'does', 'do', 'done'], correctIndex: 2, hints: ['ประโยคคำถามอดีตเริ่มด้วย Did แล้ว', 'หลัง Did กริยาต้องกลับเป็นช่องหนึ่ง', 'do เป็นกริยาช่องหนึ่ง'], explanationTh: 'หลัง Did ใช้กริยาช่องหนึ่ง do' },
+{ id: 'ef_s8_q7', stageId: 'stage_8', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: He ___ not go to school yesterday because he was sick.', visualCueTh: '🤒 เมื่อวานเขาไม่ได้ไปโรงเรียนเพราะป่วย', choices: ['do', 'does', 'is', 'did'], correctIndex: 3, hints: ['yesterday เป็นอดีต', 'ประโยคปฏิเสธอดีตใช้ did not', 'หลัง did not กริยา go เป็นช่องหนึ่ง'], explanationTh: 'อดีตปฏิเสธใช้ did not go' },
+{ id: 'ef_s8_q8', stageId: 'stage_8', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: Look! The baby ___ crying.', visualCueTh: '👶 ดูสิ ทารกกำลังร้องไห้', choices: ['is', 'are', 'am', 'was'], correctIndex: 0, hints: ['Look! บอกว่ากำลังเกิดขึ้นตอนนี้', 'baby เป็นเอกพจน์', 'is crying คือกำลังร้องไห้'], explanationTh: 'เหตุการณ์กำลังเกิดกับประธานเอกพจน์ใช้ is crying' },
+{ id: 'ef_s8_q9', stageId: 'stage_8', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: We ___ English now.', visualCueTh: '📚 ตอนนี้พวกเรากำลังเรียนภาษาอังกฤษ', choices: ['study', 'are studying', 'studies', 'studied'], correctIndex: 1, hints: ['now บอกว่ากำลังทำอยู่', 'ประธาน We ใช้ are', 'are studying คือกำลังเรียน'], explanationTh: 'now กับประธาน We ใช้ are studying' },
+{ id: 'ef_s8_q10', stageId: 'stage_8', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: Last week, she ___ a new bag.', visualCueTh: '👜 สัปดาห์ที่แล้วเธอซื้อกระเป๋าใบใหม่', choices: ['buy', 'buys', 'bought', 'will buy'], correctIndex: 2, hints: ['Last week เป็นอดีต', 'buy เป็นกริยาผิดปกติ', 'อดีตของ buy คือ bought'], explanationTh: 'buy เปลี่ยนเป็น bought ในอดีต' },
+] },
+{ id: 'stage_9', order: 9, titleTh: 'ด่านพิเศษ 9 · บุพบท Wh-Questions และคำเชื่อมขั้นท้าทาย', shortTitleTh: 'บุพบทและคำถาม', subtitleTh: 'in/on/at, Wh-Questions และคำเชื่อมประโยค', topicTagTh: 'Prepositions & Questions', passMinCorrect: 8, rewardCoins: 50, questions: [
+{ id: 'ef_s9_q1', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: The cat is ___ the table.', visualCueTh: '🐱 แมวอยู่ใต้โต๊ะ', choices: ['under', 'on', 'in', 'between'], correctIndex: 0, hints: ['ภาพบอกว่าแมวอยู่ใต้โต๊ะ', 'ใต้ ใช้ under', 'on คือบน in คือใน'], explanationTh: 'อยู่ใต้โต๊ะใช้ under the table' },
+{ id: 'ef_s9_q2', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: School starts ___ 8 o clock.', visualCueTh: '🕗 โรงเรียนเริ่มเวลาแปดนาฬิกา', choices: ['in', 'at', 'on', 'by'], correctIndex: 1, hints: ['เวลาที่แน่นอนเป็นจุดเวลา', 'หน้าเวลาใช้ at', 'at 8 o clock'], explanationTh: 'หน้าเวลาที่แน่นอนใช้ at' },
+{ id: 'ef_s9_q3', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: I was born ___ May.', visualCueTh: '🎂 ฉันเกิดในเดือนพฤษภาคม', choices: ['at', 'on', 'in', 'to'], correctIndex: 2, hints: ['May คือเดือน', 'หน้าเดือนและปีใช้ in', 'in May แปลว่า ในเดือนพฤษภาคม'], explanationTh: 'หน้าเดือนใช้ in' },
+{ id: 'ef_s9_q4', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: ___ is your name?', visualCueTh: '🙋 ถามชื่อ', choices: ['Where', 'When', 'Why', 'What'], correctIndex: 3, hints: ['ถามชื่อใช้คำถามว่าอะไร', 'What แปลว่า อะไร', 'What is your name คือ คุณชื่ออะไร'], explanationTh: 'ถามชื่อใช้ What' },
+{ id: 'ef_s9_q5', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: ___ do you live?', visualCueTh: '🏡 ถามว่าอาศัยอยู่ที่ไหน', choices: ['Where', 'What', 'Who', 'When'], correctIndex: 0, hints: ['ถามสถานที่ใช้ที่ไหน', 'Where แปลว่า ที่ไหน', 'Where do you live คือ คุณอาศัยอยู่ที่ไหน'], explanationTh: 'ถามสถานที่ใช้ Where' },
+{ id: 'ef_s9_q6', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: ___ old are you?', visualCueTh: '🎂 ถามอายุ', choices: ['What', 'How', 'Where', 'Why'], correctIndex: 1, hints: ['ถามอายุเป็นสำนวนตายตัว', 'How old แปลว่า อายุเท่าไร', 'How ใช้ถามลักษณะหรือจำนวน'], explanationTh: 'ถามอายุใช้ How old are you' },
+{ id: 'ef_s9_q7', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: She is kind ___ helpful.', visualCueTh: '💛 เธอใจดีและช่วยเหลือผู้อื่น', choices: ['but', 'so', 'and', 'because'], correctIndex: 2, hints: ['kind และ helpful เป็นคุณสมบัติไปทางเดียวกัน', 'เชื่อมคำที่เสริมกันใช้ and', 'and แปลว่า และ'], explanationTh: 'เชื่อมคุณสมบัติสองอย่างที่เสริมกันใช้ and' },
+{ id: 'ef_s9_q8', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: It rained heavily, ___ we stayed at home.', visualCueTh: '🌧️ ฝนตกหนัก เราจึงอยู่บ้าน', choices: ['but', 'because', 'or', 'so'], correctIndex: 3, hints: ['ฝนตกหนักเป็นเหตุ อยู่บ้านเป็นผล', 'คำเชื่อมบอกผลคือ so', 'so แปลว่า ดังนั้นหรือจึง'], explanationTh: 'ประโยคหลังเป็นผลจากประโยคหน้า จึงใช้ so' },
+{ id: 'ef_s9_q9', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: He was tired, ___ he kept working.', visualCueTh: '💪 เขาเหนื่อยแต่ยังทำงานต่อ', choices: ['but', 'and', 'so', 'because'], correctIndex: 0, hints: ['เหนื่อยแต่ยังทำต่อเป็นเรื่องขัดแย้งกัน', 'คำเชื่อมแสดงความขัดแย้งคือ but', 'but แปลว่า แต่'], explanationTh: 'สองประโยคขัดแย้งกันจึงใช้ but' },
+{ id: 'ef_s9_q10', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: ___ book is this? It has your name on it.', visualCueTh: '📕 หนังสือเล่มนี้เป็นของใคร มีชื่อเธออยู่', choices: ['Who', 'Whose', 'What', 'Where'], correctIndex: 1, hints: ['ถามความเป็นเจ้าของ', 'Whose แปลว่า ของใคร', 'Whose book คือ หนังสือของใคร'], explanationTh: 'ถามเจ้าของใช้ Whose' },
+] },
+{ id: 'stage_10', order: 10, titleTh: 'ด่านพิเศษ 10 · บทสนทนาและอ่านจับใจความ', shortTitleTh: 'บทสนทนาและป้าย', subtitleTh: 'ตอบบทสนทนา อ่านป้าย และข้อความสั้น', topicTagTh: 'Dialogue & Reading', passMinCorrect: 8, rewardCoins: 50, questions: [
+{ id: 'ef_s10_q1', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'A: How are you? B: ___', visualCueTh: '👋 ทักทายถามสารทุกข์สุขดิบ', choices: ['I am fine, thank you.', 'I am ten years old.', 'I live in Bangkok.', 'It is a book.'], correctIndex: 0, hints: ['How are you ถามว่าสบายดีไหม', 'คำตอบบอกว่าสบายดี', 'I am fine คือ ฉันสบายดี'], explanationTh: 'ตอบ How are you ด้วย I am fine, thank you' },
+{ id: 'ef_s10_q2', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'ป้าย NO PARKING หมายความว่าอย่างไร?', visualCueTh: '🚫🅿️ ป้ายห้ามจอดรถ', choices: ['จอดรถได้', 'ห้ามจอดรถ', 'ที่จอดรถเต็ม', 'ระวังรถ'], correctIndex: 1, hints: ['NO แปลว่า ไม่หรือห้าม', 'PARKING คือการจอดรถ', 'รวมกันคือห้ามจอดรถ'], explanationTh: 'NO PARKING หมายถึงห้ามจอดรถ' },
+{ id: 'ef_s10_q3', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'ป้ายในห้องสมุดเขียนว่า Please be quiet. หมายความว่าอย่างไร?', visualCueTh: '🤫 ป้ายในห้องสมุด', choices: ['กรุณาเดินเร็ว', 'กรุณาปิดหนังสือ', 'กรุณาเงียบ', 'กรุณาออกไป'], correctIndex: 2, hints: ['quiet แปลว่า เงียบ', 'Please be คือ กรุณาเป็นหรือกรุณาทำ', 'รวมกันคือกรุณาเงียบ'], explanationTh: 'Please be quiet หมายถึงกรุณาเงียบ' },
+{ id: 'ef_s10_q4', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Tom likes football. He plays it every Sunday. Tom เล่นฟุตบอลเมื่อไร?', visualCueTh: '⚽ ทอมเล่นฟุตบอลทุกวันอาทิตย์', choices: ['ทุกวัน', 'ทุกวันเสาร์', 'ทุกเย็น', 'ทุกวันอาทิตย์'], correctIndex: 3, hints: ['หาคำบอกเวลาในประโยคที่สอง', 'every Sunday แปลว่า ทุกวันอาทิตย์', 'He plays it every Sunday'], explanationTh: 'ข้อความบอกว่าเล่นทุกวันอาทิตย์' },
+{ id: 'ef_s10_q5', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'A: Thank you very much. B: ___', visualCueTh: '🙏 ขอบคุณมาก', choices: ['You are welcome.', 'Good night.', 'See you later.', 'I am sorry.'], correctIndex: 0, hints: ['อีกฝ่ายขอบคุณเรา', 'คำตอบสุภาพคือไม่เป็นไรหรือยินดี', 'You are welcome ใช้ตอบคำขอบคุณ'], explanationTh: 'ตอบ Thank you ด้วย You are welcome' },
+{ id: 'ef_s10_q6', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'A: What time is it? B: It is half past seven. ตอนนี้เวลาเท่าไร?', visualCueTh: '🕢 นาฬิกาบอกเวลาเจ็ดโมงครึ่ง', choices: ['7.00 น.', '7.30 น.', '7.15 น.', '8.30 น.'], correctIndex: 1, hints: ['half past แปลว่า ครึ่งชั่วโมงหลัง', 'seven คือเจ็ดนาฬิกา', 'half past seven คือเจ็ดโมงครึ่ง'], explanationTh: 'half past seven คือเวลา 7.30 น.' },
+{ id: 'ef_s10_q7', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'ประกาศ: The school is closed on Sunday. โรงเรียนปิดวันใด?', visualCueTh: '🏫 ประกาศโรงเรียนปิดวันอาทิตย์', choices: ['วันเสาร์', 'วันจันทร์', 'วันอาทิตย์', 'ทุกวัน'], correctIndex: 2, hints: ['closed แปลว่า ปิด', 'on Sunday คือในวันอาทิตย์', 'ประโยคบอกว่าปิดวันอาทิตย์'], explanationTh: 'ประกาศบอกว่าโรงเรียนปิดวันอาทิตย์' },
+{ id: 'ef_s10_q8', stageId: 'stage_10', levelTag: 'ท้าทาย ม.1', promptTh: 'A: Can I borrow your pen? B: ___', visualCueTh: '🖊️ ขอยืมปากกา', choices: ['Yes, I can swim.', 'No, it is mine yesterday.', 'I am a pen.', 'Sure. Here you are.'], correctIndex: 3, hints: ['อีกฝ่ายขอยืมปากกา', 'คำตอบตกลงพร้อมส่งของให้', 'Here you are ใช้ตอนยื่นของให้'], explanationTh: 'ตอบตกลงให้ยืมด้วย Sure. Here you are.' },
+{ id: 'ef_s10_q9', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Anna has a red bag. Her brother has a blue bag. กระเป๋าของ Anna สีอะไร?', visualCueTh: '🎒 กระเป๋าสีแดงและสีน้ำเงิน', choices: ['สีแดง', 'สีน้ำเงิน', 'สีเขียว', 'สีเหลือง'], correctIndex: 0, hints: ['หาประโยคที่พูดถึง Anna', 'Anna has a red bag', 'red แปลว่า สีแดง'], explanationTh: 'ข้อความบอกว่ากระเป๋าของ Anna เป็นสีแดง' },
+{ id: 'ef_s10_q10', stageId: 'stage_10', levelTag: 'ท้าทาย ม.1', promptTh: 'ป้าย EXIT หมายความว่าอย่างไร?', visualCueTh: '🚪 ป้ายทางออก', choices: ['ทางเข้า', 'ทางออก', 'ห้องน้ำ', 'บันได'], correctIndex: 1, hints: ['EXIT ใช้บอกทางออกจากอาคาร', 'ตรงข้ามกับ ENTRANCE ที่แปลว่าทางเข้า', 'EXIT คือทางออก'], explanationTh: 'EXIT หมายถึงทางออก' },
+] },
 ] as const;
 
 export const ENGLISH_FOUNDATION_COMPLETION_BONUS_COINS = 100;
@@ -578,6 +659,8 @@ export interface EnglishFoundationGateEvaluation {
   stagesTotal: number;
   totalPassedUnits: number;
   totalRequiredUnits: number;
+  bonusStagesPassedCount: number;
+  bonusStagesTotal: number;
   overallPercent: number;
   isPassed: boolean;
   isUnlocked: boolean;
@@ -599,6 +682,11 @@ export function createDefaultEnglishFoundationProgress(uid: string): UserEnglish
       stage_3: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
       stage_4: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
       stage_5: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_6: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_7: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_8: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_9: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_10: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
     },
     completed: false,
     completedAt: '',
@@ -661,7 +749,7 @@ export function normalizeEnglishFoundationProgress(
   }
 
   const allLabsPassed = ENGLISH_VISUAL_LAB_IDS.every((id) => base.labs[id].passed);
-  const allStagesPassed = ENGLISH_QUEST_STAGE_IDS.every((id) => base.stages[id].passed);
+  const allStagesPassed = ENGLISH_REQUIRED_STAGE_IDS.every((id) => base.stages[id].passed);
   base.completed = allLabsPassed && allStagesPassed;
   base.completedAt = base.completed ? safeStr(d.completedAt, 64) : '';
   base.completionBonusClaimed = Boolean(d.completionBonusClaimed);
@@ -685,9 +773,11 @@ export function evaluateEnglishFoundationGate(params: {
   const p = params.progress ?? createDefaultEnglishFoundationProgress('guest');
 
   const labsPassedCount = ENGLISH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.passed).length;
-  const stagesPassedCount = ENGLISH_QUEST_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const stagesPassedCount = ENGLISH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const bonusStagesPassedCount = ENGLISH_BONUS_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
   const labsTotal = ENGLISH_VISUAL_LAB_IDS.length;
-  const stagesTotal = ENGLISH_QUEST_STAGE_IDS.length;
+  const stagesTotal = ENGLISH_REQUIRED_STAGE_IDS.length;
+  const bonusStagesTotal = ENGLISH_BONUS_STAGE_IDS.length;
   const totalPassedUnits = labsPassedCount + stagesPassedCount;
   const totalRequiredUnits = labsTotal + stagesTotal;
   const overallPercent = Math.round((totalPassedUnits / totalRequiredUnits) * 100);
@@ -709,6 +799,8 @@ export function evaluateEnglishFoundationGate(params: {
     stagesTotal,
     totalPassedUnits,
     totalRequiredUnits,
+    bonusStagesPassedCount,
+    bonusStagesTotal,
     overallPercent,
     isPassed,
     isUnlocked,

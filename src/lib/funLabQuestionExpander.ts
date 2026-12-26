@@ -23,6 +23,12 @@ import {
 } from './englishFunLabTypes.ts';
 
 export const FUN_LAB_QUESTION_COUNT_OPTIONS = [10, 20, 30, 40] as const;
+
+/** ด่านพิเศษ 6-10 ใช้ตัวสร้างโจทย์เสริมของด่านหลักหัวข้อเดียวกัน (6->1, 7->2, ..., 10->5) */
+function coreStageId<T extends string>(stageId: T): T {
+  const n = Number(String(stageId).replace('stage_', ''));
+  return (n >= 6 && n <= 10 ? `stage_${n - 5}` : stageId) as T;
+}
 export type FunLabQuestionCount = (typeof FUN_LAB_QUESTION_COUNT_OPTIONS)[number];
 export const DEFAULT_FUN_LAB_QUESTION_COUNT: FunLabQuestionCount = 10;
 
@@ -935,7 +941,8 @@ export function buildMathStageQuestions(
   let safety = 0;
   while (result.length < count && safety < 300) {
     safety += 1;
-    const candidate = generateMathExtraQuestion(stageId, seq, rng);
+    const generated = generateMathExtraQuestion(coreStageId(stageId), seq, rng);
+    const candidate = { ...generated, id: `mf_${stageId}_g_${seq}`, stageId };
     if (!seenPrompts.has(candidate.promptTh)) {
       seenPrompts.add(candidate.promptTh);
       result.push(candidate);
@@ -956,7 +963,7 @@ interface ScienceFactSeed {
   explanationTh: string;
 }
 
-const SCIENCE_EXTRA_CURATED: Record<ScienceQuestStageId, readonly ScienceFactSeed[]> = {
+const SCIENCE_EXTRA_CURATED: Partial<Record<ScienceQuestStageId, readonly ScienceFactSeed[]>> = {
   stage_1: [
     {
       promptTh: 'ส่วนใดของพืชที่ทำหน้าที่หลักในการดูดซึมน้ำและแร่ธาตุจากดิน?',
@@ -2088,7 +2095,7 @@ export function buildScienceStageQuestions(
   const seenPrompts = new Set(result.map((q) => q.promptTh));
 
   // Add curated extra pool shuffled deterministically
-  const curatedPool = shuffleWithRng(rng, SCIENCE_EXTRA_CURATED[stageId]);
+  const curatedPool = shuffleWithRng(rng, SCIENCE_EXTRA_CURATED[coreStageId(stageId)] ?? []);
   for (let i = 0; i < curatedPool.length && result.length < count; i += 1) {
     const item = curatedPool[i]!;
     if (seenPrompts.has(item.promptTh)) continue;
@@ -2110,7 +2117,8 @@ export function buildScienceStageQuestions(
   let safety = 0;
   while (result.length < count && safety < 200) {
     safety += 1;
-    const candidate = generateScienceParametricQuestion(stageId, pIdx, rng);
+    const generated = generateScienceParametricQuestion(coreStageId(stageId), pIdx, rng);
+    const candidate = { ...generated, id: `sf_${stageId}_p_${pIdx}` };
     pIdx += 1;
     if (!seenPrompts.has(candidate.promptTh)) {
       seenPrompts.add(candidate.promptTh);
@@ -2132,7 +2140,7 @@ interface EnglishSeedItem {
   explanationTh: string;
 }
 
-const ENGLISH_EXTRA_BANK: Record<EnglishQuestStageId, readonly EnglishSeedItem[]> = {
+const ENGLISH_EXTRA_BANK: Partial<Record<EnglishQuestStageId, readonly EnglishSeedItem[]>> = {
   stage_1: [
     {
       levelTag: 'พื้นฐานง่าย',
@@ -3108,7 +3116,7 @@ export function buildEnglishStageQuestions(
   const result: EnglishQuestQuestion[] = [...base];
   const seenPrompts = new Set(result.map((q) => q.promptTh));
 
-  const curatedPool = shuffleWithRng(rng, ENGLISH_EXTRA_BANK[stageId]);
+  const curatedPool = shuffleWithRng(rng, ENGLISH_EXTRA_BANK[coreStageId(stageId)] ?? []);
   for (let i = 0; i < curatedPool.length && result.length < count; i += 1) {
     const item = curatedPool[i]!;
     if (seenPrompts.has(item.promptTh)) continue;
@@ -3131,7 +3139,8 @@ export function buildEnglishStageQuestions(
   let safety = 0;
   while (result.length < count && safety < 200) {
     safety += 1;
-    const candidate = generateEnglishParametricQuestion(stageId, pIdx, rng);
+    const generated = generateEnglishParametricQuestion(coreStageId(stageId), pIdx, rng);
+    const candidate = { ...generated, id: `ef_${stageId}_p_${pIdx}`, stageId };
     pIdx += 1;
     if (!seenPrompts.has(candidate.promptTh)) {
       seenPrompts.add(candidate.promptTh);
