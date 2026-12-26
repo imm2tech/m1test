@@ -31,7 +31,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  ResponsiveContainer,
 } from 'recharts';
 import {
   AppDatabase,
@@ -65,6 +64,7 @@ import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ChartBox } from '../components/ChartBox';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import {
   PET_IMAGE_SRC,
@@ -1471,8 +1471,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          <div className="mt-5 h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <ChartBox className="mt-5 h-64 w-full">
               <BarChart data={chartData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
@@ -1487,8 +1486,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
                 <Bar dataKey="ความแม่นยำ" fill="#0284C7" radius={[8, 8, 0, 0]} maxBarSize={44} />
               </BarChart>
-            </ResponsiveContainer>
-          </div>
+            </ChartBox>
 
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3 lg:grid-cols-6">
             {SUBJECTS.map((subj) => {

@@ -24,7 +24,6 @@ import {
   Unlock,
 } from 'lucide-react';
 import {
-  ResponsiveContainer,
   BarChart,
   Bar,
   LineChart,
@@ -64,6 +63,7 @@ import {
   unlockCurfewApi,
 } from '../lib/governanceClient';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ChartBox } from '../components/ChartBox';
 import {
   INTEGRITY_EVENT_LABELS,
   IntegrityEvidencePanel,
@@ -1310,8 +1310,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                 <h2 className="text-base font-semibold text-slate-900">
                   เปรียบเทียบความแม่นยำทั้ง 6 วิชา (%)
                 </h2>
-                <div className="mt-4 h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
+                <ChartBox className="mt-4 h-64 w-full">
                     <BarChart
                       data={subjectChartData}
                       margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
@@ -1322,8 +1321,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                       <Tooltip />
                       <Bar dataKey="ความแม่นยำ" fill="#0284C7" radius={[6, 6, 0, 0]} maxBarSize={40} />
                     </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                  </ChartBox>
 
                 <div className="mt-4 overflow-x-auto border-t border-slate-100 pt-4">
                   <table className="w-full text-left text-xs">
@@ -1383,8 +1381,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     ต้องมีผลการสอบอย่างน้อย 2 ชุดเพื่อแสดงกราฟแนวโน้มพัฒนาการ
                   </div>
                 ) : (
-                  <div className="mt-4 h-52 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <ChartBox className="mt-4 h-52 w-full">
                       <LineChart
                         data={timeframeMetrics.trendPoints}
                         margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
@@ -1401,8 +1398,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                           dot={{ r: 3.5, fill: '#0F4C81' }}
                         />
                       </LineChart>
-                    </ResponsiveContainer>
-                  </div>
+                    </ChartBox>
                 )}
               </div>
 

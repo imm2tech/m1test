@@ -22,7 +22,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  ResponsiveContainer,
 } from 'recharts';
 import {
   AppDatabase,
@@ -62,6 +61,7 @@ import {
 } from '../lib/secureExamClient';
 import { getBangkokDateKey } from '../lib/dateUtils';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ChartBox } from '../components/ChartBox';
 import { EnglishAudioBar } from '../components/EnglishAudioBar';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import {
@@ -1146,8 +1146,7 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
       {trendData.length >= 2 && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="text-sm font-semibold text-slate-900">กราฟแนวโน้มคะแนนความแม่นยำ (%)</h2>
-          <div className="mt-4 h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <ChartBox className="mt-4 h-52 w-full">
               <LineChart data={trendData} margin={{ top: 8, right: 16, left: -16, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="ครั้งที่" tick={{ fontSize: 12, fill: '#475569' }} />
@@ -1161,8 +1160,7 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
                   dot={{ r: 4, fill: '#0F4C81' }}
                 />
               </LineChart>
-            </ResponsiveContainer>
-          </div>
+            </ChartBox>
         </div>
       )}
 
