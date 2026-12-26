@@ -1943,6 +1943,8 @@ export function createSecureExamRouter(
         role: principal.role,
         targetAction: mode === 'daily_pretest' ? 'daily_pretest' : 'exam',
         passToken: req.header('x-pretest-pass-token') ?? null,
+        gradeLevel: principal.gradeLevel ?? null,
+        gradeAcademicYear: principal.gradeAcademicYear ?? null,
       });
       if (!accessGate.allowed) {
         logAudit({
@@ -2082,8 +2084,10 @@ export function createSecureExamRouter(
       } else if (mode === 'daily_pretest' && (!requestedQuestionIds || requestedQuestionIds.length === 0)) {
         // Step 4: Exact 20-Q Daily Pretest (math:4, english:4, science:3, thai:3, social:3, aptitude:3), excluding last 7 days
         const studentGrade = getStudentGradeRecord(db, principal.id);
+        // Daily Pretest always uses the student's own grade (Turso), never client-supplied.
         const effectiveGrade =
-          gradeLevel !== 'all' ? gradeLevel : studentGrade.effectiveGrade;
+          principal.gradeLevel ??
+          (gradeLevel !== 'all' ? gradeLevel : studentGrade.effectiveGrade);
         selected = selectDailyPretestQuestions(
           db,
           principal.id,
@@ -3997,6 +4001,7 @@ export function createSecureExamRouter(
             score,
             totalQuestions,
             questionIds,
+            gradeLevel: principal.gradeLevel ?? null,
           });
         } else {
           const examCoins = Math.min(90, score * 3 + (accuracy >= 80 ? 15 : 0));

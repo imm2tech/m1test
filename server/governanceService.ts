@@ -30,6 +30,7 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../src/lib/antiGuessingGuard.ts';
 import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
+import { getDailyPretestPolicy } from '../src/lib/pretestGradePolicy.ts';
 import {
   getStudentQuestionExposureMap,
   recordStudentSeenQuestions,
@@ -96,17 +97,13 @@ export function verifyDailyPretestPassToken(
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
 const PIN_LOCKOUT_MINUTES = 10;
 
-export const DAILY_PRETEST_QUOTA: Record<SubjectKey, number> = {
-  math: 4,
-  english: 4,
-  science: 3,
-  thai: 3,
-  social: 3,
-  aptitude: 3,
-};
-export const DAILY_PRETEST_TOTAL = 20;
-export const DAILY_PRETEST_REWARD_COINS = 30;
-export const DAILY_PRETEST_REWARD_XP = 45;
+// P6 defaults kept for backward compatibility; per-grade policy lives in
+// src/lib/pretestGradePolicy.ts (P4: 12 pass 7, P5: 18 pass 11, P6: 20 pass 14).
+export const DAILY_PRETEST_QUOTA: Record<SubjectKey, number> =
+  getDailyPretestPolicy('P6').quota;
+export const DAILY_PRETEST_TOTAL = getDailyPretestPolicy('P6').totalQuestions;
+export const DAILY_PRETEST_REWARD_COINS = getDailyPretestPolicy('P6').rewardCoins;
+export const DAILY_PRETEST_REWARD_XP = getDailyPretestPolicy('P6').rewardXp;
 
 export interface SystemGovernanceSettings {
   m1ExamDateP6: string;
@@ -364,6 +361,9 @@ export interface AccessGateEvaluation {
     startHour: number;
     attemptsToday: number;
     bestScoreToday: number | null;
+    gradeLevel: GradeLevel;
+    rewardCoins: number;
+    rewardXp: number;
   };
   curfew: {
     enabled: boolean;
@@ -391,6 +391,9 @@ export function evaluateAccessGate(
     targetAction?: 'exam' | 'game' | 'multiplayer' | 'daily_pretest' | 'status';
     now?: Date;
     passToken?: string | null;
+    /** Grade from Turso users.grade_level (principal); falls back to legacy record. */
+    gradeLevel?: GradeLevel | null;
+    gradeAcademicYear?: number | null;
   }
 ): AccessGateEvaluation {
   const now = params.now ?? new Date();
@@ -398,7 +401,17 @@ export function evaluateAccessGate(
   const settings = getSystemSettings(db);
   const isExemptRole =
     params.role === 'ADMIN' || params.role === 'SUPER_ADMIN' || params.role === 'PARENT';
-  const grade = getStudentGradeRecord(db, params.userId, now);
+  const grade = params.gradeLevel
+    ? {
+        ...computeEffectiveGradeLevel(params.gradeLevel, params.gradeAcademicYear, now),
+        locked: true,
+        isRecorded: true,
+      }
+    : getStudentGradeRecord(db, params.userId, now);
+  const pretestPolicy = getDailyPretestPolicy(grade.effectiveGrade);
+  // Admin setting still overrides the P6 pass score; P4/P5 use grade policy.
+  const pretestPassScore =
+    grade.effectiveGrade === 'P6' ? settings.pretestPassScore : pretestPolicy.passScore;
   const countdown = computeM1ExamCountdown(grade.effectiveGrade, settings.m1ExamDateP6, now);
 
   const pretestRows = db
@@ -435,7 +448,7 @@ export function evaluateAccessGate(
       if (bestScoreToday === null || sScore > bestScoreToday) {
         bestScoreToday = sScore;
       }
-      if (sScore >= settings.pretestPassScore && Number(sr.total_questions) >= 1) {
+      if (sScore >= pretestPassScore && Number(sr.total_questions) >= pretestPolicy.totalQuestions) {
         passedToday = true;
       }
     }
@@ -446,9 +459,9 @@ export function evaluateAccessGate(
     const verified = verifyDailyPretestPassToken(params.passToken, {
       studentUserId: params.userId,
       bangkokDate: clock.bangkokDate,
-      passScore: settings.pretestPassScore,
+      passScore: pretestPassScore,
     });
-    if (verified) {
+    if (verified && verified.totalQuestions >= pretestPolicy.totalQuestions) {
       passedToday = true;
       if (bestScoreToday === null || verified.score > bestScoreToday) {
         bestScoreToday = verified.score;
@@ -528,7 +541,7 @@ export function evaluateAccessGate(
     } else if (pretestRequiredNow) {
       allowed = false;
       blockReason = 'DAILY_PRETEST_REQUIRED';
-      messageTh = `ตั้งแต่ ${String(settings.pretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวัน (${settings.pretestPassScore}/${DAILY_PRETEST_TOTAL} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
+      messageTh = `ตั้งแต่ ${String(settings.pretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวันระดับ${pretestPolicy.thaiLabel} (${pretestPassScore}/${pretestPolicy.totalQuestions} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
     }
   }
 
@@ -545,11 +558,14 @@ export function evaluateAccessGate(
       enabled: settings.pretestEnabled,
       requiredNow: pretestRequiredNow,
       passedToday,
-      passScore: settings.pretestPassScore,
-      totalQuestions: DAILY_PRETEST_TOTAL,
+      passScore: pretestPassScore,
+      totalQuestions: pretestPolicy.totalQuestions,
       startHour: settings.pretestStartHour,
       attemptsToday: pretestRows.length,
       bestScoreToday,
+      gradeLevel: grade.effectiveGrade,
+      rewardCoins: pretestPolicy.rewardCoins,
+      rewardXp: pretestPolicy.rewardXp,
     },
     curfew: {
       enabled: settings.curfewEnabled,
@@ -686,7 +702,7 @@ export function selectDailyPretestQuestions(
     return arr;
   };
 
-  for (const [subject, quota] of Object.entries(DAILY_PRETEST_QUOTA) as Array<[SubjectKey, number]>) {
+  for (const [subject, quota] of Object.entries(getDailyPretestPolicy(gradeLevel).quota) as Array<[SubjectKey, number]>) {
     let tiers: ProtectedQuestion[][];
     if (isStrictLowerPrimary) {
       // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY (never P6 or Gifted/Olympiad)
@@ -754,6 +770,7 @@ export function recordDailyPretestCompletion(
     totalQuestions: number;
     questionIds: string[];
     now?: Date;
+    gradeLevel?: GradeLevel | null;
   }
 ): {
   passed: boolean;
@@ -768,8 +785,11 @@ export function recordDailyPretestCompletion(
   const now = params.now ?? new Date();
   const bangkokDate = getBangkokDateKey(now);
   const settings = getSystemSettings(db);
-  const passScoreRequired = settings.pretestPassScore;
-  const passed = params.score >= passScoreRequired && params.totalQuestions >= 1;
+  const policy = getDailyPretestPolicy(params.gradeLevel ?? 'P6');
+  const passScoreRequired =
+    policy.gradeLevel === 'P6' ? settings.pretestPassScore : policy.passScore;
+  const passed =
+    params.score >= passScoreRequired && params.totalQuestions >= policy.totalQuestions;
 
   const alreadyPassed = db
     .prepare(
@@ -788,8 +808,8 @@ export function recordDailyPretestCompletion(
       idempotencyKey: `daily_pretest_pass:${params.studentUserId}:${bangkokDate}`,
       sourceType: 'daily_pretest',
       sourceLabel: `ผ่าน Daily Pretest ประจำวัน (${bangkokDate})`,
-      requestedCoins: DAILY_PRETEST_REWARD_COINS,
-      requestedXp: DAILY_PRETEST_REWARD_XP,
+      requestedCoins: policy.rewardCoins,
+      requestedXp: policy.rewardXp,
       detail: `สอบผ่าน Daily Pretest ครั้งแรกของวัน ${params.score}/${params.totalQuestions} คะแนน`,
       relatedRunId: params.sessionId,
       bypassMinActivityCheck: true,

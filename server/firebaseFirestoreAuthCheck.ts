@@ -7,6 +7,8 @@ export interface VerifiedExamPrincipal {
   displayName: string;
   role: UserRole;
   status: AccountStatus;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
+  gradeAcademicYear?: number;
   authSource: 'firebase' | 'sqlite_session' | 'turso_session';
 }
 
@@ -35,6 +37,8 @@ export async function resolveFirebaseBearerPrincipal(
     displayName: user.displayName,
     role: user.role as UserRole,
     status: user.status as AccountStatus,
+    gradeLevel: user.gradeLevel,
+    gradeAcademicYear: user.gradeAcademicYear,
     authSource: 'turso_session',
   };
 }

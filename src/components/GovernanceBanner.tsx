@@ -136,7 +136,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             {passedToday ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
                 <CheckCircle2 className="w-4 h-4" />
-                ผ่าน Daily Pretest วันนี้แล้ว ({gate.pretest.bestScoreToday ?? 0}/20)
+                ผ่าน Daily Pretest วันนี้แล้ว ({gate.pretest.bestScoreToday ?? 0}/{gate.pretest.totalQuestions})
               </span>
             ) : gate.pretest.requiredNow ? (
               <button
@@ -146,7 +146,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold px-3 py-2 transition"
               >
                 <Play className="w-3.5 h-3.5" />
-                ทำ Daily Pretest 20 ข้อ (ผ่าน {gate.pretest.passScore}/20 เพื่อปลดล็อก)
+                ทำ Daily Pretest {gate.pretest.totalQuestions} ข้อ (ผ่าน {gate.pretest.passScore}/{gate.pretest.totalQuestions} เพื่อปลดล็อก)
               </button>
             ) : onStartDailyPretest ? (
               <button
@@ -155,7 +155,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-2 transition"
               >
                 <Play className="w-3.5 h-3.5" />
-                ทำ Daily Pretest 20 ข้อ (+30 เหรียญ / +45 XP)
+                ทำ Daily Pretest {gate.pretest.totalQuestions} ข้อ (+{gate.pretest.rewardCoins ?? 30} เหรียญ / +{gate.pretest.rewardXp ?? 45} XP)
               </button>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
@@ -183,7 +183,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
               )}
               <span>
                 {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && gate.pretest.passedToday
-                  ? `ผ่าน Daily Pretest วันนี้แล้ว (${gate.pretest.bestScoreToday ?? 0}/20) แต่ขณะนี้อยู่ในช่วงเคอร์ฟิวหลัง ${String(gate.curfew.startHour).padStart(2, '0')}:00 น. ต้องให้ผู้ปกครองหรือแอดมินปลดล็อกคืนนี้ก่อนเริ่มข้อสอบหรือเกมใหม่`
+                  ? `ผ่าน Daily Pretest วันนี้แล้ว (${gate.pretest.bestScoreToday ?? 0}/${gate.pretest.totalQuestions}) แต่ขณะนี้อยู่ในช่วงเคอร์ฟิวหลัง ${String(gate.curfew.startHour).padStart(2, '0')}:00 น. ต้องให้ผู้ปกครองหรือแอดมินปลดล็อกคืนนี้ก่อนเริ่มข้อสอบหรือเกมใหม่`
                   : gate.messageTh}
               </span>
             </div>
@@ -193,7 +193,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 onClick={onStartDailyPretest}
                 className="rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold px-3 py-1.5"
               >
-                เริ่ม Daily Pretest 20 ข้อทันที
+                เริ่ม Daily Pretest {gate.pretest.totalQuestions} ข้อทันที
               </button>
             )}
             {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && !gate.pretest.passedToday && onStartDailyPretest && (
@@ -202,7 +202,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 onClick={onStartDailyPretest}
                 className="rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold px-3 py-1.5"
               >
-                ทำ Daily Pretest 20 ข้อ (อนุญาตช่วงเคอร์ฟิว)
+                ทำ Daily Pretest {gate.pretest.totalQuestions} ข้อ (อนุญาตช่วงเคอร์ฟิว)
               </button>
             )}
           </div>

@@ -48,6 +48,16 @@ import {
   saveAnnouncement,
   saveSystemSettings,
 } from './tursoAdminStore.ts';
+import {
+  createStudentInviteCode,
+  deleteMyAccount,
+  exportMyAccountData,
+  getParentChildren,
+  getStudentLinks,
+  linkParentWithCode,
+  revokeParentStudentLink,
+  updateParentChildGoals,
+} from './tursoParentStore.ts';
 
 /**
  * Phase 3 Turso API. Mounted under /api by server/routes.ts.
@@ -539,6 +549,32 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.delete('/admin/announcements/:id', requireFirebase, requireAdmin, handle(async (req, res) => {
     res.json(await deleteAnnouncement(req.tursoUser!, req.params.id));
+  }));
+
+  /* ===== Parent links + own account (final migration sweep) ===== */
+  router.post('/parent/invite-code', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await createStudentInviteCode(req.tursoUser!));
+  }));
+  router.get('/parent/student-links', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await getStudentLinks(req.tursoUser!));
+  }));
+  router.post('/parent/link', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await linkParentWithCode(req.tursoUser!, String(req.body?.code || '')));
+  }));
+  router.get('/parent/children', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await getParentChildren(req.tursoUser!));
+  }));
+  router.post('/parent/children/:studentId/goals', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await updateParentChildGoals(req.tursoUser!, req.params.studentId, req.body || {}));
+  }));
+  router.delete('/parent/links/:linkId', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await revokeParentStudentLink(req.tursoUser!, req.params.linkId));
+  }));
+  router.get('/account/export', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await exportMyAccountData(req.tursoUser!));
+  }));
+  router.post('/account/delete', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await deleteMyAccount(req.tursoUser!, req.body || {}));
   }));
 
   return router;

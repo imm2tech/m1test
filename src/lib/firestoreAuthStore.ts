@@ -28,8 +28,6 @@ import { normalizeCalendarDateYmd } from './dateUtils';
  */
 
 const PENDING_SIGNUP_META_KEY = 'smart_m1_pending_signup_meta_v302';
-const PHASE2_MESSAGE =
-  'ฟีเจอร์นี้ปิดชั่วคราวระหว่างย้ายฐานข้อมูล (เฟส 2) กรุณาลองใหม่ภายหลัง';
 
 interface PendingSignupMeta {
   username: string;
@@ -67,10 +65,6 @@ export interface MigrationRunResult {
 let cachedCurrentUser: AuthUser | null = null;
 let cachedStateVersion: number | null = null;
 const loginAttemptTimestamps: number[] = [];
-
-function phase2Error(): Error {
-  return new Error(PHASE2_MESSAGE);
-}
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getSessionToken();
@@ -331,30 +325,33 @@ export async function archiveActivityToFirestore(_params: {
   return;
 }
 
-/* ==================== PARENT (phase 2 remaining) / ADMIN / SHARED ==================== */
+/* ==================== PARENT / ADMIN / SHARED (all on Turso) ==================== */
 
 export async function createStudentInviteCodeFirestore(): Promise<{ inviteId: string; code: string; expiresAt: string; ttlMinutes: number }> {
-  throw phase2Error();
+  return apiFetch('/api/parent/invite-code', { method: 'POST', body: '{}' });
 }
 export async function getStudentLinksFirestore(): Promise<{ links: StudentParentLinkInfo[] }> {
-  throw phase2Error();
+  return apiFetch('/api/parent/student-links');
 }
 export async function linkParentWithCodeFirestore(
-  _code: string
+  code: string
 ): Promise<{ ok: boolean; linkId: string; alreadyLinked?: boolean; student?: { id: string; displayName: string; username: string } }> {
-  throw phase2Error();
+  return apiFetch('/api/parent/link', { method: 'POST', body: JSON.stringify({ code }) });
 }
 export async function getParentChildrenFirestore(): Promise<{ children: LinkedChildSummary[] }> {
-  throw phase2Error();
+  return apiFetch('/api/parent/children');
 }
 export async function updateParentChildGoalsFirestore(
-  _studentId: string,
-  _payload: { targetSchool?: string; dailyGoalQuestions?: number; examDate?: string }
+  studentId: string,
+  payload: { targetSchool?: string; dailyGoalQuestions?: number; examDate?: string }
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  return apiFetch(`/api/parent/children/${encodeURIComponent(studentId)}/goals`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
-export async function revokeParentStudentLinkFirestore(_linkId: string): Promise<{ ok: boolean }> {
-  throw phase2Error();
+export async function revokeParentStudentLinkFirestore(linkId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/parent/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' });
 }
 let cachedSharedQuestions: {
   fetchedAt: number;
@@ -553,19 +550,44 @@ export async function superAdminDeleteUserAccountFirestore(
   );
 }
 export async function exportMyAccountDataFirestore(): Promise<Record<string, unknown>> {
-  throw phase2Error();
+  return apiFetch('/api/account/export');
 }
-export async function deleteMyAccountFirestore(_payload: {
+export async function deleteMyAccountFirestore(payload: {
   password?: string;
   confirmPhrase?: string;
 }): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  const result = await apiFetch<{ ok: boolean }>('/api/account/delete', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  clearSessionToken();
+  cachedCurrentUser = null;
+  return result;
 }
 export async function fetchSqliteMigrationExportFromServer(): Promise<SqliteMigrationSnapshot> {
-  throw phase2Error();
+  // Migration finished: all data lives on Turso, nothing left to export from SQLite.
+  return {
+    source: 'turso',
+    exportedAt: new Date().toISOString(),
+    checksum: 'turso',
+    counts: { users: 0, studentStates: 0, parentLinks: 0, auditLogs: 0 },
+    users: [],
+    studentStates: [],
+    parentLinks: [],
+  };
 }
 export async function runIdempotentSqliteToFirestoreMigration(): Promise<MigrationRunResult> {
-  throw phase2Error();
+  // Migration finished: all data lives on Turso, nothing left to migrate.
+  return {
+    ok: true,
+    message: 'ย้ายฐานข้อมูลเสร็จแล้ว ข้อมูลทั้งหมดอยู่บน Turso ไม่ต้องทำ Migration อีก',
+    backupDocId: 'turso',
+    sourceChecksum: 'turso',
+    migratedUsers: 0,
+    skippedExistingUsers: 0,
+    migratedStates: 0,
+    migratedExamHistory: 0,
+  };
 }
 export async function adminSetUserGradeFirestore(
   userId: string,

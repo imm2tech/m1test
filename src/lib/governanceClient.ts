@@ -68,6 +68,9 @@ export interface AccessGateDto {
     startHour: number;
     attemptsToday: number;
     bestScoreToday: number | null;
+    gradeLevel?: 'P4' | 'P5' | 'P6';
+    rewardCoins?: number;
+    rewardXp?: number;
   };
   curfew: {
     enabled: boolean;

@@ -70,7 +70,6 @@ import { ScopeInspectionResult, WORKSPACE_SCOPES, redactSensitiveTokens } from '
 import { buildSourceCodeZipBlob } from '../lib/gasPackageBuilder';
 import { runLiveAutomatedQASuite } from '../lib/qaRunner';
 import {
-  MigrationRunResult,
   adminGetAuditLogs,
   adminGetSecuritySummary,
   adminGetStudentInsight,
@@ -83,15 +82,8 @@ import {
   adminSetUsername,
   adminSetUserEmail,
   adminUpdateUserDisplayName,
-  runSqliteToFirestoreMigration,
   superAdminDeleteUserAccount,
 } from '../lib/authClient';
-import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID } from '../lib/firebaseClient';
-import {
-  FirestoreUsageStats,
-  getFirestoreUsageStats,
-  subscribeFirestoreUsage,
-} from '../lib/firestoreUsage';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
@@ -240,10 +232,6 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [detailErr, setDetailErr] = useState<string | null>(null);
   const [studentInsight, setStudentInsight] = useState<AdminStudentInsight | null>(null);
   const [loadingInsightUid, setLoadingInsightUid] = useState<string | null>(null);
-  const [firestoreUsage, setFirestoreUsage] = useState<FirestoreUsageStats>(() =>
-    getFirestoreUsageStats()
-  );
-  const [migrationResult, setMigrationResult] = useState<MigrationRunResult | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importModalMode, setImportModalMode] = useState<'spreadsheet' | 'media'>('media');
   const [qcRefreshKey, setQcRefreshKey] = useState(0);
@@ -259,13 +247,6 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     isSuperAdmin ? 'แอดมินหลัก (SUPER_ADMIN)' : 'แอดมินรอง (ADMIN)'
   );
   const [subAdminRecords, setSubAdminRecords] = useState<Record<string, SecondaryAdminRecord>>({});
-
-  React.useEffect(() => {
-    const unsub = subscribeFirestoreUsage(() => {
-      setFirestoreUsage(getFirestoreUsageStats());
-    });
-    return () => unsub();
-  }, []);
 
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
@@ -654,22 +635,6 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         onTokenInvalidated(msg);
         setNeedsReauthForResume(true);
       }
-    } finally {
-      setAdminBusy(false);
-    }
-  };
-
-  const handleRunSqliteMigration = async () => {
-    setAdminBusy(true);
-    setAdminErr(null);
-    setAdminMsg(null);
-    try {
-      const result = await runSqliteToFirestoreMigration();
-      setMigrationResult(result);
-      setAdminMsg(result.message);
-      void refreshAdminServerData();
-    } catch (err) {
-      setAdminErr(err instanceof Error ? err.message : 'ย้ายข้อมูลจาก SQLite ไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -2004,89 +1969,24 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             </button>
           </div>
 
-          {/* Firestore Official Free-Tier Quota & Named-Database Guard + SQLite Migration */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Database className="h-4 w-4 text-[#0F4C81]" />
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Cloud Firestore Usage & Quota Reference
-                  </h2>
-                </div>
-                <span
-                  className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                    firestoreUsage.warningActive || FIRESTORE_DATABASE_ID !== '(default)'
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-emerald-50 text-emerald-700'
-                  }`}
-                >
-                  {firestoreUsage.warningActive
-                    ? 'WARN ≥70%'
-                    : FIRESTORE_DATABASE_ID !== '(default)'
-                      ? 'NAMED DB · VERIFY FREE TIER'
-                      : 'FREE TIER MONITOR'}
-                </span>
-              </div>
-              <div className="text-[11px] font-mono text-slate-500 break-all">
-                Project: {FIREBASE_PROJECT_ID} · DB: {FIRESTORE_DATABASE_ID}
-              </div>
-              <div className="grid grid-cols-3 gap-2.5 text-xs">
-                <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                  <div className="text-slate-500">Reads ({firestoreUsage.readPercent}%)</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                    {firestoreUsage.reads.toLocaleString()} / 50k
-                  </div>
-                </div>
-                <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                  <div className="text-slate-500">Writes ({firestoreUsage.writePercent}%)</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                    {firestoreUsage.writes.toLocaleString()} / 20k
-                  </div>
-                </div>
-                <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                  <div className="text-slate-500">Deletes ({firestoreUsage.deletePercent}%)</div>
-                  <div className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                    {firestoreUsage.deletes.toLocaleString()} / 20k
-                  </div>
-                </div>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-600">
-                อ้างอิงเอกสาร Google Cloud อย่างเป็นทางการ: <strong>Standard Edition</strong> ฟรี 50,000 reads / 20,000 writes / 20,000 deletes ต่อวัน (รีเซ็ตเที่ยงคืน PT), 1 GiB storage, 10 GiB/เดือน egress · <strong>Enterprise Edition</strong> ฟรี 50,000 read units / 40,000 write units ต่อวัน · จำกัดสิทธิ์ฟรี <strong>1 ฐานข้อมูลต่อโปรเจกต์</strong> (ฐานข้อมูลแบบ Named DB ให้ตรวจสอบสิทธิ์ Free Tier ใน Firebase/GCP Console) · Batches: {firestoreUsage.batches}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+          {/* Database status: Turso (Firestore migration finished) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#0F4C81]" />
+                <Database className="h-4 w-4 text-[#0F4C81]" />
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Idempotent SQLite → Firestore Migration
+                  ฐานข้อมูล Turso
                 </h2>
               </div>
-              <p className="text-xs text-slate-600">
-                ตรวจสอบและนำเข้าข้อมูลผู้ใช้เดิมจาก SQLite สู่ Cloud Firestore แบบ Idempotent (รักษารหัสบัญชีถาวร บทบาท และประวัติการสอบ พร้อมบันทึก Manifest Backup โดยไม่ลบไฟล์ SQLite เดิม)
-              </p>
-              <button
-                type="button"
-                disabled={adminBusy || !isSuperAdmin}
-                onClick={() => void handleRunSqliteMigration()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${adminBusy ? 'animate-spin' : ''}`} />
-                {isSuperAdmin
-                  ? 'ตรวจสอบและรัน Migration (SQLite → Firestore)'
-                  : 'เฉพาะ SUPER_ADMIN เท่านั้น'}
-              </button>
-              {migrationResult && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-[11px] text-emerald-900 space-y-1 font-mono">
-                  <div>Backup Manifest: {migrationResult.backupDocId}</div>
-                  <div>Checksum: {migrationResult.sourceChecksum.slice(0, 24)}…</div>
-                  <div>
-                    Users: +{migrationResult.migratedUsers} (skipped {migrationResult.skippedExistingUsers}) · States: +{migrationResult.migratedStates} · History: +{migrationResult.migratedExamHistory}
-                  </div>
-                </div>
-              )}
+              <span className="rounded bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700">
+                ใช้งานอยู่
+              </span>
             </div>
+            <p className="text-xs leading-relaxed text-slate-600">
+              ย้ายฐานข้อมูลเสร็จแล้ว ข้อมูลทั้งหมด (ผู้ใช้ ข้อมูลเรียน ประวัติสอบ การบ้าน
+              การเชื่อมผู้ปกครอง) อยู่บน Turso ไม่ใช้ Firebase/Firestore อีก
+              ไม่ต้องทำ Migration และไม่มีโควตารายวันให้หมด
+            </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-6">

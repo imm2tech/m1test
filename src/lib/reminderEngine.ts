@@ -2,6 +2,7 @@ import { AppDatabase } from '../types/exam';
 import { getLocalDateKey } from './adaptiveEngine';
 import { getBangkokTimeMinutes } from './dateUtils';
 import { buildStudyPlanOverview } from './studyPlanner';
+import { getDailyPretestPolicy } from './pretestGradePolicy';
 
 export type BrowserNotificationPermissionState =
   | 'granted'
@@ -126,7 +127,7 @@ export function evaluateExamReminders(
       title: isPastTime
         ? `ถึงเวลาทำ Daily Pretest ประจำวันแล้ว (${dp.reminderTime} น.)`
         : `อีกไม่กี่นาทีจะถึงเวลา Daily Pretest (${dp.reminderTime} น.)`,
-      body: `ทำชุดอุ่นเครื่อง ${dp.defaultCount || 6} ข้อ ครบ 6 วิชา เพื่อรักษา Streak ${dp.currentStreak} วันของคุณ`,
+      body: (() => { const policy = getDailyPretestPolicy(db.profile?.grade); return `ทำชุดอุ่นเครื่องระดับ${policy.thaiLabel} ${policy.totalQuestions} ข้อ ครบ 6 วิชา ผ่าน ${policy.passScore}/${policy.totalQuestions} เพื่อรักษา Streak ${dp.currentStreak} วันของคุณ`; })(),
       ctaLabel: 'เริ่ม Daily Pretest',
       targetModule: 'daily_pretest',
     });

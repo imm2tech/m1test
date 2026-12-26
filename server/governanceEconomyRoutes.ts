@@ -171,6 +171,8 @@ export function createGovernanceEconomyRouter(
       role: p.role,
       targetAction,
       passToken: req.header('x-pretest-pass-token') ?? null,
+      gradeLevel: p.gradeLevel ?? null,
+      gradeAcademicYear: p.gradeAcademicYear ?? null,
     });
     const announcements = db
       .prepare(
@@ -664,6 +666,8 @@ export function createGovernanceEconomyRouter(
       role: p.role,
       targetAction: 'game',
       passToken: req.header('x-pretest-pass-token') ?? null,
+      gradeLevel: p.gradeLevel ?? null,
+      gradeAcademicYear: p.gradeAcademicYear ?? null,
     });
     if (!gate.allowed) {
       return res.status(403).json({
