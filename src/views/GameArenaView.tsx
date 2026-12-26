@@ -112,11 +112,15 @@ import {
 } from '../lib/gameSoundFx';
 import {
   DEFAULT_ENABLED_GAME_MODES,
+  DEFAULT_GRADE_GAME_POLICIES,
   EnabledGameModesMap,
   GAME_MODE_TOGGLE_CATALOG,
   GameModeToggleKey,
   GAME_MODE_TOGGLE_KEYS,
+  GradeGamePolicyMap,
   normalizeEnabledGameModes,
+  normalizeGradeGamePolicies,
+  resolveGradeGamePacing,
 } from '../lib/gameModeToggles';
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
@@ -515,10 +519,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
 
-  // New game modes, Admin visibility toggles, Anti-Guessing Policy & chest state
+  // New game modes, Admin visibility toggles (global + per-grade), Anti-Guessing Policy & chest state
   const [globalEnabledGameModes, setGlobalEnabledGameModes] = useState<EnabledGameModesMap>(
     DEFAULT_ENABLED_GAME_MODES
   );
+  const [gradeGamePolicies, setGradeGamePolicies] = useState<GradeGamePolicyMap>(
+    DEFAULT_GRADE_GAME_POLICIES
+  );
+  const gradePacing = useMemo(() => resolveGradeGamePacing(currentGrade), [currentGrade]);
+  const effectiveMaxHearts = MAX_HEARTS + gradePacing.extraHearts;
+  const effectiveBlitzSeconds = Math.round(BLITZ_START_SECONDS * gradePacing.timeMultiplier);
   const effectiveGameAccess = useMemo(
     () =>
       resolveEffectiveGameAccess({
@@ -526,8 +536,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         globalModes: globalEnabledGameModes,
         userControl: liveUserControl,
         globalControl: liveGlobalControl,
+        gradeLevel: currentGrade,
+        gradeGamePolicies,
       }),
-    [globalEnabledGameModes, liveGlobalControl, liveUserControl, userRole]
+    [
+      currentGrade,
+      globalEnabledGameModes,
+      gradeGamePolicies,
+      liveGlobalControl,
+      liveUserControl,
+      userRole,
+    ]
   );
   const enabledGameModes = effectiveGameAccess.enabledModes;
   const activeGameGoal = useMemo(
@@ -697,6 +716,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         if (!cancelled && res?.settings) {
           if (res.settings.enabledGameModes) {
             setGlobalEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
+          }
+          if (res.settings.gradeGamePolicies) {
+            setGradeGamePolicies(normalizeGradeGamePolicies(res.settings.gradeGamePolicies));
           }
           if (res.settings.antiGuessingPolicy) {
             setAntiGuessingPolicy(normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy));
@@ -1160,15 +1182,19 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const buildOfflineFallbackQuestions = useCallback(
     (subject: SubjectKey | 'all', count: number): Question[] => {
+      const gradeFiltered = gradePacing.strictGradePool
+        ? OFFLINE_PRACTICE_POOL.filter((q) => q.gradeLevel === currentGrade)
+        : OFFLINE_PRACTICE_POOL;
+      const baseGradePool = gradeFiltered.length >= 4 ? gradeFiltered : OFFLINE_PRACTICE_POOL;
       const filtered =
         subject === 'all'
-          ? OFFLINE_PRACTICE_POOL
-          : OFFLINE_PRACTICE_POOL.filter((q) => q.subject === subject);
-      const pool = filtered.length >= 4 ? filtered : OFFLINE_PRACTICE_POOL;
+          ? baseGradePool
+          : baseGradePool.filter((q) => q.subject === subject);
+      const pool = filtered.length >= 4 ? filtered : baseGradePool;
       const drawn = drawNonRepeatingItems({
         userId,
         modeKey: 'arena_offline_mcq',
-        deckKey: subject,
+        deckKey: `${currentGrade}_${subject}`,
         pool,
         getId: (q) => q.id,
         count: Math.min(count, pool.length),
@@ -1185,7 +1211,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         markQuestionCompletedInDeck({
           userId,
           modeKey: 'arena_offline_mcq',
-          deckKey: subject,
+          deckKey: `${currentGrade}_${subject}`,
           questionId: q.id,
           poolSize: pool.length,
           displayedCorrectIndex: permuted.correctIndex,
@@ -1197,7 +1223,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         };
       });
     },
-    [userId]
+    [currentGrade, gradePacing.strictGradePool, userId]
   );
 
   const startBossBattle = useCallback(
@@ -1210,7 +1236,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setFloatingCallout(null);
       setActiveBoss(boss);
       setBossHp(boss.maxHp);
-      setHearts(MAX_HEARTS);
+      setHearts(effectiveMaxHearts);
       setCombo(0);
       setMaxCombo(0);
       setCorrectCount(0);
@@ -1237,8 +1263,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           title: `Boss Battle: ${boss.nameTh}`,
           subject: boss.subject,
           subjects: boss.subjects,
-          gradeLevel: boss.gradeLevel ?? currentGrade,
-          sourceTag: boss.sourceTag,
+          gradeLevel: gradePacing.strictGradePool ? currentGrade : (boss.gradeLevel ?? currentGrade),
+          sourceTag: gradePacing.strictGradePool ? undefined : boss.sourceTag,
           count: boss.questionCount,
           shortfallResolution: 'include_review_repeats',
         });
@@ -1269,7 +1295,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           screenLabel: `Boss Battle: ${boss.nameTh}`,
           activityState: 'IN_GAME',
           title: `เริ่มเล่นดวลบอส: ${boss.nameTh}`,
-          detail: `วิชา ${boss.subject} · เป้าหมาย ${boss.questionCount} ข้อ`,
+          detail: `วิชา ${boss.subject} · ระดับ ${GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย ${boss.questionCount} ข้อ`,
         });
         window.setTimeout(() => {
           void captureAndUploadScreenSnapshot({
@@ -1281,7 +1307,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         }, 900);
       }
     },
-    [buildOfflineFallbackQuestions, currentGrade]
+    [buildOfflineFallbackQuestions, currentGrade, effectiveMaxHearts, gradePacing.strictGradePool]
   );
 
   const startSpeedBlitz = useCallback(
@@ -1293,7 +1319,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setHintRevealed(false);
       setFloatingCallout(null);
       setBlitzSubject(target);
-      setBlitzTimeLeft(BLITZ_START_SECONDS);
+      setBlitzTimeLeft(effectiveBlitzSeconds);
       setCombo(0);
       setMaxCombo(0);
       setCorrectCount(0);
@@ -1308,11 +1334,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         const isOnet = target === 'onet';
         const res = await createSecureExamSession({
           mode: 'practice',
-          title: isOnet ? 'Speed Blitz: O-NET ป.6' : `Speed Blitz: ${target}`,
+          title:
+            isOnet && !gradePacing.strictGradePool
+              ? 'Speed Blitz: O-NET ป.6'
+              : `Speed Blitz (${GRADE_LEVEL_LABELS[currentGrade]}): ${target}`,
           subject: isOnet ? 'all' : target,
           subjects: isOnet ? ['math', 'thai', 'science', 'english'] : undefined,
-          gradeLevel: isOnet ? 'P6' : currentGrade,
-          sourceTag: isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
+          gradeLevel: gradePacing.strictGradePool ? currentGrade : isOnet ? 'P6' : currentGrade,
+          sourceTag: !gradePacing.strictGradePool && isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
           count: 25,
           shortfallResolution: 'include_review_repeats',
         });
@@ -1342,8 +1371,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           moduleKey: 'game_arena',
           screenLabel: `Speed Blitz (${target})`,
           activityState: 'IN_GAME',
-          title: `เริ่มเล่น Speed Blitz 60 วิ (${target})`,
-          detail: 'เริ่มโหมดตอบไวจับเวลา 60 วินาที',
+          title: `เริ่มเล่น Speed Blitz ${effectiveBlitzSeconds} วิ (${target})`,
+          detail: `เริ่มโหมดตอบไวจับเวลา ${effectiveBlitzSeconds} วินาที · ระดับ ${GRADE_LEVEL_LABELS[currentGrade]}`,
         });
         window.setTimeout(() => {
           void captureAndUploadScreenSnapshot({
@@ -1355,7 +1384,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         }, 900);
       }
     },
-    [buildOfflineFallbackQuestions, currentGrade]
+    [buildOfflineFallbackQuestions, currentGrade, effectiveBlitzSeconds, gradePacing.strictGradePool]
   );
 
   const concludeBossRun = useCallback(
@@ -1747,11 +1776,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
     if (key === 'heartTimeBoost') {
       if (phase === 'BOSS_BATTLE') {
-        if (hearts >= MAX_HEARTS) {
+        if (hearts >= effectiveMaxHearts) {
           showToast('หัวใจเต็มอยู่แล้ว เก็บไว้ใช้ตอนหัวใจลดดีกว่าครับ');
           return;
         }
-        setHearts((h) => Math.min(MAX_HEARTS, h + 1));
+        setHearts((h) => Math.min(effectiveMaxHearts, h + 1));
         setFloatingCallout('ฟื้นพลังหัวใจ +1 ดวง!');
       } else if (phase === 'SPEED_BLITZ') {
         setBlitzTimeLeft((t) => t + 15);
@@ -3649,8 +3678,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <div className="flex items-center justify-between gap-3 sm:justify-end">
                 <div className="text-right">
                   <div className="text-xs text-slate-400">พลังชีวิตผู้กล้า</div>
-                  <div className="mt-1 flex items-center gap-1" aria-label={`หัวใจคงเหลือ ${hearts} จาก ${MAX_HEARTS}`}>
-                    {Array.from({ length: MAX_HEARTS }).map((_, idx) => (
+                  <div className="mt-1 flex items-center gap-1" aria-label={`หัวใจคงเหลือ ${hearts} จาก ${effectiveMaxHearts}`}>
+                    {Array.from({ length: effectiveMaxHearts }).map((_, idx) => (
                       <Heart
                         key={idx}
                         className={`h-5 w-5 transition-transform duration-200 ${
@@ -3662,7 +3691,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     ))}
                   </div>
                   <div className="mt-0.5 text-[11px] font-semibold text-slate-300 tabular-nums">
-                    {hearts}/{MAX_HEARTS} หัวใจ
+                    {hearts}/{effectiveMaxHearts} หัวใจ
                   </div>
                 </div>
                 <PetPortrait
@@ -4144,7 +4173,18 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <span className="font-semibold text-amber-700">{petEvo.titleTh}</span>
                 <span aria-hidden="true">·</span>
                 <span>ระดับ {GRADE_LEVEL_LABELS[currentGrade]}</span>
+                {gradePacing.strictGradePool && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-emerald-700">{gradePacing.badgeTh}</span>
+                  </>
+                )}
               </div>
+              {gradePacing.strictGradePool && (
+                <p className="mt-1 text-xs font-medium text-emerald-800">
+                  {gradePacing.summaryTh}
+                </p>
+              )}
 
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 {editingPetName ? (

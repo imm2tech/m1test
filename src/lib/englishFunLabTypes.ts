@@ -647,12 +647,14 @@ export function normalizeEnglishFoundationProgress(
     const entry = rawStages[stageId];
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const e = entry as Record<string, unknown>;
+      const rawTotal = clampNonNegInt(e.totalQuestions, 40);
+      const totalQuestions = rawTotal >= 5 ? rawTotal : 5;
       base.stages[stageId] = {
         passed: Boolean(e.passed),
-        bestScore: clampNonNegInt(e.bestScore, 5),
-        totalQuestions: 5,
+        bestScore: Math.min(totalQuestions, clampNonNegInt(e.bestScore, 40)),
+        totalQuestions,
         attempts: clampNonNegInt(e.attempts, 999),
-        hintsUsedTotal: clampNonNegInt(e.hintsUsedTotal, 999),
+        hintsUsedTotal: clampNonNegInt(e.hintsUsedTotal, 9999),
         passedAt: safeStr(e.passedAt, 64),
       };
     }

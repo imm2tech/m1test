@@ -10,12 +10,17 @@
 
 import {
   DEFAULT_ENABLED_GAME_MODES,
+  DEFAULT_GRADE_GAME_POLICIES,
   GAME_MODE_TOGGLE_KEYS,
+  getGradeThaiLabel,
   normalizeEnabledGameModes,
+  normalizeGradeGamePolicies,
 } from './gameModeToggles.ts';
 import type {
   EnabledGameModesMap,
+  GameGradeKey,
   GameModeToggleKey,
+  GradeGamePolicyMap,
 } from './gameModeToggles.ts';
 
 export type UserLockScope = 'NONE' | 'GAME_ONLY' | 'FULL_APP';
@@ -301,20 +306,29 @@ export interface EffectiveGameAccessResult {
   enabledModes: EnabledGameModesMap;
   enabledCount: number;
   isCustomOverride: boolean;
+  appliedGradePolicy?: {
+    gradeLevel: GameGradeKey;
+    arenaEnabled: boolean;
+    activeModeCount: number;
+  } | null;
 }
 
 /**
  * Computes the effective Game Arena access and per-mode visibility for a user
- * by merging global governance settings, global kill-switch, and per-user overrides.
- * ADMIN / SUPER_ADMIN accounts are exempt from game locks so admins can always inspect/test.
+ * by merging global governance settings, global kill-switch, per-user overrides,
+ * and per-grade (P4/P5/P6) policies.
+ * Priority: Exempt Admin -> System Lock -> Global Game Kill Switch ->
+ * Per-User Lock -> Per-User Custom Override -> Grade-Level Policy -> Global Modes.
  */
 export function resolveEffectiveGameAccess(params: {
   role: string;
   globalModes: EnabledGameModesMap;
   userControl: UserControlRecord | null;
   globalControl: GlobalLiveControlRecord | null;
+  gradeLevel?: GameGradeKey | null;
+  gradeGamePolicies?: GradeGamePolicyMap | null;
 }): EffectiveGameAccessResult {
-  const { role, globalModes, userControl, globalControl } = params;
+  const { role, globalModes, userControl, globalControl, gradeLevel, gradeGamePolicies } = params;
   const isExemptAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
 
   if (isExemptAdmin) {
@@ -325,6 +339,7 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: normalizedGlobal,
       enabledCount: GAME_MODE_TOGGLE_KEYS.filter((k) => normalizedGlobal[k]).length,
       isCustomOverride: false,
+      appliedGradePolicy: null,
     };
   }
 
@@ -341,6 +356,7 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: allOff,
       enabledCount: 0,
       isCustomOverride: false,
+      appliedGradePolicy: null,
     };
   }
 
@@ -357,6 +373,7 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: allOff,
       enabledCount: 0,
       isCustomOverride: false,
+      appliedGradePolicy: null,
     };
   }
 
@@ -372,6 +389,7 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: allOff,
       enabledCount: 0,
       isCustomOverride: true,
+      appliedGradePolicy: null,
     };
   }
 
@@ -388,6 +406,7 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: allOff,
       enabledCount: 0,
       isCustomOverride: true,
+      appliedGradePolicy: null,
     };
   }
 
@@ -403,10 +422,64 @@ export function resolveEffectiveGameAccess(params: {
       enabledModes: customModes,
       enabledCount,
       isCustomOverride: true,
+      appliedGradePolicy: null,
     };
   }
 
   const normalizedGlobal = normalizeEnabledGameModes(globalModes, DEFAULT_ENABLED_GAME_MODES);
+
+  if (gradeLevel && gradeGamePolicies) {
+    const normalizedPolicies = normalizeGradeGamePolicies(
+      gradeGamePolicies,
+      DEFAULT_GRADE_GAME_POLICIES
+    );
+    const gradePolicy = normalizedPolicies[gradeLevel];
+    if (gradePolicy) {
+      if (!gradePolicy.enabled) {
+        const allOff = GAME_MODE_TOGGLE_KEYS.reduce((acc, k) => {
+          acc[k] = false;
+          return acc;
+        }, {} as EnabledGameModesMap);
+        return {
+          gameArenaAllowed: false,
+          blockReasonTh:
+            gradePolicy.lockReasonTh ||
+            `ผู้ดูแลระบบปิดใช้งานลานเกมสำหรับระดับชั้น ${getGradeThaiLabel(gradeLevel)} ชั่วคราว กรุณาทบทวนบทเรียนหรือทำแบบฝึกหัดก่อนครับ`,
+          enabledModes: allOff,
+          enabledCount: 0,
+          isCustomOverride: false,
+          appliedGradePolicy: {
+            gradeLevel,
+            arenaEnabled: false,
+            activeModeCount: 0,
+          },
+        };
+      }
+
+      const intersectedModes = GAME_MODE_TOGGLE_KEYS.reduce((acc, k) => {
+        acc[k] = Boolean(normalizedGlobal[k] && gradePolicy.modes[k]);
+        return acc;
+      }, {} as EnabledGameModesMap);
+      const enabledCount = GAME_MODE_TOGGLE_KEYS.filter((k) => intersectedModes[k]).length;
+      return {
+        gameArenaAllowed: enabledCount > 0,
+        blockReasonTh:
+          enabledCount === 0
+            ? gradePolicy.lockReasonTh ||
+              `ขณะนี้ผู้ดูแลระบบปิดโหมดเกมทั้งหมดสำหรับระดับชั้น ${getGradeThaiLabel(gradeLevel)} ชั่วคราว`
+            : null,
+        enabledModes: intersectedModes,
+        enabledCount,
+        isCustomOverride: false,
+        appliedGradePolicy: {
+          gradeLevel,
+          arenaEnabled: true,
+          activeModeCount: enabledCount,
+        },
+      };
+    }
+  }
+
   const enabledCount = GAME_MODE_TOGGLE_KEYS.filter((k) => normalizedGlobal[k]).length;
   return {
     gameArenaAllowed: enabledCount > 0,
@@ -415,6 +488,7 @@ export function resolveEffectiveGameAccess(params: {
     enabledModes: normalizedGlobal,
     enabledCount,
     isCustomOverride: false,
+    appliedGradePolicy: null,
   };
 }
 

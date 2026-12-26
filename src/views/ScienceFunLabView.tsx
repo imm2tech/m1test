@@ -46,6 +46,13 @@ import {
 } from '../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../components/MathScratchpad';
+import {
+  DEFAULT_FUN_LAB_QUESTION_COUNT,
+  FUN_LAB_QUESTION_COUNT_OPTIONS,
+  buildScienceStageQuestions,
+  computeFunLabPassMinCorrect,
+} from '../lib/funLabQuestionExpander';
+import type { FunLabQuestionCount } from '../lib/funLabQuestionExpander';
 
 interface ScienceFunLabViewProps {
   userId: string;
@@ -83,7 +90,14 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   const [savingLab, setSavingLab] = useState(false);
 
   // Active 5-Stage Science Quest runner state
+  const [selectedQuestionCount, setSelectedQuestionCount] = useState<FunLabQuestionCount>(
+    DEFAULT_FUN_LAB_QUESTION_COUNT
+  );
   const [activeStageId, setActiveStageId] = useState<ScienceQuestStageId | null>(null);
+  const [activeQuestionCount, setActiveQuestionCount] = useState<FunLabQuestionCount>(
+    DEFAULT_FUN_LAB_QUESTION_COUNT
+  );
+  const [stageSessionSeed, setStageSessionSeed] = useState<number>(1);
   const [qIndex, setQIndex] = useState(0);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [hintStep, setHintStep] = useState<number>(0);
@@ -96,6 +110,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     stage: ScienceQuestStageMeta;
     correctCount: number;
     totalQuestions: number;
+    passMinCorrect: number;
     passed: boolean;
     coinsAwarded: number;
     completionBonusAwarded: number;
@@ -117,6 +132,19 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   const activeStage = useMemo(
     () => SCIENCE_QUEST_STAGES.find((s) => s.id === activeStageId) ?? null,
     [activeStageId]
+  );
+
+  const activeQuestions = useMemo(
+    () =>
+      activeStageId
+        ? buildScienceStageQuestions(activeStageId, activeQuestionCount, stageSessionSeed)
+        : [],
+    [activeStageId, activeQuestionCount, stageSessionSeed]
+  );
+
+  const selectedPassMinCorrect = useMemo(
+    () => computeFunLabPassMinCorrect(selectedQuestionCount),
+    [selectedQuestionCount]
   );
 
   const activeLab = useMemo(
@@ -167,8 +195,12 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     }
   };
 
-  const startStage = (stageId: ScienceQuestStageId) => {
+  const startStage = (stageId: ScienceQuestStageId, countOverride?: FunLabQuestionCount) => {
+    const countToUse = countOverride ?? selectedQuestionCount;
+    const freshSeed = ((Date.now() % 900_000_000) + Math.floor(Math.random() * 90_000) + 1);
     setActiveStageId(stageId);
+    setActiveQuestionCount(countToUse);
+    setStageSessionSeed(freshSeed);
     setQIndex(0);
     setSelectedChoice(null);
     setHintStep(0);
@@ -187,7 +219,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
   const handleCheckCurrentQuestion = () => {
     if (!activeStage || selectedChoice === null) return;
-    const q = activeStage.questions[qIndex];
+    const q = activeQuestions[qIndex];
     if (!q) return;
     const isCorrect = selectedChoice === q.correctIndex;
 
@@ -215,13 +247,13 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
   const handleNextQuestionOrFinish = async () => {
     if (!activeStage) return;
-    const q = activeStage.questions[qIndex];
+    const q = activeQuestions[qIndex];
     const finalAnswers: Record<string, number> = {
       ...stageAnswers,
       ...(q && selectedChoice !== null ? { [q.id]: selectedChoice } : {}),
     };
 
-    if (qIndex < activeStage.questions.length - 1) {
+    if (qIndex < activeQuestions.length - 1) {
       setStageAnswers(finalAnswers);
       setQIndex((prev) => prev + 1);
       setSelectedChoice(null);
@@ -233,7 +265,15 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     setSubmittingStage(true);
     setBannerMsg(null);
     try {
-      const res = await submitScienceQuestStageAnswers(activeStage.id, finalAnswers, hintsUsedCount);
+      const res = await submitScienceQuestStageAnswers(
+        activeStage.id,
+        finalAnswers,
+        hintsUsedCount,
+        {
+          questionCount: activeQuestionCount,
+          sessionSeed: stageSessionSeed,
+        }
+      );
       onProgressChange(res.progress);
       if (res.passed) {
         playVictoryFanfare();
@@ -245,6 +285,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
         stage: activeStage,
         correctCount: res.correctCount,
         totalQuestions: res.totalQuestions,
+        passMinCorrect: res.passMinCorrect ?? computeFunLabPassMinCorrect(res.totalQuestions),
         passed: res.passed,
         coinsAwarded: res.coinsAwarded,
         completionBonusAwarded: res.completionBonusAwarded,
@@ -285,7 +326,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>3 ห้องทดลองภาพจริง</span>
               <span aria-hidden="true">·</span>
-              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น</span>
+              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40 ข้อ)</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
@@ -503,14 +544,39 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
       {/* ==================== SECTION 2: 5-STAGE SCAFFOLDED SCIENCE QUEST ==================== */}
       {sectionTab === 'quest_stages' && !activeStage && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-base font-bold text-slate-900">
                 เลือกด่านไต่ระดับวิทยาศาสตร์ 5 ขั้น (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
               </h2>
-              <p className="text-xs text-slate-600">
-                เกณฑ์ผ่านแต่ละด่าน: ตอบถูกอย่างน้อย 4 จาก 5 ข้อ (80%) หากไม่มั่นใจกดขอคำใบ้ทีละขั้นได้ทันที
+              <p className="text-xs text-slate-600 tabular-nums">
+                เกณฑ์ผ่านชุด {selectedQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {selectedQuestionCount} ข้อ (75%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม
               </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+                จำนวนข้อต่อด่าน:
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+                {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => {
+                  const isActive = selectedQuestionCount === cnt;
+                  return (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setSelectedQuestionCount(cnt)}
+                      className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-emerald-700 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {cnt} ข้อ
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -538,7 +604,10 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
                     <div className="mt-4 flex items-center gap-3 text-xs text-slate-600 tabular-nums">
                       <span>
-                        คะแนนสูงสุด: <strong className="text-slate-900">{rec?.bestScore ?? 0}/5</strong>
+                        คะแนนสูงสุด:{' '}
+                        <strong className="text-slate-900">
+                          {rec?.bestScore ?? 0}/{rec?.totalQuestions ?? 5}
+                        </strong>
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>ฝึกแล้ว {rec?.attempts ?? 0} ครั้ง</span>
@@ -555,7 +624,9 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                     }`}
                   >
                     <Play className="h-3.5 w-3.5" />
-                    {passed ? 'ฝึกทบทวนด่านนี้อีกครั้ง' : 'เริ่มทำด่านนี้ (5 ข้อ)'}
+                    {passed
+                      ? `ฝึกทบทวนชุดใหม่ (${selectedQuestionCount} ข้อ)`
+                      : `เริ่มทำด่านนี้ (${selectedQuestionCount} ข้อ)`}
                   </button>
                 </div>
               );
@@ -568,9 +639,11 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
       {sectionTab === 'quest_stages' && activeStage && !stageResult && (
         <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
           {(() => {
-            const q = activeStage.questions[qIndex];
+            const q = activeQuestions[qIndex];
             if (!q) return null;
             const isCorrectChoice = selectedChoice === q.correctIndex;
+            const passMinNeeded = computeFunLabPassMinCorrect(activeQuestions.length);
+            const progressPct = Math.round(((qIndex + 1) / Math.max(1, activeQuestions.length)) * 100);
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
@@ -585,7 +658,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="text-xs font-semibold text-slate-600 tabular-nums">
-                      {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeStage.questions.length}
+                      {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeQuestions.length}
                     </div>
                     <ScratchpadToggleButton
                       open={scratchpadOpen}
@@ -597,20 +670,18 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   </div>
                 </div>
 
-                {/* Progress Bars */}
-                <div className="grid grid-cols-5 gap-2">
-                  {activeStage.questions.map((item, idx) => (
+                {/* Progress Bar */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
+                    <span>ความคืบหน้าด่าน ({progressPct}%)</span>
+                    <span>เกณฑ์ผ่าน: อย่างน้อย {passMinNeeded}/{activeQuestions.length} ข้อ</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
                     <div
-                      key={item.id}
-                      className={`h-2 rounded-full ${
-                        idx < qIndex
-                          ? 'bg-emerald-500'
-                          : idx === qIndex
-                            ? 'bg-emerald-700'
-                            : 'bg-slate-200'
-                      }`}
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
                     />
-                  ))}
+                  </div>
                 </div>
 
                 {/* Question Prompt & Visual Cue */}
@@ -757,7 +828,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                     >
                       {submittingStage
                         ? 'กำลังตรวจและบันทึกผล...'
-                        : qIndex < activeStage.questions.length - 1
+                        : qIndex < activeQuestions.length - 1
                           ? 'ไปข้อถัดไป'
                           : 'ส่งผลและสรุปคะแนนด่านนี้'}
                       <ArrowRight className="h-4 w-4" />
@@ -788,7 +859,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             </h2>
             <p className="text-sm text-slate-600 tabular-nums">
               ทำถูก <strong>{stageResult.correctCount} / {stageResult.totalQuestions} ข้อ</strong>{' '}
-              (เกณฑ์ผ่าน {stageResult.stage.passMinCorrect}/{stageResult.totalQuestions} ข้อ)
+              (เกณฑ์ผ่าน {stageResult.passMinCorrect}/{stageResult.totalQuestions} ข้อ)
             </p>
           </div>
 
@@ -818,7 +889,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                ลองทำด่านนี้อีกครั้ง
+                ลองทำชุดใหม่ ({selectedQuestionCount} ข้อ)
               </button>
             ) : (
               (() => {
@@ -832,7 +903,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                       onClick={() => startStage(nextStage.id)}
                       className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
                     >
-                      ลุยด่านถัดไป: {nextStage.shortTitleTh}
+                      ลุยด่านถัดไป: {nextStage.shortTitleTh} ({selectedQuestionCount} ข้อ)
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   );

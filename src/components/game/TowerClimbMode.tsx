@@ -53,6 +53,7 @@ import {
   markQuestionCompletedInDeck,
   permuteFourOptions,
 } from '../../lib/noRepeatQuestionDeck';
+import { resolveGradeGamePacing } from '../../lib/gameModeToggles';
 
 export type TowerSubjectFilter = 'onet' | 'all' | 'math' | 'science' | 'english' | 'thai';
 
@@ -113,18 +114,24 @@ function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; i
 
 function getFallbackTowerQuestions(
   filter: TowerSubjectFilter,
+  currentGrade: GradeLevel,
   userId?: string
 ): Question[] {
-  const pool = OFFLINE_PRACTICE_POOL.filter((q) => {
+  const strictGrade = currentGrade === 'P4' || currentGrade === 'P5';
+  const gradePool = strictGrade
+    ? OFFLINE_PRACTICE_POOL.filter((q) => q.gradeLevel === currentGrade)
+    : OFFLINE_PRACTICE_POOL;
+  const sourcePool = gradePool.length >= 6 ? gradePool : OFFLINE_PRACTICE_POOL;
+  const pool = sourcePool.filter((q) => {
     if (filter === 'onet') return ['math', 'thai', 'science', 'english'].includes(q.subject);
     if (filter !== 'all' && q.subject !== filter) return false;
     return true;
   });
-  const base = pool.length >= 10 ? pool : OFFLINE_PRACTICE_POOL;
+  const base = pool.length >= 6 ? pool : sourcePool;
   const drawn = drawNonRepeatingItems({
     userId,
     modeKey: 'tower_climb_offline',
-    deckKey: filter,
+    deckKey: `${currentGrade}_${filter}`,
     pool: base,
     getId: (q) => q.id,
     count: Math.min(24, base.length),
@@ -139,7 +146,7 @@ function getFallbackTowerQuestions(
     markQuestionCompletedInDeck({
       userId,
       modeKey: 'tower_climb_offline',
-      deckKey: filter,
+      deckKey: `${currentGrade}_${filter}`,
       questionId: q.id,
       poolSize: base.length,
       displayedCorrectIndex: permuted.correctIndex,
@@ -164,6 +171,9 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   onFinish,
   onExit,
 }) => {
+  const gradePacing = useMemo(() => resolveGradeGamePacing(currentGrade), [currentGrade]);
+  const effectiveMaxHearts = MAX_HEARTS + gradePacing.extraHearts;
+  const effectiveSpeedCritSec = Math.round(SPEED_CRIT_THRESHOLD_SEC * gradePacing.timeMultiplier);
   const [phase, setPhase] = useState<'LOADING' | 'PLAYING' | 'MILESTONE_CHOICE' | 'SUMMARY'>('LOADING');
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isOfflineRun, setIsOfflineRun] = useState<boolean>(false);
@@ -171,7 +181,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   const [currentIdx, setCurrentIdx] = useState<number>(0);
   const [floor, setFloor] = useState<number>(1);
   const [floorsCleared, setFloorsCleared] = useState<number>(0);
-  const [hearts, setHearts] = useState<number>(MAX_HEARTS);
+  const [hearts, setHearts] = useState<number>(effectiveMaxHearts);
   const [combo, setCombo] = useState<number>(0);
   const [maxCombo, setMaxCombo] = useState<number>(0);
   const [correctCount, setCorrectCount] = useState<number>(0);
@@ -215,11 +225,14 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       const subjectParam: SubjectKey | 'all' = isOnet ? 'all' : subjectFilter;
       const res = await createSecureExamSession({
         mode: 'practice',
-        title: isOnet ? 'หอคอยนักปราชญ์: O-NET ป.6' : `หอคอยนักปราชญ์: ${subjectFilter}`,
+        title:
+          isOnet && !gradePacing.strictGradePool
+            ? 'หอคอยนักปราชญ์: O-NET ป.6'
+            : `หอคอยนักปราชญ์ (${gradePacing.thaiLabel}): ${subjectFilter}`,
         subject: subjectParam,
         subjects: isOnet ? ['math', 'thai', 'science', 'english'] : undefined,
-        gradeLevel: 'P6',
-        sourceTag: isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
+        gradeLevel: gradePacing.strictGradePool ? currentGrade : 'P6',
+        sourceTag: !gradePacing.strictGradePool && isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
         count: 25,
         shortfallResolution: 'include_review_repeats',
       });
@@ -238,17 +251,17 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       return {
         nextSessionId: null,
         offline: true,
-        nextQuestions: getFallbackTowerQuestions(subjectFilter, userId),
+        nextQuestions: getFallbackTowerQuestions(subjectFilter, currentGrade, userId),
       };
     }
-  }, [currentGrade, subjectFilter, userId]);
+  }, [currentGrade, gradePacing.strictGradePool, gradePacing.thaiLabel, subjectFilter, userId]);
 
   const loadTowerSession = useCallback(async () => {
     setPhase('LOADING');
     finishedRef.current = false;
     setFloor(1);
     setFloorsCleared(0);
-    setHearts(MAX_HEARTS);
+    setHearts(effectiveMaxHearts);
     setCombo(0);
     setMaxCombo(0);
     setCorrectCount(0);
@@ -426,7 +439,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       isCorrect = choiceIdx === correctIndex;
     }
 
-    const speedCrit = isCorrect && elapsedSec <= SPEED_CRIT_THRESHOLD_SEC;
+    const speedCrit = isCorrect && elapsedSec <= effectiveSpeedCritSec;
     const nextTotal = totalAnswered + 1;
     const nextCorrect = isCorrect ? correctCount + 1 : correctCount;
     const nextCombo = isCorrect ? combo + 1 : 0;
@@ -520,7 +533,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       setBannerText(
         nextHearts === 0
           ? 'หัวใจหมดแล้ว! อ่านเฉลยข้อนี้แล้วกดดูสรุปรางวัลหอคอยได้เลย'
-          : `พลาดไปนิดเดียว! เสียหัวใจ 1 ดวง (เหลือ ${nextHearts}/${MAX_HEARTS} ดวง)`
+          : `พลาดไปนิดเดียว! เสียหัวใจ 1 ดวง (เหลือ ${nextHearts}/${effectiveMaxHearts} ดวง)`
       );
     }
   };
@@ -578,7 +591,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       Number((multiplier + 0.25).toFixed(2))
     );
     setMultiplier(nextMultiplier);
-    setHearts((prev) => Math.min(MAX_HEARTS, prev + 1));
+    setHearts((prev) => Math.min(effectiveMaxHearts, prev + 1));
     setFloor((prev) => prev + 1);
     setRevealed(null);
     setEliminatedChoices([]);
@@ -627,10 +640,10 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   };
 
   const handleUseHeartBoost = () => {
-    if (hearts >= MAX_HEARTS) return;
+    if (hearts >= effectiveMaxHearts) return;
     if (!onConsumePowerUp('heartTimeBoost')) return;
     playPowerUpSound();
-    setHearts((prev) => Math.min(MAX_HEARTS, prev + 1));
+    setHearts((prev) => Math.min(effectiveMaxHearts, prev + 1));
     setBannerText('ฟื้นพลังหัวใจ +1 ดวง พร้อมลุยต่อ!');
   };
 
@@ -700,7 +713,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               <div>
                 <div className="text-xs text-slate-500">หัวใจคงเหลือ</div>
                 <div className="mt-1 font-mono text-lg font-bold text-rose-600">
-                  {hearts}/{MAX_HEARTS}
+                  {hearts}/{effectiveMaxHearts}
                 </div>
               </div>
             </div>
@@ -875,8 +888,8 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm tabular-nums">
-              <div className="flex items-center gap-1" aria-label={`หัวใจ ${hearts} จาก ${MAX_HEARTS}`}>
-                {Array.from({ length: MAX_HEARTS }).map((_, i) => (
+              <div className="flex items-center gap-1" aria-label={`หัวใจ ${hearts} จาก ${effectiveMaxHearts}`}>
+                {Array.from({ length: effectiveMaxHearts }).map((_, i) => (
                   <Heart
                     key={i}
                     className={`h-4 w-4 ${
@@ -918,7 +931,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           </button>
           <button
             type="button"
-            disabled={hearts >= MAX_HEARTS || (powerUps.heartTimeBoost ?? 0) <= 0}
+            disabled={hearts >= effectiveMaxHearts || (powerUps.heartTimeBoost ?? 0) <= 0}
             onClick={handleUseHeartBoost}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap"
           >
@@ -937,7 +950,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         </div>
 
         <div className="text-xs font-medium text-slate-500 tabular-nums">
-          ตอบไว ≤ {SPEED_CRIT_THRESHOLD_SEC} วิ รับโบนัส +2 เหรียญ · เพดานสูงสุด {MAX_TOWER_COINS_PER_RUN} เหรียญ/รอบ
+          ตอบไว ≤ {effectiveSpeedCritSec} วิ รับโบนัส +2 เหรียญ · เพดานสูงสุด {MAX_TOWER_COINS_PER_RUN} เหรียญ/รอบ
         </div>
       </div>
 

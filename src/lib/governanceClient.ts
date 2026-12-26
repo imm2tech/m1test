@@ -1,6 +1,6 @@
 import { firebaseAuth } from './firebaseClient';
 import type { GradeLevel, Question, SubjectKey } from '../types/exam';
-import type { EnabledGameModesMap } from './gameModeToggles';
+import type { EnabledGameModesMap, GradeGamePolicyMap } from './gameModeToggles';
 import type { AntiGuessingPolicy } from './antiGuessingGuard';
 
 export interface GovernanceSettingsDto {
@@ -11,6 +11,7 @@ export interface GovernanceSettingsDto {
   curfewEnabled: boolean;
   curfewStartHour: number;
   enabledGameModes?: EnabledGameModesMap;
+  gradeGamePolicies?: GradeGamePolicyMap;
   antiGuessingPolicy?: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;
@@ -28,7 +29,12 @@ export interface GovernanceAnnouncementDto {
 
 export interface AccessGateDto {
   allowed: boolean;
-  blockReason: 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
+  blockReason:
+    | 'SYSTEM_LOCKED'
+    | 'DAILY_PRETEST_REQUIRED'
+    | 'WEEKDAY_CURFEW_ACTIVE'
+    | 'GRADE_GAME_ARENA_LOCKED'
+    | null;
   messageTh: string | null;
   bangkokDate: string;
   bangkokHour: number;

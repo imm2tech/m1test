@@ -204,6 +204,170 @@ export const CORE_EXAM_ONLY_GAME_MODES: EnabledGameModesMap = {
   cloud: false,
 };
 
+export const ALL_OFF_GAME_MODES: EnabledGameModesMap = {
+  bosses: false,
+  multiplayer: false,
+  tower: false,
+  match: false,
+  bomb: false,
+  blitz: false,
+  castle: false,
+  maze: false,
+  airship: false,
+  alchemy: false,
+  island: false,
+  starlight: false,
+  chrono: false,
+  reef: false,
+  volcano: false,
+  cloud: false,
+};
+
+/**
+ * Recommended P.4 preset: visual, exploratory, low-pressure games focused on
+ * foundation building (disables high-pressure speed blitz, bomb O-NET, and 30-player PvP by default).
+ */
+export const RECOMMENDED_P4_GAME_MODES: EnabledGameModesMap = {
+  bosses: true,
+  multiplayer: false,
+  tower: false,
+  match: true,
+  bomb: false,
+  blitz: false,
+  castle: true,
+  maze: true,
+  airship: false,
+  alchemy: true,
+  island: true,
+  starlight: false,
+  chrono: false,
+  reef: true,
+  volcano: false,
+  cloud: true,
+};
+
+/**
+ * Recommended P.5 preset: bridges fun visual adventures with core exam modes
+ * (adds Tower Climb, Bomb Defusal, Airship, Chrono, Volcano while keeping Blitz/30-player PvP optional).
+ */
+export const RECOMMENDED_P5_GAME_MODES: EnabledGameModesMap = {
+  bosses: true,
+  multiplayer: false,
+  tower: true,
+  match: true,
+  bomb: true,
+  blitz: false,
+  castle: true,
+  maze: true,
+  airship: true,
+  alchemy: true,
+  island: true,
+  starlight: false,
+  chrono: true,
+  reef: true,
+  volcano: true,
+  cloud: true,
+};
+
+export const RECOMMENDED_P6_GAME_MODES: EnabledGameModesMap = {
+  ...DEFAULT_ENABLED_GAME_MODES,
+};
+
+export type GameGradeKey = 'P4' | 'P5' | 'P6';
+
+export const GAME_GRADE_KEYS: readonly GameGradeKey[] = ['P4', 'P5', 'P6'] as const;
+
+export interface GradeGamePolicy {
+  enabled: boolean;
+  modes: EnabledGameModesMap;
+  lockReasonTh: string;
+}
+
+export type GradeGamePolicyMap = Record<GameGradeKey, GradeGamePolicy>;
+
+export const DEFAULT_GRADE_GAME_POLICIES: GradeGamePolicyMap = {
+  P4: {
+    enabled: true,
+    modes: { ...DEFAULT_ENABLED_GAME_MODES },
+    lockReasonTh: '',
+  },
+  P5: {
+    enabled: true,
+    modes: { ...DEFAULT_ENABLED_GAME_MODES },
+    lockReasonTh: '',
+  },
+  P6: {
+    enabled: true,
+    modes: { ...DEFAULT_ENABLED_GAME_MODES },
+    lockReasonTh: '',
+  },
+};
+
+export function getRecommendedModesForGrade(grade: GameGradeKey): EnabledGameModesMap {
+  if (grade === 'P4') return { ...RECOMMENDED_P4_GAME_MODES };
+  if (grade === 'P5') return { ...RECOMMENDED_P5_GAME_MODES };
+  return { ...RECOMMENDED_P6_GAME_MODES };
+}
+
+export function getGradeThaiLabel(grade: GameGradeKey): 'ป.4' | 'ป.5' | 'ป.6' {
+  if (grade === 'P4') return 'ป.4';
+  if (grade === 'P5') return 'ป.5';
+  return 'ป.6';
+}
+
+export interface GradeGamePacingProfile {
+  gradeLevel: GameGradeKey;
+  thaiLabel: 'ป.4' | 'ป.5' | 'ป.6';
+  timeMultiplier: number;
+  extraHearts: number;
+  showConceptCue: boolean;
+  strictGradePool: boolean;
+  badgeTh: string;
+  summaryTh: string;
+}
+
+/**
+ * Resolves grade-adapted Game Arena mechanics so P.4 enjoys gentler pacing and
+ * P.4-only questions, P.5 gets moderate pacing and P.5-only questions, while P.6
+ * keeps full M.1/O-NET exam speed and difficulty.
+ */
+export function resolveGradeGamePacing(gradeLevel?: string | null): GradeGamePacingProfile {
+  if (gradeLevel === 'P4') {
+    return {
+      gradeLevel: 'P4',
+      thaiLabel: 'ป.4',
+      timeMultiplier: 1.5,
+      extraHearts: 2,
+      showConceptCue: true,
+      strictGradePool: true,
+      badgeTh: 'โหมด ป.4 ปูพื้นฐานสนุก',
+      summaryTh: 'โจทย์ตรงชั้น ป.4 · เพิ่มเวลาคิด +50% · หัวใจเสริม +2 · มีคำใบ้และสรุปแนวคิดสั้น',
+    };
+  }
+  if (gradeLevel === 'P5') {
+    return {
+      gradeLevel: 'P5',
+      thaiLabel: 'ป.5',
+      timeMultiplier: 1.2,
+      extraHearts: 1,
+      showConceptCue: true,
+      strictGradePool: true,
+      badgeTh: 'โหมด ป.5 เตรียมความพร้อม',
+      summaryTh: 'โจทย์ตรงชั้น ป.5 · เพิ่มเวลาคิด +20% · หัวใจเสริม +1 · เสริมวิธีคิดทุกข้อ',
+    };
+  }
+  return {
+    gradeLevel: 'P6',
+    thaiLabel: 'ป.6',
+    timeMultiplier: 1.0,
+    extraHearts: 0,
+    showConceptCue: false,
+    strictGradePool: false,
+    badgeTh: 'โหมด ป.6 สนามสอบเข้า ม.1',
+    summaryTh: 'ความเร็วและระดับความยากมาตรฐานสนามสอบเข้า ม.1 และ O-NET ป.6',
+  };
+}
+
 /**
  * Strictly sanitizes an untrusted game-mode toggle map against the known key allowlist.
  * Ignores unknown/prototype keys and guarantees every known key resolves to a boolean.
@@ -224,3 +388,49 @@ export function normalizeEnabledGameModes(
   }
   return result;
 }
+
+/**
+ * Strictly sanitizes per-grade (P4/P5/P6) Game Arena policies.
+ */
+export function normalizeGradeGamePolicies(
+  raw: unknown,
+  fallback: GradeGamePolicyMap = DEFAULT_GRADE_GAME_POLICIES
+): GradeGamePolicyMap {
+  const result: GradeGamePolicyMap = {
+    P4: {
+      enabled: fallback.P4.enabled,
+      modes: { ...fallback.P4.modes },
+      lockReasonTh: fallback.P4.lockReasonTh,
+    },
+    P5: {
+      enabled: fallback.P5.enabled,
+      modes: { ...fallback.P5.modes },
+      lockReasonTh: fallback.P5.lockReasonTh,
+    },
+    P6: {
+      enabled: fallback.P6.enabled,
+      modes: { ...fallback.P6.modes },
+      lockReasonTh: fallback.P6.lockReasonTh,
+    },
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const source = raw as Record<string, unknown>;
+  for (const grade of GAME_GRADE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(source, grade)) continue;
+    const entry = source[grade];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    result[grade] = {
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : fallback[grade].enabled,
+      modes: normalizeEnabledGameModes(rec.modes, fallback[grade].modes),
+      lockReasonTh:
+        typeof rec.lockReasonTh === 'string'
+          ? rec.lockReasonTh.trim().slice(0, 200)
+          : fallback[grade].lockReasonTh,
+    };
+  }
+  return result;
+}
+

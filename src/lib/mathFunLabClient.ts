@@ -103,10 +103,15 @@ function mergeMathProgress(
   for (const stId of MATH_QUEST_STAGE_IDS) {
     const sa = a.stages[stId];
     const sb = b.stages[stId];
+    const ta = Math.max(5, sa?.totalQuestions || 5);
+    const tb = Math.max(5, sb?.totalQuestions || 5);
+    const ra = (sa?.bestScore || 0) / ta;
+    const rb = (sb?.bestScore || 0) / tb;
+    const pickB = rb > ra || (Math.abs(rb - ra) < 1e-6 && tb > ta);
     out.stages[stId] = {
       passed: Boolean(sa?.passed || sb?.passed),
-      bestScore: Math.max(sa?.bestScore || 0, sb?.bestScore || 0),
-      totalQuestions: 5,
+      bestScore: pickB ? sb?.bestScore || 0 : sa?.bestScore || 0,
+      totalQuestions: pickB ? tb : ta,
       attempts: Math.max(sa?.attempts || 0, sb?.attempts || 0),
       hintsUsedTotal: Math.max(sa?.hintsUsedTotal || 0, sb?.hintsUsedTotal || 0),
       passedAt: sa?.passedAt || sb?.passedAt || '',
@@ -215,6 +220,7 @@ export interface CompleteMathStageResponse {
   stageId: MathQuestStageId;
   correctCount: number;
   totalQuestions: number;
+  passMinCorrect?: number;
   passed: boolean;
   questionResults: Record<string, boolean>;
   coinsAwarded: number;
@@ -226,11 +232,18 @@ export interface CompleteMathStageResponse {
 export async function submitMathQuestStageAnswers(
   stageId: MathQuestStageId,
   answers: Record<string, number>,
-  hintsUsed: number
+  hintsUsed: number,
+  options?: { questionCount?: number; sessionSeed?: number }
 ): Promise<CompleteMathStageResponse> {
   const res = await apiJson<CompleteMathStageResponse>('/api/math-foundation/stage-complete', {
     method: 'POST',
-    body: JSON.stringify({ stageId, answers, hintsUsed }),
+    body: JSON.stringify({
+      stageId,
+      answers,
+      hintsUsed,
+      ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
+      ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+    }),
   });
   const normalized = normalizeMathFoundationProgress(res.progress.uid, res.progress);
   void mirrorMathProgressToFirestore(normalized);

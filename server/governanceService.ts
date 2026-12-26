@@ -17,8 +17,12 @@ import { hashPassword, verifyPassword } from './authCrypto.ts';
 import { grantServerReward } from './economyService.ts';
 import {
   DEFAULT_ENABLED_GAME_MODES,
+  DEFAULT_GRADE_GAME_POLICIES,
   type EnabledGameModesMap,
+  type GradeGamePolicyMap,
+  getGradeThaiLabel,
   normalizeEnabledGameModes,
+  normalizeGradeGamePolicies,
 } from '../src/lib/gameModeToggles.ts';
 import {
   type AntiGuessingPolicy,
@@ -56,6 +60,7 @@ export interface SystemGovernanceSettings {
   curfewEnabled: boolean;
   curfewStartHour: number;
   enabledGameModes: EnabledGameModesMap;
+  gradeGamePolicies: GradeGamePolicyMap;
   antiGuessingPolicy: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;
@@ -69,6 +74,7 @@ export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   curfewEnabled: true,
   curfewStartHour: 20,
   enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+  gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
   antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
 };
 
@@ -93,7 +99,14 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
     .prepare("SELECT value_json, updated_by, updated_at FROM system_settings WHERE key = 'governance'")
     .get() as { value_json: string; updated_by: string | null; updated_at: string } | undefined;
 
-  if (!row) return { ...DEFAULT_GOVERNANCE_SETTINGS };
+  if (!row) {
+    return {
+      ...DEFAULT_GOVERNANCE_SETTINGS,
+      enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+      gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
+      antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
+    };
+  }
   try {
     const parsed = JSON.parse(row.value_json) as Partial<SystemGovernanceSettings>;
     return {
@@ -119,6 +132,10 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
           ? Math.max(12, Math.min(23, Math.floor(parsed.curfewStartHour)))
           : DEFAULT_GOVERNANCE_SETTINGS.curfewStartHour,
       enabledGameModes: normalizeEnabledGameModes(parsed.enabledGameModes, DEFAULT_ENABLED_GAME_MODES),
+      gradeGamePolicies: normalizeGradeGamePolicies(
+        parsed.gradeGamePolicies,
+        DEFAULT_GRADE_GAME_POLICIES
+      ),
       antiGuessingPolicy: normalizeAntiGuessingPolicy(
         parsed.antiGuessingPolicy,
         DEFAULT_ANTI_GUESSING_POLICY
@@ -130,6 +147,7 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
     return {
       ...DEFAULT_GOVERNANCE_SETTINGS,
       enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+      gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
       antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     };
   }
@@ -166,6 +184,10 @@ export function updateSystemSettings(
       patch.enabledGameModes !== undefined
         ? normalizeEnabledGameModes(patch.enabledGameModes, current.enabledGameModes)
         : current.enabledGameModes,
+    gradeGamePolicies:
+      patch.gradeGamePolicies !== undefined
+        ? normalizeGradeGamePolicies(patch.gradeGamePolicies, current.gradeGamePolicies)
+        : current.gradeGamePolicies,
     antiGuessingPolicy:
       patch.antiGuessingPolicy !== undefined
         ? normalizeAntiGuessingPolicy(patch.antiGuessingPolicy, current.antiGuessingPolicy)
@@ -265,7 +287,12 @@ export function setStudentGradeRecord(
 
 export interface AccessGateEvaluation {
   allowed: boolean;
-  blockReason: 'SYSTEM_LOCKED' | 'DAILY_PRETEST_REQUIRED' | 'WEEKDAY_CURFEW_ACTIVE' | null;
+  blockReason:
+    | 'SYSTEM_LOCKED'
+    | 'DAILY_PRETEST_REQUIRED'
+    | 'WEEKDAY_CURFEW_ACTIVE'
+    | 'GRADE_GAME_ARENA_LOCKED'
+    | null;
   messageTh: string | null;
   bangkokDate: string;
   bangkokHour: number;
@@ -410,6 +437,17 @@ export function evaluateAccessGate(
     allowed = false;
     blockReason = 'SYSTEM_LOCKED';
     messageTh = systemLockReasonTh;
+  } else if (
+    !isExemptRole &&
+    (action === 'game' || action === 'multiplayer') &&
+    settings.gradeGamePolicies[grade.effectiveGrade]?.enabled === false
+  ) {
+    const gradePolicy = settings.gradeGamePolicies[grade.effectiveGrade];
+    allowed = false;
+    blockReason = 'GRADE_GAME_ARENA_LOCKED';
+    messageTh =
+      gradePolicy.lockReasonTh ||
+      `ผู้ดูแลระบบปิดใช้งานลานเกมสำหรับระดับชั้น ${getGradeThaiLabel(grade.effectiveGrade)} ชั่วคราว กรุณาทบทวนบทเรียนหรือทำแบบฝึกหัดก่อนครับ`;
   } else if (action !== 'daily_pretest' && action !== 'status') {
     if (curfewActiveNow) {
       allowed = false;

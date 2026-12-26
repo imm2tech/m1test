@@ -694,12 +694,13 @@ export function normalizeScienceFoundationProgress(
     const entry = rawStages[stageId];
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const e = entry as Record<string, unknown>;
+      const totalQuestions = clampInt(e.totalQuestions, 5, 40, 5);
       base.stages[stageId] = {
         passed: Boolean(e.passed),
-        bestScore: clampInt(e.bestScore, 0, 5, 0),
-        totalQuestions: 5,
+        bestScore: clampInt(e.bestScore, 0, totalQuestions, 0),
+        totalQuestions,
         attempts: clampInt(e.attempts, 0, 999, 0),
-        hintsUsedTotal: clampInt(e.hintsUsedTotal, 0, 999, 0),
+        hintsUsedTotal: clampInt(e.hintsUsedTotal, 0, 9999, 0),
         passedAt: safeStr(e.passedAt, 64),
       };
     }

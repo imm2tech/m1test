@@ -18,11 +18,19 @@ import {
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
+  ALL_OFF_GAME_MODES,
   CORE_EXAM_ONLY_GAME_MODES,
   DEFAULT_ENABLED_GAME_MODES,
+  DEFAULT_GRADE_GAME_POLICIES,
+  GAME_GRADE_KEYS,
   GAME_MODE_TOGGLE_CATALOG,
+  GameGradeKey,
   GameModeToggleKey,
+  getGradeThaiLabel,
+  getRecommendedModesForGrade,
   normalizeEnabledGameModes,
+  normalizeGradeGamePolicies,
+  resolveGradeGamePacing,
 } from '../lib/gameModeToggles';
 import {
   AntiGuessingPolicy,
@@ -65,9 +73,11 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     curfewEnabled: true,
     curfewStartHour: 20,
     enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+    gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
     antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     updatedAt: '',
   });
+  const [gameControlScope, setGameControlScope] = useState<'GLOBAL' | GameGradeKey>('GLOBAL');
   const [announcements, setAnnouncements] = useState<GovernanceAnnouncementDto[]>([]);
   const [speedAlerts, setSpeedAlerts] = useState<
     Array<{
@@ -118,6 +128,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       setSettings({
         ...statusRes.gate.settings,
         enabledGameModes: normalizeEnabledGameModes(statusRes.gate.settings.enabledGameModes),
+        gradeGamePolicies: normalizeGradeGamePolicies(statusRes.gate.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(statusRes.gate.settings.antiGuessingPolicy),
       });
       setAnnouncements(annRes.announcements);
@@ -141,7 +152,20 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   }, [selectedStudentId, studentUsers]);
 
   const enabledGameModes = normalizeEnabledGameModes(settings.enabledGameModes);
+  const gradeGamePolicies = normalizeGradeGamePolicies(settings.gradeGamePolicies);
   const enabledGameModeCount = Object.values(enabledGameModes).filter(Boolean).length;
+  const activeGradePolicy =
+    gameControlScope === 'GLOBAL' ? null : gradeGamePolicies[gameControlScope];
+  const activeScopeModes =
+    gameControlScope === 'GLOBAL' ? enabledGameModes : activeGradePolicy!.modes;
+  const activeScopeEffectiveCount =
+    gameControlScope === 'GLOBAL'
+      ? enabledGameModeCount
+      : activeGradePolicy!.enabled
+        ? GAME_MODE_TOGGLE_CATALOG.filter(
+            (item) => enabledGameModes[item.key] && activeGradePolicy!.modes[item.key]
+          ).length
+        : 0;
   const antiGuessingPolicy = normalizeAntiGuessingPolicy(settings.antiGuessingPolicy);
   const activeAntiGuessPreset = detectAntiGuessingPreset(antiGuessingPolicy);
 
@@ -157,12 +181,68 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
 
   const handleToggleGameMode = (key: GameModeToggleKey) => {
     setSettings((prev) => {
-      const current = normalizeEnabledGameModes(prev.enabledGameModes);
+      if (gameControlScope === 'GLOBAL') {
+        const current = normalizeEnabledGameModes(prev.enabledGameModes);
+        return {
+          ...prev,
+          enabledGameModes: {
+            ...current,
+            [key]: !current[key],
+          },
+        };
+      }
+      const policies = normalizeGradeGamePolicies(prev.gradeGamePolicies);
+      const currentGrade = policies[gameControlScope];
       return {
         ...prev,
-        enabledGameModes: {
-          ...current,
-          [key]: !current[key],
+        gradeGamePolicies: {
+          ...policies,
+          [gameControlScope]: {
+            ...currentGrade,
+            modes: {
+              ...currentGrade.modes,
+              [key]: !currentGrade.modes[key],
+            },
+          },
+        },
+      };
+    });
+  };
+
+  const handleSetScopeGameModes = (nextModes: typeof DEFAULT_ENABLED_GAME_MODES) => {
+    setSettings((prev) => {
+      if (gameControlScope === 'GLOBAL') {
+        return {
+          ...prev,
+          enabledGameModes: { ...nextModes },
+        };
+      }
+      const policies = normalizeGradeGamePolicies(prev.gradeGamePolicies);
+      return {
+        ...prev,
+        gradeGamePolicies: {
+          ...policies,
+          [gameControlScope]: {
+            ...policies[gameControlScope],
+            modes: { ...nextModes },
+          },
+        },
+      };
+    });
+  };
+
+  const handlePatchActiveGradePolicy = (patch: { enabled?: boolean; lockReasonTh?: string }) => {
+    if (gameControlScope === 'GLOBAL') return;
+    setSettings((prev) => {
+      const policies = normalizeGradeGamePolicies(prev.gradeGamePolicies);
+      return {
+        ...prev,
+        gradeGamePolicies: {
+          ...policies,
+          [gameControlScope]: {
+            ...policies[gameControlScope],
+            ...patch,
+          },
         },
       };
     });
@@ -176,16 +256,18 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       const res = await updateGovernanceSettingsApi({
         ...settings,
         enabledGameModes: normalizeEnabledGameModes(settings.enabledGameModes),
+        gradeGamePolicies: normalizeGradeGamePolicies(settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(settings.antiGuessingPolicy),
       });
       setSettings({
         ...res.settings,
         enabledGameModes: normalizeEnabledGameModes(res.settings.enabledGameModes),
+        gradeGamePolicies: normalizeGradeGamePolicies(res.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy),
       });
       setNotice(
         customNotice ??
-          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมเรียบร้อยแล้ว'
+          'บันทึกวันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมรายระดับชั้นเรียบร้อยแล้ว'
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ');
@@ -421,130 +503,260 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         </button>
       </div>
 
-      {/* 1.5 Game Arena Mode Visibility & Toggle Control */}
+      {/* 1.5 Game Arena Mode Visibility & Grade-Level Toggle Control (Global / P4 / P5 / P6) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
               <Gamepad2 className="w-4 h-4 text-sky-600" />
-              ควบคุมการเปิด-ปิดโหมดเกมใน Game Arena
+              ควบคุมการเปิด-ปิดโหมดเกมใน Game Arena (ทั้งระบบและแยกรายชั้น ป.4 / ป.5 / ป.6)
             </h4>
             <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-              เปิดใช้งานอยู่ {enabledGameModeCount} / {GAME_MODE_TOGGLE_CATALOG.length} โหมด · โหมดที่ปิดจะถูกซ่อนจากแท็บลานเกมของนักเรียนทันทีหลังบันทึก
+              {gameControlScope === 'GLOBAL'
+                ? `ภาพรวมทั้งระบบเปิดอยู่ ${enabledGameModeCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · หากปิดโหมดในแท็บทั้งระบบจะซ่อนจากทุกชั้นเรียน`
+                : `ระดับชั้น ${getGradeThaiLabel(gameControlScope)} เปิดให้เล่นได้จริง ${activeScopeEffectiveCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · ลำดับสิทธิ์: ปิดทั้งระบบ → กำหนดรายคน → นโยบายรายชั้น → ค่าทั้งระบบ`}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
             <button
               type="button"
-              disabled={busy}
-              onClick={() =>
-                setSettings((s) => ({
-                  ...s,
-                  enabledGameModes: { ...CORE_EXAM_ONLY_GAME_MODES },
-                }))
-              }
-              className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              onClick={() => setGameControlScope('GLOBAL')}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                gameControlScope === 'GLOBAL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
             >
-              เปิดเฉพาะโหมดติวสอบหลัก (6 โหมด)
+              ทั้งระบบ ({enabledGameModeCount}/{GAME_MODE_TOGGLE_CATALOG.length})
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                setSettings((s) => ({
-                  ...s,
-                  enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
-                }))
-              }
-              className="inline-flex min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap"
-            >
-              เปิดครบทุกโหมด ({GAME_MODE_TOGGLE_CATALOG.length} โหมด)
-            </button>
+            {GAME_GRADE_KEYS.map((grade) => {
+              const policy = gradeGamePolicies[grade];
+              const effectiveCount = policy.enabled
+                ? GAME_MODE_TOGGLE_CATALOG.filter((m) => enabledGameModes[m.key] && policy.modes[m.key])
+                    .length
+                : 0;
+              const isSelected = gameControlScope === grade;
+              return (
+                <button
+                  key={grade}
+                  type="button"
+                  onClick={() => setGameControlScope(grade)}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap tabular-nums ${
+                    isSelected
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  {!policy.enabled && <Lock className="w-3.5 h-3.5" aria-hidden="true" />}
+                  ชั้น {getGradeThaiLabel(grade)}{' '}
+                  <span className={isSelected ? 'text-sky-100' : 'text-slate-500'}>
+                    ({policy.enabled ? `${effectiveCount}/16` : 'ปิดทั้งชั้น'})
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {(
-          [
-            {
-              group: 'core_exam',
-              heading: `โหมดติวสอบหลัก (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'core_exam').length} โหมด)`,
-              caption: 'เน้นข้อสอบ O-NET ป.6 และข้อสอบเข้า ม.1 โดยตรง',
-            },
-            {
-              group: 'arcade_2d',
-              heading: `โหมดเกมเสริม 2 มิติ (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'arcade_2d').length} โหมด)`,
-              caption: 'เกมผจญภัยและอาร์เคดทบทวนความรู้ แอดมินสามารถเปิด-ปิดรายโหมดได้ตามช่วงติวสอบ',
-            },
-          ] as const
-        ).map((section) => {
-          const items = GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === section.group);
+        {/* Grade-level master switch & pacing info when P4/P5/P6 tab is selected */}
+        {gameControlScope !== 'GLOBAL' && activeGradePolicy && (() => {
+          const pacing = resolveGradeGamePacing(gameControlScope);
           return (
-            <div key={section.group} className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-1.5">
-                <div className="text-xs font-bold text-slate-800">{section.heading}</div>
-                <div className="text-[11px] text-slate-500">{section.caption}</div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    เปิดใช้งานลานเกม (Game Arena) สำหรับระดับชั้น {pacing.thaiLabel}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    {pacing.badgeTh} · {pacing.summaryTh}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={activeGradePolicy.enabled}
+                  onClick={() => handlePatchActiveGradePolicy({ enabled: !activeGradePolicy.enabled })}
+                  className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold whitespace-nowrap ${
+                    activeGradePolicy.enabled
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                  }`}
+                >
+                  {activeGradePolicy.enabled ? (
+                    <ToggleRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <ToggleLeft className="h-4 w-4 text-rose-600" aria-hidden="true" />
+                  )}
+                  {activeGradePolicy.enabled
+                    ? `เปิดลานเกมชั้น ${pacing.thaiLabel}`
+                    : `ปิดลานเกมทั้งชั้น ${pacing.thaiLabel}`}
+                </button>
               </div>
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-                {items.map((item) => {
-                  const isOn = enabledGameModes[item.key];
-                  return (
-                    <div
-                      key={item.key}
-                      className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition-colors ${
-                        isOn
-                          ? 'border-slate-200 bg-white'
-                          : 'border-slate-200 bg-slate-50/90 opacity-80'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900">{item.labelTh}</div>
-                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                          {item.descTh}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={isOn}
-                        aria-label={`สลับสถานะโหมด ${item.labelTh}`}
-                        onClick={() => handleToggleGameMode(item.key)}
-                        className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
-                          isOn
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                            : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {isOn ? (
-                          <ToggleRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                        ) : (
-                          <ToggleLeft className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                        )}
-                        {isOn ? 'เปิดใช้งาน' : 'ปิดซ่อน'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+              {!activeGradePolicy.enabled && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    ข้อความแจ้งเตือนนักเรียนชั้น {pacing.thaiLabel} เมื่อเข้าลานเกม (ไม่บังคับ)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={activeGradePolicy.lockReasonTh}
+                    onChange={(e) => handlePatchActiveGradePolicy({ lockReasonTh: e.target.value })}
+                    placeholder={`เช่น ช่วงนี้ครูขอให้ชั้น ${pacing.thaiLabel} เน้นฝึกห้องปูพื้นฐานก่อนนะครับ`}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+                  />
+                </div>
+              )}
             </div>
           );
-        })}
+        })()}
+
+        {/* Preset action bar */}
+        <div className="flex flex-wrap items-center gap-2">
+          {gameControlScope !== 'GLOBAL' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                handlePatchActiveGradePolicy({ enabled: true });
+                handleSetScopeGameModes(getRecommendedModesForGrade(gameControlScope));
+              }}
+              className="inline-flex min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+            >
+              ใช้ชุดแนะนำสำหรับชั้น {getGradeThaiLabel(gameControlScope)}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (gameControlScope !== 'GLOBAL') handlePatchActiveGradePolicy({ enabled: true });
+              handleSetScopeGameModes(CORE_EXAM_ONLY_GAME_MODES);
+            }}
+            className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+          >
+            เฉพาะโหมดติวสอบหลัก (6 โหมด)
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (gameControlScope !== 'GLOBAL') handlePatchActiveGradePolicy({ enabled: true });
+              handleSetScopeGameModes(DEFAULT_ENABLED_GAME_MODES);
+            }}
+            className="inline-flex min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 whitespace-nowrap"
+          >
+            เปิดครบทุกโหมด ({GAME_MODE_TOGGLE_CATALOG.length} โหมด)
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handleSetScopeGameModes(ALL_OFF_GAME_MODES)}
+            className="inline-flex min-h-[36px] items-center rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 whitespace-nowrap"
+          >
+            ปิดทุกโหมด
+          </button>
+        </div>
+
+        <div
+          className={`space-y-4 ${
+            gameControlScope !== 'GLOBAL' && activeGradePolicy && !activeGradePolicy.enabled
+              ? 'opacity-50 pointer-events-none'
+              : ''
+          }`}
+        >
+          {(
+            [
+              {
+                group: 'core_exam',
+                heading: `โหมดติวสอบหลัก (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'core_exam').length} โหมด)`,
+                caption: 'เน้นข้อสอบประจำชั้น โจทย์ O-NET และฝึกความแม่นยำ',
+              },
+              {
+                group: 'arcade_2d',
+                heading: `โหมดเกมเสริม 2 มิติ (${GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === 'arcade_2d').length} โหมด)`,
+                caption: 'เกมผจญภัยและอาร์เคดทบทวนความรู้ แอดมินเปิด-ปิดรายโหมดได้ตามช่วงวัยและช่วงติวสอบ',
+              },
+            ] as const
+          ).map((section) => {
+            const items = GAME_MODE_TOGGLE_CATALOG.filter((m) => m.group === section.group);
+            return (
+              <div key={section.group} className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-1.5">
+                  <div className="text-xs font-bold text-slate-800">{section.heading}</div>
+                  <div className="text-[11px] text-slate-500">{section.caption}</div>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                  {items.map((item) => {
+                    const isOn = activeScopeModes[item.key];
+                    const isGloballyOff = gameControlScope !== 'GLOBAL' && !enabledGameModes[item.key];
+                    return (
+                      <div
+                        key={item.key}
+                        className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition-colors ${
+                          isOn && !isGloballyOff
+                            ? 'border-slate-200 bg-white'
+                            : 'border-slate-200 bg-slate-50/90 opacity-80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900">{item.labelTh}</div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                            {item.descTh}
+                          </p>
+                          {isGloballyOff && (
+                            <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                              โหมดนี้ถูกปิดไว้ในแท็บ &ldquo;ทั้งระบบ&rdquo; (ต้องเปิดที่ทั้งระบบก่อนจึงจะแสดง)
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOn}
+                          aria-label={`สลับสถานะโหมด ${item.labelTh}`}
+                          onClick={() => handleToggleGameMode(item.key)}
+                          className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                            isOn
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {isOn ? (
+                            <ToggleRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                          ) : (
+                            <ToggleLeft className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                          )}
+                          {isOn ? 'เปิดใช้งาน' : 'ปิดซ่อน'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="text-[11px] text-slate-500">
-            หมายเหตุ: ประวัติการเล่นและบัญชีเหรียญย้อนหลังของโหมดที่ปิดไว้จะยังคงเก็บรักษาไว้ครบถ้วน
+            หมายเหตุ: ประวัติการเล่นและบัญชีเหรียญย้อนหลังของโหมดที่ปิดไว้จะยังคงเก็บรักษาไว้ครบถ้วน · สิทธิ์รายบุคคลในแผงควบคุมผู้ใช้มีลำดับเหนือกว่านโยบายรายชั้น
           </p>
           <button
             type="button"
             onClick={() =>
               void handleSaveSettings(
-                `บันทึกการเปิด-ปิดโหมดเกมเรียบร้อยแล้ว (เปิดใช้งาน ${enabledGameModeCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด)`
+                gameControlScope === 'GLOBAL'
+                  ? `บันทึกการเปิด-ปิดโหมดเกมทั้งระบบเรียบร้อยแล้ว (เปิดใช้งาน ${enabledGameModeCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด)`
+                  : `บันทึกนโยบายลานเกมชั้น ${getGradeThaiLabel(gameControlScope)} เรียบร้อยแล้ว (${activeGradePolicy?.enabled ? `เปิดใช้ ${activeScopeEffectiveCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด` : 'ปิดลานเกมทั้งชั้น'})`
               )
             }
             disabled={busy}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 whitespace-nowrap"
           >
             <Save className="w-4 h-4" />
-            บันทึกการเปิด-ปิดโหมดเกม
+            บันทึกการตั้งค่าลานเกม (ทั้งระบบ + ป.4/ป.5/ป.6)
           </button>
         </div>
       </div>

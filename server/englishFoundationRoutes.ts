@@ -23,6 +23,12 @@ import type {
   EnglishVisualLabId,
   UserEnglishFoundationProgress,
 } from '../src/lib/englishFunLabTypes.ts';
+import {
+  buildEnglishStageQuestions,
+  computeFunLabPassMinCorrect,
+  normalizeFunLabQuestionCount,
+  normalizeFunLabSessionSeed,
+} from '../src/lib/funLabQuestionExpander.ts';
 
 interface EnglishReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -398,6 +404,8 @@ export function createEnglishFoundationRouter(
         stageId?: string;
         answers?: Record<string, number>;
         hintsUsed?: number;
+        questionCount?: number;
+        sessionSeed?: number;
       };
       const stageId = String(body.stageId || '').trim() as EnglishQuestStageId;
       if (!ENGLISH_QUEST_STAGE_IDS.includes(stageId)) {
@@ -405,36 +413,58 @@ export function createEnglishFoundationRouter(
       }
       const stageMeta = ENGLISH_QUEST_STAGES.find((s) => s.id === stageId)!;
       const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
-      const hintsUsed = Math.max(0, Math.min(30, Math.floor(Number(body.hintsUsed) || 0)));
+      const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
-      // Server-authoritative grading against canonical curriculum answer key
+      const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
+      const activeQuestions = useExpanded
+        ? buildEnglishStageQuestions(
+            stageId,
+            normalizeFunLabQuestionCount(body.questionCount),
+            normalizeFunLabSessionSeed(body.sessionSeed)
+          )
+        : stageMeta.questions;
+      const passMinCorrect = useExpanded
+        ? computeFunLabPassMinCorrect(activeQuestions.length)
+        : stageMeta.passMinCorrect;
+
+      // Server-authoritative grading against deterministic canonical curriculum answer key
       let correctCount = 0;
       const questionResults: Record<string, boolean> = {};
-      for (const q of stageMeta.questions) {
+      for (const q of activeQuestions) {
         const submitted = Number(rawAnswers[q.id]);
         const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
         questionResults[q.id] = isCorrect;
         if (isCorrect) correctCount += 1;
       }
 
-      const totalQuestions = stageMeta.questions.length;
-      const passedNow = correctCount >= stageMeta.passMinCorrect;
+      const totalQuestions = activeQuestions.length;
+      const passedNow = correctCount >= passMinCorrect;
       const nowIso = new Date().toISOString();
 
       db.exec('BEGIN IMMEDIATE');
       try {
         const current = getEnglishFoundationFromDb(db, p.id);
         const prevStage = current.stages[stageId];
+        const prevTotal = Math.max(5, prevStage.totalQuestions || 5);
+        const prevRatio = prevStage.bestScore / prevTotal;
+        const newRatio = totalQuestions > 0 ? correctCount / totalQuestions : 0;
+        const shouldUpdateBest =
+          prevStage.attempts === 0 ||
+          newRatio > prevRatio ||
+          (Math.abs(newRatio - prevRatio) < 1e-6 && totalQuestions >= prevTotal);
+        const nextBestScore = shouldUpdateBest ? correctCount : prevStage.bestScore;
+        const nextBestTotal = shouldUpdateBest ? totalQuestions : prevTotal;
+
         const next: UserEnglishFoundationProgress = {
           ...current,
           stages: {
             ...current.stages,
             [stageId]: {
               passed: prevStage.passed || passedNow,
-              bestScore: Math.max(prevStage.bestScore, correctCount),
-              totalQuestions,
+              bestScore: nextBestScore,
+              totalQuestions: nextBestTotal,
               attempts: Math.min(999, prevStage.attempts + 1),
-              hintsUsedTotal: Math.min(999, prevStage.hintsUsedTotal + hintsUsed),
+              hintsUsedTotal: Math.min(9999, prevStage.hintsUsedTotal + hintsUsed),
               passedAt: prevStage.passedAt || (passedNow ? nowIso : ''),
             },
           },
@@ -494,6 +524,7 @@ export function createEnglishFoundationRouter(
           stageId,
           correctCount,
           totalQuestions,
+          passMinCorrect,
           passed: passedNow,
           questionResults,
           coinsAwarded,
