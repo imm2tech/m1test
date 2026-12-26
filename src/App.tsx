@@ -1267,6 +1267,23 @@ export default function App() {
         }, 1800)
       : null;
 
+    // กันหน้าค้างตลอดกาลถ้า Firebase/Firestore ไม่ตอบกลับ (เช่น เปิดหลายแท็บหรือเน็ตสะดุด)
+    const authTimeout = window.setTimeout(() => {
+      if (!active || authSettled) return;
+      authSettled = true;
+      const cachedUser = getLastAuthenticatedUserForOffline();
+      if (cachedUser) {
+        setAuthUser(cachedUser);
+        setActiveModule((prev) =>
+          isModuleAllowedForRole(prev, cachedUser.role)
+            ? prev
+            : getDefaultModuleForRole(cachedUser.role)
+        );
+        void hydrateUserWorkspace(cachedUser);
+      }
+      setAuthChecked(true);
+    }, 12000);
+
     const unsub = subscribeAuthSession((res) => {
       if (!active) return;
       authSettled = true;
@@ -1302,6 +1319,7 @@ export default function App() {
     return () => {
       active = false;
       if (offlineTimeout !== null) window.clearTimeout(offlineTimeout);
+      window.clearTimeout(authTimeout);
       unsub();
     };
   }, [hydrateUserWorkspace]);
