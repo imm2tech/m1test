@@ -137,6 +137,7 @@ import {
   requestBrowserNotificationPermission,
 } from './lib/reminderEngine';
 import { ExamRunner } from './components/ExamRunner';
+import StudentTopBar from './components/StudentTopBar';
 import { UnseenShortfallDialog } from './components/UnseenShortfallDialog';
 import { DashboardView } from './views/DashboardView';
 import { ExamCenterView } from './views/ExamCenterView';
@@ -3710,6 +3711,20 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {authUser.role === 'STUDENT' && (
+          <StudentTopBar
+            displayName={db.profile.name || authUser.displayName}
+            gradeLabel={GRADE_LEVEL_LABELS[normalizeGradeLevel(authUser.gradeLevel)]}
+            streakDays={db.dailyPretest.currentStreak}
+            pretestPassedToday={reminderEvaluation.dailyCompletedToday}
+            funLabs={[
+              { label: 'คณิตสนุก', passedUnits: mathFoundationGate.totalPassedUnits, totalUnits: mathFoundationGate.totalRequiredUnits, bonusPassed: mathFoundationGate.bonusStagesPassedCount, bonusTotal: mathFoundationGate.bonusStagesTotal },
+              { label: 'อังกฤษสนุก', passedUnits: englishFoundationGate.totalPassedUnits, totalUnits: englishFoundationGate.totalRequiredUnits, bonusPassed: englishFoundationGate.bonusStagesPassedCount, bonusTotal: englishFoundationGate.bonusStagesTotal },
+              { label: 'วิทย์สนุก', passedUnits: scienceFoundationGate.totalPassedUnits, totalUnits: scienceFoundationGate.totalRequiredUnits, bonusPassed: scienceFoundationGate.bonusStagesPassedCount, bonusTotal: scienceFoundationGate.bonusStagesTotal },
+            ]}
+          />
+        )}
 
         {/* Active Viewport */}
         <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-6 sm:px-6 lg:px-8">

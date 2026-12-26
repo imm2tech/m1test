@@ -29,7 +29,13 @@ import {
 } from '../../lib/secureExamClient';
 import { OFFLINE_PRACTICE_POOL } from '../../data/offlinePracticePool';
 import { CHOICE_LABELS, GradeLevel, Question, SubjectKey } from '../../types/exam';
-import { PowerUpKey, TOWER_FORTRESS_IMAGE_SRC } from '../../lib/gameArenaEngine';
+import {
+  PowerUpKey,
+  TOWER_FORTRESS_IMAGE_SRC,
+  clearArenaRun,
+  loadArenaRun,
+  saveArenaRun,
+} from '../../lib/gameArenaEngine';
 import {
   playBossHit,
   playCoinCollect,
@@ -289,17 +295,91 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     setSpamCooldownLeftSec(0);
     setSpamNotice(null);
 
+    // Resume the saved tower run from Turso if one is in progress, so an
+    // app update or a new device does not wipe the climb.
+    const saved = await loadArenaRun<{
+      subjectFilter: string;
+      sessionId: string | null;
+      isOfflineRun: boolean;
+      questions: Question[];
+      currentIdx: number;
+      floor: number;
+      floorsCleared: number;
+      hearts: number;
+      combo: number;
+      maxCombo: number;
+      correctCount: number;
+      totalAnswered: number;
+      vaultCoins: number;
+      vaultXp: number;
+      multiplier: number;
+    }>('tower');
+    if (
+      saved &&
+      saved.subjectFilter === subjectFilter &&
+      Array.isArray(saved.questions) &&
+      saved.questions.length > 0 &&
+      saved.currentIdx < saved.questions.length &&
+      saved.hearts > 0
+    ) {
+      setSessionId(saved.sessionId);
+      setIsOfflineRun(saved.isOfflineRun);
+      setQuestions(saved.questions);
+      setCurrentIdx(saved.currentIdx);
+      setFloor(saved.floor);
+      setFloorsCleared(saved.floorsCleared);
+      setHearts(saved.hearts);
+      setCombo(saved.combo);
+      setMaxCombo(saved.maxCombo);
+      setCorrectCount(saved.correctCount);
+      setTotalAnswered(saved.totalAnswered);
+      setVaultCoins(saved.vaultCoins);
+      setVaultXp(saved.vaultXp);
+      setMultiplier(saved.multiplier);
+      setBannerText(`กลับมาไต่ต่อจากชั้นที่ ${saved.floor} เลย! ความคืบหน้าถูกบันทึกไว้ให้แล้ว`);
+      playPowerUpSound();
+      setPhase('PLAYING');
+      return;
+    }
+
     const wave = await fetchTowerWave();
     setSessionId(wave.nextSessionId);
     setIsOfflineRun(wave.offline);
     setQuestions(wave.nextQuestions);
     playPowerUpSound();
     setPhase('PLAYING');
-  }, [fetchTowerWave]);
+  }, [fetchTowerWave, subjectFilter]);
 
   useEffect(() => {
     void loadTowerSession();
   }, [loadTowerSession]);
+
+  // Persist the in-progress climb to Turso on every move.
+  useEffect(() => {
+    if (phase !== 'PLAYING' && phase !== 'MILESTONE_CHOICE') return;
+    if (questions.length === 0) return;
+    void saveArenaRun('tower', {
+      subjectFilter,
+      sessionId,
+      isOfflineRun,
+      questions,
+      currentIdx,
+      floor,
+      floorsCleared,
+      hearts,
+      combo,
+      maxCombo,
+      correctCount,
+      totalAnswered,
+      vaultCoins,
+      vaultXp,
+      multiplier,
+    });
+  }, [
+    phase, subjectFilter, sessionId, isOfflineRun, questions, currentIdx, floor,
+    floorsCleared, hearts, combo, maxCombo, correctCount, totalAnswered,
+    vaultCoins, vaultXp, multiplier,
+  ]);
 
   // Live per-question timer + Reading Lock
   useEffect(() => {
@@ -351,6 +431,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     }) => {
       if (finishedRef.current) return;
       finishedRef.current = true;
+      void clearArenaRun('tower');
 
       if (sessionId && !isOfflineRun) {
         const elapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));

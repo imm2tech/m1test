@@ -355,6 +355,8 @@ export async function adminDeleteUser(
       { sql: 'DELETE FROM exam_history WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM student_states WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM funlab_progress WHERE uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM game_arena_profiles WHERE uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM game_arena_runs WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM parent_links WHERE parent_uid = ? OR student_uid = ?', args: [target.id, target.id] },
       { sql: 'DELETE FROM parent_invites WHERE student_uid = ? OR created_by_uid = ?', args: [target.id, target.id] },
       { sql: 'UPDATE shared_questions SET created_by_uid = NULL WHERE created_by_uid = ?', args: [target.id] },

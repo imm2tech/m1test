@@ -92,6 +92,7 @@ import {
   getLevelInfo,
   getPetEvolution,
   loadArenaProfile,
+  syncArenaProfileFromServer,
   openArenaTreasureChest,
   saveArenaProfile,
 } from '../lib/gameArenaEngine';
@@ -705,6 +706,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     const loaded = loadArenaProfile(userId);
     setProfile(loaded);
     setPetNameDraft(loaded.petName);
+    // Turso copy survives app updates/devices; merge best of both.
+    let cancelled = false;
+    void syncArenaProfileFromServer(userId).then((merged) => {
+      if (!cancelled && merged) {
+        setProfile(merged);
+        setPetNameDraft(merged.petName);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [userId]);
 
   // Sync Admin-controlled game mode ON/OFF visibility & Anti-Guessing Policy from central governance settings

@@ -1,5 +1,6 @@
 import { GradeLevel, SubjectKey } from '../types/exam';
 import { getBangkokDateKey } from './dateUtils';
+import { authHeaders } from './sessionToken';
 import {
   EXPANDED_ENGLISH_MATCH_PAIRS,
   EXPANDED_MATH_MATCH_PAIRS,
@@ -714,7 +715,130 @@ export function saveArenaProfile(userId: string, profile: GameArenaProfile): Gam
       // ignore storage quota
     }
   }
+  scheduleArenaProfilePush(synced);
   return synced;
+}
+
+/* ===== Turso sync: arena profile survives app updates and devices ===== */
+
+let arenaPushTimer: number | null = null;
+let arenaPushPending: GameArenaProfile | null = null;
+
+function arenaApi(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'SmartM1Client',
+      ...authHeaders(),
+      ...(init?.headers ?? {}),
+    },
+  });
+}
+
+function scheduleArenaProfilePush(profile: GameArenaProfile): void {
+  if (typeof window === 'undefined') return;
+  arenaPushPending = profile;
+  if (arenaPushTimer !== null) window.clearTimeout(arenaPushTimer);
+  arenaPushTimer = window.setTimeout(() => {
+    arenaPushTimer = null;
+    const pending = arenaPushPending;
+    arenaPushPending = null;
+    if (!pending) return;
+    void arenaApi('/api/game-arena/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ profile: pending }),
+    }).catch(() => {
+      // Offline: localStorage copy remains and the next save retries.
+    });
+  }, 800);
+}
+
+const ARENA_MAX_FIELDS = [
+  'xp', 'coins', 'petAffection', 'petXpBoostRuns', 'totalArenaCorrect',
+  'totalArenaAnswered', 'bestCombo', 'bestBlitzScore', 'bestTowerFloor',
+  'bestMatchScore', 'bestBombScore', 'bestCastleWave', 'bestMazeFloor',
+  'bestAirshipScore', 'bestAlchemyScore', 'bestIslandScore',
+  'bestStarlightScore', 'bestChronoScore', 'bestReefScore',
+  'bestVolcanoScore', 'bestCloudScore', 'chestsOpened',
+] as const;
+
+/** Merge local + server profile keeping the best of both, never losing progress. */
+export function mergeArenaProfiles(
+  local: GameArenaProfile,
+  server: Partial<GameArenaProfile> | null
+): GameArenaProfile {
+  if (!server) return local;
+  const merged: GameArenaProfile = { ...local, ...server } as GameArenaProfile;
+  for (const field of ARENA_MAX_FIELDS) {
+    const a = typeof local[field] === 'number' ? (local[field] as number) : 0;
+    const b = typeof server[field] === 'number' ? (server[field] as number) : 0;
+    (merged as unknown as Record<string, number>)[field] = Math.max(a, b);
+  }
+  merged.ownedAccessories = Array.from(
+    new Set([...(local.ownedAccessories ?? []), ...(server.ownedAccessories ?? [])])
+  );
+  merged.unlockedBadges = Array.from(
+    new Set([...(local.unlockedBadges ?? []), ...(server.unlockedBadges ?? [])])
+  );
+  merged.bossDefeats = { ...(server.bossDefeats ?? {}), ...(local.bossDefeats ?? {}) };
+  for (const [k, v] of Object.entries(server.bossDefeats ?? {})) {
+    merged.bossDefeats[k] = Math.max(merged.bossDefeats[k] ?? 0, v ?? 0);
+  }
+  merged.bossStars = { ...(server.bossStars ?? {}), ...(local.bossStars ?? {}) };
+  merged.powerUps = {
+    fiftyFifty: Math.max(local.powerUps?.fiftyFifty ?? 0, server.powerUps?.fiftyFifty ?? 0),
+    heartTimeBoost: Math.max(local.powerUps?.heartTimeBoost ?? 0, server.powerUps?.heartTimeBoost ?? 0),
+    hintRadar: Math.max(local.powerUps?.hintRadar ?? 0, server.powerUps?.hintRadar ?? 0),
+  };
+  return syncBadges(merged);
+}
+
+/** Fetch the Turso profile, merge with local, persist merged copy both sides. */
+export async function syncArenaProfileFromServer(
+  userId: string
+): Promise<GameArenaProfile | null> {
+  try {
+    const res = await arenaApi('/api/game-arena/profile');
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile: Partial<GameArenaProfile> | null };
+    const local = loadArenaProfile(userId);
+    const merged = mergeArenaProfiles(local, data.profile);
+    saveArenaProfile(userId, merged);
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveArenaRun(mode: string, run: unknown): Promise<void> {
+  try {
+    await arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ run }),
+    });
+  } catch {
+    // best effort; local state continues
+  }
+}
+
+export async function loadArenaRun<T>(mode: string): Promise<T | null> {
+  try {
+    const res = await arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { run: T | null };
+    return data.run ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearArenaRun(mode: string): Promise<void> {
+  try {
+    await arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
 }
 
 export function syncBadges(profile: GameArenaProfile): GameArenaProfile {

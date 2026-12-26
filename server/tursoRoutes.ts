@@ -58,6 +58,13 @@ import {
   revokeParentStudentLink,
   updateParentChildGoals,
 } from './tursoParentStore.ts';
+import {
+  clearGameArenaRun,
+  getGameArenaProfile,
+  getGameArenaRun,
+  saveGameArenaProfile,
+  saveGameArenaRun,
+} from './tursoGameArenaStore.ts';
 
 /**
  * Phase 3 Turso API. Mounted under /api by server/routes.ts.
@@ -575,6 +582,23 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   }));
   router.post('/account/delete', requireFirebase, requireActiveUser, handle(async (req, res) => {
     res.json(await deleteMyAccount(req.tursoUser!, req.body || {}));
+  }));
+
+  /* ===== Game Arena profile + in-progress run on Turso ===== */
+  router.get('/game-arena/profile', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await getGameArenaProfile(req.tursoUser!));
+  }));
+  router.put('/game-arena/profile', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await saveGameArenaProfile(req.tursoUser!, req.body || {}));
+  }));
+  router.get('/game-arena/run/:mode', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await getGameArenaRun(req.tursoUser!, String(req.params.mode || '')));
+  }));
+  router.put('/game-arena/run/:mode', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await saveGameArenaRun(req.tursoUser!, String(req.params.mode || ''), req.body || {}));
+  }));
+  router.delete('/game-arena/run/:mode', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    res.json(await clearGameArenaRun(req.tursoUser!, String(req.params.mode || '')));
   }));
 
   return router;
