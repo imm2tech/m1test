@@ -9,6 +9,11 @@ import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts'
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getGlobalLiveControlFromDb } from './userControlRoutes.ts';
 import {
+  getFunLabProgressRow,
+  listFunLabProgressRows,
+  saveFunLabProgressRow,
+} from './tursoFunLabStore.ts';
+import {
   ENGLISH_FOUNDATION_COMPLETION_BONUS_COINS,
   ENGLISH_QUEST_STAGES,
   ENGLISH_QUEST_STAGE_IDS,
@@ -61,7 +66,39 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-export function getEnglishFoundationFromDb(
+/**
+ * Progress is stored on Turso (funlab_progress) so passed labs/stages
+ * survive deploys. The legacy SQLite user_english_foundation table is only a
+ * same-deploy mirror/fallback: rows found there (e.g. written earlier in
+ * this deploy lifetime) are migrated up to Turso on first read.
+ */
+export async function getEnglishFoundationProgress(
+  db: DatabaseSync,
+  uid: string
+): Promise<UserEnglishFoundationProgress> {
+  if (!VALID_UID_REGEX.test(uid)) return createDefaultEnglishFoundationProgress(uid);
+  try {
+    const row = await getFunLabProgressRow('english', uid);
+    if (row) return normalizeEnglishFoundationProgress(uid, row.data);
+  } catch {
+    // Fall through to legacy mirror below
+  }
+  const legacy = getEnglishFoundationFromLegacyDb(db, uid);
+  const hasLegacyProgress =
+    Object.values(legacy.labs).some((l) => l.passed) ||
+    Object.values(legacy.stages).some((st) => st.passed || st.attempts > 0) ||
+    legacy.adminBypassed;
+  if (hasLegacyProgress) {
+    try {
+      await saveFunLabProgressRow('english', legacy as unknown as Record<string, unknown> & { uid: string });
+    } catch {
+      // Non-fatal; next read retries the migration
+    }
+  }
+  return legacy;
+}
+
+function getEnglishFoundationFromLegacyDb(
   db: DatabaseSync,
   uid: string
 ): UserEnglishFoundationProgress {
@@ -77,10 +114,10 @@ export function getEnglishFoundationFromDb(
   }
 }
 
-export function saveEnglishFoundationToDb(
+export async function saveEnglishFoundationProgress(
   db: DatabaseSync,
   record: UserEnglishFoundationProgress
-): UserEnglishFoundationProgress {
+): Promise<UserEnglishFoundationProgress> {
   const nowIso = new Date().toISOString();
   const normalized = normalizeEnglishFoundationProgress(record.uid, {
     ...record,
@@ -89,21 +126,30 @@ export function saveEnglishFoundationToDb(
   if (normalized.completed && !normalized.completedAt) {
     normalized.completedAt = nowIso;
   }
-  db.prepare(
-    `INSERT INTO user_english_foundation (uid, data_json, completed, admin_bypassed, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(uid) DO UPDATE SET
-       data_json = excluded.data_json,
-       completed = excluded.completed,
-       admin_bypassed = excluded.admin_bypassed,
-       updated_at = excluded.updated_at`
-  ).run(
-    normalized.uid,
-    JSON.stringify(normalized),
-    normalized.completed ? 1 : 0,
-    normalized.adminBypassed ? 1 : 0,
-    nowIso
+  await saveFunLabProgressRow(
+    'english',
+    normalized as unknown as Record<string, unknown> & { uid: string }
   );
+  // Best-effort mirror to legacy SQLite for same-deploy admin overview reads.
+  try {
+    db.prepare(
+      `INSERT INTO user_english_foundation (uid, data_json, completed, admin_bypassed, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(uid) DO UPDATE SET
+         data_json = excluded.data_json,
+         completed = excluded.completed,
+         admin_bypassed = excluded.admin_bypassed,
+         updated_at = excluded.updated_at`
+    ).run(
+      normalized.uid,
+      JSON.stringify(normalized),
+      normalized.completed ? 1 : 0,
+      normalized.adminBypassed ? 1 : 0,
+      nowIso
+    );
+  } catch {
+    // Non-fatal; Turso is authoritative
+  }
   return normalized;
 }
 
@@ -267,9 +313,9 @@ export function createEnglishFoundationRouter(
 
   /* ==================== STUDENT ENGLISH FOUNDATION PROGRESS ==================== */
 
-  router.get('/english-foundation/me', requireVerifiedUser, (req: EnglishReq, res) => {
+  router.get('/english-foundation/me', requireVerifiedUser, async (req: EnglishReq, res) => {
     const p = req.verifiedPrincipal!;
-    const progress = getEnglishFoundationFromDb(db, p.id);
+    const progress = await getEnglishFoundationProgress(db, p.id);
     const globalControl = getGlobalLiveControlFromDb(db);
     const gate = evaluateEnglishFoundationGate({
       role: p.role,
@@ -289,7 +335,7 @@ export function createEnglishFoundationRouter(
     '/english-foundation/lab-complete',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: EnglishReq, res) => {
+    async (req: EnglishReq, res) => {
       const p = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
         labId?: string;
@@ -311,10 +357,8 @@ export function createEnglishFoundationRouter(
 
       const labMeta = ENGLISH_VISUAL_LABS.find((l) => l.id === labId)!;
       const nowIso = new Date().toISOString();
-
-      db.exec('BEGIN IMMEDIATE');
       try {
-        const current = getEnglishFoundationFromDb(db, p.id);
+        const current = await getEnglishFoundationProgress(db, p.id);
         const next: UserEnglishFoundationProgress = {
           ...current,
           labs: {
@@ -327,7 +371,7 @@ export function createEnglishFoundationRouter(
           },
         };
 
-        const savedBeforeBonus = saveEnglishFoundationToDb(db, next);
+        const savedBeforeBonus = await saveEnglishFoundationProgress(db, next);
 
         let coinsAwarded = 0;
         const labReward = awardOneTimeEnglishCoins(db, {
@@ -356,14 +400,12 @@ export function createEnglishFoundationRouter(
           });
           completionBonusAwarded = bonusRes.awarded;
           coinsAwarded += bonusRes.awarded;
-          finalRecord = saveEnglishFoundationToDb(db, {
+          finalRecord = await saveEnglishFoundationProgress(db, {
             ...savedBeforeBonus,
             completionBonusClaimed: true,
             completedAt: savedBeforeBonus.completedAt || nowIso,
           });
         }
-
-        db.exec('COMMIT');
 
         const globalControl = getGlobalLiveControlFromDb(db);
         const gate = evaluateEnglishFoundationGate({
@@ -382,11 +424,6 @@ export function createEnglishFoundationRouter(
           gate,
         });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore rollback error
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกผลการทดลองภาษาอังกฤษไม่สำเร็จ',
         });
@@ -398,7 +435,7 @@ export function createEnglishFoundationRouter(
     '/english-foundation/stage-complete',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: EnglishReq, res) => {
+    async (req: EnglishReq, res) => {
       const p = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
         stageId?: string;
@@ -440,10 +477,8 @@ export function createEnglishFoundationRouter(
       const totalQuestions = activeQuestions.length;
       const passedNow = correctCount >= passMinCorrect;
       const nowIso = new Date().toISOString();
-
-      db.exec('BEGIN IMMEDIATE');
       try {
-        const current = getEnglishFoundationFromDb(db, p.id);
+        const current = await getEnglishFoundationProgress(db, p.id);
         const prevStage = current.stages[stageId];
         const prevTotal = Math.max(5, prevStage.totalQuestions || 5);
         const prevRatio = prevStage.bestScore / prevTotal;
@@ -470,7 +505,7 @@ export function createEnglishFoundationRouter(
           },
         };
 
-        const savedBeforeBonus = saveEnglishFoundationToDb(db, next);
+        const savedBeforeBonus = await saveEnglishFoundationProgress(db, next);
 
         let coinsAwarded = 0;
         let completionBonusAwarded = 0;
@@ -501,15 +536,13 @@ export function createEnglishFoundationRouter(
             });
             completionBonusAwarded = bonusRes.awarded;
             coinsAwarded += bonusRes.awarded;
-            finalRecord = saveEnglishFoundationToDb(db, {
+            finalRecord = await saveEnglishFoundationProgress(db, {
               ...savedBeforeBonus,
               completionBonusClaimed: true,
               completedAt: savedBeforeBonus.completedAt || nowIso,
             });
           }
         }
-
-        db.exec('COMMIT');
 
         const globalControl = getGlobalLiveControlFromDb(db);
         const gate = evaluateEnglishFoundationGate({
@@ -533,11 +566,6 @@ export function createEnglishFoundationRouter(
           gate,
         });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore rollback error
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านภาษาอังกฤษไม่สำเร็จ',
         });
@@ -551,20 +579,11 @@ export function createEnglishFoundationRouter(
     '/admin/english-foundation/overview',
     requireVerifiedUser,
     requireAdmin,
-    (_req: EnglishReq, res) => {
-      const rows = db
-        .prepare('SELECT uid, data_json FROM user_english_foundation ORDER BY updated_at DESC LIMIT 500')
-        .all() as Array<{ uid: string; data_json: string }>;
+    async (_req: EnglishReq, res) => {
+      const rows = await listFunLabProgressRows('english');
       const progressByUid: Record<string, UserEnglishFoundationProgress> = {};
       for (const row of rows) {
-        try {
-          progressByUid[row.uid] = normalizeEnglishFoundationProgress(
-            row.uid,
-            JSON.parse(row.data_json)
-          );
-        } catch {
-          progressByUid[row.uid] = createDefaultEnglishFoundationProgress(row.uid);
-        }
+        progressByUid[row.uid] = normalizeEnglishFoundationProgress(row.uid, row.data);
       }
       const globalControl = getGlobalLiveControlFromDb(db);
       return res.json({
@@ -582,7 +601,7 @@ export function createEnglishFoundationRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    (req: EnglishReq, res) => {
+    async (req: EnglishReq, res) => {
       const actor = req.verifiedPrincipal!;
       const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
       if (!VALID_UID_REGEX.test(targetUid)) {
@@ -597,7 +616,7 @@ export function createEnglishFoundationRouter(
       }
 
       const nowIso = new Date().toISOString();
-      const current = getEnglishFoundationFromDb(db, targetUid);
+      const current = await getEnglishFoundationProgress(db, targetUid);
       let next: UserEnglishFoundationProgress;
 
       if (action === 'reset') {
@@ -618,7 +637,7 @@ export function createEnglishFoundationRouter(
         };
       }
 
-      const saved = saveEnglishFoundationToDb(db, next);
+      const saved = await saveEnglishFoundationProgress(db, next);
 
       try {
         db.prepare(

@@ -9,6 +9,11 @@ import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts'
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getGlobalLiveControlFromDb } from './userControlRoutes.ts';
 import {
+  getFunLabProgressRow,
+  listFunLabProgressRows,
+  saveFunLabProgressRow,
+} from './tursoFunLabStore.ts';
+import {
   SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
   SCIENCE_QUEST_STAGES,
   SCIENCE_QUEST_STAGE_IDS,
@@ -61,7 +66,39 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-export function getScienceFoundationFromDb(
+/**
+ * Progress is stored on Turso (funlab_progress) so passed labs/stages
+ * survive deploys. The legacy SQLite user_science_foundation table is only a
+ * same-deploy mirror/fallback: rows found there (e.g. written earlier in
+ * this deploy lifetime) are migrated up to Turso on first read.
+ */
+export async function getScienceFoundationProgress(
+  db: DatabaseSync,
+  uid: string
+): Promise<UserScienceFoundationProgress> {
+  if (!VALID_UID_REGEX.test(uid)) return createDefaultScienceFoundationProgress(uid);
+  try {
+    const row = await getFunLabProgressRow('science', uid);
+    if (row) return normalizeScienceFoundationProgress(uid, row.data);
+  } catch {
+    // Fall through to legacy mirror below
+  }
+  const legacy = getScienceFoundationFromLegacyDb(db, uid);
+  const hasLegacyProgress =
+    Object.values(legacy.labs).some((l) => l.passed) ||
+    Object.values(legacy.stages).some((st) => st.passed || st.attempts > 0) ||
+    legacy.adminBypassed;
+  if (hasLegacyProgress) {
+    try {
+      await saveFunLabProgressRow('science', legacy as unknown as Record<string, unknown> & { uid: string });
+    } catch {
+      // Non-fatal; next read retries the migration
+    }
+  }
+  return legacy;
+}
+
+function getScienceFoundationFromLegacyDb(
   db: DatabaseSync,
   uid: string
 ): UserScienceFoundationProgress {
@@ -69,21 +106,15 @@ export function getScienceFoundationFromDb(
   const row = db
     .prepare('SELECT data_json FROM user_science_foundation WHERE uid = ?')
     .get(uid) as { data_json: string } | undefined;
-  if (row?.data_json) {
-    try {
-      return normalizeScienceFoundationProgress(uid, JSON.parse(row.data_json));
-    } catch {
-      return createDefaultScienceFoundationProgress(uid);
-    }
-  }
+  if (!row?.data_json) {
   // Carry over any previously passed Science visual labs from legacy user_learning_suite
   const base = createDefaultScienceFoundationProgress(uid);
   try {
-    const legacy = db
+    const legacySuite = db
       .prepare('SELECT data_json FROM user_learning_suite WHERE uid = ?')
       .get(uid) as { data_json: string } | undefined;
-    if (legacy?.data_json) {
-      const parsed = JSON.parse(legacy.data_json) as {
+    if (legacySuite?.data_json) {
+      const parsed = JSON.parse(legacySuite.data_json) as {
         scienceLabs?: Record<string, { passed?: boolean; challengesCleared?: number; passedAt?: string }>;
       };
       if (parsed?.scienceLabs && typeof parsed.scienceLabs === 'object') {
@@ -103,12 +134,18 @@ export function getScienceFoundationFromDb(
     // Non-fatal
   }
   return base;
+  }
+  try {
+    return normalizeScienceFoundationProgress(uid, JSON.parse(row.data_json));
+  } catch {
+    return createDefaultScienceFoundationProgress(uid);
+  }
 }
 
-export function saveScienceFoundationToDb(
+export async function saveScienceFoundationProgress(
   db: DatabaseSync,
   record: UserScienceFoundationProgress
-): UserScienceFoundationProgress {
+): Promise<UserScienceFoundationProgress> {
   const nowIso = new Date().toISOString();
   const normalized = normalizeScienceFoundationProgress(record.uid, {
     ...record,
@@ -117,21 +154,30 @@ export function saveScienceFoundationToDb(
   if (normalized.completed && !normalized.completedAt) {
     normalized.completedAt = nowIso;
   }
-  db.prepare(
-    `INSERT INTO user_science_foundation (uid, data_json, completed, admin_bypassed, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(uid) DO UPDATE SET
-       data_json = excluded.data_json,
-       completed = excluded.completed,
-       admin_bypassed = excluded.admin_bypassed,
-       updated_at = excluded.updated_at`
-  ).run(
-    normalized.uid,
-    JSON.stringify(normalized),
-    normalized.completed ? 1 : 0,
-    normalized.adminBypassed ? 1 : 0,
-    nowIso
+  await saveFunLabProgressRow(
+    'science',
+    normalized as unknown as Record<string, unknown> & { uid: string }
   );
+  // Best-effort mirror to legacy SQLite for same-deploy admin overview reads.
+  try {
+    db.prepare(
+      `INSERT INTO user_science_foundation (uid, data_json, completed, admin_bypassed, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(uid) DO UPDATE SET
+         data_json = excluded.data_json,
+         completed = excluded.completed,
+         admin_bypassed = excluded.admin_bypassed,
+         updated_at = excluded.updated_at`
+    ).run(
+      normalized.uid,
+      JSON.stringify(normalized),
+      normalized.completed ? 1 : 0,
+      normalized.adminBypassed ? 1 : 0,
+      nowIso
+    );
+  } catch {
+    // Non-fatal; Turso is authoritative
+  }
   return normalized;
 }
 
@@ -295,9 +341,9 @@ export function createScienceFoundationRouter(
 
   /* ==================== STUDENT SCIENCE FOUNDATION PROGRESS ==================== */
 
-  router.get('/science-foundation/me', requireVerifiedUser, (req: ScienceReq, res) => {
+  router.get('/science-foundation/me', requireVerifiedUser, async (req: ScienceReq, res) => {
     const p = req.verifiedPrincipal!;
-    const progress = getScienceFoundationFromDb(db, p.id);
+    const progress = await getScienceFoundationProgress(db, p.id);
     const globalControl = getGlobalLiveControlFromDb(db);
     const gate = evaluateScienceFoundationGate({
       role: p.role,
@@ -317,7 +363,7 @@ export function createScienceFoundationRouter(
     '/science-foundation/lab-complete',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: ScienceReq, res) => {
+    async (req: ScienceReq, res) => {
       const p = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
         labId?: string;
@@ -339,10 +385,8 @@ export function createScienceFoundationRouter(
 
       const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
       const nowIso = new Date().toISOString();
-
-      db.exec('BEGIN IMMEDIATE');
       try {
-        const current = getScienceFoundationFromDb(db, p.id);
+        const current = await getScienceFoundationProgress(db, p.id);
         const next: UserScienceFoundationProgress = {
           ...current,
           labs: {
@@ -355,7 +399,7 @@ export function createScienceFoundationRouter(
           },
         };
 
-        const savedBeforeBonus = saveScienceFoundationToDb(db, next);
+        const savedBeforeBonus = await saveScienceFoundationProgress(db, next);
 
         let coinsAwarded = 0;
         const labReward = awardOneTimeScienceCoins(db, {
@@ -384,14 +428,12 @@ export function createScienceFoundationRouter(
           });
           completionBonusAwarded = bonusRes.awarded;
           coinsAwarded += bonusRes.awarded;
-          finalRecord = saveScienceFoundationToDb(db, {
+          finalRecord = await saveScienceFoundationProgress(db, {
             ...savedBeforeBonus,
             completionBonusClaimed: true,
             completedAt: savedBeforeBonus.completedAt || nowIso,
           });
         }
-
-        db.exec('COMMIT');
 
         const globalControl = getGlobalLiveControlFromDb(db);
         const gate = evaluateScienceFoundationGate({
@@ -410,11 +452,6 @@ export function createScienceFoundationRouter(
           gate,
         });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore rollback error
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกผลการทดลองวิทยาศาสตร์ไม่สำเร็จ',
         });
@@ -426,7 +463,7 @@ export function createScienceFoundationRouter(
     '/science-foundation/stage-complete',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: ScienceReq, res) => {
+    async (req: ScienceReq, res) => {
       const p = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
         stageId?: string;
@@ -468,10 +505,8 @@ export function createScienceFoundationRouter(
       const totalQuestions = activeQuestions.length;
       const passedNow = correctCount >= passMinCorrect;
       const nowIso = new Date().toISOString();
-
-      db.exec('BEGIN IMMEDIATE');
       try {
-        const current = getScienceFoundationFromDb(db, p.id);
+        const current = await getScienceFoundationProgress(db, p.id);
         const prevStage = current.stages[stageId];
         const prevTotal = Math.max(5, prevStage.totalQuestions || 5);
         const prevRatio = prevStage.bestScore / prevTotal;
@@ -498,7 +533,7 @@ export function createScienceFoundationRouter(
           },
         };
 
-        const savedBeforeBonus = saveScienceFoundationToDb(db, next);
+        const savedBeforeBonus = await saveScienceFoundationProgress(db, next);
 
         let coinsAwarded = 0;
         let completionBonusAwarded = 0;
@@ -529,15 +564,13 @@ export function createScienceFoundationRouter(
             });
             completionBonusAwarded = bonusRes.awarded;
             coinsAwarded += bonusRes.awarded;
-            finalRecord = saveScienceFoundationToDb(db, {
+            finalRecord = await saveScienceFoundationProgress(db, {
               ...savedBeforeBonus,
               completionBonusClaimed: true,
               completedAt: savedBeforeBonus.completedAt || nowIso,
             });
           }
         }
-
-        db.exec('COMMIT');
 
         const globalControl = getGlobalLiveControlFromDb(db);
         const gate = evaluateScienceFoundationGate({
@@ -561,11 +594,6 @@ export function createScienceFoundationRouter(
           gate,
         });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore rollback error
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านวิทยาศาสตร์ไม่สำเร็จ',
         });
@@ -579,20 +607,11 @@ export function createScienceFoundationRouter(
     '/admin/science-foundation/overview',
     requireVerifiedUser,
     requireAdmin,
-    (_req: ScienceReq, res) => {
-      const rows = db
-        .prepare('SELECT uid, data_json FROM user_science_foundation ORDER BY updated_at DESC LIMIT 500')
-        .all() as Array<{ uid: string; data_json: string }>;
+    async (_req: ScienceReq, res) => {
+      const rows = await listFunLabProgressRows('science');
       const progressByUid: Record<string, UserScienceFoundationProgress> = {};
       for (const row of rows) {
-        try {
-          progressByUid[row.uid] = normalizeScienceFoundationProgress(
-            row.uid,
-            JSON.parse(row.data_json)
-          );
-        } catch {
-          progressByUid[row.uid] = createDefaultScienceFoundationProgress(row.uid);
-        }
+        progressByUid[row.uid] = normalizeScienceFoundationProgress(row.uid, row.data);
       }
       const globalControl = getGlobalLiveControlFromDb(db);
       return res.json({
@@ -610,7 +629,7 @@ export function createScienceFoundationRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    (req: ScienceReq, res) => {
+    async (req: ScienceReq, res) => {
       const actor = req.verifiedPrincipal!;
       const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
       if (!VALID_UID_REGEX.test(targetUid)) {
@@ -625,7 +644,7 @@ export function createScienceFoundationRouter(
       }
 
       const nowIso = new Date().toISOString();
-      const current = getScienceFoundationFromDb(db, targetUid);
+      const current = await getScienceFoundationProgress(db, targetUid);
       let next: UserScienceFoundationProgress;
 
       if (action === 'reset') {
@@ -646,7 +665,7 @@ export function createScienceFoundationRouter(
         };
       }
 
-      const saved = saveScienceFoundationToDb(db, next);
+      const saved = await saveScienceFoundationProgress(db, next);
 
       try {
         db.prepare(

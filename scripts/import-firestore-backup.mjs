@@ -10,7 +10,11 @@
  *   node scripts/import-firestore-backup.mjs backup.json
  *
  * Backup shape: { users: [], admins: [], studentStates: [], examHistory: [],
- *                 systemConfig: [], announcements: [] }
+ *                 systemConfig: [], announcements: [],
+ *                 mathFoundation: [], englishFoundation: [], scienceFoundation: [],
+ *                 parentLinks: [], sharedQuestions: [] }
+ * Foundation arrays are the Firestore math_foundation / english_foundation /
+ * science_foundation collections; progress merges pass-by-pass with Turso.
  */
 import fs from 'node:fs';
 
@@ -28,6 +32,7 @@ const res = await fetch(`${base}/api/admin/import-firestore`, {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'SmartM1Client',
     Authorization: `Bearer ${token}`,
   },
   body: JSON.stringify(payload),

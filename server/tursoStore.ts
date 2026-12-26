@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
+import { importFunLabProgressRows } from './tursoFunLabStore.ts';
 
 /**
  * Phase 1 domain logic on Turso. Every function takes an optional client so
@@ -525,6 +526,13 @@ export interface FirestoreImportPayload {
   examHistory?: Array<Record<string, unknown>>;
   systemConfig?: Array<Record<string, unknown>>;
   announcements?: Array<Record<string, unknown>>;
+  // Fun Lab progress docs from Firestore collections
+  // math_foundation / english_foundation / science_foundation ({ id/uid, labs, stages, ... })
+  mathFoundation?: Array<Record<string, unknown>>;
+  englishFoundation?: Array<Record<string, unknown>>;
+  scienceFoundation?: Array<Record<string, unknown>>;
+  parentLinks?: Array<Record<string, unknown>>;
+  sharedQuestions?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -538,7 +546,7 @@ export async function importFirestoreBackup(
   db: Client = getTursoClient()
 ) {
   await ensureTursoSchema(db);
-  const counts = { users: 0, adminsApplied: 0, studentStates: 0, examHistory: 0, systemConfig: 0, announcements: 0, skippedNewer: 0 };
+  const counts = { users: 0, adminsApplied: 0, studentStates: 0, examHistory: 0, systemConfig: 0, announcements: 0, mathFoundation: 0, englishFoundation: 0, scienceFoundation: 0, parentLinks: 0, sharedQuestions: 0, skippedNewer: 0 };
   const now = nowIso();
   const iso = (v: unknown): string | null =>
     typeof v === 'string' && v ? v : null;
@@ -693,6 +701,43 @@ export async function importFirestoreBackup(
       ],
     });
     counts.announcements += 1;
+  }
+
+  // Fun Lab progress: merge pass-by-pass so neither Firestore nor newer
+  // Turso progress is ever lost (see mergeFunLabProgressData).
+  counts.mathFoundation = await importFunLabProgressRows('math', payload.mathFoundation || [], db);
+  counts.englishFoundation = await importFunLabProgressRows('english', payload.englishFoundation || [], db);
+  counts.scienceFoundation = await importFunLabProgressRows('science', payload.scienceFoundation || [], db);
+
+  for (const l of payload.parentLinks || []) {
+    const id = String(l.id || l.linkId || '');
+    const studentUid = String(l.studentUid || '');
+    const parentUid = String(l.parentUid || '');
+    if (!id || !studentUid || !parentUid) continue;
+    const res = await db.execute({
+      sql: `INSERT OR IGNORE INTO parent_links (link_id, student_uid, parent_uid, status, linked_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [id, studentUid, parentUid, String(l.status || 'ACTIVE'), iso(l.createdAt) || now, iso(l.updatedAt) || now],
+    });
+    counts.parentLinks += Number(res.rowsAffected || 0);
+  }
+
+  for (const q of payload.sharedQuestions || []) {
+    const id = String(q.id || '');
+    if (!id) continue;
+    const res = await db.execute({
+      sql: `INSERT OR IGNORE INTO shared_questions (id, question_json, review_status, created_by_uid, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [
+        id,
+        JSON.stringify(q.data && typeof q.data === 'object' ? q.data : q),
+        String(q.reviewStatus || q.status || 'pending'),
+        String(q.createdByUid || ''),
+        iso(q.createdAt) || now,
+        iso(q.updatedAt) || now,
+      ],
+    });
+    counts.sharedQuestions += Number(res.rowsAffected || 0);
   }
 
   return counts;

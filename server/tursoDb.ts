@@ -175,6 +175,15 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_assignment_subs_assignment ON assignment_submissions(assignment_id)`,
   `CREATE INDEX IF NOT EXISTS idx_assignment_subs_student ON assignment_submissions(student_id)`,
+  `CREATE TABLE IF NOT EXISTS funlab_progress (
+    uid TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    admin_bypassed INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT,
+    PRIMARY KEY (uid, subject)
+  )`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

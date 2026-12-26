@@ -335,6 +335,7 @@ export async function deleteMyAccount(
       { sql: 'DELETE FROM auth_sessions WHERE user_uid = ?', args: [actor.id] },
       { sql: 'DELETE FROM exam_history WHERE uid = ?', args: [actor.id] },
       { sql: 'DELETE FROM student_states WHERE uid = ?', args: [actor.id] },
+      { sql: 'DELETE FROM funlab_progress WHERE uid = ?', args: [actor.id] },
       { sql: 'DELETE FROM parent_links WHERE parent_uid = ? OR student_uid = ?', args: [actor.id, actor.id] },
       { sql: 'DELETE FROM parent_invites WHERE student_uid = ? OR created_by_uid = ?', args: [actor.id, actor.id] },
       { sql: 'UPDATE shared_questions SET created_by_uid = NULL WHERE created_by_uid = ?', args: [actor.id] },

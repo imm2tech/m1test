@@ -9,6 +9,11 @@ import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts'
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { getGlobalLiveControlFromDb } from './userControlRoutes.ts';
 import {
+  getFunLabProgressRow,
+  listFunLabProgressRows,
+  saveFunLabProgressRow,
+} from './tursoFunLabStore.ts';
+import {
   MATH_FOUNDATION_COMPLETION_BONUS_COINS,
   MATH_QUEST_STAGES,
   MATH_QUEST_STAGE_IDS,
@@ -61,7 +66,39 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-export function getMathFoundationFromDb(
+/**
+ * Progress is stored on Turso (funlab_progress) so passed labs/stages
+ * survive deploys. The legacy SQLite user_math_foundation table is only a
+ * same-deploy mirror/fallback: rows found there (e.g. written earlier in
+ * this deploy lifetime) are migrated up to Turso on first read.
+ */
+export async function getMathFoundationProgress(
+  db: DatabaseSync,
+  uid: string
+): Promise<UserMathFoundationProgress> {
+  if (!VALID_UID_REGEX.test(uid)) return createDefaultMathFoundationProgress(uid);
+  try {
+    const row = await getFunLabProgressRow('math', uid);
+    if (row) return normalizeMathFoundationProgress(uid, row.data);
+  } catch {
+    // Fall through to legacy mirror below
+  }
+  const legacy = getMathFoundationFromLegacyDb(db, uid);
+  const hasLegacyProgress =
+    Object.values(legacy.labs).some((l) => l.passed) ||
+    Object.values(legacy.stages).some((st) => st.passed || st.attempts > 0) ||
+    legacy.adminBypassed;
+  if (hasLegacyProgress) {
+    try {
+      await saveFunLabProgressRow('math', legacy as unknown as Record<string, unknown> & { uid: string });
+    } catch {
+      // Non-fatal; next read retries the migration
+    }
+  }
+  return legacy;
+}
+
+function getMathFoundationFromLegacyDb(
   db: DatabaseSync,
   uid: string
 ): UserMathFoundationProgress {
@@ -77,10 +114,10 @@ export function getMathFoundationFromDb(
   }
 }
 
-export function saveMathFoundationToDb(
+export async function saveMathFoundationProgress(
   db: DatabaseSync,
   record: UserMathFoundationProgress
-): UserMathFoundationProgress {
+): Promise<UserMathFoundationProgress> {
   const nowIso = new Date().toISOString();
   const normalized = normalizeMathFoundationProgress(record.uid, {
     ...record,
@@ -89,21 +126,30 @@ export function saveMathFoundationToDb(
   if (normalized.completed && !normalized.completedAt) {
     normalized.completedAt = nowIso;
   }
-  db.prepare(
-    `INSERT INTO user_math_foundation (uid, data_json, completed, admin_bypassed, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(uid) DO UPDATE SET
-       data_json = excluded.data_json,
-       completed = excluded.completed,
-       admin_bypassed = excluded.admin_bypassed,
-       updated_at = excluded.updated_at`
-  ).run(
-    normalized.uid,
-    JSON.stringify(normalized),
-    normalized.completed ? 1 : 0,
-    normalized.adminBypassed ? 1 : 0,
-    nowIso
+  await saveFunLabProgressRow(
+    'math',
+    normalized as unknown as Record<string, unknown> & { uid: string }
   );
+  // Best-effort mirror to legacy SQLite for same-deploy admin overview reads.
+  try {
+    db.prepare(
+      `INSERT INTO user_math_foundation (uid, data_json, completed, admin_bypassed, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(uid) DO UPDATE SET
+         data_json = excluded.data_json,
+         completed = excluded.completed,
+         admin_bypassed = excluded.admin_bypassed,
+         updated_at = excluded.updated_at`
+    ).run(
+      normalized.uid,
+      JSON.stringify(normalized),
+      normalized.completed ? 1 : 0,
+      normalized.adminBypassed ? 1 : 0,
+      nowIso
+    );
+  } catch {
+    // Non-fatal; Turso is authoritative
+  }
   return normalized;
 }
 
@@ -249,9 +295,9 @@ export function createMathFoundationRouter(
 
   /* ==================== STUDENT MATH FOUNDATION PROGRESS ==================== */
 
-  router.get('/math-foundation/me', requireVerifiedUser, (req: MathReq, res) => {
+  router.get('/math-foundation/me', requireVerifiedUser, async (req: MathReq, res) => {
     const p = req.verifiedPrincipal!;
-    const progress = getMathFoundationFromDb(db, p.id);
+    const progress = await getMathFoundationProgress(db, p.id);
     const globalControl = getGlobalLiveControlFromDb(db);
     const gate = evaluateMathFoundationGate({
       role: p.role,
@@ -267,7 +313,7 @@ export function createMathFoundationRouter(
     });
   });
 
-  router.post('/math-foundation/lab-complete', requireVerifiedUser, (req: MathReq, res) => {
+  router.post('/math-foundation/lab-complete', requireVerifiedUser, async (req: MathReq, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       labId?: string;
@@ -284,10 +330,8 @@ export function createMathFoundationRouter(
 
     const labMeta = MATH_VISUAL_LABS.find((l) => l.id === labId)!;
     const nowIso = new Date().toISOString();
-
-    db.exec('BEGIN IMMEDIATE');
     try {
-      const current = getMathFoundationFromDb(db, p.id);
+      const current = await getMathFoundationProgress(db, p.id);
       const next: UserMathFoundationProgress = {
         ...current,
         labs: {
@@ -300,7 +344,7 @@ export function createMathFoundationRouter(
         },
       };
 
-      const savedBeforeBonus = saveMathFoundationToDb(db, next);
+      const savedBeforeBonus = await saveMathFoundationProgress(db, next);
 
       let coinsAwarded = 0;
       const labReward = awardOneTimeMathCoins(db, {
@@ -328,14 +372,12 @@ export function createMathFoundationRouter(
         });
         completionBonusAwarded = bonusRes.awarded;
         coinsAwarded += bonusRes.awarded;
-        finalRecord = saveMathFoundationToDb(db, {
+        finalRecord = await saveMathFoundationProgress(db, {
           ...savedBeforeBonus,
           completionBonusClaimed: true,
           completedAt: savedBeforeBonus.completedAt || nowIso,
         });
       }
-
-      db.exec('COMMIT');
 
       const globalControl = getGlobalLiveControlFromDb(db);
       const gate = evaluateMathFoundationGate({
@@ -354,18 +396,13 @@ export function createMathFoundationRouter(
         gate,
       });
     } catch (err) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'บันทึกผลการทดลองคณิตไม่สำเร็จ',
       });
     }
   });
 
-  router.post('/math-foundation/stage-complete', requireVerifiedUser, (req: MathReq, res) => {
+  router.post('/math-foundation/stage-complete', requireVerifiedUser, async (req: MathReq, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       stageId?: string;
@@ -407,10 +444,8 @@ export function createMathFoundationRouter(
     const totalQuestions = activeQuestions.length;
     const passedNow = correctCount >= passMinCorrect;
     const nowIso = new Date().toISOString();
-
-    db.exec('BEGIN IMMEDIATE');
     try {
-      const current = getMathFoundationFromDb(db, p.id);
+      const current = await getMathFoundationProgress(db, p.id);
       const prevStage = current.stages[stageId];
       const prevTotal = Math.max(5, prevStage.totalQuestions || 5);
       const prevRatio = prevStage.bestScore / prevTotal;
@@ -437,7 +472,7 @@ export function createMathFoundationRouter(
         },
       };
 
-      const savedBeforeBonus = saveMathFoundationToDb(db, next);
+      const savedBeforeBonus = await saveMathFoundationProgress(db, next);
 
       let coinsAwarded = 0;
       let completionBonusAwarded = 0;
@@ -467,15 +502,13 @@ export function createMathFoundationRouter(
           });
           completionBonusAwarded = bonusRes.awarded;
           coinsAwarded += bonusRes.awarded;
-          finalRecord = saveMathFoundationToDb(db, {
+          finalRecord = await saveMathFoundationProgress(db, {
             ...savedBeforeBonus,
             completionBonusClaimed: true,
             completedAt: savedBeforeBonus.completedAt || nowIso,
           });
         }
       }
-
-      db.exec('COMMIT');
 
       const globalControl = getGlobalLiveControlFromDb(db);
       const gate = evaluateMathFoundationGate({
@@ -499,11 +532,6 @@ export function createMathFoundationRouter(
         gate,
       });
     } catch (err) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านคณิตไม่สำเร็จ',
       });
@@ -512,17 +540,11 @@ export function createMathFoundationRouter(
 
   /* ==================== ADMIN OVERVIEW & OVERRIDE ==================== */
 
-  router.get('/admin/math-foundation/overview', requireVerifiedUser, requireAdmin, (_req: MathReq, res) => {
-    const rows = db
-      .prepare('SELECT uid, data_json FROM user_math_foundation ORDER BY updated_at DESC LIMIT 500')
-      .all() as Array<{ uid: string; data_json: string }>;
+  router.get('/admin/math-foundation/overview', requireVerifiedUser, requireAdmin, async (_req: MathReq, res) => {
+    const rows = await listFunLabProgressRows('math');
     const progressByUid: Record<string, UserMathFoundationProgress> = {};
     for (const row of rows) {
-      try {
-        progressByUid[row.uid] = normalizeMathFoundationProgress(row.uid, JSON.parse(row.data_json));
-      } catch {
-        progressByUid[row.uid] = createDefaultMathFoundationProgress(row.uid);
-      }
+      progressByUid[row.uid] = normalizeMathFoundationProgress(row.uid, row.data);
     }
     const globalControl = getGlobalLiveControlFromDb(db);
     return res.json({
@@ -538,7 +560,7 @@ export function createMathFoundationRouter(
     '/admin/math-foundation/:targetUid/action',
     requireVerifiedUser,
     requireAdmin,
-    (req: MathReq, res) => {
+    async (req: MathReq, res) => {
       const actor = req.verifiedPrincipal!;
       const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
       if (!VALID_UID_REGEX.test(targetUid)) {
@@ -551,7 +573,7 @@ export function createMathFoundationRouter(
       }
 
       const nowIso = new Date().toISOString();
-      const current = getMathFoundationFromDb(db, targetUid);
+      const current = await getMathFoundationProgress(db, targetUid);
       let next: UserMathFoundationProgress;
 
       if (action === 'reset') {
@@ -572,7 +594,7 @@ export function createMathFoundationRouter(
         };
       }
 
-      const saved = saveMathFoundationToDb(db, next);
+      const saved = await saveMathFoundationProgress(db, next);
 
       try {
         db.prepare(
