@@ -116,7 +116,7 @@ export async function submitMathQuestStageAnswers(
   stageId: MathQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number }
+  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string }
 ): Promise<CompleteMathStageResponse> {
   const res = await apiJson<CompleteMathStageResponse>('/api/math-foundation/stage-complete', {
     method: 'POST',
@@ -126,6 +126,7 @@ export async function submitMathQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+      ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),
   });
   const normalized = normalizeMathFoundationProgress(res.progress.uid, res.progress);

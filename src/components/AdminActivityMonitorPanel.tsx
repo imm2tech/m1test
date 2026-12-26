@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownLeft,
@@ -19,6 +19,8 @@ import {
   Trophy,
   Users,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
@@ -224,6 +226,27 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
   const [eventCatFilter, setEventCatFilter] = useState<EventCategoryFilter>('ALL');
   const [activeSnapshotIdx, setActiveSnapshotIdx] = useState(0);
   const [lightboxSnapshot, setLightboxSnapshot] = useState<UserScreenSnapshotRecord | null>(null);
+  // Lightbox zoom/pan: zoom 1 = fit screen, up to 5x; drag to pan, wheel/pinch/double-click to zoom
+  const [lightboxZoom, setLightboxZoom] = useState(1);
+  const [lightboxPan, setLightboxPan] = useState({ x: 0, y: 0 });
+  const [lightboxNatural, setLightboxNatural] = useState<{ w: number; h: number } | null>(null);
+  const lightboxPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const lightboxPinchDistRef = useRef(0);
+  const lightboxDragMovedRef = useRef(0);
+
+  useEffect(() => {
+    setLightboxZoom(1);
+    setLightboxPan({ x: 0, y: 0 });
+    setLightboxNatural(null);
+    lightboxPointersRef.current.clear();
+    lightboxPinchDistRef.current = 0;
+  }, [lightboxSnapshot?.id]);
+
+  const applyLightboxZoom = useCallback((next: number) => {
+    const clamped = Math.max(1, Math.min(5, next));
+    setLightboxZoom(clamped);
+    if (clamped <= 1) setLightboxPan({ x: 0, y: 0 });
+  }, []);
 
   // Admin Coin Reset panel state
   const [resetMode, setResetMode] = useState<CoinResetMode>('RECALCULATE_LEGIT');
@@ -1708,14 +1731,17 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
         </div>
       )}
 
-      {/* Fullscreen Lightbox for Screen Snapshot */}
+      {/* Fullscreen Lightbox for Screen Snapshot (zoom + pan) */}
       {lightboxSnapshot && isSafeSnapshotUrl(lightboxSnapshot.imageDataUrl) && (
         <div
           className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-slate-950/90 p-4"
-          onClick={() => setLightboxSnapshot(null)}
+          onClick={() => {
+            if (lightboxDragMovedRef.current < 6) setLightboxSnapshot(null);
+            lightboxDragMovedRef.current = 0;
+          }}
         >
           <div
-            className="flex w-full max-w-6xl items-center justify-between pb-3 text-xs text-white"
+            className="flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 pb-3 text-xs text-white"
             onClick={(e) => e.stopPropagation()}
           >
             <div>
@@ -1723,23 +1749,121 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
               <span className="ml-2 text-slate-300">
                 ({triggerReasonLabel(lightboxSnapshot.triggerReason)}) · บันทึกเมื่อ{' '}
                 {formatDateTimeTh(lightboxSnapshot.capturedAt)}
+                {lightboxNatural
+                  ? ` · ภาพจริง ${lightboxNatural.w}×${lightboxNatural.h}px`
+                  : ''}
+                {lightboxNatural && lightboxNatural.w < 1000
+                  ? ' · ภาพนี้บันทึกไว้ก่อนอัปเกรดความละเอียด ขยายแล้วอาจเบลอ ภาพใหม่จะชัดกว่า'
+                  : ''}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setLightboxSnapshot(null)}
-              className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 font-medium text-white hover:bg-white/25"
-            >
-              <X className="h-4 w-4" />
-              ปิดภาพขยาย
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="ซูมออก"
+                onClick={() => applyLightboxZoom(lightboxZoom / 1.4)}
+                className="inline-flex items-center rounded-lg bg-white/15 px-2.5 py-1.5 font-medium text-white hover:bg-white/25"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </button>
+              <span className="min-w-[52px] text-center tabular-nums">
+                {Math.round(lightboxZoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="ซูมเข้า"
+                onClick={() => applyLightboxZoom(lightboxZoom * 1.4)}
+                className="inline-flex items-center rounded-lg bg-white/15 px-2.5 py-1.5 font-medium text-white hover:bg-white/25"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => applyLightboxZoom(1)}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 font-medium text-white hover:bg-white/25"
+              >
+                <RotateCcw className="h-4 w-4" />
+                พอดีจอ
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxSnapshot(null)}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 font-medium text-white hover:bg-white/25"
+              >
+                <X className="h-4 w-4" />
+                ปิดภาพขยาย
+              </button>
+            </div>
           </div>
-          <img
-            src={lightboxSnapshot.imageDataUrl}
-            alt={lightboxSnapshot.screenLabel}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[85vh] max-w-full rounded-lg border border-white/20 object-contain shadow-2xl"
-          />
+          <div
+            className="flex min-h-0 w-full flex-1 touch-none items-center justify-center overflow-hidden"
+            style={{ cursor: lightboxZoom > 1 ? 'grab' : 'zoom-in' }}
+            onWheel={(e) => {
+              e.stopPropagation();
+              applyLightboxZoom(lightboxZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              applyLightboxZoom(lightboxZoom > 1 ? 1 : 2.5);
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+              lightboxPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              lightboxDragMovedRef.current = 0;
+              if (lightboxPointersRef.current.size === 2) {
+                const pts = Array.from(lightboxPointersRef.current.values());
+                lightboxPinchDistRef.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+              }
+            }}
+            onPointerMove={(e) => {
+              const prev = lightboxPointersRef.current.get(e.pointerId);
+              if (!prev) return;
+              const dx = e.clientX - prev.x;
+              const dy = e.clientY - prev.y;
+              lightboxPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              lightboxDragMovedRef.current += Math.abs(dx) + Math.abs(dy);
+              if (lightboxPointersRef.current.size === 2) {
+                const pts = Array.from(lightboxPointersRef.current.values());
+                const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+                if (lightboxPinchDistRef.current > 0 && dist > 0) {
+                  applyLightboxZoom(lightboxZoom * (dist / lightboxPinchDistRef.current));
+                }
+                lightboxPinchDistRef.current = dist;
+              } else if (lightboxZoom > 1) {
+                setLightboxPan((p) => ({ x: p.x + dx, y: p.y + dy }));
+              }
+            }}
+            onPointerUp={(e) => {
+              lightboxPointersRef.current.delete(e.pointerId);
+              lightboxPinchDistRef.current = 0;
+            }}
+            onPointerCancel={(e) => {
+              lightboxPointersRef.current.delete(e.pointerId);
+              lightboxPinchDistRef.current = 0;
+            }}
+          >
+            <img
+              src={lightboxSnapshot.imageDataUrl}
+              alt={lightboxSnapshot.screenLabel}
+              draggable={false}
+              onLoad={(e) =>
+                setLightboxNatural({
+                  w: e.currentTarget.naturalWidth,
+                  h: e.currentTarget.naturalHeight,
+                })
+              }
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-full max-w-full select-none rounded-lg border border-white/20 object-contain shadow-2xl"
+              style={{
+                transform: `translate(${lightboxPan.x}px, ${lightboxPan.y}px) scale(${lightboxZoom})`,
+              }}
+            />
+          </div>
+          <div className="pt-2 text-[11px] text-slate-300">
+            ล้อเมาส์หรือปุ่ม +/− เพื่อซูม · ดับเบิลคลิกสลับซูม 250% · ลากเพื่อเลื่อนดูเมื่อซูมแล้ว ·
+            บนจอสัมผัสใช้สองนิ้วถ่าง/หุบ
+          </div>
         </div>
       )}
     </div>

@@ -116,7 +116,7 @@ export async function submitScienceQuestStageAnswers(
   stageId: ScienceQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number }
+  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string }
 ): Promise<CompleteScienceStageResponse> {
   const res = await apiJson<CompleteScienceStageResponse>('/api/science-foundation/stage-complete', {
     method: 'POST',
@@ -126,6 +126,7 @@ export async function submitScienceQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+      ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),
   });
   const normalized = normalizeScienceFoundationProgress(res.progress.uid, res.progress);

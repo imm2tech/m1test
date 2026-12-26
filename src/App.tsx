@@ -4068,6 +4068,7 @@ export default function App() {
                     userId={authUser.id}
                     userRole={authUser.role}
                     studentName={db.profile.name}
+                    studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={mathFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.mathFoundationMandatory ?? true}
                     mandatoryMessageTh={liveGlobalControl?.mathFoundationMessageTh ?? ''}
@@ -4087,6 +4088,7 @@ export default function App() {
                     userId={authUser.id}
                     userRole={authUser.role}
                     studentName={db.profile.name}
+                    studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={englishFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.englishFoundationMandatory ?? true}
                     mandatoryMessageTh={liveGlobalControl?.englishFoundationMessageTh ?? ''}
@@ -4118,6 +4120,7 @@ export default function App() {
                     userId={authUser.id}
                     userRole={authUser.role}
                     studentName={db.profile.name}
+                    studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={scienceFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.scienceFoundationMandatory ?? true}
                     mandatoryMessageTh={liveGlobalControl?.scienceFoundationMessageTh ?? ''}

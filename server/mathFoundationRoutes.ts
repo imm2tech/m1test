@@ -34,6 +34,7 @@ import {
   normalizeFunLabQuestionCount,
   normalizeFunLabSessionSeed,
 } from '../src/lib/funLabQuestionExpander.ts';
+import { resolveFunLabGradeLevel } from './funLabGradeResolver.ts';
 
 interface MathReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -410,6 +411,7 @@ export function createMathFoundationRouter(
       hintsUsed?: number;
       questionCount?: number;
       sessionSeed?: number;
+      gradeLevel?: string;
     };
     const stageId = String(body.stageId || '').trim() as MathQuestStageId;
     if (!MATH_QUEST_STAGE_IDS.includes(stageId)) {
@@ -419,17 +421,22 @@ export function createMathFoundationRouter(
     const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
     const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
+    // ชั้นจริงตัดสินฝั่งเซิร์ฟเวอร์: ป.4 ตรวจด้วยชุดข้อระดับ ป.4 ชุดเดียวกับที่เด็กเห็น
+    const gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
     const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
-    const activeQuestions = useExpanded
-      ? buildMathStageQuestions(
-          stageId,
-          normalizeFunLabQuestionCount(body.questionCount),
-          normalizeFunLabSessionSeed(body.sessionSeed)
-        )
-      : stageMeta.questions;
-    const passMinCorrect = useExpanded
-      ? computeFunLabPassMinCorrect(activeQuestions.length)
-      : stageMeta.passMinCorrect;
+    const activeQuestions =
+      useExpanded || gradeLevel === 'P4'
+        ? buildMathStageQuestions(
+            stageId,
+            normalizeFunLabQuestionCount(body.questionCount),
+            normalizeFunLabSessionSeed(body.sessionSeed),
+            gradeLevel
+          )
+        : stageMeta.questions;
+    const passMinCorrect =
+      useExpanded || gradeLevel === 'P4'
+        ? computeFunLabPassMinCorrect(activeQuestions.length)
+        : stageMeta.passMinCorrect;
 
     // Server-authoritative grading against deterministic canonical curriculum answer key
     let correctCount = 0;
@@ -524,6 +531,7 @@ export function createMathFoundationRouter(
         correctCount,
         totalQuestions,
         passMinCorrect,
+      gradeLevel,
         passed: passedNow,
         questionResults,
         coinsAwarded,

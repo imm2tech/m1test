@@ -51,6 +51,8 @@ import {
   FUN_LAB_QUESTION_COUNT_OPTIONS,
   buildScienceStageQuestions,
   computeFunLabPassMinCorrect,
+  getFunLabP4StageTitle,
+  normalizeFunLabGradeLevel,
 } from '../lib/funLabQuestionExpander';
 import type { FunLabQuestionCount } from '../lib/funLabQuestionExpander';
 
@@ -58,6 +60,8 @@ interface ScienceFunLabViewProps {
   userId: string;
   userRole: string;
   studentName: string;
+  /** ชั้นของนักเรียน ('P4' | 'P5' | 'P6') — ป.4 ใช้ชุดข้อระดับ ป.4 */
+  studentGradeLevel?: string;
   progress: UserScienceFoundationProgress;
   mandatoryEnabled: boolean;
   mandatoryMessageTh: string;
@@ -76,6 +80,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   userId,
   userRole,
   studentName,
+  studentGradeLevel,
   progress,
   mandatoryEnabled,
   mandatoryMessageTh,
@@ -129,6 +134,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     [userRole, progress, mandatoryEnabled, mandatoryMessageTh]
   );
 
+  const isP4Student = normalizeFunLabGradeLevel(studentGradeLevel) === 'P4';
+
   const activeStage = useMemo(
     () => SCIENCE_QUEST_STAGES.find((s) => s.id === activeStageId) ?? null,
     [activeStageId]
@@ -137,9 +144,9 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   const activeQuestions = useMemo(
     () =>
       activeStageId
-        ? buildScienceStageQuestions(activeStageId, activeQuestionCount, stageSessionSeed)
+        ? buildScienceStageQuestions(activeStageId, activeQuestionCount, stageSessionSeed, studentGradeLevel)
         : [],
-    [activeStageId, activeQuestionCount, stageSessionSeed]
+    [activeStageId, activeQuestionCount, stageSessionSeed, studentGradeLevel]
   );
 
   const selectedPassMinCorrect = useMemo(
@@ -272,6 +279,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
         {
           questionCount: activeQuestionCount,
           sessionSeed: stageSessionSeed,
+          gradeLevel: studentGradeLevel,
         }
       );
       onProgressChange(res.progress);
@@ -550,7 +558,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 เลือกด่านไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 6–10 (ไม่บังคับ เก็บเหรียญเพิ่ม) (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
               </h2>
               <p className="text-xs text-slate-600 tabular-nums">
-                เกณฑ์ผ่านชุด {selectedQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {selectedQuestionCount} ข้อ (75%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม
+                เกณฑ์ผ่านชุด {selectedQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {selectedQuestionCount} ข้อ (75%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม{isP4Student ? ' · ชุดข้อระดับ ป.4' : ''}
               </p>
             </div>
 
@@ -591,7 +599,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                      <span>{st.topicTagTh}</span>
+                      <span>{isP4Student ? 'ระดับ ป.4' : st.topicTagTh}</span>
                       <span
                         className={`font-bold ${passed ? 'text-emerald-700' : 'text-amber-700'}`}
                       >
@@ -599,8 +607,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                       </span>
                     </div>
 
-                    <h3 className="mt-2 text-base font-bold text-slate-900">{st.titleTh}</h3>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{st.descriptionTh}</p>
+                    <h3 className="mt-2 text-base font-bold text-slate-900">{isP4Student ? getFunLabP4StageTitle('science', st.id).titleTh : st.titleTh}</h3>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{isP4Student ? getFunLabP4StageTitle('science', st.id).subtitleTh : st.descriptionTh}</p>
 
                     <div className="mt-4 flex items-center gap-3 text-xs text-slate-600 tabular-nums">
                       <span>
@@ -658,7 +666,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="text-xs font-semibold text-slate-600 tabular-nums">
-                      {activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeQuestions.length}
+                      {isP4Student ? getFunLabP4StageTitle('science', activeStage.id).shortTitleTh : activeStage.shortTitleTh} · ข้อที่ {qIndex + 1} / {activeQuestions.length}
                     </div>
                     <ScratchpadToggleButton
                       open={scratchpadOpen}
@@ -853,7 +861,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <div className="text-xs font-semibold text-slate-500">{stageResult.stage.titleTh}</div>
+            <div className="text-xs font-semibold text-slate-500">{isP4Student ? getFunLabP4StageTitle('science', stageResult.stage.id).titleTh : stageResult.stage.titleTh}</div>
             <h2 className="text-2xl font-bold text-slate-900">
               {stageResult.passed ? 'ผ่านด่านเรียบร้อยแล้ว!' : 'อีกนิดเดียว ลองใหม่อีกรอบนะ!'}
             </h2>
@@ -903,7 +911,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                       onClick={() => startStage(nextStage.id)}
                       className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
                     >
-                      ลุยด่านถัดไป: {nextStage.shortTitleTh} ({selectedQuestionCount} ข้อ)
+                      ลุยด่านถัดไป: {isP4Student ? getFunLabP4StageTitle('science', nextStage.id).shortTitleTh : nextStage.shortTitleTh} ({selectedQuestionCount} ข้อ)
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   );

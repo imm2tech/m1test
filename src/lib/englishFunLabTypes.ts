@@ -19,7 +19,7 @@ export const ENGLISH_QUEST_STAGE_IDS: readonly EnglishQuestStageId[] = [
   'stage_2',
   'stage_3',
   'stage_4',
-  'stage_5',,
+  'stage_5',
   'stage_6',
   'stage_7',
   'stage_8',
@@ -86,7 +86,7 @@ export const ENGLISH_VISUAL_LABS: readonly EnglishVisualLabMeta[] = [
 export interface EnglishQuestQuestion {
   id: string;
   stageId: EnglishQuestStageId;
-  levelTag: 'พื้นฐานง่าย' | 'ฝึกคล่อง' | 'ท้าทาย ม.1';
+  levelTag: 'พื้นฐานง่าย' | 'ฝึกคล่อง' | 'ท้าทาย ม.1' | 'ป.4';
   promptTh: string;
   visualCueTh: string;
   choices: [string, string, string, string];

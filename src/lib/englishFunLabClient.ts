@@ -116,7 +116,7 @@ export async function submitEnglishQuestStageAnswers(
   stageId: EnglishQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number }
+  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string }
 ): Promise<CompleteEnglishStageResponse> {
   const res = await apiJson<CompleteEnglishStageResponse>('/api/english-foundation/stage-complete', {
     method: 'POST',
@@ -126,6 +126,7 @@ export async function submitEnglishQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+      ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),
   });
   const normalized = normalizeEnglishFoundationProgress(res.progress.uid, res.progress);

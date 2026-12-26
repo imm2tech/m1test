@@ -19,7 +19,7 @@ export const MATH_QUEST_STAGE_IDS: readonly MathQuestStageId[] = [
   'stage_2',
   'stage_3',
   'stage_4',
-  'stage_5',,
+  'stage_5',
   'stage_6',
   'stage_7',
   'stage_8',
@@ -86,7 +86,7 @@ export const MATH_VISUAL_LABS: readonly MathVisualLabMeta[] = [
 export interface MathQuestQuestion {
   id: string;
   stageId: MathQuestStageId;
-  levelTag: 'พื้นฐานง่าย' | 'ฝึกคล่อง' | 'ท้าทาย ม.1';
+  levelTag: 'พื้นฐานง่าย' | 'ฝึกคล่อง' | 'ท้าทาย ม.1' | 'ป.4';
   promptTh: string;
   visualCueTh: string;
   choices: [string, string, string, string];

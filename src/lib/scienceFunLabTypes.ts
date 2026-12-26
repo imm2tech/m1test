@@ -23,7 +23,7 @@ export const SCIENCE_QUEST_STAGE_IDS: readonly ScienceQuestStageId[] = [
   'stage_2',
   'stage_3',
   'stage_4',
-  'stage_5',,
+  'stage_5',
   'stage_6',
   'stage_7',
   'stage_8',
