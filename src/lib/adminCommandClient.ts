@@ -302,6 +302,18 @@ export async function adminFetchCommandOverview(
       (activityOverview?.users ?? []).map((au) => [au.userId, au])
     );
     const dayAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+    // Presence truth source: real Turso sessions. Activity heartbeat rows
+    // live in ephemeral server storage and vanish on deploy, which made
+    // active students show offline. A session seen within 5 minutes (the
+    // server refreshes last_seen_at every 60s on any API call) is online.
+    const sessionByUser = new Map<string, { count: number; lastSeenMs: number }>();
+    for (const sess of realSessions) {
+      const cur = sessionByUser.get(sess.userId) ?? { count: 0, lastSeenMs: 0 };
+      cur.count += 1;
+      cur.lastSeenMs = Math.max(cur.lastSeenMs, parseTimeMs(sess.lastSeenAt));
+      sessionByUser.set(sess.userId, cur);
+    }
+    const onlineWindowMs = Date.now() - 5 * 60 * 1000;
     const students = users
       .filter((u) => u.role === 'STUDENT')
       .map((u) => {
@@ -320,7 +332,8 @@ export async function adminFetchCommandOverview(
         if (!srv && !hasFlag('NO_EXAMS_YET')) {
           riskFlags.push({ code: 'NO_EXAMS_YET', labelTh: 'ยังไม่เคยทำข้อสอบ', severity: 'medium' });
         }
-        const lastSeenMs = parseTimeMs(act?.lastSeenAt || u.lastLoginAt);
+        const sessInfo = sessionByUser.get(u.id);
+        const lastSeenMs = Math.max(parseTimeMs(act?.lastSeenAt || u.lastLoginAt), sessInfo?.lastSeenMs ?? 0);
         if ((!lastSeenMs || lastSeenMs < Date.now() - 3 * 24 * 60 * 60 * 1000) && !hasFlag('INACTIVE_3D')) {
           riskFlags.push({ code: 'INACTIVE_3D', labelTh: 'ไม่ได้เข้าเรียนเกิน 3 วัน', severity: 'medium' });
         }
@@ -331,10 +344,10 @@ export async function adminFetchCommandOverview(
           email: u.email,
           status: u.status,
           gradeLevel: normalizeGradeLevel((u as Partial<AuthUser>).gradeLevel),
-          isOnline: Boolean(act?.isOnline ?? srv?.isOnline),
+          isOnline: Boolean(act?.isOnline ?? srv?.isOnline) || (sessInfo ? sessInfo.lastSeenMs >= onlineWindowMs : false),
           activityState: act?.activityState || srv?.activityState || 'OFFLINE',
           lastLoginAt: u.lastLoginAt ?? srv?.lastLoginAt ?? null,
-          lastSeenAt: act?.lastSeenAt ?? srv?.lastSeenAt ?? null,
+          lastSeenAt: lastSeenMs > 0 ? new Date(lastSeenMs).toISOString() : (act?.lastSeenAt ?? srv?.lastSeenAt ?? null),
           currentLabel: act?.currentLabel || srv?.currentLabel || '',
           examCount: srv?.examCount ?? 0,
           avgAccuracyPct: srv?.avgAccuracyPct ?? null,
@@ -355,7 +368,7 @@ export async function adminFetchCommandOverview(
           gameRunsCount: srv?.gameRunsCount ?? 0,
           coins: srv?.coins ?? 0,
           level: srv?.level ?? 1,
-          activeSessionCount: srv?.activeSessionCount ?? 0,
+          activeSessionCount: sessInfo?.count ?? srv?.activeSessionCount ?? 0,
           linkedParentCount: srv?.linkedParentCount ?? 0,
           isLocked: Boolean(srv?.isLocked) || u.status === 'SUSPENDED',
           lockScope: srv?.lockScope || (u.status === 'SUSPENDED' ? ('FULL_APP' as const) : ('NONE' as const)),
@@ -376,7 +389,7 @@ export async function adminFetchCommandOverview(
         totalStudents: students.length,
         totalParents: users.filter((u) => u.role === 'PARENT').length,
         activeLast24h: Math.max(activeLast24h, serverOverview?.kpis.activeLast24h ?? 0),
-        onlineNow: serverOverview?.kpis.onlineNow ?? students.filter((st) => st.isOnline).length,
+        onlineNow: students.filter((st) => st.isOnline).length,
         activeSessionsCount: realSessions.length,
         pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
         avgExamAccuracyPct: serverOverview?.kpis.avgExamAccuracyPct ?? null,

@@ -120,11 +120,14 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   const router = express.Router();
   void options;
 
+  const clientIp = (req: TursoRequest): string =>
+    String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+
   const requireFirebase = async (req: TursoRequest, res: Response, next: NextFunction) => {
     const token = bearerToken(req);
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     try {
-      const user = await resolveSessionUser(token);
+      const user = await resolveSessionUser(token, undefined, { userAgent: String(req.headers['user-agent'] || ''), ipAddress: clientIp(req) });
       if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
       req.sessionToken = token;
       req.verified = { sub: user.id };
@@ -195,9 +198,6 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   const LOGIN_LOCK_MS = 2 * 60_000;
   interface LoginFailBucket { failures: number[]; lockedUntil: number }
   const loginFailures = new Map<string, LoginFailBucket>();
-
-  const clientIp = (req: TursoRequest): string =>
-    String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
 
   const loginKey = (req: TursoRequest, identifier: string): string =>
     `${clientIp(req)}:${String(identifier || '').trim().toLowerCase()}`;

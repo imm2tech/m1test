@@ -144,13 +144,14 @@ export async function createSession(
 /** Resolves a session token to the Turso user, or null. Checks signature + DB row. */
 export async function resolveSessionUser(
   token: string,
-  db: Client = getTursoClient()
+  db: Client = getTursoClient(),
+  device: SessionDeviceInfo = {}
 ): Promise<TursoAuthUser | null> {
   const payload = verifySessionTokenSignature(token);
   if (!payload) return null;
   await ensureTursoSchema(db);
   const res = await db.execute({
-    sql: 'SELECT user_uid, token_hash, expires_at, revoked_at, last_seen_at FROM auth_sessions WHERE id = ?',
+    sql: 'SELECT user_uid, token_hash, expires_at, revoked_at, last_seen_at, user_agent, ip_address FROM auth_sessions WHERE id = ?',
     args: [payload.sid],
   });
   const row = res.rows[0];
@@ -158,11 +159,19 @@ export async function resolveSessionUser(
   if (String(row.user_uid) !== payload.uid) return null;
   if (!timingSafeStringEqual(String(row.token_hash || ''), sha256Hex(token))) return null;
   if (new Date(String(row.expires_at)).getTime() <= Date.now()) return null;
-  // Refresh last_seen_at at most every 5 minutes so the admin session
-  // panel shows real recent activity without a write per request.
+  // Refresh last_seen_at at most every 60 seconds so presence in the
+  // admin panel is truthful, and backfill device/IP for sessions created
+  // before those columns existed (or when the device/IP changed) from the
+  // current request, so admins do not have to wait for a fresh login.
   const lastSeenMs = row.last_seen_at ? new Date(String(row.last_seen_at)).getTime() : 0;
-  if (Date.now() - lastSeenMs > 5 * 60_000) {
-    await db.execute({ sql: 'UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?', args: [nowIso(), payload.sid] }).catch(() => undefined);
+  const ua = String(device.userAgent || '').slice(0, 300);
+  const ip = String(device.ipAddress || '').slice(0, 64);
+  const needDevice = (ua && ua !== String(row.user_agent || '')) || (ip && ip !== String(row.ip_address || ''));
+  if (Date.now() - lastSeenMs > 60_000 || needDevice) {
+    await db.execute({
+      sql: "UPDATE auth_sessions SET last_seen_at = ?, user_agent = COALESCE(NULLIF(?, ''), user_agent), ip_address = COALESCE(NULLIF(?, ''), ip_address) WHERE id = ?",
+      args: [nowIso(), ua, ip, payload.sid],
+    }).catch(() => undefined);
   }
   return getTursoUser(payload.uid, db);
 }

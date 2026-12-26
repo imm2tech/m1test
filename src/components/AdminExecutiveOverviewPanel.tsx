@@ -73,14 +73,19 @@ type StudentFilterMode =
 type GradeFilterMode = 'ALL' | 'P4' | 'P5' | 'P6';
 
 function shortenUserAgent(ua: string): string {
-  if (!ua || ua === '-') return 'ไม่ระบุอุปกรณ์';
-  if (/iPad/i.test(ua)) return 'iPad';
-  if (/iPhone/i.test(ua)) return 'iPhone';
-  if (/Android/i.test(ua)) return 'Android';
-  if (/Mac OS X/i.test(ua)) return 'macOS';
-  if (/Windows/i.test(ua)) return 'Windows';
-  if (/Linux/i.test(ua)) return 'Linux';
-  return ua.slice(0, 32);
+  if (!ua || ua === '-') return 'ไม่ระบุอุปกรณ์ (รอการเรียก API ครั้งถัดไป)';
+  const device = /iPad/i.test(ua) ? 'iPad'
+    : /iPhone/i.test(ua) ? 'iPhone'
+    : /Android/i.test(ua) ? 'Android'
+    : /Mac OS X/i.test(ua) ? 'macOS'
+    : /Windows/i.test(ua) ? 'Windows'
+    : /Linux/i.test(ua) ? 'Linux' : 'อุปกรณ์อื่น';
+  const browser = /Edg\//i.test(ua) ? 'Edge'
+    : /OPR\//i.test(ua) ? 'Opera'
+    : /Chrome\//i.test(ua) ? 'Chrome'
+    : /Firefox\//i.test(ua) ? 'Firefox'
+    : /Safari\//i.test(ua) ? 'Safari' : '';
+  return browser ? `${device} · ${browser}` : device;
 }
 
 function gradeLabelTh(grade: 'P4' | 'P5' | 'P6'): string {
@@ -129,6 +134,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
   const [editNameDraft, setEditNameDraft] = useState('');
   const [editGradeDraft, setEditGradeDraft] = useState<'P4' | 'P5' | 'P6'>('P6');
   const [lockReasonDraft, setLockReasonDraft] = useState('');
+  const [newPasswordDraft, setNewPasswordDraft] = useState('');
   const [quickAlertText, setQuickAlertText] = useState('');
   const [modalNotice, setModalNotice] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -161,6 +167,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
     setEditNameDraft(student.displayName);
     setEditGradeDraft(student.gradeLevel);
     setLockReasonDraft(student.lockReason || '');
+    setNewPasswordDraft('');
     setQuickAlertText('');
     setModalNotice(null);
     setModalError(null);
@@ -378,16 +385,22 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
     }
   };
 
-  const handleModalSendResetPassword = async () => {
+  const handleModalSetPassword = async () => {
     if (!managingStudent) return;
+    const pw = newPasswordDraft.trim();
+    if (pw.length < 6) {
+      setModalError('รหัสผ่านใหม่ต้องยาวอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
     setModalBusy('reset_pw');
     setModalError(null);
     setModalNotice(null);
     try {
-      await adminSendUserPasswordReset(managingStudent.id);
-      setModalNotice(`ส่งลิงก์ตั้งรหัสผ่านใหม่ไปยังอีเมล ${managingStudent.email} แล้ว`);
+      await adminSendUserPasswordReset(managingStudent.id, pw);
+      setNewPasswordDraft('');
+      setModalNotice(`ตั้งรหัสผ่านใหม่ให้ ${managingStudent.displayName} แล้ว แจ้งรหัสใหม่ให้เด็กใช้ล็อกอินด้วยชื่อผู้ใช้ได้เลย`);
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'ส่งอีเมลรีเซ็ตรหัสผ่านไม่สำเร็จ');
+      setModalError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านใหม่ไม่สำเร็จ');
     } finally {
       setModalBusy(null);
     }
@@ -1175,7 +1188,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                       <td className="px-3 py-2.5 text-slate-600">
                         <div>{shortenUserAgent(sess.userAgent)}</div>
                         <div className="font-mono text-[11px] text-slate-400 tabular-nums">
-                          {sess.ipAddress}
+                          IP: {sess.ipAddress && sess.ipAddress !== '-' ? sess.ipAddress : 'รอการเรียก API ครั้งถัดไป'}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-600 tabular-nums whitespace-nowrap">
@@ -1371,15 +1384,24 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={modalBusy === 'reset_pw'}
-                    onClick={() => void handleModalSendResetPassword()}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    ส่งลิงก์รีเซ็ตรหัสผ่าน
-                  </button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newPasswordDraft}
+                      onChange={(e) => setNewPasswordDraft(e.target.value)}
+                      placeholder="รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)"
+                      className="min-h-[34px] w-44 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-[#0F4C81]"
+                    />
+                    <button
+                      type="button"
+                      disabled={modalBusy === 'reset_pw'}
+                      onClick={() => void handleModalSetPassword()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {modalBusy === 'reset_pw' ? 'กำลังตั้งรหัส...' : 'ตั้งรหัสผ่านใหม่'}
+                    </button>
+                  </span>
 
                   <button
                     type="button"
