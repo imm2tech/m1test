@@ -112,13 +112,13 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
     pretestVenues,
   });
   const upcomingMilestones = timeline.milestones.filter((m) => m.status !== 'PASSED');
-  // สนาม pretest โรงเรียนเป้าหมายเป็นของรุ่น ป.6 ปีปัจจุบัน
-  // ป.4/ป.5 ไม่แสดงสนามของรุ่นพี่ เห็นเฉพาะปฏิทินรุ่นตัวเองระยะยาว
-  const visiblePretestVenues =
-    gate.grade.effectiveGrade === 'P6' ? pretestVenues : [];
+  // ปฏิทินสนามสอบ เส้นเวลา และเหตุการณ์ถัดไป แสดงเฉพาะบัญชี ป.6 เท่านั้น
+  // ป.4/ป.5 เหลือเฉพาะ Daily Pretest และแผนรายวันแบบสั้น ไม่นับถอยหลังสนามสอบ
+  const isP6 = gate.grade.effectiveGrade === 'P6';
+  const visiblePretestVenues = isP6 ? pretestVenues : [];
   const venueReminders = computeVenueReminders(timeline, visiblePretestVenues, checklist);
   const recommendations =
-    gate.grade.effectiveGrade === 'P6' ? recommendPretestTracks(subjectStats ?? []) : [];
+    isP6 ? recommendPretestTracks(subjectStats ?? []) : [];
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (
@@ -159,14 +159,21 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  ปฏิทินสนามสอบ ({gradeLabel})
-                  {timeline.nextExamVenue
-                    ? ` — สนามถัดไป ${timeline.nextExamVenue.labelTh} เหลือ ${timeline.nextExamVenue.daysRemaining} วัน`
-                    : onetCountdownLabel
-                      ? ` — ${onetCountdownLabel}`
-                      : ''}
+                  {isP6 ? (
+                    <>
+                      ปฏิทินสนามสอบ ({gradeLabel})
+                      {timeline.nextExamVenue
+                        ? ` — สนามถัดไป ${timeline.nextExamVenue.labelTh} เหลือ ${timeline.nextExamVenue.daysRemaining} วัน`
+                        : onetCountdownLabel
+                          ? ` — ${onetCountdownLabel}`
+                          : ''}
+                    </>
+                  ) : (
+                    <>แผนวันนี้ ({gradeLabel})</>
+                  )}
                 </span>
-                {timeline.venues
+                {isP6 &&
+                  timeline.venues
                   .filter((v) => v.examStatus !== 'PASSED')
                   .slice(0, 8)
                   .map((v) => (
@@ -185,7 +192,13 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
               </div>
               {!compact && (
                 <p className="text-xs text-slate-600 mt-1">
-                  {dual ? (
+                  {!isP6 ? (
+                    <>
+                      <strong>แผนรายวัน:</strong> ทำ Daily Pretest {gate.pretest.totalQuestions} ข้อ
+                      ผ่าน {gate.pretest.passScore}/{gate.pretest.totalQuestions} ข้อ
+                      แล้วฝึกจุดอ่อนต่ออีกนิด ไม่ต้องเร่งสนามสอบ
+                    </>
+                  ) : dual ? (
                     <>
                       <strong>แผนสองสนาม · {dual.focusLabelTh}:</strong> {dual.summaryTh}
                     </>
@@ -239,7 +252,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
         </div>
 
         {/* Exam timeline milestones */}
-        {!compact && upcomingMilestones.length > 0 && (
+        {isP6 && !compact && upcomingMilestones.length > 0 && (
           <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
             <button
               type="button"
