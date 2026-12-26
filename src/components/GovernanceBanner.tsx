@@ -112,8 +112,13 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
     pretestVenues,
   });
   const upcomingMilestones = timeline.milestones.filter((m) => m.status !== 'PASSED');
-  const venueReminders = computeVenueReminders(timeline, pretestVenues, checklist);
-  const recommendations = recommendPretestTracks(subjectStats ?? []);
+  // สนาม pretest โรงเรียนเป้าหมายเป็นของรุ่น ป.6 ปีปัจจุบัน
+  // ป.4/ป.5 ไม่แสดงสนามของรุ่นพี่ เห็นเฉพาะปฏิทินรุ่นตัวเองระยะยาว
+  const visiblePretestVenues =
+    gate.grade.effectiveGrade === 'P6' ? pretestVenues : [];
+  const venueReminders = computeVenueReminders(timeline, visiblePretestVenues, checklist);
+  const recommendations =
+    gate.grade.effectiveGrade === 'P6' ? recommendPretestTracks(subjectStats ?? []) : [];
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (
@@ -298,12 +303,12 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 ))}
               </div>
             )}
-            {showTimeline && pretestVenues.length > 0 && (
+            {showTimeline && visiblePretestVenues.length > 0 && (
               <div className="mt-3 space-y-2">
                 <p className="text-xs font-bold text-slate-800">
                   เช็กลิสต์สมัครสอบรายสนาม (เก็บในบัญชีนักเรียน)
                 </p>
-                {pretestVenues.map((venue) => {
+                {visiblePretestVenues.map((venue) => {
                   const state = checklist.find((c) => c.venueId === venue.id) ?? {
                     venueId: venue.id,
                     applied: false,

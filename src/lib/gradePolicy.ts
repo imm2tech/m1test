@@ -740,6 +740,8 @@ export function normalizePretestVenues(raw: unknown): PretestVenue[] {
 /**
  * ปฏิทินสนามสอบ ป.6 ปีการศึกษา 2569 (สอบปี 2570) ตามข้อมูลผู้ใช้ 26 ธ.ค. 2569
  * ป.5 เลื่อน +1 ปี ป.4 เลื่อน +2 ปี ตามรุ่นของเด็ก
+ * สนาม pretest โรงเรียนเป้าหมายเป็นของรุ่น ป.6 ปีปัจจุบัน แสดงเฉพาะบัญชี ป.6 เท่านั้น
+ * ป.4/ป.5 เห็นเฉพาะสนามหลักของรุ่นตัวเองระยะยาว (แอดมินดูทุกสนามใน Admin Center)
  * วันสอบหลักแก้ได้จาก settings (onet/m1Special/m1General) เหตุการณ์อื่นเลื่อนตามปีเดียวกัน
  */
 export function computeExamTimeline(
@@ -749,11 +751,21 @@ export function computeExamTimeline(
     m1SpecialExamDateP6?: string | null;
     m1ExamDateP6?: string | null;
     pretestVenues?: PretestVenue[] | null;
+    /**
+     * บังคับแสดงสนาม pretest โรงเรียนเป้าหมาย (สำหรับมุมมองแอดมินเท่านั้น)
+     * ค่าเริ่มต้น: แสดงเฉพาะบัญชี ป.6 เพราะสนาม pretest เป็นของรุ่น ป.6 ปีปัจจุบัน
+     * ป.4/ป.5 เห็นเฉพาะปฏิทินรุ่นตัวเอง (เลื่อนปีตามรุ่น) ไม่ปนสนามของรุ่นพี่
+     */
+    includePretestVenues?: boolean;
   } | null,
   now: Date | string | number = new Date()
 ): ExamTimeline {
   const gradeLevel = normalizeStudentGradeLevel(gradeLevelRaw, 'P6');
   const cohortYearOffset = gradeLevel === 'P4' ? 2 : gradeLevel === 'P5' ? 1 : 0;
+  const visiblePretestVenues =
+    (examDates?.includePretestVenues ?? gradeLevel === 'P6')
+      ? normalizePretestVenues(examDates?.pretestVenues ?? [])
+      : [];
   const todayYmd = getBangkokDateKey(now);
   const shift = (ymd: string) => shiftYearYmd(ymd, cohortYearOffset);
 
@@ -788,7 +800,7 @@ export function computeExamTimeline(
     { id: 'general-enroll', venueKey: 'M1_GENERAL', venueLabelTh: 'ห้องเรียนทั่วไป ม.1', kind: 'ENROLL', labelTh: 'มอบตัวห้องเรียนทั่วไป', date: shift('2027-04-03'), isExamDay: false },
   ];
 
-  for (const venue of normalizePretestVenues(examDates?.pretestVenues ?? [])) {
+  for (const venue of visiblePretestVenues) {
     const labelTh = `Pretest ${venue.schoolName}${venue.program ? ` ${venue.program}` : ''}`;
     const detailTh = formatPretestVenueDetailTh(venue);
     if (venue.applyStartDate || venue.applyEndDate) {
@@ -852,7 +864,7 @@ export function computeExamTimeline(
     { venueKey: 'M1_SPECIAL', labelTh: 'ห้องเรียนพิเศษ ม.1', examDate: specialExam },
     { venueKey: 'SPECIAL_PURPOSE', labelTh: 'โรงเรียนวัตถุประสงค์พิเศษ', examDate: purposeExam },
     { venueKey: 'M1_GENERAL', labelTh: 'ห้องเรียนทั่วไป ม.1', examDate: generalExam },
-    ...normalizePretestVenues(examDates?.pretestVenues ?? []).map((v) => ({
+    ...visiblePretestVenues.map((v) => ({
       venueKey: 'PRETEST' as ExamVenueKey,
       labelTh: `Pretest ${v.schoolName}${v.program ? ` ${v.program}` : ''}`,
       examDate: v.examDate,
@@ -913,7 +925,9 @@ export function computeVenueReminders(
 ): VenueReminder[] {
   const byId = new Map(checklist.map((c) => [c.venueId, c]));
   const reminders: VenueReminder[] = [];
-  for (const venue of normalizePretestVenues(venues)) {
+  // สนาม pretest เป็นของรุ่น ป.6 ปีปัจจุบัน ป.4/ป.5 ไม่ต้องเตือนสมัคร/เลขที่นั่ง
+  const visibleVenues = timeline.gradeLevel === 'P6' ? normalizePretestVenues(venues) : [];
+  for (const venue of visibleVenues) {
     const labelTh = `Pretest ${venue.schoolName}${venue.program ? ` ${venue.program}` : ''}`;
     const state = byId.get(venue.id);
     const applyEnd = venue.applyEndDate ?? venue.applyStartDate;
