@@ -22,8 +22,6 @@ import {
   logoutSession,
   registerWithEmailPassword,
   reloadEmailVerificationStatus,
-  resendVerificationEmail,
-  claimOwnerPassword,
 } from '../lib/authClient';
 import {
   DEPLOYMENT_OWNER_EMAIL,
@@ -87,9 +85,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regPassword, setRegPassword] = useState('');
   const [parentalConsent, setParentalConsent] = useState(false);
 
-  // Recovery form
-  const [resetEmail, setResetEmail] = useState('');
-
   const handleAuthResult = (res: PersistentAuthResult) => {
     if (res.user) {
       setPendingVerifyEmail(null);
@@ -135,28 +130,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       handleAuthResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const [ownerSetupCode, setOwnerSetupCode] = useState('');
-  const [ownerNewPassword, setOwnerNewPassword] = useState('');
-
-  const handleClaimOwnerPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const res = await claimOwnerPassword({
-        identifier: resetEmail,
-        setupCode: ownerSetupCode,
-        newPassword: ownerNewPassword,
-      });
-      handleAuthResult(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านครั้งแรกไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -212,25 +185,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
         handleAuthResult(res);
       } else {
         setError(
-          'บัญชีนี้ยังไม่ได้รับการยืนยันอีเมล และยังไม่ได้รับอนุมัติจากผู้ดูแลระบบ กรุณาคลิกลิงก์ในอีเมล หรือแจ้งผู้ดูแลระบบ (ADMIN) กดอนุมัติในหน้า Admin Center แล้วกดปุ่มนี้อีกครั้ง'
+          'บัญชียังรอผู้ดูแลระบบอนุมัติ กรุณาแจ้งผู้ดูแลระบบ (ADMIN) กดอนุมัติในหน้า Admin Center แล้วกดปุ่มนี้อีกครั้ง'
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ตรวจสอบสถานะอีเมลไม่สำเร็จ');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      await resendVerificationEmail();
-      setNotice('ส่งลิงก์ยืนยันอีเมลใหม่เรียบร้อยแล้ว กรุณาตรวจสอบกล่องจดหมาย (และโฟลเดอร์ Spam)');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'ส่งอีเมลยืนยันไม่สำเร็จ');
+      setError(err instanceof Error ? err.message : 'ตรวจสอบสถานะการอนุมัติไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -316,7 +275,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <div className="flex items-center gap-2.5 text-[#0F4C81]">
             <MailCheck className="h-6 w-6 shrink-0" />
             <h1 className="text-lg font-bold text-slate-900">
-              รอการยืนยันอีเมล หรือรอแอดมินอนุมัติ
+              รอผู้ดูแลระบบอนุมัติบัญชี
             </h1>
           </div>
           <p className="text-xs leading-relaxed text-slate-600">
@@ -329,13 +288,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
           <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-700 space-y-1.5">
             <div>
-              <span className="font-semibold text-[#0F4C81]">วิธีที่ 1 (ยืนยันเอง):</span>{' '}
-              เปิดกล่องจดหมายอีเมลของคุณ (หรือโฟลเดอร์ Spam) แล้วคลิกลิงก์ยืนยัน
-            </div>
-            <div>
-              <span className="font-semibold text-[#0F4C81]">วิธีที่ 2 (ให้แอดมินอนุมัติ):</span>{' '}
-              หากใช้อีเมลที่ไม่ได้เปิดรับจดหมาย แจ้งผู้ดูแลระบบ (ADMIN / SUPER_ADMIN) กดปุ่ม{' '}
-              <span className="font-semibold text-emerald-700">อนุมัติเข้าใช้งาน</span> ในหน้า Admin Center ได้เลย
+              แจ้งผู้ดูแลระบบ (ADMIN / SUPER_ADMIN) ให้กดปุ่ม{' '}
+              <span className="font-semibold text-emerald-700">อนุมัติเข้าใช้งาน</span>{' '}
+              ในหน้า Admin Center จากนั้นกลับมากดปุ่มตรวจสอบสถานะด้านล่าง ระบบไม่มีลิงก์ยืนยันทางอีเมล
             </div>
           </div>
 
@@ -359,18 +314,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
             className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-            ตรวจสอบสถานะอนุมัติ / ยืนยันอีเมล → เข้าสู่ระบบ
+            ตรวจสอบสถานะการอนุมัติ → เข้าสู่ระบบ
           </button>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleResendVerification()}
-              className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              ส่งลิงก์อีเมลอีกครั้ง
-            </button>
+          <div>
             <button
               type="button"
               disabled={busy}
@@ -397,7 +344,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {APP_BRAND_NAME}
           </h1>
           <p className="mt-1 text-xs text-slate-600">
-            เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน ข้อมูลนักเรียนแยกเก็บรายบุคคลในฐานข้อมูลถาวร และจัดการสิทธิ์ผู้ปกครอง/ผู้ดูแลระบบ
+            เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน ข้อมูลนักเรียนแยกเก็บรายบุคคลในฐานข้อมูลถาวร Turso และจัดการสิทธิ์ผู้ปกครอง/ผู้ดูแลระบบ
           </p>
         </div>
 
@@ -442,7 +389,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 tab === 'recovery' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
-              รีเซ็ตรหัสผ่าน
+              ลืมรหัสผ่าน
             </button>
           </div>
 
@@ -468,16 +415,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="mt-5 space-y-4">
               <form onSubmit={handlePasswordLogin} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ หรือ อีเมล</label>
+                  <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้</label>
                   <input
                     required
-                    type="text" autoComplete="username"
-                    autoComplete="email"
+                    type="text"
+                    autoComplete="username"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="student@example.com"
+                    placeholder="เช่น student_m1"
                     className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    ใช้ชื่อผู้ใช้ที่ผู้ดูแลระบบตั้งให้ (บัญชีเดิมใช้อีเมลที่ลงทะเบียนไว้แทนได้)
+                  </p>
                 </div>
 
                 <div>
@@ -512,18 +462,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </button>
               </form>
 
-              {/* Verified Deployment Owner First-Time SUPER_ADMIN Setup Shortcut */}
-              <div className="border-t border-slate-100 pt-3 text-center">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setTab('recovery')}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#0F4C81]"
-                >
-                  <Crown className="h-3.5 w-3.5" />
-                  เจ้าของระบบตั้งรหัสผ่านครั้งแรก (ใช้รหัสตั้งค่า OWNER_SETUP_CODE)
-                </button>
-              </div>
             </div>
           )}
 
@@ -569,7 +507,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         [
                           { key: 'P4', label: 'ป.4 (สอบปี 2029)' },
                           { key: 'P5', label: 'ป.5 (สอบปี 2028)' },
-                          { key: 'P6', label: 'ป.6 (สอบ 20 มี.ค. 2027)' },
+                          { key: 'P6', label: 'ป.6 (สอบ ม.1 ปี 2570)' },
                         ] as const
                       ).map((g) => (
                         <button
@@ -665,62 +603,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
               >
                 <UserPlus className="h-4 w-4" />
-                {busy ? 'กำลังสร้างบัญชี...' : 'สมัครสมาชิกด้วยอีเมล'}
+                {busy ? 'กำลังสร้างบัญชี...' : 'สมัครสมาชิก'}
               </button>
             </form>
           )}
 
-          {/* TAB 3: OWNER FIRST PASSWORD / RECOVERY NOTE */}
+          {/* TAB 3: FORGOT PASSWORD — contact admin (no self-service reset) */}
           {tab === 'recovery' && (
-            <form onSubmit={handleClaimOwnerPassword} className="mt-5 space-y-3.5">
-              <p className="text-xs text-slate-600">
-                ระบบใหม่ไม่มีลิงก์รีเซ็ตรหัสผ่านทางอีเมล ผู้ใช้ทั่วไปให้ผู้ดูแลระบบตั้งรหัสผ่านใหม่ให้ใน Admin Center
-                ส่วนเจ้าของระบบที่ยังไม่เคยตั้งรหัสผ่านในระบบใหม่ ใช้ฟอร์มนี้พร้อมรหัสตั้งค่า OWNER_SETUP_CODE ที่ตั้งไว้บนเซิร์ฟเวอร์
-              </p>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ หรือ อีเมลเจ้าของระบบ</label>
-                <input
-                  required
-                  type="text"
-                  autoComplete="username"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="username หรือ email@example.com"
-                  className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">รหัสตั้งค่าครั้งแรก (OWNER_SETUP_CODE)</label>
-                <input
-                  required
-                  type="password"
-                  value={ownerSetupCode}
-                  onChange={(e) => setOwnerSetupCode(e.target.value)}
-                  placeholder="••••••••"
-                  className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)</label>
-                <input
-                  required
-                  type="password"
-                  autoComplete="new-password"
-                  value={ownerNewPassword}
-                  onChange={(e) => setOwnerNewPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
+            <div className="mt-5 space-y-3.5">
+              <div className="flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50 p-3.5 text-xs leading-relaxed text-sky-900">
+                <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="space-y-1.5">
+                  <p className="font-semibold">ระบบไม่มีการรีเซ็ตรหัสผ่านเองทางอีเมล</p>
+                  <p>
+                    หากลืมรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบ (ADMIN / SUPER_ADMIN)
+                    แจ้งชื่อผู้ใช้ของคุณ ผู้ดูแลระบบจะตั้งรหัสผ่านใหม่ให้ในหน้า Admin Center
+                    จากนั้นเข้าสู่ระบบด้วยรหัสผ่านใหม่ได้ทันที
+                  </p>
+                </div>
               </div>
               <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                type="button"
+                onClick={() => {
+                  setTab('login');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
               >
-                <KeyRound className="h-4 w-4" />
-                {busy ? 'กำลังตั้งรหัสผ่าน...' : 'ตั้งรหัสผ่านครั้งแรกและเข้าสู่ระบบ'}
+                <LogIn className="h-4 w-4" />
+                กลับไปเข้าสู่ระบบ
               </button>
-            </form>
+            </div>
           )}
         </div>
 
