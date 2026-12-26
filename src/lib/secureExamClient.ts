@@ -475,11 +475,13 @@ export async function saveSecureExamAnswer(
     elapsedSec?: number;
     currentIndex?: number;
     reveal?: boolean;
+    guidedRetryEligible?: boolean;
   }
 ): Promise<{
   ok: boolean;
   attempt: QuestionAttempt;
   updatedAt?: string;
+  guidedRetryPrompt?: boolean;
   revealed?: RevealedAnswerDetail;
   nextQuestion?: Question;
   adaptiveState?: AdaptiveSessionState;

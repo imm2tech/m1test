@@ -18,6 +18,7 @@ import type {
   ExamIntegritySummary,
   ExamModeType,
   ExamSession,
+  GuidedFunModeTier,
   IntegrityEventInput,
   IntegrityEvidenceEvent,
   IntegrityEvidenceType,
@@ -30,6 +31,7 @@ import type {
   UnseenShortfallNotice,
   UnseenShortfallResolution,
 } from '../src/types/exam.ts';
+import { resolveGuidedFunMode } from '../src/lib/guidedFunModeEngine.ts';
 import {
   classifyAttemptEvidence,
   gradeRuleBasedAnswer,
@@ -717,12 +719,28 @@ function parsePausedDurationFromIntegrityJson(raw: string | null | undefined): n
   return 0;
 }
 
+function parseGuidedFunModeFromIntegrityJson(
+  raw: string | null | undefined
+): GuidedFunModeTier | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { __guidedFunMode?: unknown };
+    if (parsed?.__guidedFunMode === 'P4_FULL' || parsed?.__guidedFunMode === 'P5_PRACTICE') {
+      return parsed.__guidedFunMode;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
 function serializeIntegrityWithMeta(
   integrity: ExamIntegritySummary,
   unseenShortfall?: UnseenShortfallNotice,
   regradeHistory?: SessionRegradeRecord[],
   targetMeta?: TargetBlueprintMeta,
-  pausedDurationSec?: number
+  pausedDurationSec?: number,
+  guidedFunMode?: GuidedFunModeTier
 ): string {
   const hasRegrade = Array.isArray(regradeHistory) && regradeHistory.length > 0;
   const hasTarget = Boolean(
@@ -732,7 +750,7 @@ function serializeIntegrityWithMeta(
     typeof pausedDurationSec === 'number' && Number.isFinite(pausedDurationSec) && pausedDurationSec > 0
       ? Math.max(0, Math.min(86400, Math.floor(pausedDurationSec)))
       : 0;
-  if (!unseenShortfall && !hasRegrade && !hasTarget && safePaused === 0) {
+  if (!unseenShortfall && !hasRegrade && !hasTarget && safePaused === 0 && !guidedFunMode) {
     return JSON.stringify(integrity);
   }
   return JSON.stringify({
@@ -741,6 +759,7 @@ function serializeIntegrityWithMeta(
     ...(hasRegrade ? { __regradeHistory: regradeHistory } : {}),
     ...(hasTarget ? { __targetMeta: targetMeta } : {}),
     ...(safePaused > 0 ? { __pausedDurationSec: safePaused } : {}),
+    ...(guidedFunMode ? { __guidedFunMode: guidedFunMode } : {}),
   });
 }
 
@@ -1006,11 +1025,14 @@ function rowToExamSession(
   const regradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
   const targetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
   const pausedDurationSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
+  const guidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
   const adaptiveState = parseAdaptiveState(row.adaptive_meta_json);
   const deadlineAt = computeServerDeadlineIso(row);
   return {
     id: row.id,
     mode: row.mode,
+    isSecureMode: Boolean(row.is_secure_mode),
+    ...(guidedFunMode ? { guidedFunMode } : {}),
     title: row.title,
     subjectFilter: row.subject_filter,
     questionIds: JSON.parse(row.question_ids_json) as string[],
@@ -2117,16 +2139,28 @@ export function createSecureExamRouter(
         }
       }
 
-      const secureMode = isSecureExamMode(mode);
+      // Progressive Guided Fun Mode policy (P.4 -> Daily Pretest + Practice; P.5 -> Practice only; P.6 -> unchanged)
+      const effectiveGradeForGuided =
+        studentGradeRecord?.effectiveGrade ?? (gradeLevel !== 'all' ? gradeLevel : 'P6');
+      const guidedFunMode = resolveGuidedFunMode({
+        gradeLevel: effectiveGradeForGuided,
+        mode,
+      });
+      // For P.4 Daily Pretest (P4_FULL), unlock interactive guided mode (non-secure) so concept cues,
+      // 3-step hints, 1 pre-reveal retry, and immediate explanations work cleanly.
+      // P.5/P.6 Daily Pretest and all formal exams remain secureMode = true.
+      const secureMode = guidedFunMode ? false : isSecureExamMode(mode);
       const nowIso = new Date().toISOString();
       const sessionId = `SES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const title = sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
       const baseTimeLimitSec =
-        typeof req.body?.timeLimitSec === 'number' && req.body.timeLimitSec > 0
-          ? Math.min(14400, Math.floor(req.body.timeLimitSec))
-          : mode === 'full_mock'
-            ? 120 * 60
-            : null;
+        guidedFunMode === 'P4_FULL' && mode === 'daily_pretest'
+          ? null
+          : typeof req.body?.timeLimitSec === 'number' && req.body.timeLimitSec > 0
+            ? Math.min(14400, Math.floor(req.body.timeLimitSec))
+            : mode === 'full_mock'
+              ? 120 * 60
+              : null;
       // Scale time proportionally when user confirms fewer unseen-only questions
       const timeLimitSec =
         baseTimeLimitSec !== null &&
@@ -2170,7 +2204,9 @@ export function createSecureExamRouter(
         initialIntegrity,
         unseenShortfall,
         undefined,
-        targetMeta
+        targetMeta,
+        undefined,
+        guidedFunMode
       );
 
       db.prepare(`
@@ -2806,8 +2842,10 @@ export function createSecureExamRouter(
       selectedIndex !== null ||
       (textAnswer !== null && textAnswer.length > 0) ||
       hasStructuredAnswerValue(structuredAnswer);
+    const guidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
     const prevHadReveal =
-      Boolean(prevAttempt.firstAttempt) || (prevAttempt.revealEvents?.length ?? 0) > 0;
+      (prevAttempt.revealEvents?.length ?? 0) > 0 ||
+      (Boolean(prevAttempt.firstAttempt) && !prevAttempt.guidedRetryPending);
 
     const choiceOrders = parseChoiceOrders(row.choice_orders_json);
     const perm = choiceOrders[questionId];
@@ -2816,9 +2854,11 @@ export function createSecureExamRouter(
     // NEVER allow switching the scored answer afterward (prevents random-clicking then picking the green answer for 100%).
     if (!isSecure && prevHadReveal) {
       const lockedIsCorrect =
-        typeof prevAttempt.firstAttempt?.isCorrect === 'boolean'
-          ? prevAttempt.firstAttempt.isCorrect
-          : evaluateSingleAttempt(question, prevAttempt, perm);
+        guidedFunMode && (prevAttempt.retryCount ?? 0) > 0 && !prevAttempt.isRetryAfterReveal
+          ? evaluateSingleAttempt(question, prevAttempt, perm)
+          : typeof prevAttempt.firstAttempt?.isCorrect === 'boolean'
+            ? prevAttempt.firstAttempt.isCorrect
+            : evaluateSingleAttempt(question, prevAttempt, perm);
       const lockedAttempt: QuestionAttempt = {
         ...prevAttempt,
         isCorrect: lockedIsCorrect,
@@ -2857,7 +2897,8 @@ export function createSecureExamRouter(
           preservedShortfall,
           preservedRegradeHistory,
           preservedTargetMeta,
-          preservedPausedSec
+          preservedPausedSec,
+          guidedFunMode
         ),
         nowIso,
         sessionId
@@ -2906,45 +2947,78 @@ export function createSecureExamRouter(
     };
 
     let revealed: RevealedAnswerDetail | null = null;
+    let guidedRetryPrompt = false;
 
-    // Practice / Learning / Weak / Wrong / Adaptive may reveal answer ONLY AFTER submitting an answer
+    // Practice / Learning / Weak / Wrong / Adaptive (and P.4 Guided Daily Pretest) may reveal answer ONLY AFTER submitting an answer
     if (!isSecure && hasAnswer && req.body?.reveal !== false) {
       const isCorrect = evaluateSingleAttempt(question, nextAttempt, perm);
       nextAttempt.isCorrect = isCorrect;
 
-      // P2-ATTEMPT: Preserve immutable firstAttempt snapshot on first Practice reveal
-      if (!prevAttempt.firstAttempt) {
+      // Progressive Guided Fun Mode (P.4 / P.5): on 1st wrong answer, withhold the answer key and grant
+      // exactly 1 pre-reveal retry chance with auto-opened Hint Step 1 (like MathFunLab).
+      if (
+        guidedFunMode &&
+        !prevAttempt.firstAttempt &&
+        !prevAttempt.guidedRetryPending &&
+        !isCorrect &&
+        req.body?.guidedRetryEligible === true
+      ) {
+        const guidedHintsUsed = Math.max(1, hintsUsedCount) as 0 | 1 | 2 | 3;
+        nextAttempt.hintsUsedCount = guidedHintsUsed;
         nextAttempt.firstAttempt = {
           selectedIndex,
           textAnswer,
           structuredAnswer,
-          isCorrect,
+          isCorrect: false,
           confidence,
-          hintsUsedCount,
+          hintsUsedCount: guidedHintsUsed,
           recordedAt: nowIso,
         };
+        nextAttempt.guidedRetryPending = true;
+        nextAttempt.guidedFirstWrongIndex = selectedIndex;
+        guidedRetryPrompt = true;
+      } else {
+        // P2-ATTEMPT: Preserve immutable firstAttempt snapshot on first Practice reveal
+        if (!prevAttempt.firstAttempt) {
+          nextAttempt.firstAttempt = {
+            selectedIndex,
+            textAnswer,
+            structuredAnswer,
+            isCorrect,
+            confidence,
+            hintsUsedCount,
+            recordedAt: nowIso,
+          };
+        }
+        if (prevAttempt.guidedRetryPending) {
+          nextAttempt.guidedRetryPending = false;
+          nextAttempt.guidedFirstWrongIndex = prevAttempt.guidedFirstWrongIndex ?? null;
+          nextAttempt.retryCount = (prevAttempt.retryCount ?? 0) + 1;
+          nextAttempt.isRetryAfterReveal = false;
+          nextAttempt.hintsUsedCount = Math.max(1, hintsUsedCount) as 0 | 1 | 2 | 3;
+        }
+        const evClass = classifyAttemptEvidence(nextAttempt, {
+          isCorrectOverride: isCorrect,
+          isTextInput: (question.questionType ?? 'mcq') !== 'mcq',
+        });
+        nextAttempt.evidenceStatus = evClass.evidenceStatus;
+        nextAttempt.needsVerification = evClass.needsVerification;
+
+        const prevReveals = Array.isArray(prevAttempt.revealEvents) ? prevAttempt.revealEvents : [];
+        nextAttempt.revealEvents = [
+          ...prevReveals.slice(-9),
+          { kind: 'explanation', at: nowIso },
+        ];
+
+        revealed = {
+          questionId: question.id,
+          isCorrect,
+          correctIndex: getDisplayedCorrectIndex(question.correctIndex, perm),
+          acceptedAnswers: question.acceptedAnswers,
+          explanation: question.explanation,
+          explanation_illustration_data: question.explanation_illustration_data,
+        };
       }
-      const evClass = classifyAttemptEvidence(nextAttempt, {
-        isCorrectOverride: isCorrect,
-        isTextInput: (question.questionType ?? 'mcq') !== 'mcq',
-      });
-      nextAttempt.evidenceStatus = evClass.evidenceStatus;
-      nextAttempt.needsVerification = evClass.needsVerification;
-
-      const prevReveals = Array.isArray(prevAttempt.revealEvents) ? prevAttempt.revealEvents : [];
-      nextAttempt.revealEvents = [
-        ...prevReveals.slice(-9),
-        { kind: 'explanation', at: nowIso },
-      ];
-
-      revealed = {
-        questionId: question.id,
-        isCorrect,
-        correctIndex: getDisplayedCorrectIndex(question.correctIndex, perm),
-        acceptedAnswers: question.acceptedAnswers,
-        explanation: question.explanation,
-        explanation_illustration_data: question.explanation_illustration_data,
-      };
     }
 
     attempts[questionId] = nextAttempt;
@@ -3083,6 +3157,7 @@ export function createSecureExamRouter(
       attempt: nextAttempt,
       speedViolation: isSub300msSpeedViolation,
       updatedAt: nowIso,
+      ...(guidedRetryPrompt ? { guidedRetryPrompt: true } : {}),
       ...(revealed ? { revealed } : {}),
       ...(nextQuestionPayload ? { nextQuestion: nextQuestionPayload } : {}),
       ...(adaptiveStateOut ? { adaptiveState: adaptiveStateOut } : {}),
@@ -3442,6 +3517,7 @@ export function createSecureExamRouter(
     const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
     const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
     const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+    const preservedGuidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
     const prevPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
     const nextPausedSec =
       row.is_secure_mode === 1
@@ -3464,7 +3540,8 @@ export function createSecureExamRouter(
         preservedShortfall,
         preservedRegradeHistory,
         preservedTargetMeta,
-        nextPausedSec
+        nextPausedSec,
+        preservedGuidedFunMode
       ),
       nowIso,
       sessionId
@@ -3660,6 +3737,7 @@ export function createSecureExamRouter(
         const gradedAttempts: Record<string, QuestionAttempt> = {};
         const revealedAnswers: Record<string, RevealedAnswerDetail> = {};
 
+        const guidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
         for (const qId of questionIds) {
           const q = qMap.get(qId);
           const perm = choiceOrders[qId];
@@ -3678,8 +3756,16 @@ export function createSecureExamRouter(
           };
           // In non-secure practice modes where answers are revealed immediately, strictly grade
           // against the immutable firstAttempt snapshot so switching answers after reveal never inflates scores.
+          // Exception: P.4/P.5 Progressive Guided Fun Mode grants 1 pre-reveal retry with hint (before answer key is shown),
+          // while preserving firstAttempt.isCorrect = false and hintsUsedCount >= 1 for honest parent/teacher analytics.
+          const usedPreRevealGuidedRetry = Boolean(
+            guidedFunMode &&
+              (att.retryCount ?? 0) > 0 &&
+              !att.isRetryAfterReveal &&
+              !att.guidedRetryPending
+          );
           const effectiveAtt: QuestionAttempt =
-            !row.is_secure_mode && att.firstAttempt
+            !row.is_secure_mode && att.firstAttempt && !usedPreRevealGuidedRetry
               ? {
                   ...att,
                   selectedIndex: att.firstAttempt.selectedIndex,
@@ -3838,6 +3924,7 @@ export function createSecureExamRouter(
         const preservedShortfall = parseShortfallMetaFromIntegrityJson(row.integrity_json);
         const preservedRegradeHistory = parseRegradeHistoryFromIntegrityJson(row.integrity_json);
         const preservedTargetMeta = parseTargetMetaFromIntegrityJson(row.integrity_json);
+        const preservedGuidedFunMode = parseGuidedFunModeFromIntegrityJson(row.integrity_json);
         const prevPausedSec = parsePausedDurationFromIntegrityJson(row.integrity_json);
         const finalPausedSec =
           row.is_secure_mode === 1
@@ -3864,7 +3951,8 @@ export function createSecureExamRouter(
             preservedShortfall,
             preservedRegradeHistory,
             preservedTargetMeta,
-            finalPausedSec
+            finalPausedSec,
+            preservedGuidedFunMode
           ),
           nowIso,
           nowIso,

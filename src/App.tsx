@@ -2136,8 +2136,9 @@ export default function App() {
       timeSpentSec: number;
       elapsedSec: number;
       currentIndex: number;
-    }): Promise<boolean> => {
-      if (!params.session.serverManaged) return true;
+      guidedRetryEligible?: boolean;
+    }): Promise<{ ok: boolean; guidedRetryPrompt?: boolean }> => {
+      if (!params.session.serverManaged) return { ok: true };
       try {
         const res = await saveSecureExamAnswer(params.session.id, {
           questionId: params.questionId,
@@ -2150,6 +2151,7 @@ export default function App() {
           timeSpentSec: params.timeSpentSec,
           elapsedSec: params.elapsedSec,
           currentIndex: params.currentIndex,
+          guidedRetryEligible: params.guidedRetryEligible,
         });
         if (res.nextQuestion) {
           mergeSessionQuestionsIntoMemory([res.nextQuestion]);
@@ -2190,7 +2192,7 @@ export default function App() {
             };
           }),
         }));
-        return true;
+        return { ok: true, guidedRetryPrompt: Boolean(res.guidedRetryPrompt) };
       } catch (err) {
         const typedErr = err as Error & { status?: number; code?: string };
         const msg =
@@ -2202,7 +2204,7 @@ export default function App() {
                 ? typedErr.message
                 : 'ไม่สามารถบันทึกคำตอบบนเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
-        return false;
+        return { ok: false };
       }
     },
     [mergeSessionQuestionsIntoMemory]
@@ -2627,22 +2629,25 @@ export default function App() {
   const handleStartDailyPretest = (count: number) => {
     setPretestFeedback(null);
     const activeGrade = normalizeGradeLevel(db.profile.grade);
-    const isLowerPrimary = activeGrade === 'P4' || activeGrade === 'P5';
+    const isP4 = activeGrade === 'P4';
+    const isLowerPrimary = isP4 || activeGrade === 'P5';
     const useAuthoritativeServer20 = count === 20 || isLowerPrimary;
     const qs = useAuthoritativeServer20 ? [] : buildDailyPretestQuestions(db, count);
     void launchServerExam({
       mode: 'daily_pretest',
       title: useAuthoritativeServer20
-        ? isLowerPrimary
-          ? `Daily Pretest ${GRADE_LEVEL_LABELS[activeGrade]} ตรงหลักสูตร (${count} ข้อ · ครบ 6 วิชา)`
-          : 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
+        ? isP4
+          ? `Daily Pretest ป.4 ปูพื้นฐานสนุก (${count} ข้อ · ครบ 6 วิชา)`
+          : isLowerPrimary
+            ? `Daily Pretest ${GRADE_LEVEL_LABELS[activeGrade]} ตรงหลักสูตร (${count} ข้อ · ครบ 6 วิชา)`
+            : 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
         : `Daily Pretest ประจำวัน (${count} ข้อ · ครบ 6 วิชา)`,
       subject: 'all',
       ...(isLowerPrimary ? { gradeLevel: activeGrade } : {}),
       count,
       questionIds:
         !useAuthoritativeServer20 && qs.length === count ? qs.map((q) => q.id) : undefined,
-      timeLimitSec: count * 75,
+      timeLimitSec: isP4 ? null : count * 75,
       perQuestionTargetSec: null,
     });
   };

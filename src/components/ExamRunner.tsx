@@ -27,6 +27,7 @@ import {
   TrendingDown,
   Target,
   BookOpen,
+  Sparkles,
 } from 'lucide-react';
 import {
   AttemptConfidence,
@@ -53,6 +54,10 @@ import {
   buildTopicMiniLesson,
   type TopicMiniLesson,
 } from '../lib/topicMiniLessonEngine';
+import {
+  buildGuidedVisualCue,
+  getGuidedFunBannerCopy,
+} from '../lib/guidedFunModeEngine';
 import { IntegrityEvidencePanel } from './IntegrityEvidencePanel';
 import {
   deriveThreeStepHints,
@@ -103,7 +108,8 @@ interface ExamRunnerProps {
     timeSpentSec: number;
     elapsedSec: number;
     currentIndex: number;
-  }) => Promise<boolean> | boolean | void;
+    guidedRetryEligible?: boolean;
+  }) => Promise<boolean | { ok: boolean; guidedRetryPrompt?: boolean }> | boolean | void;
   onSkipQuestion?: (params: {
     session: ExamSession;
     questionId: string;
@@ -151,7 +157,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   onExitToHub,
   onNavigateToLearningLab,
 }) => {
-  const secureMode = isSecureExamMode(session.mode) || Boolean(session.offlineEncryptedVault);
+  const secureMode =
+    typeof session.isSecureMode === 'boolean'
+      ? session.isSecureMode || Boolean(session.offlineEncryptedVault)
+      : (!session.guidedFunMode && isSecureExamMode(session.mode)) ||
+        Boolean(session.offlineEncryptedVault);
+  const isGuidedFunMode = Boolean(session.guidedFunMode && !secureMode);
+  const guidedBannerCopy = useMemo(
+    () => (isGuidedFunMode && session.guidedFunMode ? getGuidedFunBannerCopy(session.guidedFunMode, session.mode) : null),
+    [isGuidedFunMode, session.guidedFunMode, session.mode]
+  );
   const [offlinePinInput, setOfflinePinInput] = useState('');
   const [offlinePinError, setOfflinePinError] = useState<string | null>(null);
   const [offlineUnlocking, setOfflineUnlocking] = useState(false);
@@ -175,7 +190,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [strictGateCleared, setStrictGateCleared] = useState<boolean>(
-    () => !isSecureExamMode(session.mode) || session.status === 'completed'
+    () => !secureMode || session.status === 'completed'
   );
   const [fullscreenUnsupportedNote, setFullscreenUnsupportedNote] = useState<boolean>(false);
   const [idleRemainingSec, setIdleRemainingSec] = useState<number>(IDLE_LOCK_SECONDS);
@@ -543,7 +558,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       onUpdateSession(updated);
-      const shouldShowBanner = opts?.showBanner ?? isSecureExamMode(latest.mode);
+      const shouldShowBanner = opts?.showBanner ?? secureMode;
       if (alertText && shouldShowBanner) {
         setIntegrityAlert(alertText);
       }
@@ -760,10 +775,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     setIsViolationLocked(false);
     setFullscreenUnsupportedNote(false);
     setSelectedStrictPolicy(session.strictPolicy ?? 'log_only');
-    setStrictGateCleared(!isSecureExamMode(session.mode) || session.status === 'completed');
+    setStrictGateCleared(!secureMode || session.status === 'completed');
     lastActivityMsRef.current = Date.now();
     setIdleRemainingSec(IDLE_LOCK_SECONDS);
-  }, [session.id, session.mode, session.status, session.strictPolicy]);
+  }, [session.id, session.mode, session.status, session.strictPolicy, secureMode]);
 
   // 5-minute inactivity auto-lock strictly applies ONLY in opted-in supervised_strict mode (P2-TIME)
   useEffect(() => {
@@ -850,7 +865,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   // Sync numeric/short-answer input draft & progressive hint stage when navigating between questions
   useEffect(() => {
-    setRevealedHintStep((currentAttempt?.hintsUsedCount ?? 0) as 0 | 1 | 2 | 3);
+    const baseHints = (currentAttempt?.hintsUsedCount ?? 0) as 0 | 1 | 2 | 3;
+    setRevealedHintStep(
+      currentAttempt?.guidedRetryPending && baseHints < 1 ? 1 : baseHints
+    );
     setTextDraft(currentAttempt?.textAnswer ?? '');
   }, [session.currentIndex, currentQId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1087,8 +1105,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const isQuestionLockedAfterReveal = useCallback(
     (sess: ExamSession, qId: string): boolean => {
-      if (isSecureExamMode(sess.mode)) return false;
+      const sessSecure =
+        typeof sess.isSecureMode === 'boolean'
+          ? sess.isSecureMode || Boolean(sess.offlineEncryptedVault)
+          : (!sess.guidedFunMode && isSecureExamMode(sess.mode)) ||
+            Boolean(sess.offlineEncryptedVault);
+      if (sessSecure) return false;
       const att = sess.attempts[qId];
+      if (att?.guidedRetryPending && !sess.revealedAnswers?.[qId]) {
+        return false;
+      }
       return Boolean(
         sess.revealedAnswers?.[qId] ||
           att?.firstAttempt ||
@@ -1109,6 +1135,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
       if (!curAtt) return;
+      // In guided retry state, prevent clicking the exact same first wrong option again
+      if (curAtt.guidedRetryPending && curAtt.guidedFirstWrongIndex === choiceIdx) {
+        return;
+      }
       // Anti-switch lock: in instant-reveal practice modes, lock answer once revealed so kids cannot toggle to the green answer
       if (isQuestionLockedAfterReveal(latest, currentQId)) {
         const qNum = latest.currentIndex + 1;
@@ -1121,15 +1151,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       resetIdleTimer();
 
       const nowIso = new Date().toISOString();
+      const canTriggerGuidedRetry = Boolean(
+        isGuidedFunMode && !curAtt.firstAttempt && !curAtt.guidedRetryPending
+      );
       // Offline practice pool evaluates locally; protected server questions NEVER trust client correctness
       const isOfflinePractice =
         !latest.serverManaged &&
         currentQuestion.pool === 'OFFLINE_PRACTICE' &&
         typeof currentQuestion.correctIndex === 'number';
       const localCorrect = isOfflinePractice ? choiceIdx === currentQuestion.correctIndex : null;
+      const offlineGuidedRetry = Boolean(
+        isOfflinePractice && canTriggerGuidedRetry && localCorrect === false
+      );
 
       const nextRevealed =
-        isOfflinePractice && typeof currentQuestion.correctIndex === 'number'
+        isOfflinePractice && !offlineGuidedRetry && typeof currentQuestion.correctIndex === 'number'
           ? {
               ...(latest.revealedAnswers ?? {}),
               [currentQId]: {
@@ -1142,7 +1178,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             }
           : latest.revealedAnswers;
 
-      const hintsUsed = secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3);
+      const baseHintsUsed = secureMode ? 0 : ((curAtt.hintsUsedCount ?? revealedHintStep) as 0 | 1 | 2 | 3);
+      const hintsUsed = (offlineGuidedRetry ? Math.max(1, baseHintsUsed) : baseHintsUsed) as 0 | 1 | 2 | 3;
 
       const updated: ExamSession = {
         ...latest,
@@ -1161,6 +1198,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             skipped: false,
             isCorrect: localCorrect,
             answeredAt: nowIso,
+            ...(offlineGuidedRetry
+              ? {
+                  guidedRetryPending: true,
+                  guidedFirstWrongIndex: choiceIdx,
+                }
+              : curAtt.guidedRetryPending && isOfflinePractice
+                ? {
+                    guidedRetryPending: false,
+                    retryCount: (curAtt.retryCount ?? 0) + 1,
+                    isRetryAfterReveal: false,
+                  }
+                : {}),
             ...(isOfflinePractice && !curAtt.firstAttempt
               ? {
                   firstAttempt: {
@@ -1177,6 +1226,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           },
         },
       };
+      if (offlineGuidedRetry) {
+        setRevealedHintStep((prev) => (prev < 1 ? 1 : prev));
+        playWrongBuzz();
+      }
       triggerAutoSave(
         updated,
         latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
@@ -1250,12 +1303,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             timeSpentSec: curAtt.timeSpentSec,
             elapsedSec: updated.elapsedSec,
             currentIndex: updated.currentIndex,
+            guidedRetryEligible: canTriggerGuidedRetry,
           })
         )
-          .then((ok) => {
+          .then((result) => {
             if (seq !== saveSeqRef.current) return;
-            if (ok === false) {
+            const ok = typeof result === 'object' && result !== null ? result.ok : result !== false;
+            const promptedRetry =
+              typeof result === 'object' && result !== null && Boolean(result.guidedRetryPrompt);
+            if (!ok) {
               setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+            } else if (promptedRetry) {
+              setRevealedHintStep((prev) => (prev < 1 ? 1 : prev));
+              playWrongBuzz();
+              setSaveIndicator('saved', 'เปิดคำใบ้ขั้นที่ 1 ให้แล้ว — ลองตอบใหม่อีก 1 รอบนะ!', 3000);
             } else {
               setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
             }
@@ -1277,6 +1338,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       currentQuestion,
       isSpeedMode,
       secureMode,
+      isGuidedFunMode,
       revealedHintStep,
       onSaveAnswer,
       triggerAutoSave,
@@ -1285,6 +1347,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       resetIdleTimer,
       recordIntegrityEvent,
       antiGuessingPolicy,
+      isQuestionLockedAfterReveal,
     ]
   );
 
@@ -1323,6 +1386,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       latest.serverManaged ? 'กำลังบันทึกคำตอบ...' : 'บันทึกคำตอบในเครื่องแล้ว'
     );
     if (latest.serverManaged && onSaveAnswer) {
+      const canTriggerGuidedRetry = Boolean(
+        isGuidedFunMode && !curAtt.firstAttempt && !curAtt.guidedRetryPending
+      );
       const seq = ++saveSeqRef.current;
       void Promise.resolve(
         onSaveAnswer({
@@ -1337,12 +1403,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           timeSpentSec: curAtt.timeSpentSec,
           elapsedSec: updated.elapsedSec,
           currentIndex: updated.currentIndex,
+          guidedRetryEligible: canTriggerGuidedRetry,
         })
       )
-        .then((ok) => {
+        .then((result) => {
           if (seq !== saveSeqRef.current) return;
-          if (ok === false) {
+          const ok = typeof result === 'object' && result !== null ? result.ok : result !== false;
+          const promptedRetry =
+            typeof result === 'object' && result !== null && Boolean(result.guidedRetryPrompt);
+          if (!ok) {
             setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+          } else if (promptedRetry) {
+            setRevealedHintStep((prev) => (prev < 1 ? 1 : prev));
+            playWrongBuzz();
+            setSaveIndicator('saved', 'เปิดคำใบ้ขั้นที่ 1 ให้แล้ว — ลองแก้ไขคำตอบอีก 1 รอบนะ!', 3000);
           } else {
             setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
           }
@@ -1356,11 +1430,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     currentQId,
     textDraft,
     secureMode,
+    isGuidedFunMode,
     revealedHintStep,
     onSaveAnswer,
     triggerAutoSave,
     setSaveIndicator,
     resetIdleTimer,
+    isQuestionLockedAfterReveal,
   ]);
 
   const handleSubmitStructuredAnswer = useCallback(
@@ -1440,6 +1516,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       );
 
       if (latest.serverManaged && onSaveAnswer) {
+        const canTriggerGuidedRetry = Boolean(
+          isGuidedFunMode && !curAtt.firstAttempt && !curAtt.guidedRetryPending
+        );
         const seq = ++saveSeqRef.current;
         void Promise.resolve(
           onSaveAnswer({
@@ -1454,12 +1533,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             timeSpentSec: curAtt.timeSpentSec,
             elapsedSec: updated.elapsedSec,
             currentIndex: updated.currentIndex,
+            guidedRetryEligible: canTriggerGuidedRetry,
           })
         )
-          .then((ok) => {
+          .then((result) => {
             if (seq !== saveSeqRef.current) return;
-            if (ok === false) {
+            const ok = typeof result === 'object' && result !== null ? result.ok : result !== false;
+            const promptedRetry =
+              typeof result === 'object' && result !== null && Boolean(result.guidedRetryPrompt);
+            if (!ok) {
               setSaveIndicator('error', 'บันทึกคำตอบไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
+            } else if (promptedRetry) {
+              setRevealedHintStep((prev) => (prev < 1 ? 1 : prev));
+              playWrongBuzz();
+              setSaveIndicator('saved', 'เปิดคำใบ้ขั้นที่ 1 ให้แล้ว — ลองแก้ไขคำตอบอีก 1 รอบนะ!', 3000);
             } else {
               setSaveIndicator('saved', 'บันทึกบนเซิร์ฟเวอร์แล้ว', 2000);
             }
@@ -1474,11 +1561,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       currentQId,
       currentQuestion,
       secureMode,
+      isGuidedFunMode,
       revealedHintStep,
       onSaveAnswer,
       triggerAutoSave,
       setSaveIndicator,
       resetIdleTimer,
+      isQuestionLockedAfterReveal,
     ]
   );
 
@@ -2350,6 +2439,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   // Server-authorized revealed answer detail (ONLY populated in non-secure modes AFTER answering)
   const revealedForCurrent = !secureMode ? session.revealedAnswers?.[currentQId] : undefined;
+  const isGuidedRetryPending = Boolean(
+    isGuidedFunMode && currentAttempt.guidedRetryPending && !revealedForCurrent
+  );
+  const guidedCue = isGuidedFunMode ? buildGuidedVisualCue(currentQuestion) : null;
   const showInstantFeedback = Boolean(
     isPracticeInstant &&
       revealedForCurrent &&
@@ -2359,6 +2452,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   );
   const isAnswerLockedAfterReveal = Boolean(
     isPracticeInstant &&
+      !isGuidedRetryPending &&
       (showInstantFeedback ||
         Boolean(currentAttempt.firstAttempt) ||
         (currentAttempt.revealEvents?.length ?? 0) > 0)
@@ -2761,6 +2855,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </div>
         </div>
 
+        {guidedBannerCopy && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-gradient-to-r from-sky-50 via-indigo-50/60 to-emerald-50/50 px-3.5 py-2.5 text-xs text-slate-800">
+            <div className="flex items-start gap-2">
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#0F4C81]" />
+              <div>
+                <div className="font-bold text-[#0F4C81]">{guidedBannerCopy.titleTh}</div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                  {guidedBannerCopy.subtitleTh}
+                </div>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-md border border-sky-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F4C81]">
+              {guidedBannerCopy.badgeTh}
+            </span>
+          </div>
+        )}
+
         {session.unseenShortfall && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
             <span className="font-semibold">แจ้งสถานะความใหม่ของชุดข้อสอบ: </span>
@@ -3137,6 +3248,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     </div>
                   )}
 
+                {guidedCue && (
+                  <div
+                    className={`mt-4 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+                      guidedCue.accentTone === 'emerald'
+                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                        : guidedCue.accentTone === 'indigo'
+                          ? 'border-indigo-200 bg-indigo-50/70 text-indigo-950'
+                          : guidedCue.accentTone === 'amber'
+                            ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                            : guidedCue.accentTone === 'teal'
+                              ? 'border-teal-200 bg-teal-50/70 text-teal-950'
+                              : guidedCue.accentTone === 'violet'
+                                ? 'border-violet-200 bg-violet-50/70 text-violet-950'
+                                : 'border-sky-200 bg-sky-50/70 text-sky-950'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                        {guidedCue.badgeTh}
+                      </span>
+                      <span className="text-[11px] opacity-80">แนวทางคิดเบื้องต้น (ไม่สปอยล์เฉลย)</span>
+                    </div>
+                    <p className="mt-1.5 text-sm font-medium leading-snug">{guidedCue.cueTh}</p>
+                    <p className="mt-1 text-[11px] opacity-85">ทริกช่วยจำ: {guidedCue.tipTh}</p>
+                  </div>
+                )}
+
+                {isGuidedRetryPending && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                    <div className="flex items-start gap-2.5">
+                      <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <div>
+                        <div className="font-bold text-amber-900">
+                          เกือบถูกแล้ว! ได้สิทธิ์ลองแก้ตัวอีก 1 รอบก่อนเฉลย
+                        </div>
+                        <p className="mt-0.5 leading-relaxed text-amber-900/90">
+                          ระบบเปิดคำใบ้ขั้นที่ 1 ให้ด้านล่างแล้ว ลองอ่านคำใบ้แล้วเลือกคำตอบใหม่อีกครั้งนะ
+                          (ข้อที่ลองไปแล้วถูกพักไว้ให้สังเกตง่ายขึ้น)
+                        </p>
+                      </div>
+                    </div>
+                    {revealedHintStep < 2 && (
+                      <button
+                        type="button"
+                        onClick={handleRevealNextHint}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                      >
+                        <Lightbulb className="h-3.5 w-3.5 text-amber-600" />
+                        ขอคำใบ้ขั้นที่ 2 เพิ่ม
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {isPracticeInstant && revealedHintStep > 0 && (
                   <div className="mt-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-950">
                     <div className="flex items-center justify-between gap-2 font-semibold text-amber-900">
@@ -3249,6 +3415,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   )}
                   {currentQuestion.choices.map((choice, idx) => {
                     const isSelected = currentAttempt.selectedIndex === idx;
+                    const isFirstWrongGuidedChoice =
+                      isGuidedRetryPending && currentAttempt.guidedFirstWrongIndex === idx;
                     const isCorrectChoice =
                       showInstantFeedback && revealedForCurrent?.correctIndex === idx;
                     const isChoiceTemporarilyLocked =
@@ -3265,6 +3433,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       } else {
                         buttonClasses = 'border-slate-200 bg-slate-50/60 text-slate-500';
                       }
+                    } else if (isFirstWrongGuidedChoice) {
+                      buttonClasses = 'border-amber-300 bg-amber-50/70 text-amber-900/75 line-through';
                     } else if (isSelected) {
                       buttonClasses = 'border-[#0F4C81] bg-sky-50/80 text-slate-950 font-medium';
                     } else if (isChoiceTemporarilyLocked) {
@@ -3280,7 +3450,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           session.isPaused ||
                           isSubmitting ||
                           isAnswerLockedAfterReveal ||
-                          isChoiceTemporarilyLocked
+                          isChoiceTemporarilyLocked ||
+                          isFirstWrongGuidedChoice
                         }
                         onClick={() => handleSelectChoice(idx)}
                         className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors sm:text-base disabled:cursor-default ${buttonClasses}`}
@@ -3288,15 +3459,22 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         <div className="flex items-start gap-3">
                           <span
                             className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${
-                              isSelected
-                                ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
-                                : 'border-slate-300 bg-white text-slate-700'
+                              isFirstWrongGuidedChoice
+                                ? 'border-amber-400 bg-amber-200 text-amber-900'
+                                : isSelected
+                                  ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                                  : 'border-slate-300 bg-white text-slate-700'
                             }`}
                           >
                             {CHOICE_LABELS[idx]}
                           </span>
                           <span className="leading-snug">{choice}</span>
                         </div>
+                        {isFirstWrongGuidedChoice && (
+                          <span className="shrink-0 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 no-underline">
+                            ลองไปแล้ว
+                          </span>
+                        )}
                         {showInstantFeedback && isCorrectChoice && (
                           <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
                         )}
@@ -3459,9 +3637,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           <span>
                             {currentAttempt.isRetryAfterReveal
                               ? 'ตอบถูกต้อง (หลังฝึกซ้ำ)'
-                              : (currentAttempt.hintsUsedCount ?? 0) > 0
-                                ? `ตอบถูกต้อง (ใช้คำใบ้ ${currentAttempt.hintsUsedCount} ขั้น)`
-                                : 'ตอบถูกต้องด้วยตนเอง!'}
+                              : (currentAttempt.retryCount ?? 0) > 0 && isGuidedFunMode
+                                ? 'เก่งมาก! ตอบถูกต้องในรอบแก้ตัวพร้อมคำใบ้'
+                                : (currentAttempt.hintsUsedCount ?? 0) > 0
+                                  ? `ตอบถูกต้อง (ใช้คำใบ้ ${currentAttempt.hintsUsedCount} ขั้น)`
+                                  : 'ตอบถูกต้องด้วยตนเอง!'}
                           </span>
                         </>
                       ) : (

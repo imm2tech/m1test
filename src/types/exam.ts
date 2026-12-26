@@ -253,6 +253,13 @@ export function isSecureExamMode(mode: ExamModeType): boolean {
   return SECURE_EXAM_MODES.has(mode);
 }
 
+/**
+ * Progressive scaffolded fun mode tiers:
+ * - P4_FULL: P.4 gets MathFunLab-style concept cues, 3-step hints, 1 retry-with-hint & relaxed timer in Practice + Daily Pretest
+ * - P5_PRACTICE: P.5 gets guided concept cues, 3-step hints & 1 retry-with-hint in Practice/Wrong/Weak/Adaptive (Daily Pretest stays exam-ready)
+ */
+export type GuidedFunModeTier = 'P4_FULL' | 'P5_PRACTICE';
+
 export type ModuleKey =
   | 'dashboard'
   | 'math_fun_lab'
@@ -568,6 +575,10 @@ export interface QuestionAttempt {
   firstAttempt?: PracticeFirstAttemptSnapshot | null;
   retryCount?: number;
   isRetryAfterReveal?: boolean;
+  /** P4/P5 Guided Fun Mode: true after 1st wrong attempt while student gets 1 pre-reveal retry chance with hint */
+  guidedRetryPending?: boolean;
+  /** P4/P5 Guided Fun Mode: remembers the 1st wrong choice index so UI gently marks it during retry */
+  guidedFirstWrongIndex?: number | null;
   /** WP-04: Preserved original grading snapshot before any audited question withdrawal/regrade. */
   originalGradeSnapshot?: AttemptOriginalGradeSnapshot | null;
   /** WP-04: Set when this question was withdrawn as defective by an authorized admin. */
@@ -831,6 +842,10 @@ export interface ExamSession {
   avgTimePerQuestionSec: number;
   /** Server-authorized session flag (true for server-backed sessions) */
   serverManaged?: boolean;
+  /** Server-authoritative secure mode flag (false for P.4 Guided Daily Pretest so hints/retry work cleanly) */
+  isSecureMode?: boolean;
+  /** P4/P5 progressive scaffolded fun mode tier (undefined for P.6 and formal exams) */
+  guidedFunMode?: GuidedFunModeTier;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
   /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart or offline PIN unlock) */

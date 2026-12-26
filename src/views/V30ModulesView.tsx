@@ -22,6 +22,7 @@ import {
   X,
   Target,
   HelpCircle,
+  Sparkles,
 } from 'lucide-react';
 import {
   AppDatabase,
@@ -33,6 +34,7 @@ import {
   StudyPlanState,
   SubjectKey,
   TargetSchool,
+  normalizeGradeLevel,
 } from '../types/exam';
 import {
   buildDailyPretestQuestions,
@@ -202,6 +204,44 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
           >
             สลับเป็น {requiredTotalQuestions} ข้อ
           </button>
+        </div>
+      )}
+
+      {normalizeGradeLevel(db.profile.grade) === 'P4' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-950">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" />
+            <div>
+              <div className="font-bold text-teal-900">
+                โหมด ป.4 ปูพื้นฐานสนุก (ครบทั้ง 6 วิชา · ไม่บีบเวลา)
+              </div>
+              <p className="mt-0.5 leading-relaxed text-teal-900/90">
+                Daily Pretest สำหรับน้อง ป.4 ใช้แนวทางเดียวกับ “คณิตสนุกปูพื้นฐาน” ครบทุกวิชา — มีกรอบช่วยนึกหลักการก่อนตอบ คำใบ้ 3 ขั้น และหากตอบผิดรอบแรกจะได้สิทธิ์ลองแก้ตัวพร้อมคำใบ้อีก 1 รอบก่อนเฉลย
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-md border border-teal-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-800">
+            ป.4 · Guided Fun
+          </span>
+        </div>
+      )}
+
+      {normalizeGradeLevel(db.profile.grade) === 'P5' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <div className="font-bold text-amber-900">
+                โหมด ป.5 เตรียมความพร้อมก่อน ป.6 (Daily Pretest ฝึกทำเองแบบสนามสอบ)
+              </div>
+              <p className="mt-0.5 leading-relaxed text-amber-900/90">
+                Daily Pretest ของ ป.5 เป็นโหมดทำเองจริงเพื่อวัดความพร้อม (มีปุ่ม “ยังไม่เคยเรียนเรื่องนี้” พาไปอ่านหลักการก่อนได้) ส่วนในโหมดฝึกซ้อม/ทบทวน/จุดอ่อนทุกวิชาจะยังคงมีคำใบ้ 3 ขั้นและสิทธิ์ลองแก้ตัว 1 รอบให้ครบเหมือนเดิม
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-md border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900">
+            ป.5 · Exam Ready
+          </span>
         </div>
       )}
 

@@ -228,7 +228,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             : mode === 'speed'
               ? effectiveCount * speedSec
               : mode === 'daily_pretest'
-                ? effectiveCount * 75
+                ? gradeLevel === 'P4'
+                  ? null
+                  : effectiveCount * 75
                 : null,
       perQuestionTargetSec: mode === 'speed' ? speedSec : null,
       title: modeTitle,
@@ -356,6 +358,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
                 ครอบคลุมการคูณหารหลายหลัก เศษส่วน มุม-รูปสี่เหลี่ยม แรงโน้มถ่วง-สถานะของสาร ไวยากรณ์อังกฤษพื้นฐาน หลักภาษาไทย และตรรกะเบื้องต้น
               </p>
+              <p className="mt-1 text-[11px] font-medium text-teal-800">
+                โหมดฝึกทำ &amp; Daily Pretest ใช้ระบบ ป.4 ปูพื้นฐานสนุกครบ 6 วิชา (มีกรอบช่วยนึก + คำใบ้ 3 ขั้น + ลองแก้ตัว 1 รอบ)
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
@@ -433,6 +438,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
                 ครอบคลุมร้อยละ บัญญัติไตรยางศ์ ปริมาตรทรงสี่เหลี่ยม แรงเสียดทาน-เสียง-เมฆ Past Simple คำราชาศัพท์ สหกรณ์ และอนุกรมตัวเลข
+              </p>
+              <p className="mt-1 text-[11px] font-medium text-amber-900">
+                โหมดฝึกทำ/ทบทวน/จุดอ่อน มีระบบปูพื้นฐานสนุกครบ 6 วิชา (คำใบ้ 3 ขั้น + แก้ตัว 1 รอบ) ส่วน Daily Pretest &amp; สอบจับเวลาเป็นโหมดเตรียมสอบจริง
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
