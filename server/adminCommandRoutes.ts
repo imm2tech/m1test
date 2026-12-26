@@ -11,6 +11,7 @@ import {
   evaluateMathFoundationGate,
   normalizeMathFoundationProgress,
 } from '../src/lib/mathFunLabTypes.ts';
+import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
 import {
   getGlobalLiveControlFromDb,
   getUserControlFromDb,
@@ -93,7 +94,7 @@ interface ParsedExamEntry {
   }>;
 }
 
-function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
+async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
   const nowMs = Date.now();
   const twentyFourHoursAgoMs = nowMs - 24 * 60 * 60 * 1000;
   const fiveMinutesAgoMs = nowMs - 5 * 60 * 1000;
@@ -103,12 +104,7 @@ function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
 
   const globalControl = getGlobalLiveControlFromDb(db);
 
-  const allUsers = db
-    .prepare(
-      `SELECT id, username, email, display_name, role, status, auth_provider, created_at, last_login_at
-       FROM users ORDER BY created_at DESC`
-    )
-    .all() as Array<{
+  type CohortUserRow = {
     id: string;
     username: string;
     email: string;
@@ -116,9 +112,40 @@ function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
     role: string;
     status: string;
     auth_provider: string;
+    grade_level: string | null;
     created_at: string;
     last_login_at: string | null;
-  }>;
+  };
+  // Phase 3: accounts live in Turso. The legacy SQLite users table is
+  // ephemeral and empty after deploy, which made the overview show 0
+  // students/parents. Read the real user list from Turso, falling back to
+  // the legacy table only when Turso has no users (local dev).
+  let allUsers: CohortUserRow[] = [];
+  try {
+    const turso = await adminListTursoUsers();
+    allUsers = turso.users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      display_name: u.displayName,
+      role: u.role,
+      status: u.status,
+      auth_provider: u.authProvider,
+      grade_level: u.gradeLevel ?? null,
+      created_at: u.createdAt,
+      last_login_at: u.lastLoginAt,
+    }));
+  } catch {
+    allUsers = [];
+  }
+  if (allUsers.length === 0) {
+    allUsers = db
+      .prepare(
+        `SELECT id, username, email, display_name, role, status, auth_provider, NULL AS grade_level, created_at, last_login_at
+         FROM users ORDER BY created_at DESC`
+      )
+      .all() as CohortUserRow[];
+  }
 
   const activeSessionRows = db
     .prepare(
@@ -457,12 +484,20 @@ function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
       });
     }
 
+    if (u.status === 'PENDING_APPROVAL') {
+      riskFlags.push({ code: 'PENDING_APPROVAL', labelTh: 'รออนุมัติบัญชี', severity: 'high' });
+    }
+    if (u.status === 'SUSPENDED') {
+      riskFlags.push({ code: 'ACCOUNT_LOCKED', labelTh: 'บัญชีถูกล็อก/ระงับ', severity: 'high' });
+    }
+
     studentSummaries.push({
       id: u.id,
       username: u.username,
       displayName: u.display_name,
       email: u.email,
       status: u.status,
+      gradeLevel: u.grade_level === 'P4' || u.grade_level === 'P5' ? u.grade_level : 'P6',
       lastLoginAt: u.last_login_at,
       lastSeenAt,
       currentLabel: pres?.current_label ?? '',
@@ -556,6 +591,24 @@ function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
     },
     subjectSummary,
     students: studentSummaries,
+    pendingUsers: allUsers
+      .filter((u) => u.status === 'PENDING_APPROVAL')
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        displayName: u.display_name,
+        role: u.role,
+        status: u.status,
+        authProvider: u.auth_provider,
+        emailVerified: false,
+        parentalConsentAccepted: false,
+        parentalConsentAt: null,
+        gradeLevel: u.grade_level === 'P4' || u.grade_level === 'P5' ? u.grade_level : 'P6',
+        createdAt: u.created_at,
+        updatedAt: u.created_at,
+        lastLoginAt: u.last_login_at,
+      })),
     activeSessions,
   };
 }
@@ -674,9 +727,9 @@ export function createAdminCommandRouter(
   };
 
   // GET /api/admin/command/overview
-  router.get('/admin/command/overview', requireVerifiedAdmin, (req: AdminCmdReq, res: Response) => {
+  router.get('/admin/command/overview', requireVerifiedAdmin, async (req: AdminCmdReq, res: Response) => {
     try {
-      const snapshot = computeCohortSnapshot(db, req.authSessionId);
+      const snapshot = await computeCohortSnapshot(db, req.authSessionId);
       return res.json(snapshot);
     } catch (err) {
       return res.status(500).json({

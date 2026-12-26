@@ -25,6 +25,7 @@ import {
   adminSetUserRoleFirestore,
   adminSetUserStatusFirestore,
   adminSetUsernameFirestore,
+  adminSetUserEmailFirestore,
   adminUpdateUserDisplayNameFirestore,
   approveAdminQuestionFirestore,
   claimLegacyRecordsFirestore,
@@ -187,6 +188,8 @@ export const adminSendUserPasswordReset = (userId: string, newPassword?: string)
   adminSendUserPasswordResetFirestore(userId, newPassword);
 export const adminSetUsername = (userId: string, username: string) =>
   adminSetUsernameFirestore(userId, username);
+export const adminSetUserEmail = (userId: string, email: string) =>
+  adminSetUserEmailFirestore(userId, email);
 export const adminCreateUserWithPassword = (payload: {
   username: string;
   email: string;

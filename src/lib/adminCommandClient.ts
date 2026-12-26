@@ -275,100 +275,116 @@ export async function adminFetchCommandOverview(
 
   const fbUser = firebaseAuth?.currentUser;
   if (!fbUser) {
-    if (!serverOverview) {
-      // Phase 3: no Firebase. Build a graceful overview from Turso users
-      // instead of failing the whole panel with a red banner.
-      const users =
-        managedUsersInput && managedUsersInput.length > 0
-          ? managedUsersInput
-          : await adminListUsersFirestore()
-              .then((r) => r.users)
-              .catch(() => [] as AuthUser[]);
-      const students = users
-        .filter((u) => u.role === 'STUDENT')
-        .map((u) => ({
+    // Phase 3: no Firebase. Accounts live in Turso, so counts and the
+    // student list must come from the Turso user list (same source as
+    // Users & Roles). The legacy server overview reads an ephemeral
+    // SQLite table and can report 0 students after a deploy, so merge:
+    // Turso decides who exists and the KPI counts, the server row (when
+    // present) contributes exam/activity detail per student.
+    const users =
+      managedUsersInput && managedUsersInput.length > 0
+        ? managedUsersInput
+        : await adminListUsersFirestore()
+            .then((r) => r.users)
+            .catch(() => [] as AuthUser[]);
+    const serverStudentById = new Map(
+      (serverOverview?.students ?? []).map((row) => [row.id, row])
+    );
+    const activityById = new Map(
+      (activityOverview?.users ?? []).map((au) => [au.userId, au])
+    );
+    const dayAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+    const students = users
+      .filter((u) => u.role === 'STUDENT')
+      .map((u) => {
+        const srv = serverStudentById.get(u.id);
+        const act = activityById.get(u.id) as
+          | { isOnline?: boolean; activityState?: string; lastSeenAt?: string | null; currentLabel?: string }
+          | undefined;
+        const riskFlags: AdminStudentRiskFlag[] = [...(srv?.riskFlags ?? [])];
+        const hasFlag = (code: string) => riskFlags.some((f) => f.code === code);
+        if (u.status === 'PENDING_APPROVAL' && !hasFlag('PENDING_APPROVAL')) {
+          riskFlags.push({ code: 'PENDING_APPROVAL', labelTh: 'รออนุมัติบัญชี', severity: 'high' });
+        }
+        if (u.status === 'SUSPENDED' && !hasFlag('ACCOUNT_LOCKED')) {
+          riskFlags.push({ code: 'ACCOUNT_LOCKED', labelTh: 'บัญชีถูกล็อก/ระงับ', severity: 'high' });
+        }
+        if (!srv && !hasFlag('NO_EXAMS_YET')) {
+          riskFlags.push({ code: 'NO_EXAMS_YET', labelTh: 'ยังไม่เคยทำข้อสอบ', severity: 'medium' });
+        }
+        const lastSeenMs = parseTimeMs(act?.lastSeenAt || u.lastLoginAt);
+        if ((!lastSeenMs || lastSeenMs < Date.now() - 3 * 24 * 60 * 60 * 1000) && !hasFlag('INACTIVE_3D')) {
+          riskFlags.push({ code: 'INACTIVE_3D', labelTh: 'ไม่ได้เข้าเรียนเกิน 3 วัน', severity: 'medium' });
+        }
+        return {
           id: u.id,
           username: u.username || '',
           displayName: u.displayName || u.username || u.email,
           email: u.email,
           status: u.status,
           gradeLevel: normalizeGradeLevel((u as Partial<AuthUser>).gradeLevel),
-          isOnline: false,
-          activityState: 'OFFLINE',
-          lastLoginAt: u.lastLoginAt ?? null,
-          lastSeenAt: null,
-          currentLabel: '',
-          examCount: 0,
-          avgAccuracyPct: null,
-          mathAccuracyPct: null,
-          subjectAccuracies: { math: null, science: null, english: null, thai: null, social: null },
-          mathFoundationPassedUnits: 0,
-          mathFoundationCompleted: false,
-          mathFoundationBypassed: false,
-          englishFoundationPassedUnits: 0,
-          englishFoundationCompleted: false,
-          englishFoundationBypassed: false,
-          scienceFoundationPassedUnits: 0,
-          scienceFoundationCompleted: false,
-          scienceFoundationBypassed: false,
-          allFoundationsPassed: false,
-          gameRunsCount: 0,
-          coins: 0,
-          level: 1,
-          activeSessionCount: 0,
-          linkedParentCount: 0,
-          isLocked: false,
-          lockScope: 'NONE' as const,
-          lockReason: '',
-          speedAlerts7d: 0,
-          riskFlags: [],
-        }));
-      return {
-        generatedAt: new Date().toISOString(),
-        dataSource: 'server_only',
-        kpis: {
-          totalUsers: users.length,
-          totalStudents: students.length,
-          totalParents: users.filter((u) => u.role === 'PARENT').length,
-          activeLast24h: 0,
-          onlineNow: 0,
-          activeSessionsCount: 0,
-          pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
-          avgExamAccuracyPct: null,
-          totalCompletedExams: 0,
-          mathFoundationMandatory: false,
-          mathFoundationPassedCount: 0,
-          mathFoundationTotalStudents: students.length,
-          lockedAccountsCount: 0,
-          questionBankApproved: 0,
-          questionBankPending: 0,
-          speedAlerts7d: 0,
-        },
-        subjectSummary: [],
-        students,
-        pendingUsers: users.filter((u) => u.status === 'PENDING_APPROVAL'),
-        activeSessions: [],
-      };
-    }
+          isOnline: Boolean(act?.isOnline ?? srv?.isOnline),
+          activityState: act?.activityState || srv?.activityState || 'OFFLINE',
+          lastLoginAt: u.lastLoginAt ?? srv?.lastLoginAt ?? null,
+          lastSeenAt: act?.lastSeenAt ?? srv?.lastSeenAt ?? null,
+          currentLabel: act?.currentLabel || srv?.currentLabel || '',
+          examCount: srv?.examCount ?? 0,
+          avgAccuracyPct: srv?.avgAccuracyPct ?? null,
+          mathAccuracyPct: srv?.mathAccuracyPct ?? null,
+          subjectAccuracies:
+            srv?.subjectAccuracies ??
+            { math: null, science: null, english: null, thai: null, social: null },
+          mathFoundationPassedUnits: srv?.mathFoundationPassedUnits ?? 0,
+          mathFoundationCompleted: Boolean(srv?.mathFoundationCompleted),
+          mathFoundationBypassed: Boolean(srv?.mathFoundationBypassed),
+          englishFoundationPassedUnits: srv?.englishFoundationPassedUnits ?? 0,
+          englishFoundationCompleted: Boolean(srv?.englishFoundationCompleted),
+          englishFoundationBypassed: Boolean(srv?.englishFoundationBypassed),
+          scienceFoundationPassedUnits: srv?.scienceFoundationPassedUnits ?? 0,
+          scienceFoundationCompleted: Boolean(srv?.scienceFoundationCompleted),
+          scienceFoundationBypassed: Boolean(srv?.scienceFoundationBypassed),
+          allFoundationsPassed: Boolean(srv?.allFoundationsPassed),
+          gameRunsCount: srv?.gameRunsCount ?? 0,
+          coins: srv?.coins ?? 0,
+          level: srv?.level ?? 1,
+          activeSessionCount: srv?.activeSessionCount ?? 0,
+          linkedParentCount: srv?.linkedParentCount ?? 0,
+          isLocked: Boolean(srv?.isLocked) || u.status === 'SUSPENDED',
+          lockScope: srv?.lockScope || (u.status === 'SUSPENDED' ? ('FULL_APP' as const) : ('NONE' as const)),
+          lockReason: srv?.lockReason || '',
+          speedAlerts7d: srv?.speedAlerts7d ?? 0,
+          riskFlags,
+        };
+      });
+    const activeLast24h = users.filter((u) => {
+      const act = activityById.get(u.id) as { lastSeenAt?: string | null } | undefined;
+      return parseTimeMs(act?.lastSeenAt || u.lastLoginAt) >= dayAgoMs;
+    }).length;
     return {
-      ...serverOverview,
+      generatedAt: serverOverview?.generatedAt ?? new Date().toISOString(),
       dataSource: 'server_only',
-      pendingUsers: [],
-      students: serverOverview.students.map((s) => ({
-        ...s,
-        gradeLevel: normalizeGradeLevel((s as Partial<AdminCohortStudentRow>).gradeLevel),
-        isOnline: Boolean((s as Partial<AdminCohortStudentRow>).isOnline),
-        activityState: (s as Partial<AdminCohortStudentRow>).activityState || 'OFFLINE',
-        englishFoundationPassedUnits: (s as Partial<AdminCohortStudentRow>).englishFoundationPassedUnits ?? 0,
-        englishFoundationCompleted: Boolean((s as Partial<AdminCohortStudentRow>).englishFoundationCompleted),
-        englishFoundationBypassed: Boolean((s as Partial<AdminCohortStudentRow>).englishFoundationBypassed),
-        scienceFoundationPassedUnits: (s as Partial<AdminCohortStudentRow>).scienceFoundationPassedUnits ?? 0,
-        scienceFoundationCompleted: Boolean((s as Partial<AdminCohortStudentRow>).scienceFoundationCompleted),
-        scienceFoundationBypassed: Boolean((s as Partial<AdminCohortStudentRow>).scienceFoundationBypassed),
-        allFoundationsPassed: Boolean((s as Partial<AdminCohortStudentRow>).allFoundationsPassed),
-        lockScope: (s as Partial<AdminCohortStudentRow>).lockScope || (s.isLocked ? 'FULL_APP' : 'NONE'),
-        lockReason: (s as Partial<AdminCohortStudentRow>).lockReason || '',
-      })),
+      kpis: {
+        totalUsers: users.length,
+        totalStudents: students.length,
+        totalParents: users.filter((u) => u.role === 'PARENT').length,
+        activeLast24h: Math.max(activeLast24h, serverOverview?.kpis.activeLast24h ?? 0),
+        onlineNow: serverOverview?.kpis.onlineNow ?? students.filter((st) => st.isOnline).length,
+        activeSessionsCount: serverOverview?.kpis.activeSessionsCount ?? 0,
+        pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
+        avgExamAccuracyPct: serverOverview?.kpis.avgExamAccuracyPct ?? null,
+        totalCompletedExams: serverOverview?.kpis.totalCompletedExams ?? 0,
+        mathFoundationMandatory: serverOverview?.kpis.mathFoundationMandatory ?? false,
+        mathFoundationPassedCount: serverOverview?.kpis.mathFoundationPassedCount ?? 0,
+        mathFoundationTotalStudents: students.length,
+        lockedAccountsCount: students.filter((st) => st.isLocked).length,
+        questionBankApproved: serverOverview?.kpis.questionBankApproved ?? 0,
+        questionBankPending: serverOverview?.kpis.questionBankPending ?? 0,
+        speedAlerts7d: serverOverview?.kpis.speedAlerts7d ?? 0,
+      },
+      subjectSummary: serverOverview?.subjectSummary ?? [],
+      students,
+      pendingUsers: users.filter((u) => u.status === 'PENDING_APPROVAL'),
+      activeSessions: serverOverview?.activeSessions ?? [],
     };
   }
 

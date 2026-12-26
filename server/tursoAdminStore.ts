@@ -396,6 +396,47 @@ export async function adminSetUsername(
   return { ok: true, user: { ...target, username, updatedAt: now } };
 }
 
+export async function adminSetUserEmail(
+  actor: TursoAuthUser,
+  targetUid: string,
+  emailRaw: string,
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  const target = await requireTarget(targetUid, db);
+  assertCanManageTarget(actor, target);
+  const email = String(emailRaw || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+    throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+  }
+  if (target.email.trim().toLowerCase() === OWNER_EMAIL && email !== OWNER_EMAIL) {
+    throw new Error('ไม่สามารถเปลี่ยนอีเมลของบัญชีเจ้าของระบบได้');
+  }
+  if (email === OWNER_EMAIL && target.email.trim().toLowerCase() !== OWNER_EMAIL) {
+    throw new Error('อีเมลนี้สงวนไว้สำหรับบัญชีเจ้าของระบบ');
+  }
+  const dup = await db.execute({
+    sql: 'SELECT uid FROM users WHERE lower(email) = ? AND uid <> ? LIMIT 1',
+    args: [email, target.id],
+  });
+  if (dup.rows.length > 0) {
+    throw new Error('อีเมลนี้ถูกใช้แล้ว กรุณาใช้อีเมลอื่น');
+  }
+  const now = nowIso();
+  await db.execute({
+    sql: 'UPDATE users SET email = ?, email_verified = 0, updated_at = ? WHERE uid = ?',
+    args: [email, now, target.id],
+  });
+  await writeAudit(
+    db,
+    actor,
+    'ADMIN_SET_EMAIL',
+    target.id,
+    `Set email of ${target.username} from ${target.email} to ${email}`
+  );
+  return { ok: true, user: { ...target, email, emailVerified: false, updatedAt: now } };
+}
+
 /* ==================== AUDIT / SECURITY ==================== */
 
 function rowToAudit(row: Row) {

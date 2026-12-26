@@ -514,6 +514,15 @@ export async function adminSetUsernameFirestore(
     { method: 'POST', body: JSON.stringify({ username }) }
   );
 }
+export async function adminSetUserEmailFirestore(
+  userId: string,
+  email: string
+): Promise<{ ok: boolean; user: AuthUser }> {
+  return apiFetch<{ ok: boolean; user: AuthUser }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/email`,
+    { method: 'POST', body: JSON.stringify({ email }) }
+  );
+}
 export async function adminListParentLinksFirestore(): Promise<{
   links: AdminParentLinkRecord[];
 }> {

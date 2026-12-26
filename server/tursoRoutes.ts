@@ -27,6 +27,7 @@ import {
   adminDeleteUser,
   adminCreateUserRecord,
   adminSetUsername,
+  adminSetUserEmail,
   adminGetAuditLogs,
   adminGetSecuritySummary,
   adminGetStudentInsight,
@@ -485,6 +486,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/admin/users/:uid/username', requireFirebase, requireAdmin, handle(async (req, res) => {
     res.json(await adminSetUsername(req.tursoUser!, req.params.uid, req.body?.username));
+  }));
+
+  router.post('/admin/users/:uid/email', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUserEmail(req.tursoUser!, req.params.uid, req.body?.email));
   }));
 
   router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {

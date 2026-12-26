@@ -81,6 +81,7 @@ import {
   adminSetUserRole,
   adminSetUserStatus,
   adminSetUsername,
+  adminSetUserEmail,
   adminUpdateUserDisplayName,
   runSqliteToFirestoreMigration,
   superAdminDeleteUserAccount,
@@ -231,6 +232,12 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [editingUser, setEditingUser] = useState<AuthUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editUsername, setEditUsername] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('STUDENT');
+  const [editStatus, setEditStatus] = useState<AccountStatus>('ACTIVE');
+  const [editGrade, setEditGrade] = useState<'P4' | 'P5' | 'P6'>('P6');
+  const [detailMsg, setDetailMsg] = useState<string | null>(null);
+  const [detailErr, setDetailErr] = useState<string | null>(null);
   const [studentInsight, setStudentInsight] = useState<AdminStudentInsight | null>(null);
   const [loadingInsightUid, setLoadingInsightUid] = useState<string | null>(null);
   const [firestoreUsage, setFirestoreUsage] = useState<FirestoreUsageStats>(() =>
@@ -478,31 +485,77 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     }
   };
 
-  const handleSaveDisplayName = async (e: React.FormEvent) => {
+  const openUserDetail = (u: AuthUser) => {
+    setEditingUser(u);
+    setEditDisplayName(u.displayName);
+    setEditUsername(u.username);
+    setEditEmail(u.email);
+    setEditRole(u.role);
+    setEditStatus(u.status);
+    setEditGrade(u.gradeLevel || 'P6');
+    setDetailMsg(null);
+    setDetailErr(null);
+  };
+
+  const handleSaveUserDetail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
+    const target = editingUser;
+    const isSelf = target.id === authUser.id;
     setAdminBusy(true);
     setAdminErr(null);
     setAdminMsg(null);
+    setDetailMsg(null);
+    setDetailErr(null);
     try {
-      let updatedUser = editingUser;
+      let updatedUser = target;
+      const changed: string[] = [];
       const nextUsername = editUsername.trim().toLowerCase();
-      if (nextUsername && nextUsername !== editingUser.username) {
-        const unameRes = await adminSetUsername(editingUser.id, nextUsername);
-        updatedUser = unameRes.user;
+      if (nextUsername && nextUsername !== target.username) {
+        updatedUser = (await adminSetUsername(target.id, nextUsername)).user;
+        changed.push('ชื่อผู้ใช้');
       }
-      if (editDisplayName.trim() !== editingUser.displayName) {
-        const res = await adminUpdateUserDisplayName(editingUser.id, editDisplayName);
-        updatedUser = res.user;
+      if (editDisplayName.trim() !== target.displayName) {
+        updatedUser = (await adminUpdateUserDisplayName(target.id, editDisplayName)).user;
+        changed.push('ชื่อแสดงผล');
       }
-      setManagedUsers((prev) => prev.map((u) => (u.id === editingUser.id ? updatedUser : u)));
-      setAdminMsg(
-        `อัปเดตบัญชีเรียบร้อยแล้ว ชื่อผู้ใช้ @${updatedUser.username} ชื่อแสดงผล "${updatedUser.displayName}" ใช้ชื่อผู้ใช้ใหม่เข้าสู่ระบบได้ทันที`
-      );
-      setEditingUser(null);
-      setEditDisplayName('');
+      const nextEmail = editEmail.trim().toLowerCase();
+      if (nextEmail && nextEmail !== target.email.trim().toLowerCase()) {
+        updatedUser = (await adminSetUserEmail(target.id, nextEmail)).user;
+        changed.push('อีเมล');
+      }
+      if (isSuperAdmin && !isSelf && editRole !== target.role) {
+        updatedUser = (await adminSetUserRole(target.id, editRole)).user;
+        changed.push('บทบาท');
+      }
+      if (!isSelf && editStatus !== target.status) {
+        updatedUser = (await adminSetUserStatus(target.id, editStatus)).user;
+        changed.push('สถานะ');
+      }
+      if (updatedUser.role === 'STUDENT' && editGrade !== (target.gradeLevel || 'P6')) {
+        const gradeRes = await adminSetUserGrade(target.id, editGrade);
+        updatedUser = {
+          ...updatedUser,
+          gradeLevel: gradeRes.gradeLevel,
+          gradeAcademicYear: gradeRes.gradeAcademicYear,
+          gradeLocked: true,
+        };
+        changed.push('ชั้นเรียน');
+      }
+      setManagedUsers((prev) => prev.map((u) => (u.id === target.id ? updatedUser : u)));
+      setEditingUser(updatedUser);
+      const msg =
+        changed.length > 0
+          ? `บันทึก${changed.join(', ')}ของ @${updatedUser.username} เรียบร้อยแล้ว รายชื่ออัปเดตทันที`
+          : 'ไม่มีข้อมูลที่เปลี่ยนแปลง';
+      setDetailMsg(msg);
+      setAdminMsg(msg);
+      void refreshAdminServerData();
     } catch (err) {
-      setAdminErr(err instanceof Error ? err.message : 'แก้ไขชื่อไม่สำเร็จ');
+      const msg = err instanceof Error ? err.message : 'บันทึกข้อมูลผู้ใช้ไม่สำเร็จ';
+      setDetailErr(msg);
+      setAdminErr(msg);
+      void refreshAdminServerData();
     } finally {
       setAdminBusy(false);
     }
@@ -559,6 +612,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     try {
       await superAdminDeleteUserAccount(target.id);
       setManagedUsers((prev) => prev.filter((u) => u.id !== target.id));
+      if (editingUser?.id === target.id) {
+        setEditingUser(null);
+      }
       if (studentInsight?.user.id === target.id) {
         setStudentInsight(null);
       }
@@ -1361,12 +1417,17 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                     className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
                   >
                     <div>
-                      <div className="font-semibold text-slate-900">
-                        {pu.displayName}{' '}
+                      <button
+                        type="button"
+                        onClick={() => openUserDetail(pu)}
+                        className="text-left font-semibold text-slate-900 hover:text-[#0F4C81] hover:underline"
+                        title="กดเพื่อดูและแก้ไขรายละเอียดผู้ใช้"
+                      >
+                        {pu.displayName}
+                      </button>{' '}
                         <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
                           {pu.role}
                         </span>
-                      </div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500">
                         @{pu.username} · {pu.email} · สมัครเมื่อ {formatDateTimeTh(pu.createdAt)}
                       </div>
@@ -1519,12 +1580,19 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                       return (
                         <tr key={u.id}>
                           <td className="px-3 py-3">
-                            <div className="font-semibold text-slate-900">
-                              {u.displayName} {isSelf ? '(คุณ)' : ''}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-500">
-                              @{u.username} · {u.email}
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(u)}
+                              className="text-left hover:underline"
+                              title="กดเพื่อดูและแก้ไขรายละเอียดผู้ใช้"
+                            >
+                              <span className="block font-semibold text-slate-900 hover:text-[#0F4C81]">
+                                {u.displayName} {isSelf ? '(คุณ)' : ''}
+                              </span>
+                              <span className="block font-mono text-[11px] text-slate-500">
+                                @{u.username} · {u.email}
+                              </span>
+                            </button>
                           </td>
                           <td className="px-3 py-3 text-slate-600">
                             <div className="font-mono">{u.authProvider}</div>
@@ -1629,11 +1697,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                 <button
                                   type="button"
                                   disabled={adminBusy}
-                                  onClick={() => {
-                                    setEditingUser(u);
-                                    setEditDisplayName(u.displayName);
-                                    setEditUsername(u.username);
-                                  }}
+                                  onClick={() => openUserDetail(u)}
                                   className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
@@ -2773,70 +2837,269 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         </div>
       )}
 
-      {/* Modal: Edit Display Name */}
-      {editingUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <form
-            onSubmit={handleSaveDisplayName}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-slate-900">
-                แก้ไขชื่อผู้ใช้และชื่อแสดงผล (@{editingUser.username})
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ (username) สำหรับเข้าสู่ระบบ</label>
-              <input
-                required
-                minLength={3}
-                maxLength={40}
-                pattern="[a-zA-Z0-9_.-]+"
-                value={editUsername}
-                onChange={(e) => setEditUsername(e.target.value)}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
-              />
-              <p className="mt-1 text-[11px] text-slate-500">
-                ใช้ a-z 0-9 _ . - อย่างน้อย 3 ตัวอักษร ชื่อใหม่ใช้เข้าสู่ระบบได้ทันที ชื่อเดิมจะใช้ไม่ได้
-              </p>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">ชื่อแสดงผลใหม่ (1–80 ตัวอักษร)</label>
-              <input
-                required
-                minLength={1}
-                maxLength={80}
-                value={editDisplayName}
-                onChange={(e) => setEditDisplayName(e.target.value)}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="min-h-[38px] rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="submit"
-                disabled={adminBusy}
-                className="min-h-[38px] rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
-              >
-                {adminBusy ? 'กำลังบันทึก...' : 'บันทึกชื่อใหม่'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Modal: User detail - view & edit everything in one place */}
+      {editingUser && (() => {
+        const u = managedUsers.find((item) => item.id === editingUser.id) || editingUser;
+        const isSelf = u.id === authUser.id;
+        const isTargetPrivileged = u.role === 'ADMIN' || u.role === 'SUPER_ADMIN';
+        const canManageProfile = isSuperAdmin || isSelf || !isTargetPrivileged;
+        const canSuspend = !isSelf && (isSuperAdmin || !isTargetPrivileged);
+        const canDelete = !isSelf && (isSuperAdmin || !isTargetPrivileged);
+        const inputCls =
+          'mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81] disabled:bg-slate-50 disabled:text-slate-500';
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <form
+              onSubmit={handleSaveUserDetail}
+              className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    รายละเอียดผู้ใช้: {u.displayName} {isSelf ? '(คุณ)' : ''}
+                  </h3>
+                  <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                    @{u.username} · {u.email} · {u.role} · {u.status}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {detailMsg && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  {detailMsg}
+                </div>
+              )}
+              {detailErr && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {detailErr}
+                </div>
+              )}
+              {!canManageProfile && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  ADMIN จัดการได้เฉพาะบัญชี STUDENT และ PARENT บัญชีนี้ดูได้อย่างเดียว
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">ชื่อแสดงผล (1–80 ตัวอักษร)</label>
+                  <input
+                    required
+                    minLength={1}
+                    maxLength={80}
+                    disabled={!canManageProfile || adminBusy}
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้ (username) สำหรับเข้าสู่ระบบ</label>
+                  <input
+                    required
+                    minLength={3}
+                    maxLength={40}
+                    pattern="[a-zA-Z0-9_.-]+"
+                    disabled={!canManageProfile || adminBusy}
+                    value={editUsername}
+                    onChange={(e) => setEditUsername(e.target.value)}
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">ชื่อใหม่ใช้เข้าสู่ระบบได้ทันที ชื่อเดิมจะใช้ไม่ได้</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">อีเมล</label>
+                  <input
+                    required
+                    type="email"
+                    maxLength={160}
+                    disabled={!canManageProfile || adminBusy}
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    className={inputCls}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {u.emailVerified ? 'ยืนยันอีเมลแล้ว' : 'ยังไม่ยืนยันอีเมล'} · เปลี่ยนอีเมลแล้วสถานะยืนยันจะถูกรีเซ็ต
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">บทบาท (Role)</label>
+                  <select
+                    disabled={!isSuperAdmin || isSelf || adminBusy}
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value as UserRole)}
+                    className={inputCls}
+                  >
+                    <option value="STUDENT">STUDENT</option>
+                    <option value="PARENT">PARENT</option>
+                    <option value="ADMIN">ADMIN</option>
+                    <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                  </select>
+                  {!isSuperAdmin && <p className="mt-1 text-[11px] text-slate-500">เปลี่ยนบทบาทได้เฉพาะ SUPER_ADMIN</p>}
+                  {isSelf && <p className="mt-1 text-[11px] text-slate-500">เปลี่ยนบทบาทของตัวเองไม่ได้</p>}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">สถานะบัญชี</label>
+                  <select
+                    disabled={isSelf || !canManageProfile || adminBusy}
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as AccountStatus)}
+                    className={inputCls}
+                  >
+                    <option value="ACTIVE">ACTIVE (ใช้งานได้)</option>
+                    <option value="PENDING_APPROVAL">รออนุมัติ</option>
+                    <option value="SUSPENDED">SUSPENDED (ระงับ)</option>
+                  </select>
+                  {isSelf && <p className="mt-1 text-[11px] text-slate-500">เปลี่ยนสถานะของตัวเองไม่ได้</p>}
+                </div>
+                {editRole === 'STUDENT' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">ชั้นเรียน</label>
+                    <select
+                      disabled={!canManageProfile || adminBusy}
+                      value={editGrade}
+                      onChange={(e) => setEditGrade(e.target.value as 'P4' | 'P5' | 'P6')}
+                      className={inputCls}
+                    >
+                      <option value="P4">ป.4</option>
+                      <option value="P5">ป.5</option>
+                      <option value="P6">ป.6</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 sm:grid-cols-3">
+                <div>
+                  <div className="text-[11px] text-slate-500">วันที่สมัคร</div>
+                  <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                    {u.createdAt ? formatDateTimeTh(u.createdAt) : '-'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">เข้าสู่ระบบล่าสุด</div>
+                  <div className="mt-0.5 font-mono font-semibold text-slate-800">
+                    {u.lastLoginAt ? formatDateTimeTh(u.lastLoginAt) : 'ยังไม่เคยเข้าสู่ระบบ'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">ช่องทางบัญชี</div>
+                  <div className="mt-0.5 font-mono font-semibold text-slate-800">{u.authProvider || '-'}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  disabled={adminBusy || loadingInsightUid === u.id}
+                  onClick={() => void handleOpenStudentInsight(u)}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-1.5 text-xs font-medium text-[#0F4C81] hover:bg-sky-100"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  {loadingInsightUid === u.id ? 'กำลังโหลด...' : u.role === 'STUDENT' ? 'ดูกิจกรรม/ผลสอบ' : 'ดูกิจกรรม'}
+                </button>
+                {(isSelf || canManageProfile) && (
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() => setPasswordActionUser(u)}
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {isSelf ? 'จัดการรหัสผ่าน' : 'ตั้งรหัสผ่านใหม่'}
+                  </button>
+                )}
+                {canSuspend && (
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() =>
+                      setConfirmAction({
+                        title:
+                          u.status === 'ACTIVE'
+                            ? `ยืนยันการระงับบัญชี ${u.username}`
+                            : `ยืนยันการเปิดใช้งานบัญชี ${u.username}`,
+                        description:
+                          u.status === 'ACTIVE'
+                            ? 'การระงับบัญชีจะยกเลิกเซสชันทั้งหมดของผู้ใช้นี้ทันทีและป้องกันการเข้าสู่ระบบใหม่'
+                            : 'เปิดสิทธิ์ให้ผู้ใช้นี้กลับมาเข้าสู่ระบบได้ตามปกติ',
+                        details: [`ผู้ใช้: ${u.displayName} (${u.email})`, `บทบาท: ${u.role}`],
+                        danger: u.status === 'ACTIVE',
+                        confirmLabel: u.status === 'ACTIVE' ? 'ระงับบัญชีทันที' : 'เปิดใช้งานบัญชี',
+                        action: () => handleToggleUserStatus(u),
+                      })
+                    }
+                    className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                      u.status === 'ACTIVE'
+                        ? 'border-amber-200 text-amber-800 hover:bg-amber-50'
+                        : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {u.status === 'ACTIVE' ? (
+                      <>
+                        <Ban className="h-3.5 w-3.5" /> ระงับ
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="h-3.5 w-3.5" /> เปิดใช้งาน
+                      </>
+                    )}
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `ลบข้อมูลบัญชี @${u.username} ถาวร`,
+                        description:
+                          'จะลบโปรไฟล์ ข้อมูลการเรียน ประวัติการสอบ และการเชื่อมผู้ปกครองทั้งหมดออกจากฐานข้อมูลถาวร ชื่อผู้ใช้และอีเมลนี้จะสร้างใหม่ได้ทันที (ไม่สามารถกู้คืนได้ — หากต้องการเพียงบล็อกการเข้าใช้งานให้กดปุ่ม "ระงับ" แทน)',
+                        details: [
+                          `ผู้ใช้: ${u.displayName} (${u.email})`,
+                          `บทบาท: ${u.role}`,
+                          'การลบจะถูกบันทึกใน Audit Log ทันที',
+                        ],
+                        danger: true,
+                        confirmLabel: 'ยืนยันลบข้อมูลถาวร',
+                        action: () => handleDeleteUserAccount(u),
+                      })
+                    }
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    ลบถาวร
+                  </button>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="min-h-[38px] rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  ปิด
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminBusy || !canManageProfile}
+                  className="min-h-[38px] rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                >
+                  {adminBusy ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Modal: Student Progress & Exam History Insight */}
       {studentInsight && (
