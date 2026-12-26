@@ -20,6 +20,7 @@ interface GovernanceBannerProps {
   onStartDailyPretest?: () => void;
   onStatusLoaded?: (status: GovernanceStatusResponse) => void;
   additionalLockMessageTh?: string | null;
+  localPretestRecords?: Array<{ date: string; score: number; questionCount: number }>;
 }
 
 export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
@@ -27,6 +28,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   onStartDailyPretest,
   onStatusLoaded,
   additionalLockMessageTh = null,
+  localPretestRecords,
 }) => {
   const [status, setStatus] = useState<GovernanceStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
