@@ -38,10 +38,19 @@ export function normalizeFunLabQuestionCount(raw: unknown): FunLabQuestionCount 
   return DEFAULT_FUN_LAB_QUESTION_COUNT;
 }
 
+/**
+ * เพดาน seed ต้องครอบคลุม seed ที่ client สร้างจริง
+ * (Date.now() % 900_000_000 + สุ่มอีกไม่เกิน 90_000)
+ * เดิมเพดาน 999_999 ทำให้เซิร์ฟเวอร์ตัด seed ของเด็กทิ้งแล้วสร้างข้อ
+ * generated คนละชุดมาตรวจ เด็กตอบถูกหมดแต่ได้คะแนนเฉพาะข้อ curated
+ * บวกข้อ generated ที่ดัชนีเฉลยบังเอิญตรงกัน
+ */
+export const FUN_LAB_SESSION_SEED_MAX = 999_999_999;
+
 export function normalizeFunLabSessionSeed(raw: unknown): number {
   const n = Number(raw);
   if (!Number.isFinite(n)) return 1;
-  return Math.max(1, Math.min(999_999, Math.floor(Math.abs(n))));
+  return Math.max(1, Math.min(FUN_LAB_SESSION_SEED_MAX, Math.floor(Math.abs(n))));
 }
 
 /**

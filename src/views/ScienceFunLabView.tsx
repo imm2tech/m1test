@@ -53,6 +53,7 @@ import {
   computeFunLabPassMinCorrect,
   getFunLabP4StageTitle,
   normalizeFunLabGradeLevel,
+  normalizeFunLabSessionSeed,
 } from '../lib/funLabQuestionExpander';
 import type { FunLabQuestionCount } from '../lib/funLabQuestionExpander';
 
@@ -204,7 +205,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
   const startStage = (stageId: ScienceQuestStageId, countOverride?: FunLabQuestionCount) => {
     const countToUse = countOverride ?? selectedQuestionCount;
-    const freshSeed = ((Date.now() % 900_000_000) + Math.floor(Math.random() * 90_000) + 1);
+    const freshSeed = normalizeFunLabSessionSeed((Date.now() % 900_000_000) + Math.floor(Math.random() * 90_000) + 1);
     setActiveStageId(stageId);
     setActiveQuestionCount(countToUse);
     setStageSessionSeed(freshSeed);
