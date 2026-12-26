@@ -8,13 +8,14 @@ import {
   Play,
   RotateCcw,
 } from 'lucide-react';
-import type { AppDatabase, Question } from '../../types/exam';
-import { MISTAKE_FIXER_FALLBACK_ITEMS } from '../../lib/learningSuiteTypes';
+import type { AppDatabase } from '../../types/exam';
 import type {
   LearningSubjectFilter,
   StudentAssignmentView,
 } from '../../lib/learningSuiteTypes';
 import {
+  HomeworkAnswerInput,
+  checkStudentAssignmentAnswer,
   fetchStudentAssignmentQuestions,
   submitStudentAssignment,
 } from '../../lib/learningSuiteClient';
@@ -50,107 +51,10 @@ interface HomeworkQuizQuestion {
   topic: string;
   questionText: string;
   choices: string[];
-  correctIndex: number;
-  explanation: string;
-}
-
-function buildHomeworkQuestions(
-  assignment: StudentAssignmentView,
-  allQuestions: Question[]
-): HomeworkQuizQuestion[] {
-  const topicKw = assignment.topic.trim().toLowerCase();
-  const validPool = allQuestions.filter(
-    (q): q is Question & { correctIndex: 0 | 1 | 2 | 3 } =>
-      Boolean(q.question) &&
-      Array.isArray(q.choices) &&
-      q.choices.length >= 4 &&
-      typeof q.correctIndex === 'number' &&
-      q.correctIndex >= 0 &&
-      q.correctIndex < 4
-  );
-
-  // 1) Matching subject + topic
-  let matched = validPool.filter((q) => {
-    const subjOk = assignment.subject === 'all' || q.subject === assignment.subject;
-    if (!subjOk) return false;
-    if (!topicKw) return true;
-    return (
-      (q.topic || '').toLowerCase().includes(topicKw) ||
-      (q.subtopic || '').toLowerCase().includes(topicKw) ||
-      (q.question || '').toLowerCase().includes(topicKw)
-    );
-  });
-
-  // 2) Fallback to subject-only if topic keyword matched too few
-  if (matched.length < assignment.targetQuestions) {
-    const subjOnly = validPool.filter(
-      (q) => assignment.subject === 'all' || q.subject === assignment.subject
-    );
-    const seen = new Set(matched.map((x) => x.id));
-    for (const q of subjOnly) {
-      if (!seen.has(q.id)) {
-        matched.push(q);
-        seen.add(q.id);
-      }
-    }
-  }
-
-  // 3) Fallback to all questions if still short
-  if (matched.length < assignment.targetQuestions) {
-    const seen = new Set(matched.map((x) => x.id));
-    for (const q of validPool) {
-      if (!seen.has(q.id)) {
-        matched.push(q);
-        seen.add(q.id);
-      }
-    }
-  }
-
-  // Shuffle deterministically-light
-  const shuffled = [...matched].sort(() => Math.random() - 0.5);
-  const out: HomeworkQuizQuestion[] = shuffled.slice(0, assignment.targetQuestions).map((q) => ({
-    id: q.id,
-    subject: q.subject || (assignment.subject === 'all' ? 'math' : assignment.subject),
-    topic: q.topic || SUBJECT_LABELS[assignment.subject],
-    questionText: q.question,
-    choices: q.choices.slice(0, 4),
-    correctIndex: q.correctIndex,
-    explanation: q.explanation || '',
-  }));
-
-  // Guarantee the exact assigned count even if the local bank has not
-  // loaded. The fallback bank has only 8 items, so cycle it (subject first,
-  // choices reshuffled) instead of returning a short set that can never
-  // pass the server gate totalQuestions >= targetQuestions.
-  if (out.length < assignment.targetQuestions) {
-    const preferred = MISTAKE_FIXER_FALLBACK_ITEMS.filter(
-      (trap) => assignment.subject === 'all' || trap.subject === assignment.subject
-    );
-    const pool = preferred.length > 0 ? preferred : [...MISTAKE_FIXER_FALLBACK_ITEMS];
-    let cycle = 0;
-    while (out.length < assignment.targetQuestions && pool.length > 0) {
-      const trap = pool[out.length % pool.length];
-      if (out.length > 0 && out.length % pool.length === 0) cycle += 1;
-      const order = trap.choices
-        .map((choice, index) => ({ choice, index }))
-        .sort(() => Math.random() - 0.5);
-      out.push({
-        id: cycle === 0 ? trap.questionId : `${trap.questionId}_r${cycle}`,
-        subject: trap.subject,
-        topic: trap.topic,
-        questionText: trap.questionText,
-        choices: order.map((x) => x.choice),
-        correctIndex: order.findIndex((x) => x.index === trap.correctIndex),
-        explanation: trap.explanationTh,
-      });
-    }
-  }
-  return out.slice(0, assignment.targetQuestions);
 }
 
 export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = ({
   userId,
-  db,
   assignments,
   onRefreshSuite,
 }) => {
@@ -160,6 +64,10 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [checked, setChecked] = useState(false);
   const [correctCount, setCorrectCount] = useState(0);
+  const [answers, setAnswers] = useState<HomeworkAnswerInput[]>([]);
+  const [revealed, setRevealed] = useState<{ correctIndex: number; explanation: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [startingId, setStartingId] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
@@ -170,6 +78,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     total: number;
     accuracyPct: number;
     passed: boolean;
+    late?: boolean;
     coinsAwarded: number;
   } | null>(null);
 
@@ -177,36 +86,17 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     setStartingId(hw.id);
     setStartError(null);
     try {
-      // The app only holds question metadata, so fetch the real set (exact
-      // assigned count) from the server bank. Fall back to the local exact-
-      // count builder only if that request fails.
-      let built: HomeworkQuizQuestion[] = [];
-      try {
-        const res = await fetchStudentAssignmentQuestions(hw.id);
-        built = (res.questions || []).map((q) => ({
-          id: q.id,
-          subject: q.subject,
-          topic: q.topic,
-          questionText: q.questionText,
-          choices: q.choices.slice(0, 4),
-          correctIndex: q.correctIndex,
-          explanation: q.explanation || '',
-        }));
-      } catch {
-        built = [];
-      }
-      if (built.length < hw.targetQuestions) {
-        const local = buildHomeworkQuestions(hw, db.questions);
-        const seen = new Set(built.map((q) => q.id));
-        for (const q of local) {
-          if (built.length >= hw.targetQuestions) break;
-          if (!seen.has(q.id)) {
-            built.push(q);
-            seen.add(q.id);
-          }
-        }
-      }
-      built = built.slice(0, hw.targetQuestions);
+      // The server bank is the only source for a credit-bearing set: it
+      // returns exactly targetQuestions or an explicit error. A locally
+      // invented/repeated fallback set must never earn homework coins.
+      const res = await fetchStudentAssignmentQuestions(hw.id);
+      const built: HomeworkQuizQuestion[] = (res.questions || []).map((q) => ({
+        id: q.id,
+        subject: q.subject,
+        topic: q.topic,
+        questionText: q.questionText,
+        choices: q.choices.slice(0, 4),
+      }));
       if (built.length < hw.targetQuestions) {
         setStartError(
           `สร้างชุดการบ้านได้เพียง ${built.length}/${hw.targetQuestions} ข้อ กรุณาแจ้งผู้ดูแลระบบ`
@@ -214,26 +104,49 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         return;
       }
       setActiveHomework(hw);
-      setQuestions(built);
+      setQuestions(built.slice(0, hw.targetQuestions));
       setQIdx(0);
       setSelectedChoice(null);
       setChecked(false);
       setCorrectCount(0);
+      setAnswers([]);
+      setRevealed(null);
+      setSubmitError(null);
       setResultBanner(null);
+    } catch (err) {
+      setStartError(
+        err instanceof Error ? err.message : 'โหลดชุดการบ้านไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+      );
     } finally {
       setStartingId(null);
     }
   };
 
-  const handleCheck = () => {
+  const handleCheck = async () => {
     const q = questions[qIdx];
-    if (!q || selectedChoice === null || checked) return;
-    setChecked(true);
-    if (selectedChoice === q.correctIndex) {
-      setCorrectCount((c) => c + 1);
-      playCorrectChime(2);
-    } else {
-      playWrongBuzz();
+    if (!q || !activeHomework || selectedChoice === null || checked || checking) return;
+    setChecking(true);
+    setSubmitError(null);
+    try {
+      const res = await checkStudentAssignmentAnswer(activeHomework.id, {
+        questionId: q.id,
+        selectedIndex: selectedChoice,
+      });
+      setRevealed({ correctIndex: res.correctIndex, explanation: res.explanation || '' });
+      setChecked(true);
+      setAnswers((prev) => [...prev, { questionId: q.id, selectedIndex: selectedChoice }]);
+      if (res.isCorrect) {
+        setCorrectCount((c) => c + 1);
+        playCorrectChime(2);
+      } else {
+        playWrongBuzz();
+      }
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'ตรวจคำตอบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -243,15 +156,14 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
       setQIdx((i) => i + 1);
       setSelectedChoice(null);
       setChecked(false);
+      setRevealed(null);
       return;
     }
-
+    if (submitting) return;
     setSubmitting(true);
+    setSubmitError(null);
     try {
-      const res = await submitStudentAssignment(activeHomework.id, {
-        score: correctCount,
-        totalQuestions: questions.length,
-      });
+      const res = await submitStudentAssignment(activeHomework.id, { answers });
       if (res.coinsAwarded > 0) {
         try {
           const cur = loadArenaProfile(userId);
@@ -271,10 +183,17 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         total: res.totalQuestions,
         accuracyPct: res.accuracyPct,
         passed: res.passed,
+        late: res.late,
         coinsAwarded: res.coinsAwarded,
       });
       setActiveHomework(null);
       await onRefreshSuite();
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? `ส่งการบ้านไม่สำเร็จ: ${err.message} (คำตอบยังอยู่ กดส่งอีกครั้งได้)`
+          : 'ส่งการบ้านไม่สำเร็จ กรุณากดส่งอีกครั้ง'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -318,7 +237,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {q.choices.map((ch, idx) => {
             const isSelected = selectedChoice === idx;
-            const isCorrectChoice = idx === q.correctIndex;
+            const isCorrectChoice = revealed !== null && idx === revealed.correctIndex;
             let cls = 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50';
             if (checked) {
               if (isCorrectChoice) cls = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold';
@@ -341,9 +260,15 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           })}
         </div>
 
-        {checked && q.explanation && (
+        {checked && revealed?.explanation && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 leading-relaxed">
-            <strong className="text-slate-900">เฉลย:</strong> {q.explanation}
+            <strong className="text-slate-900">เฉลย:</strong> {revealed.explanation}
+          </div>
+        )}
+
+        {submitError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+            {submitError}
           </div>
         )}
 
@@ -360,12 +285,12 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           {!checked ? (
             <button
               type="button"
-              disabled={selectedChoice === null}
-              onClick={handleCheck}
+              disabled={selectedChoice === null || checking}
+              onClick={() => void handleCheck()}
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-40"
             >
               <CheckCircle2 className="h-4 w-4" />
-              ตรวจคำตอบ
+              {checking ? 'กำลังตรวจ...' : 'ตรวจคำตอบ'}
             </button>
           ) : (
             <button
@@ -397,6 +322,11 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
             ส่งการบ้าน “{resultBanner.title}” แล้ว: ได้ {resultBanner.score}/{resultBanner.total} ข้อ ({resultBanner.accuracyPct}%) —{' '}
             {resultBanner.passed ? 'ผ่านเกณฑ์!' : 'ยังไม่ถึงเกณฑ์ ลองทำซ้ำได้อีกครั้ง'}
           </div>
+          {resultBanner.late && resultBanner.passed && (
+            <div className="mt-1 font-semibold text-amber-800">
+              ส่งหลังกำหนดส่ง จึงไม่ได้รับเหรียญโบนัส (คะแนนผ่านเกณฑ์ถูกบันทึกไว้แล้ว)
+            </div>
+          )}
           {resultBanner.coinsAwarded > 0 && (
             <div className="mt-1 inline-flex items-center gap-1 font-bold text-emerald-800">
               <Coins className="h-3.5 w-3.5" />

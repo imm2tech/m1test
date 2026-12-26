@@ -17,6 +17,10 @@ import {
 import { getBangkokDateKey } from '../lib/dateUtils';
 
 interface OfficialExamCalendar2570CardProps {
+  /** Student grade (P4/P5/P6). The 2570 rounds belong to the current P6 cohort. */
+  gradeLevel?: string;
+  /** Scope for the exam-day checklist so siblings sharing a device do not share ticks. */
+  checklistScopeKey?: string;
   /** Currently selected target exam date in YYYY-MM-DD (if shown inside Study Planner) */
   currentTargetExamDate?: string;
   /** Optional 1-click callback to apply an official exam date directly to the 90-Day Study Planner */
@@ -25,23 +29,33 @@ interface OfficialExamCalendar2570CardProps {
   defaultCollapsedDetails?: boolean;
 }
 
-const CHECKLIST_STORAGE_KEY = 'smartm1_exam_day_checklist_2570_v1';
+function checklistStorageKey(scopeKey?: string): string {
+  const scope = (scopeKey ?? 'shared').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return `smartm1_exam_day_checklist_2570_v1_${scope}`;
+}
 
-function loadCheckedIds(): Record<string, boolean> {
+function loadCheckedIds(scopeKey?: string): Record<string, boolean> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(CHECKLIST_STORAGE_KEY);
+    const raw = window.localStorage.getItem(checklistStorageKey(scopeKey));
     if (!raw) return {};
-    return JSON.parse(raw) as Record<string, boolean>;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const validIds = new Set(EXAM_DAY_CHECKLIST_2570.map((item) => item.id));
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        ([k, v]) => validIds.has(k) && v === true
+      )
+    ) as Record<string, boolean>;
   } catch {
     return {};
   }
 }
 
-function saveCheckedIds(map: Record<string, boolean>): void {
+function saveCheckedIds(map: Record<string, boolean>, scopeKey?: string): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(checklistStorageKey(scopeKey), JSON.stringify(map));
   } catch {
     // ignore quota errors
   }
@@ -69,18 +83,24 @@ const ACCENT_TAG: Record<'sky' | 'indigo' | 'emerald' | 'amber', string> = {
 };
 
 export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570CardProps> = ({
+  gradeLevel,
+  checklistScopeKey,
   currentTargetExamDate,
   onSelectExamDate,
   defaultCollapsedDetails = false,
 }) => {
   const todayIso = useMemo(() => getBangkokDateKey(), []);
   const [showOnetDetails, setShowOnetDetails] = useState(!defaultCollapsedDetails);
-  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>(() => loadCheckedIds());
+  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>(() =>
+    loadCheckedIds(checklistScopeKey)
+  );
+  const isCurrentP6Cohort = !gradeLevel || gradeLevel === 'P6';
+  const gradeLabelTh = gradeLevel === 'P4' ? 'ป.4' : gradeLevel === 'P5' ? 'ป.5' : 'ป.6';
 
   const toggleChecklist = (id: string) => {
     setCheckedMap((prev) => {
       const next = { ...prev, [id]: !prev[id] };
-      saveCheckedIds(next);
+      saveCheckedIds(next, checklistScopeKey);
       return next;
     });
   };
@@ -117,6 +137,14 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
           )}
         </button>
       </div>
+
+      {!isCurrentP6Cohort && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-950">
+          ปฏิทินชุดนี้เป็นรอบของนักเรียน <strong>ป.6 รุ่นปัจจุบัน</strong> (สอบเข้า ม.1 ปีการศึกษา 2570)
+          นักเรียนชั้น {gradeLabelTh} ยังไม่ใช่รอบสมัครของตนเอง — ใช้ดูเป็นแนวทางเตรียมตัวล่วงหน้าเท่านั้น
+          วันสมัคร/วันสอบของรุ่นตนเองต้องรอประกาศทางการในปีที่เรียน ป.6 จึงปิดปุ่มตั้งวันสอบเป้าหมายไว้
+        </div>
+      )}
 
       {/* 4 Official Exam Round Cards */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -169,14 +197,19 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
                   </span>
                   <button
                     type="button"
+                    disabled={!isCurrentP6Cohort || daysLeft < 0}
                     onClick={() => onSelectExamDate(round.examDateIso, round.titleTh)}
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 ${
                       isSelectedTarget
                         ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
                         : 'bg-[#0F4C81] text-white hover:bg-[#0B3A63]'
                     }`}
                   >
-                    {isSelectedTarget ? (
+                    {!isCurrentP6Cohort ? (
+                      <>ยังไม่ใช่รอบของชั้น {gradeLabelTh}</>
+                    ) : daysLeft < 0 ? (
+                      <>ผ่านวันสอบแล้ว</>
+                    ) : isSelectedTarget ? (
                       <>
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         ตั้งเป็นเป้าหมายแล้ว

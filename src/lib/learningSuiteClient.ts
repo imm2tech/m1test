@@ -134,8 +134,21 @@ export interface HomeworkQuestionItem {
   topic: string;
   questionText: string;
   choices: string[];
-  correctIndex: number;
-  explanation: string;
+}
+
+export interface HomeworkAnswerInput {
+  questionId: string;
+  selectedIndex: number;
+}
+
+export async function checkStudentAssignmentAnswer(
+  assignmentId: string,
+  answer: HomeworkAnswerInput
+): Promise<{ ok: boolean; questionId: string; isCorrect: boolean; correctIndex: number; explanation: string }> {
+  return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/check`, {
+    method: 'POST',
+    body: JSON.stringify(answer),
+  });
 }
 
 export async function fetchStudentAssignmentQuestions(
@@ -149,13 +162,14 @@ export async function fetchStudentAssignmentQuestions(
 
 export async function submitStudentAssignment(
   assignmentId: string,
-  payload: { score: number; totalQuestions: number }
+  payload: { answers: HomeworkAnswerInput[] }
 ): Promise<{
   ok: boolean;
   score: number;
   totalQuestions: number;
   accuracyPct: number;
   passed: boolean;
+  late?: boolean;
   coinsAwarded: number;
 }> {
   return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/submit`, {

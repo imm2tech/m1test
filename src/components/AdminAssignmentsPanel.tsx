@@ -18,6 +18,7 @@ import { adminFetchAllUserControls } from '../lib/userControlClient';
 import type { LearningSubjectFilter } from '../lib/learningSuiteTypes';
 import type { AuthUser } from '../types/auth';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import { getBangkokDateKey } from '../lib/dateUtils';
 
 const SUBJECT_LABELS: Record<LearningSubjectFilter, string> = {
   math: 'คณิตศาสตร์',
@@ -108,11 +109,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [targetQuestions, setTargetQuestions] = useState('10');
   const [targetMinAccuracyPct, setTargetMinAccuracyPct] = useState('70');
   const [rewardCoins, setRewardCoins] = useState('45');
-  const [dueAt, setDueAt] = useState(() => {
-    const d = new Date();
-    const ymd = d.toISOString().slice(0, 10);
-    return `${ymd}T20:00`;
-  });
+  const [dueAt, setDueAt] = useState(() => `${getBangkokDateKey()}T20:00`);
   const [targetMode, setTargetMode] = useState<'all' | 'selected'>('all');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [noteTh, setNoteTh] = useState('ตั้งใจทำทีละข้อ ไม่ต้องรีบ ถ้าผ่านเกณฑ์รับเหรียญทันที');
@@ -254,6 +251,25 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
       setError('กรุณาเลือกนักเรียนอย่างน้อย 1 คน หรือเปลี่ยนเป็น "นักเรียนทั้งหมด"');
       return;
     }
+    const tq = Number(targetQuestions);
+    const acc = Number(targetMinAccuracyPct);
+    const coins = Number(rewardCoins);
+    if (!Number.isInteger(tq) || tq < 3 || tq > 30) {
+      setError('จำนวนข้อต้องอยู่ระหว่าง 3–30 ข้อ');
+      return;
+    }
+    if (!Number.isFinite(acc) || acc < 50 || acc > 100) {
+      setError('เกณฑ์ผ่านต้องอยู่ระหว่าง 50–100%');
+      return;
+    }
+    if (!Number.isInteger(coins) || coins < 10 || coins > 300) {
+      setError('โบนัสเหรียญต้องอยู่ระหว่าง 10–300 เหรียญ');
+      return;
+    }
+    if (dueAt && new Date(`${dueAt}+07:00`).getTime() <= Date.now()) {
+      setError('วันกำหนดส่งต้องอยู่ในอนาคต (เวลาไทย)');
+      return;
+    }
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -262,9 +278,9 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         title: title.trim(),
         subject,
         topic: topic.trim(),
-        targetQuestions: Number(targetQuestions) || 10,
-        targetMinAccuracyPct: Number(targetMinAccuracyPct) || 70,
-        rewardCoins: Number(rewardCoins) || 40,
+        targetQuestions: tq,
+        targetMinAccuracyPct: acc,
+        rewardCoins: coins,
         dueAt,
         targetStudentIds: targetMode === 'selected' ? selectedStudentIds : [],
         noteTh: noteTh.trim(),

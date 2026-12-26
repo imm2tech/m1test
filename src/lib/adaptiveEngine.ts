@@ -769,16 +769,36 @@ export function computeReadinessAssessment(
     };
   }
 
-  // Weighted Accuracy Score (55%)
+  // Weighted Accuracy Score (55%). When a target school/program is given,
+  // only its exam subjects count; a subject in the program with no attempts
+  // yet counts as 0% instead of being silently dropped (which inflated the
+  // score). Custom weights are used only when at least one is set, and then
+  // unweighted program subjects get an equal share of the remaining weight.
+  const programSubjects =
+    targetSchool && Array.isArray(targetSchool.examSubjects) && targetSchool.examSubjects.length > 0
+      ? subjectBreakdown.filter((s) => targetSchool.examSubjects.includes(s.subject))
+      : subjectBreakdown;
+  const scopedSubjects = programSubjects.length > 0 ? programSubjects : subjectBreakdown;
+  const customWeights = scopedSubjects.map((s) => {
+    const w = targetSchool?.subjectWeights?.[s.subject];
+    return typeof w === 'number' && Number.isFinite(w) && w > 0 ? Math.min(100, w) : 0;
+  });
+  const customWeightSum = customWeights.reduce((a, b) => a + b, 0);
+  const unweightedCount = customWeights.filter((w) => w === 0).length;
+  const fallbackWeight =
+    customWeightSum > 0
+      ? unweightedCount > 0
+        ? Math.max(0, 100 - customWeightSum) / unweightedCount
+        : 0
+      : 1;
   let weightedAccSum = 0;
   let weightSum = 0;
-  for (const s of subjectBreakdown) {
-    if (s.attempted === 0) continue;
-    const customWeight = targetSchool?.subjectWeights?.[s.subject];
-    const w = typeof customWeight === 'number' && customWeight > 0 ? customWeight : 1;
+  scopedSubjects.forEach((s, i) => {
+    const w = customWeights[i] > 0 ? customWeights[i] : fallbackWeight;
+    if (w <= 0) return;
     weightedAccSum += s.accuracy * w;
     weightSum += w;
-  }
+  });
   const accuracyScore = weightSum > 0 ? Math.round((weightedAccSum / weightSum) * 10) / 10 : 0;
 
   // Upper-tier Difficulty Mastery (20%)

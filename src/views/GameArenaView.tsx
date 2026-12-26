@@ -239,6 +239,7 @@ import {
   markQuestionCompletedInDeck,
   permuteFourOptions,
 } from '../lib/noRepeatQuestionDeck';
+import { getBangkokDateKey } from '../lib/dateUtils';
 
 type ArenaPhase =
   | 'HUB'
@@ -962,8 +963,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const chestQuota = useMemo(() => getDailyChestQuota(profile), [profile]);
   const freeDailyChestReady = chestQuota.freeAvailable;
   const unclaimedQuestCount = useMemo(
-    () => profile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
-    [profile.dailyQuests]
+    () =>
+      profile.dailyQuestDate === getBangkokDateKey()
+        ? profile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length
+        : 0,
+    [profile.dailyQuests, profile.dailyQuestDate]
   );
 
   const currentQuestion = questions[qIndex] ?? null;
@@ -1104,7 +1108,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     commitProfile((prev) => {
       const next = applyArenaRunCompletion(prev, {
         kind: 'blitz_finish',
-        bonusCoins,
+        bonusCoins: bonusCoins + evoCoinBonus,
         bonusXp,
         blitzScore: finalCorrect,
       });
@@ -1454,7 +1458,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           kind: victory ? 'boss_victory' : 'boss_defeat',
           bossId: boss.id,
           bossStarsEarned: victory ? starsEarned : undefined,
-          bonusCoins,
+          bonusCoins: bonusCoins + evoCoinBonus,
           bonusXp,
         });
         updatedProfileSnap = next;
@@ -1822,17 +1826,24 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   };
 
   const handleClaimQuest = (questId: string) => {
+    if (profile.dailyQuestDate !== getBangkokDateKey()) return;
     const target = profile.dailyQuests.find((q) => q.id === questId);
     if (!target || target.claimed || target.progress < target.target) return;
     playVictoryFanfare();
     triggerConfetti();
     const nextCoins = profile.coins + target.rewardCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins + target.rewardCoins,
-      xp: prev.xp + target.rewardXp,
-      dailyQuests: prev.dailyQuests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
-    }));
+    commitProfile((prev) => {
+      const cur = prev.dailyQuests.find((q) => q.id === questId);
+      if (prev.dailyQuestDate !== getBangkokDateKey() || !cur || cur.claimed || cur.progress < cur.target) {
+        return prev;
+      }
+      return {
+        ...prev,
+        coins: prev.coins + cur.rewardCoins,
+        xp: prev.xp + cur.rewardXp,
+        dailyQuests: prev.dailyQuests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
+      };
+    });
     recordCoinTransaction({
       direction: 'EARN',
       sourceType: 'quest_claim',
@@ -1864,13 +1875,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     triggerConfetti();
     const accMeta = PET_ACCESSORIES.find((a) => a.id === accId);
     const nextCoins = profile.coins - costCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins - costCoins,
-      ownedAccessories: [...prev.ownedAccessories, accId],
-      equippedAccessory: accId,
-      petMood: 'proud',
-    }));
+    commitProfile((prev) => {
+      if (prev.ownedAccessories.includes(accId) || prev.coins < costCoins) return prev;
+      return {
+        ...prev,
+        coins: prev.coins - costCoins,
+        ownedAccessories: [...prev.ownedAccessories, accId],
+        equippedAccessory: accId,
+        petMood: 'proud' as const,
+      };
+    });
     recordCoinTransaction({
       direction: 'SPEND',
       sourceType: 'shop_accessory',
@@ -1891,11 +1905,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
     playCoinCollect();
     const nextCoins = profile.coins - costCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins - costCoins,
-      powerUps: { ...prev.powerUps, [key]: (prev.powerUps[key] ?? 0) + 1 },
-    }));
+    commitProfile((prev) => {
+      if (prev.coins < costCoins) return prev;
+      return {
+        ...prev,
+        coins: prev.coins - costCoins,
+        powerUps: { ...prev.powerUps, [key]: (prev.powerUps[key] ?? 0) + 1 },
+      };
+    });
     recordCoinTransaction({
       direction: 'SPEND',
       sourceType: 'shop_powerup',
@@ -2037,14 +2054,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       }
       const cappedSummaryCoins = Math.min(120, Math.max(0, Math.round(summary.coinsEarned)));
       const cappedSummaryXp = Math.min(180, Math.max(0, Math.round(summary.xpEarned)));
+      const towerEvo = getPetEvolution(profileRef.current.xp);
       const towerGate = applyRunCoinAccuracyGate({
         rawBonusCoins: cappedSummaryCoins,
-        rawEvoBonus: 0,
+        rawEvoBonus:
+          summary.floorsCleared > 0 ? (towerEvo.stage === 3 ? 12 : towerEvo.stage === 2 ? 5 : 0) : 0,
         correctCount: summary.correctCount,
         answeredCount: summary.totalAnswered,
         spamFlags: summary.spamFlags ?? 0,
       });
-      const finalBonusCoins = towerGate.gatedBonusCoins;
+      const finalBonusCoins = towerGate.gatedBonusCoins + towerGate.gatedEvoBonus;
       const totalCoins = towerGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = [
         {
@@ -2133,7 +2152,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'match_finish',
-          bonusCoins: res.coinsEarned,
+          bonusCoins: res.coinsEarned + evoCoinBonus,
           bonusXp: res.xpEarned,
           matchScore: res.score,
           correctDelta: res.pairsMatched,
@@ -2197,8 +2216,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.defusedCount,
         answeredCount: res.totalAttempted,
       });
-      const finalBonusCoins = bombGate.gatedBonusCoins;
       const evoCoinBonus = bombGate.gatedEvoBonus;
+      const finalBonusCoins = bombGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = bombGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = bombGate.blocked
         ? [{ label: bombGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2218,6 +2237,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           bombScore: res.defusedCount,
           correctDelta: res.defusedCount,
+          answeredDelta: res.totalAttempted,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2279,8 +2299,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.totalAttempted,
       });
-      const finalBonusCoins = castleGate.gatedBonusCoins;
       const evoCoinBonus = castleGate.gatedEvoBonus;
+      const finalBonusCoins = castleGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = castleGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = castleGate.blocked
         ? [{ label: castleGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2300,6 +2320,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           castleWave: res.wavesCleared,
           correctDelta: res.correctCount,
+          answeredDelta: res.totalAttempted,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2361,8 +2382,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.totalAttempted,
       });
-      const finalBonusCoins = mazeGate.gatedBonusCoins;
       const evoCoinBonus = mazeGate.gatedEvoBonus;
+      const finalBonusCoins = mazeGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = mazeGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = mazeGate.blocked
         ? [{ label: mazeGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2382,6 +2403,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           mazeFloor: res.floorsCleared,
           correctDelta: res.correctCount,
+          answeredDelta: res.totalAttempted,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2443,8 +2465,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.totalAttempted,
       });
-      const finalBonusCoins = airshipGate.gatedBonusCoins;
       const evoCoinBonus = airshipGate.gatedEvoBonus;
+      const finalBonusCoins = airshipGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = airshipGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = airshipGate.blocked
         ? [{ label: airshipGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2464,6 +2486,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           airshipScore: res.raceScore,
           correctDelta: res.correctCount,
+          answeredDelta: res.totalAttempted,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2525,8 +2548,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.totalAttempted,
       });
-      const finalBonusCoins = alchemyGate.gatedBonusCoins;
       const evoCoinBonus = alchemyGate.gatedEvoBonus;
+      const finalBonusCoins = alchemyGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = alchemyGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = alchemyGate.blocked
         ? [{ label: alchemyGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2546,6 +2569,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           alchemyScore: res.alchemyScore,
           correctDelta: res.correctCount,
+          answeredDelta: res.totalAttempted,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2607,8 +2631,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = islandGate.gatedBonusCoins;
       const evoCoinBonus = islandGate.gatedEvoBonus;
+      const finalBonusCoins = islandGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = islandGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = islandGate.blocked
         ? [{ label: islandGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2631,6 +2655,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           islandScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2692,8 +2717,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = starlightGate.gatedBonusCoins;
       const evoCoinBonus = starlightGate.gatedEvoBonus;
+      const finalBonusCoins = starlightGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = starlightGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = starlightGate.blocked
         ? [{ label: starlightGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2716,6 +2741,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           starlightScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2778,8 +2804,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = chronoGate.gatedBonusCoins;
       const evoCoinBonus = chronoGate.gatedEvoBonus;
+      const finalBonusCoins = chronoGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = chronoGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = chronoGate.blocked
         ? [{ label: chronoGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2802,6 +2828,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           chronoScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2867,8 +2894,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = reefGate.gatedBonusCoins;
       const evoCoinBonus = reefGate.gatedEvoBonus;
+      const finalBonusCoins = reefGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = reefGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = reefGate.blocked
         ? [{ label: reefGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2891,6 +2918,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           reefScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -2958,8 +2986,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = volcanoGate.gatedBonusCoins;
       const evoCoinBonus = volcanoGate.gatedEvoBonus;
+      const finalBonusCoins = volcanoGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = volcanoGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = volcanoGate.blocked
         ? [{ label: volcanoGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -2982,6 +3010,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           volcanoScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;
@@ -3049,8 +3078,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.correctCount,
         answeredCount: res.answeredCount,
       });
-      const finalBonusCoins = cloudGate.gatedBonusCoins;
       const evoCoinBonus = cloudGate.gatedEvoBonus;
+      const finalBonusCoins = cloudGate.gatedBonusCoins + evoCoinBonus;
       const totalCoins = cloudGate.totalCoins;
       const coinBreakdown: CoinBreakdownItem[] = cloudGate.blocked
         ? [{ label: cloudGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
@@ -3073,6 +3102,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           bonusXp: res.xpEarned,
           cloudScore: res.score,
           correctDelta: res.correctCount,
+          answeredDelta: res.answeredCount,
           maxComboInRun: res.maxCombo,
         });
         updatedProfileSnap = next;

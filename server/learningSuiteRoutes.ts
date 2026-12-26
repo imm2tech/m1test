@@ -10,7 +10,7 @@ import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermission } from './secondaryAdminService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
-import { queryProtectedQuestionsPaginated } from './secureQuestionStore.ts';
+import { getProtectedQuestionsByIds, queryProtectedQuestionsPaginated } from './secureQuestionStore.ts';
 import {
   FORMULA_FLASHCARDS,
   SCIENCE_ALL_LABS_BONUS_COINS,
@@ -116,8 +116,10 @@ function creditWalletAndLedger(
     relatedRunId: string;
     nowIso: string;
   }
-): { awarded: number; balanceAfter: number } {
-  const coins = Math.max(0, Math.min(500, Math.round(params.coins)));
+): { awarded: number; balanceAfter: number; alreadyAwarded?: number } {
+  const coins = Number.isFinite(params.coins)
+    ? Math.max(0, Math.min(500, Math.round(params.coins)))
+    : 0;
   if (coins <= 0) {
     const cur = db
       .prepare('SELECT coins FROM user_wallets WHERE user_id = ?')
@@ -128,12 +130,18 @@ function creditWalletAndLedger(
   // Idempotency guard via related_run_id
   const dup = db
     .prepare(
-      `SELECT id, balance_after FROM user_coin_ledger
+      `SELECT id, balance_after, delta_coins FROM user_coin_ledger
        WHERE user_id = ? AND related_run_id = ? LIMIT 1`
     )
-    .get(params.userId, params.relatedRunId) as { id?: string; balance_after?: number } | undefined;
+    .get(params.userId, params.relatedRunId) as
+    | { id?: string; balance_after?: number; delta_coins?: number }
+    | undefined;
   if (dup?.id) {
-    return { awarded: 0, balanceAfter: Number(dup.balance_after ?? 0) };
+    return {
+      awarded: 0,
+      balanceAfter: Number(dup.balance_after ?? 0),
+      alreadyAwarded: Math.max(0, Number(dup.delta_coins ?? 0)),
+    };
   }
 
   const existingWallet = db
@@ -211,9 +219,15 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
     title: row.title,
     subject: subj,
     topic: row.topic,
-    targetQuestions: Number(row.target_questions || 10),
-    targetMinAccuracyPct: Number(row.target_min_accuracy_pct || 70),
-    rewardCoins: Number(row.reward_coins || 40),
+    targetQuestions: Math.max(
+      1,
+      Math.min(50, Math.round(Number(row.target_questions)) || 10)
+    ),
+    targetMinAccuracyPct: Math.max(
+      1,
+      Math.min(100, Math.round(Number(row.target_min_accuracy_pct)) || 70)
+    ),
+    rewardCoins: Math.max(0, Math.min(300, Math.round(Number(row.reward_coins)) || 0)),
     dueAt: row.due_at || '',
     targetStudentIds: targetIds,
     noteTh: row.note_th || '',
@@ -226,6 +240,17 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
 
 /** Homework data lives in Turso so assignments survive Render deploys.
  *  Legacy SQLite only keeps wallet/progress/audit for now. */
+/** dueAt is a datetime-local string entered in Asia/Bangkok; parse it as +07:00. */
+function parseAssignmentDueMs(dueAt: string): number | null {
+  if (!dueAt) return null;
+  const raw = dueAt.trim();
+  const withTz = /(Z|[+-]\d{2}:?\d{2})$/.test(raw)
+    ? raw
+    : `${raw.length === 10 ? `${raw}T23:59:59` : raw}+07:00`;
+  const ms = Date.parse(withTz);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 async function turso() {
   const client = getTursoClient();
   await ensureTursoSchema(client);
@@ -791,8 +816,6 @@ export function createLearningSuiteRouter(
         topic: string;
         questionText: string;
         choices: string[];
-        correctIndex: number;
-        explanation: string;
       }> = [];
       const seen = new Set<string>();
       const collect = (subject: LearningSubjectFilter, search: string) => {
@@ -812,14 +835,14 @@ export function createLearningSuiteRouter(
           if (typeof q.correctIndex !== 'number' || q.correctIndex < 0 || q.correctIndex > 3) continue;
           if (subject !== 'all' && q.subject !== subject) continue;
           seen.add(q.id);
+          // Never ship correctIndex/explanation with the question set;
+          // the client reveals one answer at a time via the check endpoint.
           picked.push({
             id: q.id,
             subject: q.subject,
             topic: q.topic || assignment.topic || '',
             questionText: q.question,
             choices: q.choices.slice(0, 4),
-            correctIndex: q.correctIndex,
-            explanation: q.explanation || '',
           });
         }
       };
@@ -841,8 +864,61 @@ export function createLearningSuiteRouter(
     }
   );
 
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/assignments/:id/check
+   * Reveal a single homework answer after the student has answered it.
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/assignments/:id/check',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    async (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const assignmentId = (req.params.id || '').trim();
+      if (!VALID_ID_REGEX.test(assignmentId)) {
+        return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
+      }
+      const body = (req.body ?? {}) as { questionId?: unknown; selectedIndex?: unknown };
+      const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+      const selectedIndex = Number(body.selectedIndex);
+      if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
+        return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
+      }
+      const tdb = await turso();
+      const row = (
+        await tdb.execute({
+          sql: 'SELECT * FROM daily_assignments WHERE id = ? AND active = 1',
+          args: [assignmentId],
+        })
+      ).rows[0] as unknown as RawAssignmentRow | undefined;
+      if (!row) return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
+      const assignment = rowToAssignment(row);
+      if (
+        assignment.targetStudentIds.length > 0 &&
+        !assignment.targetStudentIds.includes(user.id) &&
+        user.role === 'STUDENT'
+      ) {
+        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      }
+      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
+      if (!q || !q.active || (assignment.subject !== 'all' && q.subject !== assignment.subject)) {
+        return res.status(404).json({ error: 'ไม่พบข้อนี้ในชุดการบ้าน' });
+      }
+      return res.json({
+        ok: true,
+        questionId,
+        isCorrect: selectedIndex === q.correctIndex,
+        correctIndex: q.correctIndex,
+        explanation: q.explanation || '',
+      });
+    }
+  );
+
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/submit
+   * The server grades the submitted answers against the protected bank;
+   * client-supplied score/totalQuestions are never trusted.
    * ========================================================================== */
   router.post(
     '/learning-suite/assignments/:id/submit',
@@ -875,13 +951,38 @@ export function createLearningSuiteRouter(
         return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
       }
 
-      const body = (req.body ?? {}) as { score?: unknown; totalQuestions?: unknown };
-      const totalQuestions = Math.max(1, Math.min(50, Math.round(Number(body.totalQuestions) || 0)));
-      const score = Math.max(0, Math.min(totalQuestions, Math.round(Number(body.score) || 0)));
+      const body = (req.body ?? {}) as { answers?: unknown };
+      if (!Array.isArray(body.answers) || body.answers.length === 0 || body.answers.length > 50) {
+        return res.status(400).json({ error: 'กรุณาส่งคำตอบรายข้อให้ครบก่อนส่งการบ้าน' });
+      }
+      const answerByQuestion = new Map<string, number>();
+      for (const item of body.answers as Array<{ questionId?: unknown; selectedIndex?: unknown }>) {
+        const qid = typeof item?.questionId === 'string' ? item.questionId.trim() : '';
+        const sel = Number(item?.selectedIndex);
+        if (!qid || !Number.isInteger(sel) || sel < 0 || sel > 3) {
+          return res.status(400).json({ error: 'รูปแบบคำตอบรายข้อไม่ถูกต้อง' });
+        }
+        if (!answerByQuestion.has(qid)) answerByQuestion.set(qid, sel);
+      }
+      const bank = getProtectedQuestionsByIds(db, Array.from(answerByQuestion.keys()));
+      let score = 0;
+      let totalQuestions = 0;
+      for (const [qid, sel] of answerByQuestion) {
+        const q = bank.get(qid);
+        if (!q || !q.active) continue;
+        if (assignment.subject !== 'all' && q.subject !== assignment.subject) continue;
+        totalQuestions += 1;
+        if (sel === q.correctIndex) score += 1;
+      }
+      if (totalQuestions === 0) {
+        return res.status(400).json({ error: 'ไม่พบข้อสอบที่ตรวจได้ในคำตอบที่ส่งมา' });
+      }
       const accuracyPct = Math.round((score / totalQuestions) * 1000) / 10;
       const passed =
         totalQuestions >= assignment.targetQuestions &&
         accuracyPct >= assignment.targetMinAccuracyPct;
+      const dueMs = parseAssignmentDueMs(assignment.dueAt);
+      const late = dueMs !== null && Date.now() > dueMs;
 
       const nowIso = new Date().toISOString();
       let coinsAwarded = 0;
@@ -896,7 +997,8 @@ export function createLearningSuiteRouter(
           | { id: string; score: number; total_questions: number; accuracy_pct: number; passed: number; coins_awarded: number }
           | undefined;
 
-        if (passed && (!prevSub || Number(prevSub.coins_awarded || 0) === 0)) {
+        let recordedCoins = Number(prevSub?.coins_awarded || 0);
+        if (passed && !late && recordedCoins === 0) {
           const r = creditWalletAndLedger(db, {
             userId: user.id,
             displayName: user.displayName,
@@ -907,24 +1009,27 @@ export function createLearningSuiteRouter(
             nowIso,
           });
           coinsAwarded = r.awarded;
+          recordedCoins = Math.max(recordedCoins, r.awarded, r.alreadyAwarded ?? 0);
         }
 
         const bestPassed = passed || Boolean(prevSub?.passed);
-        const totalCoinsRecorded = Math.max(Number(prevSub?.coins_awarded || 0), coinsAwarded);
+        const totalCoinsRecorded = recordedCoins;
 
         if (prevSub) {
+          const prevAccuracy = Number(prevSub.accuracy_pct || 0);
+          const prevScore = Number(prevSub.score || 0);
+          const isBetterAttempt =
+            (passed && !prevSub.passed) ||
+            accuracyPct > prevAccuracy ||
+            (accuracyPct === prevAccuracy && score > prevScore);
           await tdb.execute({
             sql: `UPDATE assignment_submissions
              SET score = ?, total_questions = ?, accuracy_pct = ?, passed = ?, coins_awarded = ?, submitted_at = ?
              WHERE id = ?`,
             args: [
-              score >= Number(prevSub.score || 0) ? score : Number(prevSub.score || 0),
-              score >= Number(prevSub.score || 0)
-                ? totalQuestions
-                : Number(prevSub.total_questions || totalQuestions),
-              score >= Number(prevSub.score || 0)
-                ? accuracyPct
-                : Number(prevSub.accuracy_pct || accuracyPct),
+              isBetterAttempt ? score : prevScore,
+              isBetterAttempt ? totalQuestions : Number(prevSub.total_questions || totalQuestions),
+              isBetterAttempt ? accuracyPct : prevAccuracy,
               bestPassed ? 1 : 0,
               totalCoinsRecorded,
               nowIso,
@@ -961,6 +1066,7 @@ export function createLearningSuiteRouter(
         totalQuestions,
         accuracyPct,
         passed,
+        late,
         coinsAwarded,
       });
     }
@@ -1174,6 +1280,15 @@ export function createLearningSuiteRouter(
       );
       const rewardCoins = Math.max(10, Math.min(300, Math.round(Number(body.rewardCoins) || 40)));
       const dueAt = sanitizeText(typeof body.dueAt === 'string' ? body.dueAt : '', 40).trim();
+      if (dueAt) {
+        const dueMs = parseAssignmentDueMs(dueAt);
+        if (dueMs === null) {
+          return res.status(400).json({ error: 'รูปแบบวันกำหนดส่งไม่ถูกต้อง' });
+        }
+        if (dueMs <= Date.now()) {
+          return res.status(400).json({ error: 'วันกำหนดส่งต้องอยู่ในอนาคต' });
+        }
+      }
       const noteTh = sanitizeText(typeof body.noteTh === 'string' ? body.noteTh : '', 300).trim();
 
       const targetStudentIds = Array.isArray(body.targetStudentIds)
@@ -1182,9 +1297,8 @@ export function createLearningSuiteRouter(
               body.targetStudentIds
                 .filter((x): x is string => typeof x === 'string' && VALID_ID_REGEX.test(x.trim()))
                 .map((x) => x.trim())
-                .slice(0, 100)
             )
-          )
+          ).slice(0, 100)
         : [];
 
       const id = `hw_${crypto.randomUUID()}`;

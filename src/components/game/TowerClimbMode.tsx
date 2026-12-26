@@ -322,21 +322,29 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       saved.currentIdx < saved.questions.length &&
       saved.hearts > 0
     ) {
+      const clampSaved = (v: number, max: number) =>
+        Number.isFinite(v) ? Math.max(0, Math.min(max, Math.floor(v))) : 0;
       setSessionId(saved.sessionId);
       setIsOfflineRun(saved.isOfflineRun);
       setQuestions(saved.questions);
-      setCurrentIdx(saved.currentIdx);
-      setFloor(saved.floor);
-      setFloorsCleared(saved.floorsCleared);
-      setHearts(saved.hearts);
-      setCombo(saved.combo);
-      setMaxCombo(saved.maxCombo);
-      setCorrectCount(saved.correctCount);
-      setTotalAnswered(saved.totalAnswered);
-      setVaultCoins(saved.vaultCoins);
-      setVaultXp(saved.vaultXp);
-      setMultiplier(saved.multiplier);
-      setBannerText(`กลับมาไต่ต่อจากชั้นที่ ${saved.floor} เลย! ความคืบหน้าถูกบันทึกไว้ให้แล้ว`);
+      setCurrentIdx(Math.min(clampSaved(saved.currentIdx, 10000), saved.questions.length - 1));
+      setFloor(Math.max(1, clampSaved(saved.floor, 10000)));
+      setFloorsCleared(clampSaved(saved.floorsCleared, 10000));
+      setHearts(Math.min(effectiveMaxHearts, clampSaved(saved.hearts, 10)));
+      setCombo(clampSaved(saved.combo, 10000));
+      setMaxCombo(clampSaved(saved.maxCombo, 10000));
+      setCorrectCount(clampSaved(saved.correctCount, 10000));
+      setTotalAnswered(
+        Math.max(clampSaved(saved.correctCount, 10000), clampSaved(saved.totalAnswered, 10000))
+      );
+      setVaultCoins(clampSaved(saved.vaultCoins, MAX_TOWER_COINS_PER_RUN));
+      setVaultXp(clampSaved(saved.vaultXp, MAX_TOWER_XP_PER_RUN));
+      setMultiplier(
+        Number.isFinite(saved.multiplier)
+          ? Math.max(1, Math.min(MAX_TOWER_MULTIPLIER, saved.multiplier))
+          : 1
+      );
+      setBannerText(`กลับมาไต่ต่อจากชั้นที่ ${Math.max(1, Math.min(10000, Math.floor(saved.floor) || 1))} เลย! ความคืบหน้าถูกบันทึกไว้ให้แล้ว`);
       playPowerUpSound();
       setPhase('PLAYING');
       return;

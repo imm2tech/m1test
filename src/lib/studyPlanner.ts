@@ -571,17 +571,21 @@ export function buildStudyPlanOverview(
   const safeExamDate = normalizeCalendarDateYmd(plan.examDate, addDaysToYmd(safeToday, 90));
   const totalPlanDays = Math.max(7, daysBetweenDates(safeStartDate, safeExamDate));
   const rawElapsed = daysBetweenDates(safeStartDate, safeToday) + 1;
+  // Before the start date the plan has not begun: day 1, 0% progress.
   const currentDay = Math.max(1, Math.min(totalPlanDays, rawElapsed));
   const daysRemaining = Math.max(0, daysBetweenDates(safeToday, safeExamDate));
-  const progressPercent = Math.min(100, Math.round((currentDay / totalPlanDays) * 100));
+  const progressPercent =
+    rawElapsed <= 0 ? 0 : Math.min(100, Math.round((currentDay / totalPlanDays) * 100));
 
-  // Scale 6 phases proportionally to totalPlanDays (exact 90-day anchors when totalPlanDays === 90)
+  // Scale 6 phases proportionally to totalPlanDays (exact 90-day anchors when totalPlanDays === 90).
+  // Reserve at least one day per later phase so short plans never produce an
+  // inverted range such as "วันที่ 8–7" for the final phase.
   const scale = (d90: number) => Math.max(1, Math.round((d90 / 90) * totalPlanDays));
-  const d1 = Math.min(totalPlanDays, scale(5));
-  const d2 = Math.min(totalPlanDays, Math.max(d1 + 1, scale(30)));
-  const d3 = Math.min(totalPlanDays, Math.max(d2 + 1, scale(55)));
-  const d4 = Math.min(totalPlanDays, Math.max(d3 + 1, scale(72)));
-  const d5 = Math.min(totalPlanDays, Math.max(d4 + 1, scale(82)));
+  const d1 = Math.min(totalPlanDays - 5, scale(5));
+  const d2 = Math.min(totalPlanDays - 4, Math.max(d1 + 1, scale(30)));
+  const d3 = Math.min(totalPlanDays - 3, Math.max(d2 + 1, scale(55)));
+  const d4 = Math.min(totalPlanDays - 2, Math.max(d3 + 1, scale(72)));
+  const d5 = Math.min(totalPlanDays - 1, Math.max(d4 + 1, scale(82)));
 
   const rawPhases: StudyPhaseDefinition[] = [
     {
@@ -692,7 +696,11 @@ export function buildStudyPlanOverview(
   const dueReviewCount = activeDueWrongEntries.length;
 
   // Build P3 prioritized recommendations (strictly separating weak vs insufficient evidence)
-  const baseBudget = clamp(plan.baseDailyQuestions, 6, 60);
+  const baseBudget = clamp(
+    Number.isFinite(plan.baseDailyQuestions) ? Math.round(plan.baseDailyQuestions) : 20,
+    6,
+    60
+  );
   const {
     weakTopics,
     insufficientEvidenceTopics,
@@ -717,16 +725,16 @@ export function buildStudyPlanOverview(
 
   if (plan.autoAdjustWorkload) {
     if (activePhase.key === 'final_prep') {
-      todayRecommendedQuestions = Math.max(6, Math.round(plan.baseDailyQuestions * 0.75));
+      todayRecommendedQuestions = Math.max(6, Math.round(baseBudget * 0.75));
       workloadAdjustmentReason =
         'ช่วงโค้งสุดท้าย (Final Prep): ลดปริมาณข้อลง 25% เพื่อป้องกันความล้าและเน้นความแม่นยำ';
     } else if (daysRemaining <= 21 && (dueReviewCount >= 10 || verifiedWeakCount >= 4)) {
-      todayRecommendedQuestions = Math.min(50, Math.round(plan.baseDailyQuestions * 1.35));
+      todayRecommendedQuestions = Math.min(50, Math.round(baseBudget * 1.35));
       workloadAdjustmentReason = `เหลือ ${daysRemaining} วัน และมีจุดอ่อนยืนยันแล้ว/ข้อรอทบทวน ${dueReviewCount + verifiedWeakCount} รายการ: ปรับเพิ่มภาระงาน +35%`;
     } else if (dueReviewCount >= 8) {
       todayRecommendedQuestions = Math.min(
         45,
-        plan.baseDailyQuestions + Math.min(10, Math.ceil(dueReviewCount / 2))
+        baseBudget + Math.min(10, Math.ceil(dueReviewCount / 2))
       );
       workloadAdjustmentReason = `มีข้อสอบครบกำหนดทบทวน Spaced Repetition ${dueReviewCount} ข้อ: ปรับเพิ่มโควตาวันนี้`;
     } else if (
@@ -734,7 +742,7 @@ export function buildStudyPlanOverview(
       verifiedWeakCount === 0 &&
       db.history.length >= 5
     ) {
-      todayRecommendedQuestions = Math.max(12, plan.baseDailyQuestions);
+      todayRecommendedQuestions = Math.max(12, baseBudget);
       workloadAdjustmentReason = `วินัยต่อเนื่อง ${db.dailyPretest.currentStreak} วันและไม่มีจุดอ่อนวิกฤตที่ยืนยันแล้ว: คงปริมาณฝึกที่สมดุล`;
     } else if (verifiedWeakCount > 0) {
       workloadAdjustmentReason = `พบจุดอ่อนที่มีหลักฐานยืนยัน ${verifiedWeakCount} บท — จัดลำดับในแผนฝึกวันนี้ก่อนหัวข้ออื่น (นโยบาย P3 v${p3Report.policyVersion})`;
@@ -744,9 +752,14 @@ export function buildStudyPlanOverview(
   }
 
   const dailyPretestDoneToday = db.dailyPretest.lastCompletedDate === safeToday;
+  const pretestCount = clamp(
+    Number.isFinite(db.dailyPretest.defaultCount) ? Math.round(db.dailyPretest.defaultCount) : 10,
+    1,
+    60
+  );
   const adaptiveBlockSize = Math.max(
     6,
-    Math.min(30, todayRecommendedQuestions - db.dailyPretest.defaultCount)
+    Math.min(30, todayRecommendedQuestions - pretestCount)
   );
 
   // Assemble prioritized unseen question IDs for the adaptive/P3 focus block (never mixing repeats silently)
@@ -782,7 +795,7 @@ export function buildStudyPlanOverview(
     30,
     120
   );
-  const pretestMinutes = Math.max(3, Math.ceil((db.dailyPretest.defaultCount * avgSecPerQ) / 60));
+  const pretestMinutes = Math.max(3, Math.ceil((pretestCount * avgSecPerQ) / 60));
   const reviewCountForTask = Math.min(20, dueReviewCount);
   const reviewMinutes =
     reviewCountForTask > 0 ? Math.max(2, Math.ceil((reviewCountForTask * avgSecPerQ) / 60)) : 0;
@@ -810,13 +823,13 @@ export function buildStudyPlanOverview(
   const dailyChecklist: StudyPlanChecklistItem[] = [
     {
       id: 'task-daily-pretest',
-      label: `Daily Pretest ประจำวัน (${db.dailyPretest.defaultCount} ข้อ)`,
+      label: `Daily Pretest ประจำวัน (${pretestCount} ข้อ)`,
       detail: dailyPretestDoneToday
         ? 'ทำครบแล้ววันนี้ · รักษา Streak สำเร็จ'
         : 'อุ่นเครื่องครบ 6 วิชา (คณิต วิทย์ อังกฤษ ไทย สังคม ความถนัด)',
       done: dailyPretestDoneToday,
       actionType: 'daily_pretest',
-      questionCount: db.dailyPretest.defaultCount,
+      questionCount: pretestCount,
       estimatedMinutes: pretestMinutes,
     },
     {
@@ -828,7 +841,7 @@ export function buildStudyPlanOverview(
           : 'ไม่มีข้อสอบค้างครบกำหนดวันนี้',
       done: dueReviewCount === 0,
       actionType: 'spaced_review',
-      questionCount: Math.max(1, reviewCountForTask),
+      questionCount: reviewCountForTask,
       estimatedMinutes: reviewMinutes,
       recommendedQuestionIds: activeDueWrongBookIds.slice(0, 20),
     },

@@ -563,7 +563,7 @@ export function getLevelInfo(xp: number): {
   nextLevelXp: number;
   progressPct: number;
 } {
-  const safeXp = Math.max(0, Math.floor(xp));
+  const safeXp = Number.isFinite(xp) ? Math.max(0, Math.floor(xp)) : 0;
   const level = Math.floor(safeXp / 150) + 1;
   const currentLevelXp = safeXp % 150;
   const nextLevelXp = 150;
@@ -642,6 +642,32 @@ export function createInitialArenaProfile(): GameArenaProfile {
   };
 }
 
+function safeCount(value: unknown, fallback = 0, max = 10_000_000): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(max, Math.floor(value)))
+    : fallback;
+}
+
+const VALID_ACCESSORY_IDS = new Set<string>(PET_ACCESSORIES.map((a) => a.id));
+const VALID_BADGE_IDS = new Set<string>(ARENA_BADGES.map((b) => b.id));
+
+function sanitizeDailyQuests(raw: unknown): DailyQuestItem[] {
+  if (!Array.isArray(raw)) return buildFreshDailyQuests();
+  const fresh = buildFreshDailyQuests();
+  return fresh.map((def) => {
+    const found = raw.find(
+      (q): q is DailyQuestItem =>
+        Boolean(q) && typeof q === 'object' && (q as DailyQuestItem).id === def.id
+    );
+    if (!found) return def;
+    return {
+      ...def,
+      progress: Math.min(def.target, safeCount(found.progress, 0, def.target)),
+      claimed: found.claimed === true,
+    };
+  });
+}
+
 export function loadArenaProfile(userId: string): GameArenaProfile {
   const today = getBangkokDateKey();
   if (typeof window === 'undefined') return createInitialArenaProfile();
@@ -660,8 +686,20 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
     const merged: GameArenaProfile = {
       ...base,
       ...parsed,
+      xp: safeCount(parsed.xp, base.xp),
+      coins: safeCount(parsed.coins, base.coins),
+      petName:
+        typeof parsed.petName === 'string' && parsed.petName.trim()
+          ? parsed.petName.trim().slice(0, 24)
+          : base.petName,
+      totalArenaCorrect: safeCount(parsed.totalArenaCorrect),
+      totalArenaAnswered: Math.max(
+        safeCount(parsed.totalArenaCorrect),
+        safeCount(parsed.totalArenaAnswered)
+      ),
+      bestCombo: safeCount(parsed.bestCombo, 0, 100000),
       petAffection: typeof parsed.petAffection === 'number' ? Math.max(0, Math.min(100, parsed.petAffection)) : base.petAffection,
-      petXpBoostRuns: typeof parsed.petXpBoostRuns === 'number' ? Math.max(0, parsed.petXpBoostRuns) : 0,
+      petXpBoostRuns: safeCount(parsed.petXpBoostRuns, 0, 5),
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
       bestMatchScore: typeof parsed.bestMatchScore === 'number' ? Math.max(0, parsed.bestMatchScore) : 0,
       bestBombScore: typeof parsed.bestBombScore === 'number' ? Math.max(0, parsed.bestBombScore) : 0,
@@ -686,16 +724,34 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
       chestsOpened: typeof parsed.chestsOpened === 'number' ? Math.max(0, parsed.chestsOpened) : 0,
       lastDailyChestDate: parsedChestDate,
       dailyChestOpensToday: resolvedDailyOpens,
-      powerUps: { ...base.powerUps, ...(parsed.powerUps ?? {}) },
-      bossDefeats: { ...(parsed.bossDefeats ?? {}) },
-      bossStars: { ...(parsed.bossStars ?? {}) },
-      ownedAccessories: Array.isArray(parsed.ownedAccessories) ? parsed.ownedAccessories : [],
-      unlockedBadges: Array.isArray(parsed.unlockedBadges) ? parsed.unlockedBadges : [],
+      powerUps: {
+        fiftyFifty: safeCount(parsed.powerUps?.fiftyFifty, base.powerUps.fiftyFifty, 999),
+        heartTimeBoost: safeCount(parsed.powerUps?.heartTimeBoost, base.powerUps.heartTimeBoost, 999),
+        hintRadar: safeCount(parsed.powerUps?.hintRadar, base.powerUps.hintRadar, 999),
+      },
+      bossDefeats: Object.fromEntries(
+        Object.entries(parsed.bossDefeats ?? {})
+          .filter(([k]) => ARENA_BOSSES.some((b) => b.id === k))
+          .map(([k, v]) => [k, safeCount(v, 0, 100000)])
+      ),
+      bossStars: Object.fromEntries(
+        Object.entries(parsed.bossStars ?? {})
+          .filter(([k, v]) => ARENA_BOSSES.some((b) => b.id === k) && [1, 2, 3].includes(v as number))
+          .map(([k, v]) => [k, v as 1 | 2 | 3])
+      ),
+      ownedAccessories: Array.isArray(parsed.ownedAccessories)
+        ? (Array.from(new Set(parsed.ownedAccessories.filter((id) => VALID_ACCESSORY_IDS.has(id)))) as PetAccessoryId[])
+        : [],
+      equippedAccessory:
+        parsed.equippedAccessory && VALID_ACCESSORY_IDS.has(parsed.equippedAccessory)
+          ? parsed.equippedAccessory
+          : null,
+      unlockedBadges: Array.isArray(parsed.unlockedBadges)
+        ? Array.from(new Set(parsed.unlockedBadges.filter((id) => VALID_BADGE_IDS.has(id))))
+        : [],
       dailyQuestDate: today,
       dailyQuests:
-        parsed.dailyQuestDate === today && Array.isArray(parsed.dailyQuests) && parsed.dailyQuests.length > 0
-          ? parsed.dailyQuests
-          : buildFreshDailyQuests(),
+        parsed.dailyQuestDate === today ? sanitizeDailyQuests(parsed.dailyQuests) : buildFreshDailyQuests(),
     };
     return syncBadges(merged);
   } catch {
@@ -723,6 +779,7 @@ export function saveArenaProfile(userId: string, profile: GameArenaProfile): Gam
 
 let arenaPushTimer: number | null = null;
 let arenaPushPending: GameArenaProfile | null = null;
+let arenaPushChain: Promise<void> = Promise.resolve();
 
 function arenaApi(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, {
@@ -745,17 +802,22 @@ function scheduleArenaProfilePush(profile: GameArenaProfile): void {
     const pending = arenaPushPending;
     arenaPushPending = null;
     if (!pending) return;
-    void arenaApi('/api/game-arena/profile', {
-      method: 'PUT',
-      body: JSON.stringify({ profile: pending }),
-    }).catch(() => {
-      // Offline: localStorage copy remains and the next save retries.
-    });
+    arenaPushChain = arenaPushChain
+      .then(() =>
+        arenaApi('/api/game-arena/profile', {
+          method: 'PUT',
+          body: JSON.stringify({ profile: pending }),
+        })
+      )
+      .then(() => undefined)
+      .catch(() => {
+        // Offline: localStorage copy remains and the next save retries.
+      });
   }, 800);
 }
 
 const ARENA_MAX_FIELDS = [
-  'xp', 'coins', 'petAffection', 'petXpBoostRuns', 'totalArenaCorrect',
+  'xp', 'totalArenaCorrect',
   'totalArenaAnswered', 'bestCombo', 'bestBlitzScore', 'bestTowerFloor',
   'bestMatchScore', 'bestBombScore', 'bestCastleWave', 'bestMazeFloor',
   'bestAirshipScore', 'bestAlchemyScore', 'bestIslandScore',
@@ -771,8 +833,8 @@ export function mergeArenaProfiles(
   if (!server) return local;
   const merged: GameArenaProfile = { ...local, ...server } as GameArenaProfile;
   for (const field of ARENA_MAX_FIELDS) {
-    const a = typeof local[field] === 'number' ? (local[field] as number) : 0;
-    const b = typeof server[field] === 'number' ? (server[field] as number) : 0;
+    const a = safeCount(local[field] as number, 0);
+    const b = safeCount(server[field] as number, 0);
     (merged as unknown as Record<string, number>)[field] = Math.max(a, b);
   }
   merged.ownedAccessories = Array.from(
@@ -783,14 +845,48 @@ export function mergeArenaProfiles(
   );
   merged.bossDefeats = { ...(server.bossDefeats ?? {}), ...(local.bossDefeats ?? {}) };
   for (const [k, v] of Object.entries(server.bossDefeats ?? {})) {
-    merged.bossDefeats[k] = Math.max(merged.bossDefeats[k] ?? 0, v ?? 0);
+    merged.bossDefeats[k] = Math.max(safeCount(merged.bossDefeats[k], 0, 100000), safeCount(v, 0, 100000));
   }
-  merged.bossStars = { ...(server.bossStars ?? {}), ...(local.bossStars ?? {}) };
+  merged.bossStars = { ...(local.bossStars ?? {}), ...(server.bossStars ?? {}) };
+  for (const [k, v] of Object.entries(local.bossStars ?? {})) {
+    merged.bossStars[k] = Math.min(3, Math.max(safeCount(merged.bossStars[k], 0, 3), safeCount(v, 0, 3))) as 1 | 2 | 3;
+  }
+  // Spendable state (coins, power-ups, chest quota, daily quests, pet) must
+  // follow whichever copy was updated last; taking the max resurrects coins
+  // and items that were already spent on the other device.
+  const localTs = Date.parse(local.updatedAt ?? '') || 0;
+  const serverTs = Date.parse(server.updatedAt ?? '') || 0;
+  const newer: Partial<GameArenaProfile> = serverTs > localTs ? server : local;
+  merged.coins = safeCount(newer.coins, local.coins);
+  merged.petAffection = Math.max(0, Math.min(100, safeCount(newer.petAffection, local.petAffection, 100)));
+  merged.petXpBoostRuns = safeCount(newer.petXpBoostRuns, local.petXpBoostRuns, 5);
+  merged.petName =
+    typeof newer.petName === 'string' && newer.petName.trim() ? newer.petName : local.petName;
+  merged.equippedAccessory = newer.equippedAccessory ?? local.equippedAccessory ?? null;
   merged.powerUps = {
-    fiftyFifty: Math.max(local.powerUps?.fiftyFifty ?? 0, server.powerUps?.fiftyFifty ?? 0),
-    heartTimeBoost: Math.max(local.powerUps?.heartTimeBoost ?? 0, server.powerUps?.heartTimeBoost ?? 0),
-    hintRadar: Math.max(local.powerUps?.hintRadar ?? 0, server.powerUps?.hintRadar ?? 0),
+    fiftyFifty: safeCount(newer.powerUps?.fiftyFifty, local.powerUps?.fiftyFifty ?? 0, 999),
+    heartTimeBoost: safeCount(newer.powerUps?.heartTimeBoost, local.powerUps?.heartTimeBoost ?? 0, 999),
+    hintRadar: safeCount(newer.powerUps?.hintRadar, local.powerUps?.hintRadar ?? 0, 999),
   };
+  const today = getBangkokDateKey();
+  const chestOf = (p: Partial<GameArenaProfile>) =>
+    p.lastDailyChestDate === today ? safeCount(p.dailyChestOpensToday, 0, MAX_DAILY_CHEST_OPENS) : 0;
+  const chestUsed = Math.max(chestOf(local), chestOf(server));
+  merged.lastDailyChestDate = chestUsed > 0 ? today : (newer.lastDailyChestDate ?? local.lastDailyChestDate);
+  merged.dailyChestOpensToday = chestUsed;
+  if (newer.dailyQuestDate === today) {
+    merged.dailyQuestDate = today;
+    merged.dailyQuests = sanitizeDailyQuests(newer.dailyQuests);
+  } else if (local.dailyQuestDate === today) {
+    merged.dailyQuestDate = today;
+    merged.dailyQuests = sanitizeDailyQuests(local.dailyQuests);
+  } else {
+    merged.dailyQuestDate = today;
+    merged.dailyQuests = buildFreshDailyQuests();
+  }
+  merged.ownedAccessories = merged.ownedAccessories.filter((id) => VALID_ACCESSORY_IDS.has(id));
+  merged.unlockedBadges = merged.unlockedBadges.filter((id) => VALID_BADGE_IDS.has(id));
+  merged.totalArenaAnswered = Math.max(merged.totalArenaAnswered, merged.totalArenaCorrect);
   return syncBadges(merged);
 }
 
@@ -811,15 +907,26 @@ export async function syncArenaProfileFromServer(
   }
 }
 
+const arenaRunChains = new Map<string, Promise<void>>();
+
+function queueArenaRunOp(mode: string, op: () => Promise<unknown>): Promise<void> {
+  const next = (arenaRunChains.get(mode) ?? Promise.resolve())
+    .then(op)
+    .then(() => undefined)
+    .catch(() => undefined);
+  arenaRunChains.set(mode, next);
+  return next;
+}
+
 export async function saveArenaRun(mode: string, run: unknown): Promise<void> {
-  try {
-    await arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, {
+  // Serialized so an older in-flight save cannot land after a newer one
+  // (or after clearArenaRun) and resurrect a finished tower run.
+  await queueArenaRunOp(mode, () =>
+    arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, {
       method: 'PUT',
       body: JSON.stringify({ run }),
-    });
-  } catch {
-    // best effort; local state continues
-  }
+    })
+  );
 }
 
 export async function loadArenaRun<T>(mode: string): Promise<T | null> {
@@ -834,11 +941,9 @@ export async function loadArenaRun<T>(mode: string): Promise<T | null> {
 }
 
 export async function clearArenaRun(mode: string): Promise<void> {
-  try {
-    await arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, { method: 'DELETE' });
-  } catch {
-    // ignore
-  }
+  await queueArenaRunOp(mode, () =>
+    arenaApi(`/api/game-arena/run/${encodeURIComponent(mode)}`, { method: 'DELETE' })
+  );
 }
 
 export function syncBadges(profile: GameArenaProfile): GameArenaProfile {
@@ -887,7 +992,7 @@ export function applyArenaAnswerProgress(
     coins: profile.coins + earnedCoins,
     totalArenaAnswered: profile.totalArenaAnswered + 1,
     totalArenaCorrect: profile.totalArenaCorrect + (params.isCorrect ? 1 : 0),
-    bestCombo: Math.max(profile.bestCombo, params.currentCombo),
+    bestCombo: Math.max(profile.bestCombo, safeCount(params.currentCombo, 0, 100000)),
     petMood: params.isCorrect ? (params.currentCombo >= 3 ? 'excited' : 'cheering') : 'happy',
     dailyQuestDate: today,
     dailyQuests: nextQuests,
@@ -933,6 +1038,7 @@ export function applyArenaRunCompletion(
     volcanoScore?: number;
     cloudScore?: number;
     correctDelta?: number;
+    answeredDelta?: number;
     maxComboInRun?: number;
   }
 ): GameArenaProfile {
@@ -940,13 +1046,14 @@ export function applyArenaRunCompletion(
   const baseQuests =
     profile.dailyQuestDate === today ? profile.dailyQuests : buildFreshDailyQuests();
 
+  const correctDeltaEarly = safeCount(params.correctDelta, 0, 1000);
   const countsForQuest = params.kind !== 'boss_defeat';
   const nextQuests = baseQuests.map((q) => {
     if (q.id === 'dq-finish-run' && countsForQuest) {
       return { ...q, progress: Math.min(q.target, q.progress + 1) };
     }
-    if (q.id === 'dq-correct-5' && params.correctDelta && params.correctDelta > 0) {
-      return { ...q, progress: Math.min(q.target, q.progress + params.correctDelta) };
+    if (q.id === 'dq-correct-5' && correctDeltaEarly > 0) {
+      return { ...q, progress: Math.min(q.target, q.progress + correctDeltaEarly) };
     }
     if (q.id === 'dq-combo-3' && params.maxComboInRun && params.maxComboInRun > 0) {
       return { ...q, progress: Math.min(q.target, Math.max(q.progress, params.maxComboInRun)) };
@@ -964,77 +1071,87 @@ export function applyArenaRunCompletion(
     }
   }
 
-  // Pure academic exam rewards (no pet evolution/treat multipliers)
-  const finalBonusXp = Math.round(Math.max(0, params.bonusXp));
+  const correctDelta = safeCount(params.correctDelta, 0, 1000);
+  const answeredDelta = Math.max(correctDelta, safeCount(params.answeredDelta, correctDelta, 1000));
+  const bonusCoins = Math.min(220, safeCount(params.bonusCoins, 0, 220));
+  // Pet XP boost (+25% for the runs bought with treats/chests) and the
+  // stage-3 evolution perk (+10% XP) are applied here, once per finished run.
+  const xpMultiplier =
+    (profile.petXpBoostRuns > 0 ? 1.25 : 1) * (getPetEvolution(profile.xp).stage === 3 ? 1.1 : 1);
+  const finalBonusXp = Math.min(
+    400,
+    Math.round(safeCount(params.bonusXp, 0, 400) * xpMultiplier)
+  );
 
   return syncBadges({
     ...profile,
     xp: profile.xp + finalBonusXp,
-    coins: profile.coins + Math.max(0, params.bonusCoins),
+    coins: profile.coins + bonusCoins,
+    petXpBoostRuns: Math.max(0, profile.petXpBoostRuns - (profile.petXpBoostRuns > 0 ? 1 : 0)),
     bossDefeats: nextBossDefeats,
     bossStars: nextBossStars,
     bestBlitzScore:
       params.blitzScore !== undefined
-        ? Math.max(profile.bestBlitzScore, params.blitzScore)
+        ? Math.max(profile.bestBlitzScore, safeCount(params.blitzScore, 0, 1000000))
         : profile.bestBlitzScore,
     bestTowerFloor:
       params.towerFloor !== undefined
-        ? Math.max(profile.bestTowerFloor, params.towerFloor)
+        ? Math.max(profile.bestTowerFloor, safeCount(params.towerFloor, 0, 1000000))
         : profile.bestTowerFloor,
     bestMatchScore:
       params.matchScore !== undefined
-        ? Math.max(profile.bestMatchScore, params.matchScore)
+        ? Math.max(profile.bestMatchScore, safeCount(params.matchScore, 0, 1000000))
         : profile.bestMatchScore,
     bestBombScore:
       params.bombScore !== undefined
-        ? Math.max(profile.bestBombScore, params.bombScore)
+        ? Math.max(profile.bestBombScore, safeCount(params.bombScore, 0, 1000000))
         : profile.bestBombScore,
     bestCastleWave:
       params.castleWave !== undefined
-        ? Math.max(profile.bestCastleWave, params.castleWave)
+        ? Math.max(profile.bestCastleWave, safeCount(params.castleWave, 0, 1000000))
         : profile.bestCastleWave,
     bestMazeFloor:
       params.mazeFloor !== undefined
-        ? Math.max(profile.bestMazeFloor, params.mazeFloor)
+        ? Math.max(profile.bestMazeFloor, safeCount(params.mazeFloor, 0, 1000000))
         : profile.bestMazeFloor,
     bestAirshipScore:
       params.airshipScore !== undefined
-        ? Math.max(profile.bestAirshipScore, params.airshipScore)
+        ? Math.max(profile.bestAirshipScore, safeCount(params.airshipScore, 0, 1000000))
         : profile.bestAirshipScore,
     bestAlchemyScore:
       params.alchemyScore !== undefined
-        ? Math.max(profile.bestAlchemyScore, params.alchemyScore)
+        ? Math.max(profile.bestAlchemyScore, safeCount(params.alchemyScore, 0, 1000000))
         : profile.bestAlchemyScore,
     bestIslandScore:
       params.islandScore !== undefined
-        ? Math.max(profile.bestIslandScore, params.islandScore)
+        ? Math.max(profile.bestIslandScore, safeCount(params.islandScore, 0, 1000000))
         : profile.bestIslandScore,
     bestStarlightScore:
       params.starlightScore !== undefined
-        ? Math.max(profile.bestStarlightScore, params.starlightScore)
+        ? Math.max(profile.bestStarlightScore, safeCount(params.starlightScore, 0, 1000000))
         : profile.bestStarlightScore,
     bestChronoScore:
       params.chronoScore !== undefined
-        ? Math.max(profile.bestChronoScore, params.chronoScore)
+        ? Math.max(profile.bestChronoScore, safeCount(params.chronoScore, 0, 1000000))
         : profile.bestChronoScore,
     bestReefScore:
       params.reefScore !== undefined
-        ? Math.max(profile.bestReefScore, params.reefScore)
+        ? Math.max(profile.bestReefScore, safeCount(params.reefScore, 0, 1000000))
         : profile.bestReefScore,
     bestVolcanoScore:
       params.volcanoScore !== undefined
-        ? Math.max(profile.bestVolcanoScore, params.volcanoScore)
+        ? Math.max(profile.bestVolcanoScore, safeCount(params.volcanoScore, 0, 1000000))
         : profile.bestVolcanoScore,
     bestCloudScore:
       params.cloudScore !== undefined
-        ? Math.max(profile.bestCloudScore, params.cloudScore)
+        ? Math.max(profile.bestCloudScore, safeCount(params.cloudScore, 0, 1000000))
         : profile.bestCloudScore,
     bestCombo:
       params.maxComboInRun !== undefined
-        ? Math.max(profile.bestCombo, params.maxComboInRun)
+        ? Math.max(profile.bestCombo, safeCount(params.maxComboInRun, 0, 100000))
         : profile.bestCombo,
-    totalArenaCorrect: profile.totalArenaCorrect + (params.correctDelta ?? 0),
-    totalArenaAnswered: profile.totalArenaAnswered + (params.correctDelta ?? 0),
+    totalArenaCorrect: profile.totalArenaCorrect + correctDelta,
+    totalArenaAnswered: profile.totalArenaAnswered + answeredDelta,
     petMood: countsForQuest ? 'proud' : 'happy',
     dailyQuestDate: today,
     dailyQuests: nextQuests,
@@ -1135,7 +1252,7 @@ export function openArenaTreasureChest(
   }
 
   const costPaid = isFree ? 0 : CHEST_SPIN_COST;
-  const baseCoins = profile.coins - costPaid;
+  const baseCoins = Math.max(0, safeCount(profile.coins) - costPaid);
   const unownedAccessories = PET_ACCESSORIES.filter(
     (acc) => !profile.ownedAccessories.includes(acc.id)
   );

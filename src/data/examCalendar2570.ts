@@ -37,7 +37,7 @@ export const OFFICIAL_EXAM_ROUNDS_2570: readonly OfficialExamRound2570[] = [
   },
   {
     id: 'm1_gifted',
-    titleTh: '1. รอบห้องเรียนพิเศษ ม.1 (Gifted / SMTE / EP)',
+    titleTh: 'รอบห้องเรียนพิเศษ ม.1 (Gifted / SMTE / EP)',
     subtitleTh: 'โรงเรียนสังกัด สพฐ. ปีการศึกษา 2570',
     agencyTh: 'สพฐ.',
     examDateIso: '2027-02-27',
@@ -54,7 +54,7 @@ export const OFFICIAL_EXAM_ROUNDS_2570: readonly OfficialExamRound2570[] = [
   },
   {
     id: 'm1_special_purpose',
-    titleTh: '3. โรงเรียนวัตถุประสงค์พิเศษ ม.1',
+    titleTh: 'โรงเรียนวัตถุประสงค์พิเศษ ม.1',
     subtitleTh: 'เช่น วิทยาศาสตร์จุฬาภรณราชวิทยาลัย / มหิดลวิทยานุสรณ์',
     agencyTh: 'สพฐ. / พิเศษ',
     examDateIso: '2027-03-06',
@@ -69,7 +69,7 @@ export const OFFICIAL_EXAM_ROUNDS_2570: readonly OfficialExamRound2570[] = [
   },
   {
     id: 'm1_general',
-    titleTh: '2. รอบห้องเรียนทั่วไป / ห้องเรียนปกติ ม.1',
+    titleTh: 'รอบห้องเรียนทั่วไป / ห้องเรียนปกติ ม.1',
     subtitleTh: 'โรงเรียนสังกัด สพฐ. ปีการศึกษา 2570 (รวมความสามารถพิเศษ)',
     agencyTh: 'สพฐ.',
     examDateIso: '2027-03-27',

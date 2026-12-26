@@ -551,7 +551,13 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
     [db, primarySchool]
   );
 
+  const [planDateError, setPlanDateError] = useState<string | null>(null);
   const openPlanPreview = (syncP3FocusTopics = true) => {
+    if (examDateDraft <= getLocalDateKey()) {
+      setPlanDateError('วันสอบเป้าหมายต้องอยู่ในอนาคต กรุณาเลือกวันสอบรอบถัดไป');
+      return;
+    }
+    setPlanDateError(null);
     const clamped = Math.max(6, Math.min(60, Math.round(baseDailyDraft) || 20));
     const preview = previewStudyPlanAdjustment(db, {
       examDate: examDateDraft,
@@ -728,6 +734,7 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
           <label className="text-xs font-medium text-slate-700">กำหนดวันสอบเป้าหมาย</label>
           <input
             type="date"
+            min={getLocalDateKey()}
             value={examDateDraft}
             onChange={(e) => {
               if (!e.target.value) return;
@@ -785,17 +792,28 @@ export const StudyPlanner90View: React.FC<StudyPlanner90ViewProps> = ({
         </div>
       </div>
 
+      {planDateError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+          {planDateError}
+        </div>
+      )}
+
       {/* Official 2570 M.1 Entrance & O-NET P.6 Exam Calendar with 1-Click Countdown Presets */}
       <OfficialExamCalendar2570Card
+        gradeLevel={normalizeGradeLevel(db.profile.grade)}
+        checklistScopeKey={`${normalizeGradeLevel(db.profile.grade)}_${db.profile.name || 'student'}`}
         currentTargetExamDate={examDateDraft}
         onSelectExamDate={(isoDate) => {
+          // Go through the same preview/confirm flow as manual edits and
+          // never silently apply unsaved draft values along with the date.
           setExamDateDraft(isoDate);
-          onUpdateStudyPlan({
-            ...db.studyPlan,
+          const preview = previewStudyPlanAdjustment(db, {
             examDate: isoDate,
-            baseDailyQuestions: baseDailyDraft,
-            autoAdjustWorkload: autoAdjustDraft,
+            baseDailyQuestions: db.studyPlan.baseDailyQuestions,
+            autoAdjustWorkload: db.studyPlan.autoAdjustWorkload,
+            syncP3FocusTopics: true,
           });
+          setPendingPreview(preview);
         }}
       />
 
@@ -1319,7 +1337,7 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
       applicationDates: '',
       examDate: '',
       officialSourceUrl: 'https://',
-      verificationStatus: 'user_verified',
+      verificationStatus: 'official_portal_only',
       selected: true,
       notes: '',
       updatedAt: new Date().toISOString(),
@@ -1335,6 +1353,30 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
     }
     if (!isSafeHttpsUrl(editing.officialSourceUrl)) {
       setUrlError('URL แหล่งอ้างอิงทางการต้องเริ่มต้นด้วย https:// และเป็นลิงก์ที่ถูกต้อง');
+      return;
+    }
+    if (editing.examSubjects.length === 0) {
+      setUrlError('กรุณาเลือกวิชาสอบอย่างน้อย 1 วิชา');
+      return;
+    }
+    const weightValues = editing.examSubjects
+      .map((k) => editing.subjectWeights[k])
+      .filter((w): w is number => typeof w === 'number');
+    if (weightValues.some((w) => !Number.isFinite(w) || w < 0 || w > 100)) {
+      setUrlError('น้ำหนักคะแนนรายวิชาต้องอยู่ระหว่าง 0–100%');
+      return;
+    }
+    const weightSum = weightValues.reduce((a, b) => a + b, 0);
+    if (weightValues.length > 0 && weightSum > 100) {
+      setUrlError(`น้ำหนักคะแนนรวม ${weightSum}% เกิน 100% กรุณาตรวจประกาศรับสมัครอีกครั้ง`);
+      return;
+    }
+    if (
+      weightValues.length > 0 &&
+      weightValues.length < editing.examSubjects.length &&
+      weightSum >= 100
+    ) {
+      setUrlError('น้ำหนักวิชาที่กรอกครบ 100% แล้ว แต่ยังมีวิชาสอบที่ไม่ได้กรอกน้ำหนัก กรุณากรอกให้ครบทุกวิชาหรือเว้นว่างทั้งหมด');
       return;
     }
     const updated: TargetSchool = {
@@ -1423,7 +1465,11 @@ export const SchoolTargetsView: React.FC<SchoolTargetsViewProps> = ({
         </span>
       </div>
 
-      <OfficialExamCalendar2570Card defaultCollapsedDetails />
+      <OfficialExamCalendar2570Card
+        defaultCollapsedDetails
+        gradeLevel={normalizeGradeLevel(db.profile.grade)}
+        checklistScopeKey={`${normalizeGradeLevel(db.profile.grade)}_${db.profile.name || 'student'}`}
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {db.targetSchools.map((school) => {
