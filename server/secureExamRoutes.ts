@@ -89,6 +89,7 @@ import {
 } from './governanceService.ts';
 import { grantServerReward } from './economyService.ts';
 import { evaluateIntegrity } from '../src/lib/integrityPolicy.ts';
+import { getDailyPretestPolicy } from '../src/lib/pretestGradePolicy.ts';
 import { recordIntegrityEvent } from './tursoIntegrityStore.ts';
 
 interface SecureExamRequest extends Request {
@@ -1523,7 +1524,7 @@ export function createSecureExamRouter(
       for (const s of userSessions) {
         const ids = JSON.parse(s.question_ids_json) as string[];
         if (!ids.includes(questionId)) continue;
-        if (s.status === 'in_progress' && s.is_secure_mode) {
+        if (s.status === 'in_progress') {
           inActiveExam = true;
         }
         if (s.status === 'completed') {
@@ -2202,10 +2203,9 @@ export function createSecureExamRouter(
         studentGradeRecord !== null &&
         (studentGradeRecord.effectiveGrade === 'P4' || studentGradeRecord.effectiveGrade === 'P5');
       // For P4 & P5 students, strictly enforce their own grade level (never serve P6 or higher-grade questions); P6 remains unchanged.
-      const gradeLevel =
-        isP4OrP5Student && !(Array.isArray(req.body?.questionIds) && req.body.questionIds.length > 0)
-          ? studentGradeRecord.effectiveGrade
-          : requestedGradeLevel;
+      const gradeLevel = isP4OrP5Student
+        ? studentGradeRecord.effectiveGrade
+        : requestedGradeLevel;
       const rawTrack = typeof req.body?.examTrack === 'string' ? req.body.examTrack : 'all';
       const examTrack: 'all' | 'pretest' | 'general' | 'gifted' =
         rawTrack === 'pretest' || rawTrack === 'general' || rawTrack === 'gifted'
@@ -2299,13 +2299,13 @@ export function createSecureExamRouter(
         };
         adaptiveMetaJson = JSON.stringify(initialAdaptiveState);
         sessionTotalQuestions = count;
-      } else if (mode === 'daily_pretest' && (!requestedQuestionIds || requestedQuestionIds.length === 0)) {
-        // Step 4: Exact 20-Q Daily Pretest (math:4, english:4, science:3, thai:3, social:3, aptitude:3), excluding last 7 days
+      } else if (mode === 'daily_pretest') {
+        // Daily Pretest is fully server-selected: client-supplied questionIds /
+        // count / subjectQuotas are ignored so a student cannot substitute an
+        // easier or already-known set and still earn the daily pass.
         const studentGrade = getStudentGradeRecord(db, principal.id);
         // Daily Pretest always uses the student's own grade (Turso), never client-supplied.
-        const effectiveGrade =
-          principal.gradeLevel ??
-          (gradeLevel !== 'all' ? gradeLevel : studentGrade.effectiveGrade);
+        const effectiveGrade = principal.gradeLevel ?? studentGrade.effectiveGrade;
         selected = selectDailyPretestQuestions(
           db,
           principal.id,
@@ -2314,8 +2314,14 @@ export function createSecureExamRouter(
           clientSeenQuestionIds
         );
         sessionTotalQuestions = selected.length;
-        if (selected.length === 0) {
-          return res.status(400).json({ error: 'No active questions matched the Daily Pretest criteria' });
+        const pretestPolicy = getDailyPretestPolicy(effectiveGrade);
+        if (selected.length !== pretestPolicy.totalQuestions) {
+          // A short set can never reach the pass rule (total >= policy total),
+          // so fail loudly instead of starting an unwinnable sitting.
+          return res.status(503).json({
+            error: `คลังข้อสอบ Daily Pretest ระดับ${pretestPolicy.thaiLabel} ยังไม่ครบ ${pretestPolicy.totalQuestions} ข้อ (จัดได้ ${selected.length} ข้อ) กรุณาแจ้งผู้ดูแลระบบ`,
+            code: 'DAILY_PRETEST_POOL_INCOMPLETE',
+          });
         }
       } else {
         const selection = selectQuestionsWithShortfallAnalysis(db, {
@@ -2364,8 +2370,11 @@ export function createSecureExamRouter(
       }
 
       // Progressive Guided Fun Mode policy (P.4 -> Daily Pretest + Practice; P.5 -> Practice only; P.6 -> unchanged)
+      // Guided (non-secure) scaffolding must follow the server-recorded grade
+      // only; a client-supplied gradeLevel must never unlock hints/retry for
+      // a P.5/P.6 Daily Pretest.
       const effectiveGradeForGuided =
-        studentGradeRecord?.effectiveGrade ?? (gradeLevel !== 'all' ? gradeLevel : 'P6');
+        principal.gradeLevel ?? studentGradeRecord?.effectiveGrade ?? 'P6';
       const guidedFunMode = resolveGuidedFunMode({
         gradeLevel: effectiveGradeForGuided,
         mode,

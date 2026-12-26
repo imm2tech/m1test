@@ -129,7 +129,9 @@ export async function handleFunLabIntegrityEvent(
 /**
  * ตรวจก่อนบันทึกผ่าน (lab-complete / stage-complete):
  * เกินเกณฑ์ = ไม่บันทึกผ่าน ไม่ให้เหรียญ ตอบ 409 INTEGRITY_CANCELLED
- * ไม่มี payload integrity (client รุ่นเก่า) = ปล่อยผ่านเพื่อไม่พังเด็กที่ค้างหน้าเดิม
+ * ไม่มี payload integrity / บริบทไม่ตรงด่านที่ส่งผล = ไม่บันทึกผ่าน
+ * (client ปัจจุบันแนบ payload ทุกครั้ง การปล่อยผ่านเมื่อไม่มี payload
+ * เปิดช่องให้ข้ามการจับทุจริตทั้งหมดเพียงแค่ตัดฟิลด์นี้ออกจากคำขอ)
  */
 export async function checkFunLabSubmitIntegrity(params: {
   uid: string;
@@ -139,13 +141,18 @@ export async function checkFunLabSubmitIntegrity(params: {
   unitTitleTh: string;
   integrity: unknown;
 }): Promise<FunLabIntegrityVerdict> {
-  if (!params.integrity || typeof params.integrity !== 'object') return OK;
+  const missing: FunLabIntegrityVerdict = {
+    cancel: true,
+    reasonCode: 'integrity_payload_missing',
+    reasonTh: 'ไม่พบข้อมูลตรวจการทำชุดนี้ กรุณารีเฟรชหน้าแล้วเริ่มชุดใหม่อีกครั้ง',
+  };
+  if (!params.integrity || typeof params.integrity !== 'object') return missing;
   const raw = params.integrity as { context?: unknown; counts?: unknown };
   const ctx = sanitizeFunLabIntegrityContext(raw.context);
-  if (!ctx) return OK;
+  if (!ctx) return missing;
   // บริบทต้องตรงกับด่าน/ห้องที่กำลังส่งผล กันสวม attemptId ของด่านอื่น
   if (ctx.subject !== params.subject || ctx.kind !== params.kind || ctx.unitId !== params.unitId) {
-    return OK;
+    return missing;
   }
   const submittedCounts = sanitizeFunLabIntegrityCounts(raw.counts);
 

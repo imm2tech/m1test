@@ -286,6 +286,27 @@ export function createMathFoundationRouter(
     return next();
   };
 
+
+  // Same CSRF guard as English/Science Fun Lab (cookie-authenticated POSTs);
+  // the math client already sends X-Requested-With on every call.
+  const requireCsrfHeader = (req: Request, res: Response, next: NextFunction) => {
+    const xrw = String(req.headers['x-requested-with'] || '').trim();
+    if (xrw === 'SmartM1Client' || xrw === 'SmartM1Exam') {
+      return next();
+    }
+    const origin = String(req.headers.origin || '').trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    if (origin && host) {
+      try {
+        const u = new URL(origin);
+        if (u.host === host) return next();
+      } catch {
+        // invalid origin
+      }
+    }
+    return res.status(403).json({ error: 'Missing required CSRF protection header' });
+  };
+
   const requireAdmin = (req: MathReq, res: Response, next: NextFunction) => {
     const p = req.verifiedPrincipal;
     if (!p) return res.status(401).json({ error: 'Authentication required' });
@@ -315,7 +336,7 @@ export function createMathFoundationRouter(
     });
   });
 
-  router.post('/math-foundation/lab-complete', requireVerifiedUser, async (req: MathReq, res) => {
+  router.post('/math-foundation/lab-complete', requireCsrfHeader, requireVerifiedUser, async (req: MathReq, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       labId?: string;
@@ -422,7 +443,7 @@ export function createMathFoundationRouter(
     }
   });
 
-  router.post('/math-foundation/stage-complete', requireVerifiedUser, async (req: MathReq, res) => {
+  router.post('/math-foundation/stage-complete', requireCsrfHeader, requireVerifiedUser, async (req: MathReq, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       stageId?: string;
@@ -603,6 +624,7 @@ export function createMathFoundationRouter(
 
   router.post(
     '/admin/math-foundation/:targetUid/action',
+    requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
     async (req: MathReq, res) => {

@@ -466,11 +466,19 @@ export function evaluateAccessGate(
 
   const pretestRows = db
     .prepare(
-      'SELECT score, passed FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date = ? ORDER BY created_at DESC'
+      'SELECT score, passed, total_questions FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date = ? ORDER BY created_at DESC'
     )
     .all(params.userId, clock.bangkokDate) as Array<{ score: number; passed: number }>;
 
-  let passedToday = pretestRows.some((r) => r.passed === 1);
+  // Re-validate stored passes against today's grade policy: a pass recorded
+  // under a lower grade / lower admin pass score must not unlock a harder set.
+  let passedToday = pretestRows.some(
+    (r) =>
+      r.passed === 1 &&
+      r.score >= pretestPassScore &&
+      Number((r as { total_questions?: number }).total_questions ?? pretestPolicy.totalQuestions) >=
+        pretestPolicy.totalQuestions
+  );
   let bestScoreToday =
     pretestRows.length > 0 ? Math.max(...pretestRows.map((r) => r.score)) : null;
 
