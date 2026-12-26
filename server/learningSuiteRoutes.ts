@@ -8,6 +8,7 @@ import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermission } from './secondaryAdminService.ts';
+import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
   FORMULA_FLASHCARDS,
@@ -222,6 +223,14 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
   };
 }
 
+/** Homework data lives in Turso so assignments survive Render deploys.
+ *  Legacy SQLite only keeps wallet/progress/audit for now. */
+async function turso() {
+  const client = getTursoClient();
+  await ensureTursoSchema(client);
+  return client;
+}
+
 export function createLearningSuiteRouter(
   db: DatabaseSync,
   options: LearningSuiteRouterOptions
@@ -333,17 +342,23 @@ export function createLearningSuiteRouter(
   /* ==========================================================================
    * STUDENT: GET /api/learning-suite/me
    * ========================================================================== */
-  router.get('/learning-suite/me', requireVerifiedUser, (req: SuiteReq, res: Response) => {
+  router.get('/learning-suite/me', requireVerifiedUser, async (req: SuiteReq, res: Response) => {
     const user = req.verifiedPrincipal!;
     const progress = getUserSuiteProgress(db, user.id);
 
-    const assignmentRows = db
-      .prepare('SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 50')
-      .all() as unknown as RawAssignmentRow[];
+    const tdb = await turso();
+    const assignmentRows = (
+      await tdb.execute(
+        'SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 50'
+      )
+    ).rows as unknown as RawAssignmentRow[];
 
-    const subRows = db
-      .prepare('SELECT * FROM assignment_submissions WHERE student_id = ?')
-      .all(user.id) as Array<{
+    const subRows = (
+      await tdb.execute({
+        sql: 'SELECT * FROM assignment_submissions WHERE student_id = ?',
+        args: [user.id],
+      })
+    ).rows as unknown as Array<{
       id: string;
       assignment_id: string;
       student_id: string;
@@ -739,16 +754,20 @@ export function createLearningSuiteRouter(
     '/learning-suite/assignments/:id/submit',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const assignmentId = (req.params.id || '').trim();
       if (!VALID_ID_REGEX.test(assignmentId)) {
         return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
       }
 
-      const row = db
-        .prepare('SELECT * FROM daily_assignments WHERE id = ? AND active = 1')
-        .get(assignmentId) as unknown as RawAssignmentRow | undefined;
+      const tdb = await turso();
+      const row = (
+        await tdb.execute({
+          sql: 'SELECT * FROM daily_assignments WHERE id = ? AND active = 1',
+          args: [assignmentId],
+        })
+      ).rows[0] as unknown as RawAssignmentRow | undefined;
       if (!row) {
         return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
       }
@@ -774,10 +793,12 @@ export function createLearningSuiteRouter(
       let coinsAwarded = 0;
 
       try {
-        db.exec('BEGIN IMMEDIATE');
-        const prevSub = db
-          .prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_id = ?')
-          .get(assignmentId, user.id) as
+        const prevSub = (
+          await tdb.execute({
+            sql: 'SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_id = ?',
+            args: [assignmentId, user.id],
+          })
+        ).rows[0] as unknown as
           | { id: string; score: number; passed: number; coins_awarded: number }
           | undefined;
 
@@ -798,43 +819,39 @@ export function createLearningSuiteRouter(
         const totalCoinsRecorded = Math.max(Number(prevSub?.coins_awarded || 0), coinsAwarded);
 
         if (prevSub) {
-          db.prepare(
-            `UPDATE assignment_submissions
+          await tdb.execute({
+            sql: `UPDATE assignment_submissions
              SET score = ?, total_questions = ?, accuracy_pct = ?, passed = ?, coins_awarded = ?, submitted_at = ?
-             WHERE id = ?`
-          ).run(
-            Math.max(Number(prevSub.score || 0), score),
-            totalQuestions,
-            accuracyPct,
-            bestPassed ? 1 : 0,
-            totalCoinsRecorded,
-            nowIso,
-            prevSub.id
-          );
+             WHERE id = ?`,
+            args: [
+              Math.max(Number(prevSub.score || 0), score),
+              totalQuestions,
+              accuracyPct,
+              bestPassed ? 1 : 0,
+              totalCoinsRecorded,
+              nowIso,
+              prevSub.id,
+            ],
+          });
         } else {
-          db.prepare(
-            `INSERT INTO assignment_submissions
+          await tdb.execute({
+            sql: `INSERT INTO assignment_submissions
               (id, assignment_id, student_id, score, total_questions, accuracy_pct, passed, coins_awarded, submitted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            `hws_${crypto.randomUUID()}`,
-            assignmentId,
-            user.id,
-            score,
-            totalQuestions,
-            accuracyPct,
-            bestPassed ? 1 : 0,
-            totalCoinsRecorded,
-            nowIso
-          );
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              `hws_${crypto.randomUUID()}`,
+              assignmentId,
+              user.id,
+              score,
+              totalQuestions,
+              accuracyPct,
+              bestPassed ? 1 : 0,
+              totalCoinsRecorded,
+              nowIso,
+            ],
+          });
         }
-        db.exec('COMMIT');
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกการส่งการบ้านไม่สำเร็จ',
         });
@@ -854,14 +871,21 @@ export function createLearningSuiteRouter(
   /* ==========================================================================
    * ADMIN: GET /api/admin/assignments
    * ========================================================================== */
-  router.get('/admin/assignments', requireVerifiedUser, requireAdmin, (_req: SuiteReq, res: Response) => {
-    const rows = db
-      .prepare('SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60')
-      .all() as unknown as RawAssignmentRow[];
+  router.get('/admin/assignments', requireVerifiedUser, requireAdmin, async (_req: SuiteReq, res: Response) => {
+    const tdb = await turso();
+    const rows = (
+      await tdb.execute(
+        'SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60'
+      )
+    ).rows as unknown as RawAssignmentRow[];
 
-    const sqliteStudents = db
-      .prepare(`SELECT id, username, display_name FROM users WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`)
-      .all() as Array<{ id: string; username: string; display_name: string }>;
+    // Students live in Turso now; legacy SQLite users table is empty after deploy.
+    const sqliteStudents = (
+      await tdb.execute(
+        `SELECT uid AS id, username, display_name FROM users
+         WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`
+      )
+    ).rows as unknown as Array<{ id: string; username: string; display_name: string }>;
 
     const presenceRows = db
       .prepare(
@@ -932,17 +956,16 @@ export function createLearningSuiteRouter(
       return a.display_name.localeCompare(b.display_name, 'th');
     });
 
-    const subs = db
-      .prepare(
+    const subs = (
+      await tdb.execute(
         `SELECT s.*,
-                COALESCE(u.display_name, p.display_name, s.student_id) AS resolved_display_name,
-                COALESCE(u.username, p.email, s.student_id) AS resolved_username
+                COALESCE(u.display_name, s.student_id) AS resolved_display_name,
+                COALESCE(u.username, s.student_id) AS resolved_username
          FROM assignment_submissions s
-         LEFT JOIN users u ON u.id = s.student_id
-         LEFT JOIN user_presence p ON p.user_id = s.student_id
+         LEFT JOIN users u ON u.uid = s.student_id
          ORDER BY s.submitted_at DESC`
       )
-      .all() as Array<{
+    ).rows as unknown as Array<{
       id: string;
       assignment_id: string;
       student_id: string;
@@ -1018,7 +1041,7 @@ export function createLearningSuiteRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const hwPerm = checkAdminPermission(db, admin, 'canManageHomework');
       if (!hwPerm.allowed) {
@@ -1069,26 +1092,28 @@ export function createLearningSuiteRouter(
       const id = `hw_${crypto.randomUUID()}`;
       const nowIso = new Date().toISOString();
 
-      db.prepare(
-        `INSERT INTO daily_assignments
+      const tdb = await turso();
+      await tdb.execute({
+        sql: `INSERT INTO daily_assignments
           (id, title, subject, topic, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
-      ).run(
-        id,
-        title,
-        subject,
-        topic,
-        targetQuestions,
-        targetMinAccuracyPct,
-        rewardCoins,
-        dueAt,
-        JSON.stringify(targetStudentIds),
-        noteTh,
-        admin.id,
-        admin.displayName,
-        nowIso,
-        nowIso
-      );
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        args: [
+          id,
+          title,
+          subject,
+          topic,
+          targetQuestions,
+          targetMinAccuracyPct,
+          rewardCoins,
+          dueAt,
+          JSON.stringify(targetStudentIds),
+          noteTh,
+          admin.id,
+          admin.displayName,
+          nowIso,
+          nowIso,
+        ],
+      });
 
       logAudit({
         actorUserId: admin.id,
@@ -1130,7 +1155,7 @@ export function createLearningSuiteRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const hwPerm = checkAdminPermission(db, admin, 'canManageHomework');
       if (!hwPerm.allowed) {
@@ -1141,10 +1166,12 @@ export function createLearningSuiteRouter(
         return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
       }
       const nowIso = new Date().toISOString();
-      const r = db
-        .prepare('UPDATE daily_assignments SET active = 0, updated_at = ? WHERE id = ?')
-        .run(nowIso, id);
-      if (Number(r.changes || 0) === 0) {
+      const tdb = await turso();
+      const r = await tdb.execute({
+        sql: 'UPDATE daily_assignments SET active = 0, updated_at = ? WHERE id = ?',
+        args: [nowIso, id],
+      });
+      if (Number(r.rowsAffected || 0) === 0) {
         return res.status(404).json({ error: 'ไม่พบการบ้านที่ต้องการปิด' });
       }
       logAudit({

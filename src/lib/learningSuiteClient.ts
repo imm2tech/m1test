@@ -1,4 +1,4 @@
-import { firebaseAuth } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 import type {
   AssignmentSubmissionRecord,
   DailyAssignmentRecord,
@@ -38,15 +38,11 @@ async function getHeaders(): Promise<Record<string, string>> {
     'Content-Type': 'application/json',
     'X-Requested-With': 'SmartM1Client',
   };
-  try {
-    const current = firebaseAuth?.currentUser;
-    if (current) {
-      const token = await current.getIdToken();
-      if (token) headers.Authorization = `Bearer ${token}`;
-    }
-  } catch {
-    // Fallback to session cookie
-  }
+  // Phase 3 own-auth: send our session token. firebaseAuth.currentUser is
+  // always null in the stub firebaseClient, so the old getIdToken path sent
+  // no Authorization at all and the server answered 401.
+  const token = getSessionToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
 

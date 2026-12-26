@@ -143,6 +143,38 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     last_seen_at TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_uid, revoked_at)`,
+  `CREATE TABLE IF NOT EXISTS daily_assignments (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT 'math',
+    topic TEXT NOT NULL DEFAULT '',
+    target_questions INTEGER NOT NULL DEFAULT 10,
+    target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
+    reward_coins INTEGER NOT NULL DEFAULT 40,
+    due_at TEXT NOT NULL DEFAULT '',
+    target_student_ids_json TEXT NOT NULL DEFAULT '[]',
+    note_th TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_by_uid TEXT NOT NULL,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_assignments_active_created ON daily_assignments(active, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS assignment_submissions (
+    id TEXT PRIMARY KEY,
+    assignment_id TEXT NOT NULL,
+    student_id TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    total_questions INTEGER NOT NULL DEFAULT 0,
+    accuracy_pct REAL NOT NULL DEFAULT 0,
+    passed INTEGER NOT NULL DEFAULT 0,
+    coins_awarded INTEGER NOT NULL DEFAULT 0,
+    submitted_at TEXT NOT NULL,
+    UNIQUE(assignment_id, student_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_assignment_subs_assignment ON assignment_submissions(assignment_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_assignment_subs_student ON assignment_submissions(student_id)`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,
