@@ -23,6 +23,7 @@ import {
   ensureProtectedQuestionBankSeeded,
   getQuestionBankAggregateStats,
 } from './secureQuestionStore.ts';
+import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
 import {
   resolveFirebaseBearerPrincipal,
   type VerifiedExamPrincipal,
@@ -152,7 +153,8 @@ function rowToFullQuestion(row: RawProtectedQuestionRow): Question {
   const correctIndex: 0 | 1 | 2 | 3 =
     rawCorrect === 1 || rawCorrect === 2 || rawCorrect === 3 ? rawCorrect : 0;
 
-  return {
+  // Offline packs carry the same math/science diagrams as the online exam.
+  return withMathScienceIllustration({
     id: row.id,
     code: row.code,
     subject: (VALID_SUBJECTS.includes(row.subject as SubjectKey)
@@ -184,7 +186,7 @@ function rowToFullQuestion(row: RawProtectedQuestionRow): Question {
       row.explanation_illustration_data_json,
       undefined
     ),
-  };
+  });
 }
 
 function parseSubjectsParam(raw: unknown): SubjectKey[] {

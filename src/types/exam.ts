@@ -18,7 +18,8 @@ export type IllustrationType =
   | 'map_timeline'
   | 'english_scene'
   | 'thai_reading'
-  | 'aptitude_pattern';
+  | 'aptitude_pattern'
+  | 'concept_diagram';
 
 export type ExamModeType =
   | 'exam'

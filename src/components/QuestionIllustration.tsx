@@ -157,6 +157,21 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
     );
   }
 
+  if (shape === 'triangle') {
+    const base = str(data.base, 'ฐาน = ?');
+    const height = str(data.height, 'สูง = ?');
+    return (
+      <svg viewBox="0 0 420 200" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="420" height="200" fill="#F8FAFC" rx="8" />
+        <polygon points="80,158 340,158 190,42" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.5" />
+        <line x1="190" y1="42" x2="190" y2="158" stroke="#DC2626" strokeWidth="2" strokeDasharray="5,4" />
+        <rect x="190" y="146" width="12" height="12" fill="none" stroke="#DC2626" strokeWidth="1.5" />
+        <text x="210" y="180" textAnchor="middle" fill="#0F172A" fontSize="14" fontWeight="600">{base}</text>
+        <text x="200" y="104" fill="#DC2626" fontSize="13" fontWeight="600">{height}</text>
+      </svg>
+    );
+  }
+
   if (shape === 'parallel_angles') {
     const a1 = str(data.angle1, 'x°');
     const a2 = str(data.angle2, 'y°');
@@ -843,6 +858,158 @@ function renderAptitudePatternSvg(data: Record<string, unknown>): React.ReactNod
   );
 }
 
+function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode {
+  const variant = str(data.variant, 'flow');
+  const title = str(data.title, 'แผนภาพช่วยคิด');
+  const note = str(data.note, '');
+
+  if (variant === 'compare') {
+    const columns = Array.isArray(data.columns)
+      ? (data.columns as Array<{ heading: string; lines: string[] }>)
+      : [];
+    const cols = columns.slice(0, 3);
+    const colW = cols.length > 0 ? Math.floor(404 / cols.length) : 404;
+    return (
+      <svg viewBox="0 0 440 190" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="190" fill="#F8FAFC" rx="8" />
+        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+        {cols.map((col, i) => {
+          const x = 18 + i * colW;
+          return (
+            <g key={i}>
+              <rect x={x} y="42" width={colW - 10} height="104" rx="8" fill={i % 2 === 0 ? '#E0F2FE' : '#DCFCE7'} stroke={i % 2 === 0 ? '#0284C7' : '#059669'} strokeWidth="1.8" />
+              <text x={x + (colW - 10) / 2} y="66" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="700">{col.heading}</text>
+              {(col.lines || []).slice(0, 3).map((line, li) => (
+                <text key={li} x={x + (colW - 10) / 2} y={90 + li * 20} textAnchor="middle" fill="#334155" fontSize="11">{line}</text>
+              ))}
+            </g>
+          );
+        })}
+        {note && <text x="220" y="172" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+      </svg>
+    );
+  }
+
+  if (variant === 'scale') {
+    return (
+      <svg viewBox="0 0 440 165" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="165" fill="#F8FAFC" rx="8" />
+        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+        <defs>
+          <linearGradient id="conceptScale" x1="0" x2="1">
+            <stop offset="0%" stopColor="#FCA5A5" />
+            <stop offset="50%" stopColor="#A7F3D0" />
+            <stop offset="100%" stopColor="#93C5FD" />
+          </linearGradient>
+        </defs>
+        <rect x="40" y="66" width="360" height="30" rx="6" fill="url(#conceptScale)" stroke="#475569" strokeWidth="1.6" />
+        <line x1="220" y1="58" x2="220" y2="104" stroke="#0F172A" strokeWidth="2" />
+        <text x="52" y="122" fill="#991B1B" fontSize="12" fontWeight="700">{str(data.leftLabel, 'ซ้าย')}</text>
+        <text x="220" y="122" textAnchor="middle" fill="#065F46" fontSize="12" fontWeight="700">{str(data.midLabel, 'กลาง')}</text>
+        <text x="388" y="122" textAnchor="end" fill="#1E40AF" fontSize="12" fontWeight="700">{str(data.rightLabel, 'ขวา')}</text>
+        {note && <text x="220" y="148" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+      </svg>
+    );
+  }
+
+  if (variant === 'force') {
+    return (
+      <svg viewBox="0 0 440 190" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="190" fill="#F8FAFC" rx="8" />
+        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+        <line x1="30" y1="150" x2="410" y2="150" stroke="#64748B" strokeWidth="2.4" />
+        <rect x="180" y="92" width="80" height="58" rx="6" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.2" />
+        <text x="220" y="126" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="700">{str(data.objectLabel, 'วัตถุ')}</text>
+        <line x1="178" y1="112" x2="84" y2="112" stroke="#DC2626" strokeWidth="3" />
+        <polygon points="72,112 88,104 88,120" fill="#DC2626" />
+        <text x="125" y="100" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="700">{str(data.leftLabel, 'แรงซ้าย')}</text>
+        <line x1="262" y1="112" x2="356" y2="112" stroke="#059669" strokeWidth="3" />
+        <polygon points="368,112 352,104 352,120" fill="#059669" />
+        <text x="315" y="100" textAnchor="middle" fill="#059669" fontSize="12" fontWeight="700">{str(data.rightLabel, 'แรงขวา')}</text>
+        {note && <text x="220" y="176" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+      </svg>
+    );
+  }
+
+  if (variant === 'particles') {
+    const boxes = [
+      { label: 'ของแข็ง', count: 12, spread: 8 },
+      { label: 'ของเหลว', count: 10, spread: 13 },
+      { label: 'แก๊ส', count: 7, spread: 20 },
+    ];
+    return (
+      <svg viewBox="0 0 440 190" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="190" fill="#F8FAFC" rx="8" />
+        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+        {boxes.map((box, bi) => {
+          const x = 24 + bi * 140;
+          return (
+            <g key={bi}>
+              <rect x={x} y="42" width="124" height="96" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.8" />
+              {Array.from({ length: box.count }).map((_, i) => {
+                const col = i % 4;
+                const row = Math.floor(i / 4);
+                const cx = x + 24 + col * box.spread * 1.35 + (row % 2) * 5;
+                const cy = 62 + row * box.spread * 1.25;
+                return <circle key={i} cx={Math.min(cx, x + 112)} cy={Math.min(cy, 128)} r="5" fill="#0284C7" />;
+              })}
+              <text x={x + 62} y="158" textAnchor="middle" fill="#0F172A" fontSize="12.5" fontWeight="700">{box.label}</text>
+            </g>
+          );
+        })}
+        {note && <text x="220" y="180" textAnchor="middle" fill="#475569" fontSize="11">{note}</text>}
+      </svg>
+    );
+  }
+
+  if (variant === 'sequence') {
+    const items = Array.isArray(data.items) ? (data.items as string[]).slice(0, 5) : [];
+    const cells = [...items, '?'];
+    const cellW = Math.floor(404 / Math.max(1, cells.length));
+    return (
+      <svg viewBox="0 0 440 165" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="165" fill="#F8FAFC" rx="8" />
+        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+        {cells.map((cell, i) => {
+          const x = 18 + i * cellW;
+          const isQ = cell === '?';
+          return (
+            <g key={i}>
+              <rect x={x} y="52" width={cellW - 12} height="52" rx="8" fill={isQ ? '#FEF3C7' : '#E0F2FE'} stroke={isQ ? '#D97706' : '#0284C7'} strokeWidth="1.8" strokeDasharray={isQ ? '5,3' : undefined} />
+              <text x={x + (cellW - 12) / 2} y="84" textAnchor="middle" fill="#0F172A" fontSize="14" fontWeight="700">{cell}</text>
+              {i < cells.length - 1 && <text x={x + cellW - 6} y="84" textAnchor="middle" fill="#64748B" fontSize="14" fontWeight="700">›</text>}
+            </g>
+          );
+        })}
+        {note && <text x="220" y="136" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+      </svg>
+    );
+  }
+
+  // flow (default): up to 4 step boxes with arrows, wraps 2x2 on narrow data
+  const steps = Array.isArray(data.steps) ? (data.steps as string[]).slice(0, 4) : [];
+  const stepW = steps.length > 0 ? Math.floor(404 / steps.length) : 404;
+  return (
+    <svg viewBox="0 0 440 175" className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height="175" fill="#F8FAFC" rx="8" />
+      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+      {steps.map((step, i) => {
+        const x = 18 + i * stepW;
+        const isLast = i === steps.length - 1;
+        return (
+          <g key={i}>
+            <rect x={x} y="50" width={stepW - 14} height="64" rx="8" fill={isLast ? '#FEF3C7' : '#E0F2FE'} stroke={isLast ? '#D97706' : '#0284C7'} strokeWidth="1.8" />
+            <text x={x + (stepW - 14) / 2} y="78" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">ขั้นที่ {i + 1}</text>
+            <text x={x + (stepW - 14) / 2} y="98" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="700">{step}</text>
+            {!isLast && <text x={x + stepW - 7} y="88" textAnchor="middle" fill="#64748B" fontSize="16" fontWeight="700">›</text>}
+          </g>
+        );
+      })}
+      {note && <text x="220" y="144" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+    </svg>
+  );
+}
+
 export const QuestionIllustration: React.FC<QuestionIllustrationProps> = ({
   type,
   data,
@@ -878,6 +1045,8 @@ export const QuestionIllustration: React.FC<QuestionIllustrationProps> = ({
         return renderThaiReadingCard(data);
       case 'aptitude_pattern':
         return renderAptitudePatternSvg(data);
+      case 'concept_diagram':
+        return renderConceptDiagramSvg(data);
       default:
         return null;
     }

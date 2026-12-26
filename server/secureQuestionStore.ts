@@ -45,6 +45,10 @@ import { THAI_DIFFICULTY_TIER_92 } from './questionBank/thaiDifficultyTier92.ts'
 import { SOCIAL_DIFFICULTY_TIER_92 } from './questionBank/socialDifficultyTier92.ts';
 import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTier92.ts';
 import { balanceQuestionChoices } from './questionBank/choiceLengthBalancer.ts';
+import {
+  enrichMathScienceIllustration,
+  withMathScienceIllustration,
+} from './questionBank/questionIllustrationEnricher.ts';
 import { ENGLISH_EP_GIFTED_UPGRADE_90 } from './questionBank/englishEpGiftedUpgrade90.ts';
 import { STEM_GIFTED_UPGRADE_90 } from './questionBank/stemGiftedUpgrade90.ts';
 import { ONET_P6_BANK_80 } from './questionBank/onetP6Bank80.ts';
@@ -175,7 +179,10 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
   const { acceptedAnswers, answerCheckRule } = parseAcceptedAnswersAndRule(
     row.accepted_answers_json
   );
-  return {
+  // Math/Science rows seeded without a diagram get a deterministic,
+  // answer-free diagram generated from the question itself at read time.
+  // No DB write: QC overrides and admin edits stay untouched.
+  return withMathScienceIllustration({
     id: row.id,
     code: row.code,
     subject: row.subject,
@@ -206,7 +213,7 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
     qcNotes: JSON.parse(row.qc_notes_json || '[]') as string[],
     sourceTag: row.source_tag ?? undefined,
     createdAt: row.created_at,
-  };
+  });
 }
 
 /**
@@ -219,6 +226,7 @@ export function toSanitizedPublicQuestion(
 ): Question {
   const { level6 } = mapDifficultyToLevel6(q.difficulty, q.level6);
   const structuredPrompt = buildSanitizedStructuredPrompt(q);
+  const enrichedIllustration = enrichMathScienceIllustration(q);
   return {
     id: q.id,
     code: q.code,
@@ -237,8 +245,12 @@ export function toSanitizedPublicQuestion(
     hints: options.includeHint && q.hints ? ([...q.hints] as [string, string, string]) : undefined,
     recommendedSeconds: q.recommendedSeconds,
     active: q.active,
-    illustration_type: q.illustration_type,
-    illustration_data: q.illustration_data ? { ...q.illustration_data } : undefined,
+    illustration_type: enrichedIllustration?.type ?? q.illustration_type,
+    illustration_data: enrichedIllustration
+      ? { ...enrichedIllustration.data }
+      : q.illustration_data
+        ? { ...q.illustration_data }
+        : undefined,
     reviewStatus: q.reviewStatus ?? 'approved',
     qcStatus: q.qcStatus ?? 'REVIEW_REQUIRED',
     sourceTag: q.sourceTag,
@@ -1452,7 +1464,8 @@ export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAgg
       SELECT
         COUNT(*) as total,
         SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END) as activeCount,
-        SUM(CASE WHEN illustration_type != 'none' AND illustration_data_json IS NOT NULL THEN 1 ELSE 0 END) as illustratedCount
+        SUM(CASE WHEN (illustration_type != 'none' AND illustration_data_json IS NOT NULL)
+          OR subject IN ('math', 'science') THEN 1 ELSE 0 END) as illustratedCount
       FROM protected_questions
     `)
     .get() as { total: number; activeCount: number; illustratedCount: number };
@@ -1541,7 +1554,8 @@ export function listQuestionMetadataIndex(
   const rows = db
     .prepare(`
       SELECT id, code, subject, topic, subtopic, difficulty, grade_level, question_type, pool,
-             recommended_seconds, active, illustration_type, qc_status
+             recommended_seconds, active, illustration_type, illustration_data_json,
+             question_text, qc_status
       FROM protected_questions
       ORDER BY code ASC
       LIMIT ? OFFSET ?
@@ -1559,6 +1573,8 @@ export function listQuestionMetadataIndex(
     recommended_seconds: number;
     active: number;
     illustration_type: IllustrationType;
+    illustration_data_json: string | null;
+    question_text: string;
     qc_status: AcademicQcStatus;
   }>;
 
@@ -1574,7 +1590,19 @@ export function listQuestionMetadataIndex(
     pool: r.pool || 'SECURE_EXAM',
     recommendedSeconds: r.recommended_seconds,
     active: Boolean(r.active),
-    illustration_type: r.illustration_type || 'none',
+    // Report the diagram type students actually see (math/science rows
+    // without a stored diagram are enriched at read time).
+    illustration_type:
+      enrichMathScienceIllustration({
+        subject: r.subject,
+        topic: r.topic,
+        subtopic: r.subtopic,
+        question: r.question_text,
+        illustration_type: r.illustration_type || 'none',
+        illustration_data: r.illustration_data_json ? {} : undefined,
+      })?.type ??
+      r.illustration_type ??
+      'none',
     qcStatus: r.qc_status,
   }));
 }
