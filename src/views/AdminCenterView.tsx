@@ -77,6 +77,7 @@ import {
   adminListParentLinks,
   adminListUsers,
   adminSetParentLinkStatus,
+  adminSetUserGrade,
   adminSetUserRole,
   adminSetUserStatus,
   adminSetUsername,
@@ -397,6 +398,29 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       void refreshAdminServerData();
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'เปลี่ยนบทบาทไม่สำเร็จ (ต้องเป็น SUPER_ADMIN)');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+
+  const handleChangeUserGrade = async (target: AuthUser, nextGrade: 'P4' | 'P5' | 'P6') => {
+    setAdminBusy(true);
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const res = await adminSetUserGrade(target.id, nextGrade);
+      setManagedUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? { ...u, gradeLevel: res.gradeLevel, gradeAcademicYear: res.gradeAcademicYear, gradeLocked: true }
+            : u
+        )
+      );
+      const thai = nextGrade === 'P4' ? 'ป.4' : nextGrade === 'P5' ? 'ป.5' : 'ป.6';
+      setAdminMsg(`ตั้งชั้นเรียนของ @${target.username} เป็น ${thai} เรียบร้อยแล้ว`);
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'ตั้งชั้นเรียนไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -1582,6 +1606,24 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                     ? 'ดูกิจกรรม/ผลสอบ'
                                     : 'ดูกิจกรรม'}
                               </button>
+
+                              {canManageProfile && u.role === 'STUDENT' && (
+                                <label className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700">
+                                  ชั้น
+                                  <select
+                                    value={u.gradeLevel || 'P6'}
+                                    disabled={adminBusy}
+                                    onChange={(e) =>
+                                      void handleChangeUserGrade(u, e.target.value as 'P4' | 'P5' | 'P6')
+                                    }
+                                    className="rounded border border-slate-200 bg-white px-1 py-0.5 font-semibold text-slate-800"
+                                  >
+                                    <option value="P4">ป.4</option>
+                                    <option value="P5">ป.5</option>
+                                    <option value="P6">ป.6</option>
+                                  </select>
+                                </label>
+                              )}
 
                               {canManageProfile && (
                                 <button

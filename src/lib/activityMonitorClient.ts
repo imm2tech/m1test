@@ -1,5 +1,5 @@
 import { domToJpeg } from 'modern-screenshot';
-import { firebaseAuth } from './firebaseClient';
+import { getSessionToken } from './sessionToken';
 
 export type ActivityCategory =
   | 'NAV'
@@ -291,13 +291,9 @@ async function buildAuthHeaders(): Promise<Record<string, string>> {
     'Content-Type': 'application/json',
     'X-Requested-With': 'SmartM1Client',
   };
-  try {
-    const token = await firebaseAuth.currentUser?.getIdToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-  } catch {
-    // Fallback to session cookie if Firebase token is unavailable
+  const token = getSessionToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
   return headers;
 }
