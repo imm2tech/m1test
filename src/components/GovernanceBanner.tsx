@@ -61,6 +61,11 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   if (loading || !status) return null;
 
   const { gate, announcements, wallet } = status;
+  const localPassedRecord = (localPretestRecords ?? []).find(
+    (r) => r.date === gate.bangkokDate && r.questionCount >= gate.pretest.totalQuestions && r.score >= gate.pretest.passScore
+  );
+  const passedToday = gate.pretest.passedToday || Boolean(localPassedRecord);
+  const bestScoreToday = gate.pretest.bestScoreToday ?? localPassedRecord?.score ?? null;
   const gradeLabel = gate.grade.thaiLabel;
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
@@ -126,7 +131,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
 
           {/* Right Status Action */}
           <div className="flex flex-wrap items-center gap-2">
-            {gate.pretest.passedToday ? (
+            {passedToday ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
                 <CheckCircle2 className="w-4 h-4" />
                 ผ่าน Daily Pretest วันนี้แล้ว ({gate.pretest.bestScoreToday ?? 0}/20)
