@@ -253,6 +253,12 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT,
     PRIMARY KEY (table_name, row_key)
   )`,
+  `CREATE TABLE IF NOT EXISTS protected_question_overrides (
+    question_id TEXT PRIMARY KEY,
+    override_json TEXT NOT NULL,
+    override_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { getTursoClient } from './tursoDb.ts';
+import {
+  flushQuestionOverrideSync,
+  scheduleQuestionOverrideSync,
+} from './tursoQuestionQcStore.ts';
 
 /**
  * Durable mirror for legacy SQLite tables that still hold user-visible state
@@ -16,8 +20,9 @@ import { getTursoClient } from './tursoDb.ts';
  * exam_history, funlab_progress, exam_sessions, game_arena_*, assignments,
  * parent_links, shared_questions, venue_checklist, integrity_events,
  * secondary_admin_permissions, system_config, announcements) are NOT mirrored.
- * `protected_questions` is seeded from code on every boot and is intentionally
- * excluded (admin QC edits to it still reset on deploy).
+ * `protected_questions` is seeded from code on every boot, so it is not
+ * snapshot-mirrored either; instead only the admin QC difference from the
+ * seed is kept in Turso by tursoQuestionQcStore and re-applied after seeding.
  */
 
 interface DurableTableSpec {
@@ -220,6 +225,7 @@ export async function flushDurableMirror(db: DatabaseSync): Promise<void> {
   }
   pendingTimers.clear();
   await mirrorQueue;
+  await flushQuestionOverrideSync(db);
 }
 
 /* ---------- write interception ---------- */
@@ -232,6 +238,11 @@ export function mutatedDurableTable(sql: string): string | null {
   if (!match) return null;
   const table = match[1].toLowerCase();
   return DURABLE_TABLE_NAMES.has(table) ? table : null;
+}
+
+function mutatedTableName(sql: string): string | null {
+  const match = MUTATION_RE.exec(sql);
+  return match ? match[1].toLowerCase() : null;
 }
 
 const installedDbs = new WeakSet<DatabaseSync>();
@@ -249,12 +260,18 @@ export function installDurableMirror(db: DatabaseSync): void {
 
   (db as { prepare: unknown }).prepare = (sql: string) => {
     const statement = originalPrepare(sql) as unknown as Record<string, unknown>;
-    const table = mutatedDurableTable(sql);
-    if (!table) return statement;
+    const mutated = mutatedTableName(sql);
+    const table = mutated && DURABLE_TABLE_NAMES.has(mutated) ? mutated : null;
+    const isQuestionWrite = mutated === 'protected_questions';
+    if (!table && !isQuestionWrite) return statement;
     const originalRun = (statement.run as (...args: unknown[]) => unknown).bind(statement);
     statement.run = (...args: unknown[]) => {
       const result = originalRun(...args);
-      scheduleDurableMirror(db, table);
+      if (table) scheduleDurableMirror(db, table);
+      // Admin QC edit / withdrawal / custom question: sync only the
+      // difference from the code seed (no-op until baseline is captured,
+      // so the seeding writes themselves never schedule a sync).
+      if (isQuestionWrite) scheduleQuestionOverrideSync(db);
       return result;
     };
     return statement;
@@ -265,8 +282,9 @@ export function installDurableMirror(db: DatabaseSync): void {
     // Multi-statement exec: check each statement; COMMIT flushes tables
     // written inside a transaction (debounce already covers ordering).
     for (const part of sql.split(';')) {
-      const table = mutatedDurableTable(part);
-      if (table) scheduleDurableMirror(db, table);
+      const mutated = mutatedTableName(part);
+      if (mutated && DURABLE_TABLE_NAMES.has(mutated)) scheduleDurableMirror(db, mutated);
+      if (mutated === 'protected_questions') scheduleQuestionOverrideSync(db);
     }
     return result;
   };

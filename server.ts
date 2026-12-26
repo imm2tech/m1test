@@ -10,6 +10,11 @@ import {
 import { createApiRouter } from './server/routes.ts';
 import { ensureTursoSchema } from './server/tursoDb.ts';
 import { flushDurableMirror, hydrateDurableTables } from './server/tursoDurableStore.ts';
+import { ensureProtectedQuestionBankSeeded } from './server/secureQuestionStore.ts';
+import {
+  applyQuestionOverrides,
+  captureQuestionBaseline,
+} from './server/tursoQuestionQcStore.ts';
 
 import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
 
@@ -33,6 +38,19 @@ async function startServer() {
     await hydrateDurableTables(db);
   } catch (err) {
     console.error('[durable] hydrate failed, continuing with local state:', err);
+  }
+  try {
+    // Seed the question bank from code, remember the pure-seed baseline,
+    // then re-apply admin QC edits / withdrawals / custom questions stored
+    // as overrides in Turso so they survive deploys.
+    const preExisting = db
+      .prepare('SELECT COUNT(*) AS c FROM protected_questions')
+      .get() as { c: number };
+    ensureProtectedQuestionBankSeeded(db);
+    captureQuestionBaseline(db, Number(preExisting.c));
+    await applyQuestionOverrides(db);
+  } catch (err) {
+    console.error('[qc-durable] question override restore failed, continuing:', err);
   }
   const hubHolder: { current: MultiplayerHub | null } = { current: null };
   app.use(
