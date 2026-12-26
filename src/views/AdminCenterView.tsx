@@ -1110,9 +1110,15 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         </div>
       )}
 
-      {/* ==================== TAB 000: EXECUTIVE OVERVIEW & COHORT ANALYTICS ==================== */}
+      {/* ==================== TAB 000: EXECUTIVE OVERVIEW & ALL-IN-ONE STUDENT MANAGEMENT ==================== */}
       {tab === 'overview' && (
         <AdminExecutiveOverviewPanel
+          managedUsers={managedUsers}
+          onUsersChanged={refreshAdminServerData}
+          onOpenCreateStudent={() => {
+            setCreateUserInitialRole('STUDENT');
+            setCreateUserModalOpen(true);
+          }}
           onJumpToTab={(nextTab) => setTab(nextTab)}
           onInspectStudentById={(uid) => {
             const target = managedUsers.find((u) => u.id === uid);

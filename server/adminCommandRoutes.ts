@@ -695,6 +695,8 @@ export function createAdminCommandRouter(
       const body = (req.body ?? {}) as {
         targetMode?: string;
         targetUserId?: string;
+        targetDisplayName?: string;
+        recipients?: Array<{ id?: unknown; displayName?: unknown }>;
         coins?: unknown;
         reason?: unknown;
       };
@@ -718,6 +720,23 @@ export function createAdminCommandRouter(
         return res.status(400).json({ error: 'กรุณาระบุเหตุผลการมอบเหรียญรางวัลอย่างน้อย 2 ตัวอักษร' });
       }
 
+      const sanitizedExtraRecipients: Array<{ id: string; display_name: string }> = Array.isArray(
+        body.recipients
+      )
+        ? body.recipients
+            .filter(
+              (r): r is { id: string; displayName?: unknown } =>
+                Boolean(r) && typeof r.id === 'string' && VALID_ID_REGEX.test(r.id.trim())
+            )
+            .slice(0, 200)
+            .map((r) => ({
+              id: r.id.trim(),
+              display_name:
+                sanitizeText(typeof r.displayName === 'string' ? r.displayName : '', 80).trim() ||
+                r.id.trim(),
+            }))
+        : [];
+
       let targetUsers: Array<{ id: string; display_name: string }> = [];
       if (targetMode === 'single') {
         const uid = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
@@ -727,16 +746,30 @@ export function createAdminCommandRouter(
         const row = db
           .prepare(`SELECT id, display_name, role, status FROM users WHERE id = ?`)
           .get(uid) as { id: string; display_name: string; role: string; status: string } | undefined;
-        if (!row) {
-          return res.status(404).json({ error: 'ไม่พบบัญชีผู้ใช้นี้ในระบบ' });
+        if (row) {
+          targetUsers = [{ id: row.id, display_name: row.display_name }];
+        } else {
+          const fallbackName =
+            sanitizeText(
+              typeof body.targetDisplayName === 'string' ? body.targetDisplayName : '',
+              80
+            ).trim() ||
+            sanitizedExtraRecipients.find((r) => r.id === uid)?.display_name ||
+            uid;
+          targetUsers = [{ id: uid, display_name: fallbackName }];
         }
-        targetUsers = [{ id: row.id, display_name: row.display_name }];
       } else if (targetMode === 'all_students') {
-        targetUsers = db
+        const sqliteUsers = db
           .prepare(`SELECT id, display_name FROM users WHERE role = 'STUDENT' AND status = 'ACTIVE'`)
           .all() as Array<{ id: string; display_name: string }>;
+        const merged = new Map<string, { id: string; display_name: string }>();
+        for (const u of sqliteUsers) merged.set(u.id, u);
+        for (const u of sanitizedExtraRecipients) {
+          if (!merged.has(u.id)) merged.set(u.id, u);
+        }
+        targetUsers = Array.from(merged.values());
       } else {
-        targetUsers = db
+        const sqliteUsers = db
           .prepare(
             `SELECT u.id, u.display_name
              FROM users u
@@ -744,6 +777,12 @@ export function createAdminCommandRouter(
              WHERE u.role = 'STUDENT' AND u.status = 'ACTIVE' AND (mf.completed = 1 OR mf.admin_bypassed = 1)`
           )
           .all() as Array<{ id: string; display_name: string }>;
+        const merged = new Map<string, { id: string; display_name: string }>();
+        for (const u of sqliteUsers) merged.set(u.id, u);
+        for (const u of sanitizedExtraRecipients) {
+          if (!merged.has(u.id)) merged.set(u.id, u);
+        }
+        targetUsers = Array.from(merged.values());
       }
 
       if (targetUsers.length === 0) {
