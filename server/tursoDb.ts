@@ -140,7 +140,9 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     expires_at TEXT NOT NULL,
     revoked_at TEXT,
     created_at TEXT,
-    last_seen_at TEXT
+    last_seen_at TEXT,
+    user_agent TEXT,
+    ip_address TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_uid, revoked_at)`,
   `CREATE TABLE IF NOT EXISTS daily_assignments (
@@ -251,6 +253,8 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
       for (const sql of [
         'ALTER TABLE users ADD COLUMN password_hash TEXT',
         'ALTER TABLE users ADD COLUMN password_salt TEXT',
+        'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
+        'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
       ]) {
         try {
           await db.execute(sql);

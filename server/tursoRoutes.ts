@@ -1,6 +1,8 @@
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import {
+  adminListActiveSessions,
+  adminRevokeSessions,
   claimOwnerPassword,
   loginWithPassword,
   registerWithPassword,
@@ -8,6 +10,7 @@ import {
   revokeSession,
   setUserPassword,
   userHasPassword,
+  verifySessionTokenSignature,
 } from './tursoAuth.ts';
 import { getOfflineAccessStatus, setOfflineAccessCode, verifyOfflineAccessCode } from './offlineAccessStore.ts';
 import {
@@ -258,7 +261,9 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       result = await loginWithPassword(
         identifier,
         String(req.body?.password || ''),
-        req.body?.rememberMe !== false
+        req.body?.rememberMe !== false,
+        undefined,
+        { userAgent: String(req.headers['user-agent'] || ''), ipAddress: clientIp(req) }
       );
     } catch (err) {
       if (isCredentialFailure(err) && recordLoginFailure(req, res, identifier)) return;
@@ -497,6 +502,19 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   );
 
   /* ==================== PHASE 2 ADMIN ==================== */
+
+  router.get('/admin/sessions', requireFirebase, requireAdmin, handle(async (req, res) => {
+    const sessions = await adminListActiveSessions();
+    res.json({ sessions, currentUserId: req.tursoUser!.id, currentSessionId: verifySessionTokenSignature(req.sessionToken || '')?.sid || '' });
+  }));
+
+  router.post('/admin/sessions/revoke', requireFirebase, requireAdmin, handle(async (req, res) => {
+    const sessionId = String(req.body?.sessionId || '').trim() || undefined;
+    const targetUserId = String(req.body?.targetUserId || '').trim() || undefined;
+    if (!sessionId && !targetUserId) return res.status(400).json({ error: 'ระบุเซสชันหรือผู้ใช้ที่ต้องการบังคับออก' });
+    const revokedCount = await adminRevokeSessions({ sessionId, targetUserId });
+    res.json({ ok: true, revokedCount });
+  }));
 
   router.get('/admin/users', requireFirebase, requireAdmin, handle(async (_req, res) => {
     res.json(await adminListUsers());

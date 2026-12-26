@@ -266,12 +266,20 @@ interface FirestoreExamHistoryEntry {
 export async function adminFetchCommandOverview(
   managedUsersInput?: AuthUser[]
 ): Promise<AdminCommandOverviewResponse> {
-  const [serverOverview, activityOverview] = await Promise.all([
+  const [serverOverview, activityOverview, tursoSessions] = await Promise.all([
     adminCmdJson<AdminCommandOverviewResponse>('/api/admin/command/overview', {
       method: 'GET',
     }).catch(() => null),
     adminFetchActivityOverview().catch(() => null),
+    adminCmdJson<{ sessions: Array<Omit<AdminActiveSessionRow, 'isCurrentSession'>>; currentUserId: string; currentSessionId: string }>(
+      '/api/admin/sessions',
+      { method: 'GET' }
+    ).catch(() => null),
   ]);
+  const realSessions: AdminActiveSessionRow[] = (tursoSessions?.sessions ?? []).map((s) => ({
+    ...s,
+    isCurrentSession: s.id === tursoSessions?.currentSessionId,
+  }));
 
   const fbUser = firebaseAuth?.currentUser;
   if (!fbUser) {
@@ -369,7 +377,7 @@ export async function adminFetchCommandOverview(
         totalParents: users.filter((u) => u.role === 'PARENT').length,
         activeLast24h: Math.max(activeLast24h, serverOverview?.kpis.activeLast24h ?? 0),
         onlineNow: serverOverview?.kpis.onlineNow ?? students.filter((st) => st.isOnline).length,
-        activeSessionsCount: serverOverview?.kpis.activeSessionsCount ?? 0,
+        activeSessionsCount: realSessions.length,
         pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
         avgExamAccuracyPct: serverOverview?.kpis.avgExamAccuracyPct ?? null,
         totalCompletedExams: serverOverview?.kpis.totalCompletedExams ?? 0,
@@ -384,7 +392,7 @@ export async function adminFetchCommandOverview(
       subjectSummary: serverOverview?.subjectSummary ?? [],
       students,
       pendingUsers: users.filter((u) => u.status === 'PENDING_APPROVAL'),
-      activeSessions: serverOverview?.activeSessions ?? [],
+      activeSessions: realSessions,
     };
   }
 
@@ -929,7 +937,7 @@ export async function adminFetchCommandOverview(
     subjectSummary,
     students,
     pendingUsers,
-    activeSessions: serverOverview?.activeSessions ?? [],
+    activeSessions: realSessions,
   };
 }
 
@@ -1010,7 +1018,7 @@ export async function adminRevokeUserSession(payload: {
   sessionId?: string;
   targetUserId?: string;
 }): Promise<AdminRevokeSessionResponse> {
-  return adminCmdJson<AdminRevokeSessionResponse>('/api/admin/command/revoke-session', {
+  return adminCmdJson<AdminRevokeSessionResponse>('/api/admin/sessions/revoke', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

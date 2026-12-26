@@ -120,10 +120,13 @@ async function writeAudit(
   }
 }
 
+export interface SessionDeviceInfo { userAgent?: string; ipAddress?: string }
+
 export async function createSession(
   uid: string,
   rememberMe: boolean,
-  db: Client = getTursoClient()
+  db: Client = getTursoClient(),
+  device: SessionDeviceInfo = {}
 ): Promise<{ token: string; expiresAt: string }> {
   await ensureTursoSchema(db);
   const sid = `ses_${crypto.randomUUID()}`;
@@ -131,9 +134,9 @@ export async function createSession(
   const expiresAtMs = Date.now() + ttl;
   const token = signToken({ sid, uid, exp: expiresAtMs });
   await db.execute({
-    sql: `INSERT INTO auth_sessions (id, user_uid, token_hash, expires_at, revoked_at, created_at, last_seen_at)
-          VALUES (?, ?, ?, ?, NULL, ?, ?)`,
-    args: [sid, uid, sha256Hex(token), new Date(expiresAtMs).toISOString(), nowIso(), nowIso()],
+    sql: `INSERT INTO auth_sessions (id, user_uid, token_hash, expires_at, revoked_at, created_at, last_seen_at, user_agent, ip_address)
+          VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+    args: [sid, uid, sha256Hex(token), new Date(expiresAtMs).toISOString(), nowIso(), nowIso(), String(device.userAgent || '').slice(0, 300) || null, String(device.ipAddress || '').slice(0, 64) || null],
   });
   return { token, expiresAt: new Date(expiresAtMs).toISOString() };
 }
@@ -147,7 +150,7 @@ export async function resolveSessionUser(
   if (!payload) return null;
   await ensureTursoSchema(db);
   const res = await db.execute({
-    sql: 'SELECT user_uid, token_hash, expires_at, revoked_at FROM auth_sessions WHERE id = ?',
+    sql: 'SELECT user_uid, token_hash, expires_at, revoked_at, last_seen_at FROM auth_sessions WHERE id = ?',
     args: [payload.sid],
   });
   const row = res.rows[0];
@@ -155,6 +158,12 @@ export async function resolveSessionUser(
   if (String(row.user_uid) !== payload.uid) return null;
   if (!timingSafeStringEqual(String(row.token_hash || ''), sha256Hex(token))) return null;
   if (new Date(String(row.expires_at)).getTime() <= Date.now()) return null;
+  // Refresh last_seen_at at most every 5 minutes so the admin session
+  // panel shows real recent activity without a write per request.
+  const lastSeenMs = row.last_seen_at ? new Date(String(row.last_seen_at)).getTime() : 0;
+  if (Date.now() - lastSeenMs > 5 * 60_000) {
+    await db.execute({ sql: 'UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?', args: [nowIso(), payload.sid] }).catch(() => undefined);
+  }
   return getTursoUser(payload.uid, db);
 }
 
@@ -207,7 +216,8 @@ export async function loginWithPassword(
   identifier: string,
   password: string,
   rememberMe: boolean,
-  db: Client = getTursoClient()
+  db: Client = getTursoClient(),
+  device: SessionDeviceInfo = {}
 ): Promise<LoginResult> {
   await ensureTursoSchema(db);
   const row = await findUserRowByIdentifier(identifier, db);
@@ -233,7 +243,7 @@ export async function loginWithPassword(
     sql: "UPDATE users SET last_login_at = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
     args: [now, now, user.id],
   });
-  const session = await createSession(user.id, rememberMe, db);
+  const session = await createSession(user.id, rememberMe, db, device);
   await writeAudit(db, user.id, user.role, 'LOGIN', user.id, `Login as ${user.username}`);
   return { token: session.token, expiresAt: session.expiresAt, user: { ...user, lastLoginAt: now } };
 }
@@ -372,3 +382,47 @@ export async function userHasPassword(
 }
 
 export { generateOpaqueToken };
+
+export interface AdminSessionRow {
+  id: string; userId: string; username: string; displayName: string; role: string;
+  ipAddress: string; userAgent: string; createdAt: string; lastSeenAt: string; expiresAt: string;
+}
+
+/** Real active sessions from Turso auth_sessions (not legacy cookie table). */
+export async function adminListActiveSessions(db: Client = getTursoClient()): Promise<AdminSessionRow[]> {
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: `SELECT s.id, s.user_uid, s.created_at, s.last_seen_at, s.expires_at, s.user_agent, s.ip_address,
+                 u.username, u.display_name, u.role
+          FROM auth_sessions s JOIN users u ON u.uid = s.user_uid
+          WHERE s.revoked_at IS NULL AND s.expires_at > ?
+          ORDER BY s.last_seen_at DESC LIMIT 200`,
+    args: [nowIso()],
+  });
+  return res.rows.map((r) => ({
+    id: String(r.id), userId: String(r.user_uid),
+    username: String(r.username || ''), displayName: String(r.display_name || r.username || ''),
+    role: String(r.role || ''), ipAddress: String(r.ip_address || '-'),
+    userAgent: String(r.user_agent || '-'), createdAt: String(r.created_at || ''),
+    lastSeenAt: String(r.last_seen_at || r.created_at || ''), expiresAt: String(r.expires_at || ''),
+  }));
+}
+
+/** Force sign-out one session or every session of a user. Returns revoked count. */
+export async function adminRevokeSessions(
+  target: { sessionId?: string; targetUserId?: string },
+  db: Client = getTursoClient()
+): Promise<number> {
+  await ensureTursoSchema(db);
+  const before = target.sessionId
+    ? await db.execute({ sql: 'SELECT COUNT(*) AS c FROM auth_sessions WHERE id = ? AND revoked_at IS NULL', args: [target.sessionId] })
+    : await db.execute({ sql: 'SELECT COUNT(*) AS c FROM auth_sessions WHERE user_uid = ? AND revoked_at IS NULL', args: [target.targetUserId || ''] });
+  const count = Number(before.rows[0]?.c || 0);
+  if (count === 0) return 0;
+  if (target.sessionId) {
+    await db.execute({ sql: 'UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', args: [nowIso(), target.sessionId] });
+  } else {
+    await db.execute({ sql: 'UPDATE auth_sessions SET revoked_at = ? WHERE user_uid = ? AND revoked_at IS NULL', args: [nowIso(), target.targetUserId || ''] });
+  }
+  return count;
+}

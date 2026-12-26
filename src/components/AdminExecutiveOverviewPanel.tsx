@@ -1125,7 +1125,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
               <MonitorSmartphone className="h-4 w-4 text-[#0F4C81]" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  เซสชันที่กำลังเข้าสู่ระบบ ({data.activeSessions.length} เซสชันคุกกี้ · ออนไลน์สด{' '}
+                  เซสชันที่กำลังเข้าสู่ระบบ ({data.activeSessions.length} เซสชัน · ออนไลน์สด{' '}
                   {kpis?.onlineNow ?? 0} คน)
                 </h3>
                 <p className="text-xs text-slate-500">
@@ -1144,7 +1144,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
 
           {data.activeSessions.length === 0 ? (
             <div className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
-              ไม่มีเซสชันคุกกี้เฉพาะเครื่อง (ผู้ใช้ที่ล็อกอินผ่าน Cloud Auth แสดงสถานะออนไลน์สดในตารางนักเรียนด้านบนแล้วครับ)
+              ไม่มีเซสชันที่กำลังเข้าสู่ระบบในขณะนี้
             </div>
           ) : (
             <div className="mt-4 overflow-x-auto">
@@ -1200,9 +1200,23 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                             className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"
                           >
                             <LogOut className="h-3.5 w-3.5" />
-                            ตัดเซสชัน
+                            ตัดเซสชันนี้
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={busyAction === sess.userId}
+                          onClick={() =>
+                            void handleRevokeSession({
+                              targetUserId: sess.userId,
+                              label: `ทุกอุปกรณ์ของ @${sess.username}`,
+                            })
+                          }
+                          className="ml-1.5 inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 font-semibold text-red-800 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                          ออกทุกอุปกรณ์
+                        </button>
                       </td>
                     </tr>
                   ))}
