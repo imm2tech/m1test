@@ -320,9 +320,12 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
 }
 
 export async function saveSystemSettingsFirestore(
-  _settings: Omit<FirestoreSystemSettings, 'updatedByUid' | 'updatedAt'>
+  settings: Omit<FirestoreSystemSettings, 'updatedByUid' | 'updatedAt'>
 ): Promise<FirestoreSystemSettings> {
-  throw phase2Error();
+  return apiFetch<FirestoreSystemSettings>('/api/system-settings', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  });
 }
 
 export interface FirestoreAnnouncement {
@@ -350,18 +353,23 @@ export async function listAnnouncementsFirestore(
   }
 }
 
-export async function saveAnnouncementFirestore(_payload: {
+export async function saveAnnouncementFirestore(payload: {
   id?: string;
   title: string;
   body: string;
   severity: 'info' | 'warning' | 'urgent';
   active: boolean;
 }): Promise<FirestoreAnnouncement> {
-  throw phase2Error();
+  return apiFetch<FirestoreAnnouncement>('/api/admin/announcements', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
-export async function deleteAnnouncementFirestore(_id: string): Promise<void> {
-  throw phase2Error();
+export async function deleteAnnouncementFirestore(id: string): Promise<void> {
+  await apiFetch(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function archiveActivityToFirestore(_params: {
@@ -376,7 +384,7 @@ export async function archiveActivityToFirestore(_params: {
   return;
 }
 
-/* ==================== PHASE 2 STUBS (parent / admin / shared) ==================== */
+/* ==================== PARENT (phase 2 remaining) / ADMIN / SHARED ==================== */
 
 export async function createStudentInviteCodeFirestore(): Promise<{ inviteId: string; code: string; expiresAt: string; ttlMinutes: number }> {
   throw phase2Error();
@@ -401,60 +409,122 @@ export async function updateParentChildGoalsFirestore(
 export async function revokeParentStudentLinkFirestore(_linkId: string): Promise<{ ok: boolean }> {
   throw phase2Error();
 }
+let cachedSharedQuestions: {
+  fetchedAt: number;
+  forAdmin: boolean;
+  approved: Question[];
+  pending: Question[];
+} | null = null;
+
 export async function getSharedQuestionsFirestore(
-  _forceRefresh = false
+  forceRefresh = false
 ): Promise<{
   approved: Question[];
   pending: Question[];
 }> {
-  throw phase2Error();
+  const isAdmin =
+    cachedCurrentUser?.role === 'ADMIN' || cachedCurrentUser?.role === 'SUPER_ADMIN';
+  if (
+    !forceRefresh &&
+    cachedSharedQuestions &&
+    cachedSharedQuestions.forAdmin === isAdmin &&
+    Date.now() - cachedSharedQuestions.fetchedAt < 5 * 60 * 1000
+  ) {
+    return {
+      approved: cachedSharedQuestions.approved,
+      pending: cachedSharedQuestions.pending,
+    };
+  }
+  const res = await apiFetch<{ approved: Question[]; pending: Question[] }>(
+    '/api/shared-questions'
+  );
+  cachedSharedQuestions = {
+    fetchedAt: Date.now(),
+    forAdmin: isAdmin,
+    approved: res.approved || [],
+    pending: res.pending || [],
+  };
+  return { approved: cachedSharedQuestions.approved, pending: cachedSharedQuestions.pending };
 }
 export async function queueAdminQuestionsFirestore(
-  _questions: Question[]
+  questions: Question[]
 ): Promise<{ ok: boolean; queued: number }> {
-  throw phase2Error();
+  const res = await apiFetch<{ ok: boolean; queued: number }>(
+    '/api/admin/shared-questions/queue',
+    { method: 'POST', body: JSON.stringify({ questions: questions.slice(0, 100) }) }
+  );
+  cachedSharedQuestions = null;
+  return res;
 }
 export async function approveAdminQuestionFirestore(
-  _questionId: string
+  questionId: string
 ): Promise<{ ok: boolean; question: Question }> {
-  throw phase2Error();
+  const res = await apiFetch<{ ok: boolean; question: Question }>(
+    `/api/admin/shared-questions/${encodeURIComponent(questionId)}/approve`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+  cachedSharedQuestions = null;
+  return res;
 }
 export async function rejectAdminQuestionFirestore(
-  _questionId: string
+  questionId: string
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  const res = await apiFetch<{ ok: boolean }>(
+    `/api/admin/shared-questions/${encodeURIComponent(questionId)}/reject`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+  cachedSharedQuestions = null;
+  return res;
 }
 export async function adminListUsersFirestore(): Promise<{ users: AuthUser[] }> {
-  throw phase2Error();
+  return apiFetch<{ users: AuthUser[] }>('/api/admin/users');
 }
 export async function adminSetUserStatusFirestore(
-  _userId: string,
-  _status: AccountStatus
+  userId: string,
+  status: AccountStatus
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  return apiFetch<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/status`,
+    { method: 'POST', body: JSON.stringify({ status }) }
+  );
 }
 export async function adminSetUserRoleFirestore(
-  _userId: string,
-  _role: UserRole
+  userId: string,
+  role: UserRole
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  return apiFetch<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/role`,
+    { method: 'POST', body: JSON.stringify({ role }) }
+  );
 }
 export async function adminGetAuditLogsFirestore(): Promise<{ logs: AuditLogItem[] }> {
-  throw phase2Error();
+  return apiFetch<{ logs: AuditLogItem[] }>('/api/admin/audit-logs');
 }
 export async function adminGetSecuritySummaryFirestore(): Promise<AdminSecurityDashboardData> {
-  throw phase2Error();
+  return apiFetch<AdminSecurityDashboardData>('/api/admin/security-summary');
 }
 export async function adminUpdateUserDisplayNameFirestore(
-  _userId: string,
-  _displayName: string
+  userId: string,
+  displayName: string
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  return apiFetch<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/display-name`,
+    { method: 'POST', body: JSON.stringify({ displayName }) }
+  );
 }
 export async function adminSendUserPasswordResetFirestore(
-  _userId: string
+  userId: string
 ): Promise<{ ok: boolean; message?: string }> {
-  throw phase2Error();
+  const res = await apiFetch<{ ok: boolean; email: string }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/password-reset`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+  try {
+    await sendPasswordResetEmail(firebaseAuth, res.email);
+  } catch (err) {
+    throw new Error(mapFirebaseError(err));
+  }
+  return { ok: true, message: `ส่งลิงก์ตั้งรหัสผ่านใหม่ไปยัง ${res.email} เรียบร้อยแล้ว` };
 }
 export async function adminCreateUserWithPasswordFirestore(_payload: {
   username: string;
@@ -468,18 +538,23 @@ export async function adminCreateUserWithPasswordFirestore(_payload: {
 export async function adminListParentLinksFirestore(): Promise<{
   links: AdminParentLinkRecord[];
 }> {
-  throw phase2Error();
+  return apiFetch<{ links: AdminParentLinkRecord[] }>('/api/admin/parent-links');
 }
 export async function adminSetParentLinkStatusFirestore(
-  _linkId: string,
-  _status: 'ACTIVE' | 'REVOKED'
+  linkId: string,
+  status: 'ACTIVE' | 'REVOKED'
 ): Promise<{ ok: boolean }> {
-  throw phase2Error();
+  return apiFetch<{ ok: boolean }>(
+    `/api/admin/parent-links/${encodeURIComponent(linkId)}/status`,
+    { method: 'POST', body: JSON.stringify({ status }) }
+  );
 }
 export async function adminGetStudentInsightFirestore(
-  _studentId: string
+  studentId: string
 ): Promise<AdminStudentInsight> {
-  throw phase2Error();
+  return apiFetch<AdminStudentInsight>(
+    `/api/admin/students/${encodeURIComponent(studentId)}/insight`
+  );
 }
 export async function superAdminDeleteUserAccountFirestore(
   _userId: string
@@ -502,10 +577,13 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
   throw phase2Error();
 }
 export async function adminSetUserGradeFirestore(
-  _userId: string,
-  _gradeLevel: 'P4' | 'P5' | 'P6'
+  userId: string,
+  gradeLevel: 'P4' | 'P5' | 'P6'
 ): Promise<{ ok: boolean; gradeLevel: 'P4' | 'P5' | 'P6'; gradeAcademicYear: number }> {
-  throw phase2Error();
+  return apiFetch(
+    `/api/admin/users/${encodeURIComponent(userId)}/grade`,
+    { method: 'POST', body: JSON.stringify({ gradeLevel }) }
+  );
 }
 
 function checkClientLoginRateLimit(): void {

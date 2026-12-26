@@ -15,15 +15,37 @@ import {
   resolveProfile,
   saveStudentState,
 } from './tursoStore.ts';
-import type { FirestoreImportPayload, SignupDefaults } from './tursoStore.ts';
+import type { FirestoreImportPayload, SignupDefaults, TursoAuthUser } from './tursoStore.ts';
+import {
+  adminAuthorizePasswordReset,
+  adminGetAuditLogs,
+  adminGetSecuritySummary,
+  adminGetStudentInsight,
+  adminListParentLinks,
+  adminListUsers,
+  adminSetParentLinkStatus,
+  adminSetUserGrade,
+  adminSetUserRole,
+  adminSetUserStatus,
+  adminUpdateDisplayName,
+  approveSharedQuestion,
+  deleteAnnouncement,
+  isAdminRole,
+  listSharedQuestions,
+  queueSharedQuestions,
+  rejectSharedQuestion,
+  saveAnnouncement,
+  saveSystemSettings,
+} from './tursoAdminStore.ts';
 
 /**
- * Phase 1 Turso API. Mounted under /api by server/routes.ts.
+ * Phase 1+2 Turso API. Mounted under /api by server/routes.ts.
  * Identity: Firebase ID token (Bearer). Role/status come from Turso users.
  */
 
 interface TursoRequest extends Request {
   verified?: VerifiedFirebaseIdToken;
+  tursoUser?: TursoAuthUser;
 }
 
 export interface TursoRouterOptions {
@@ -59,7 +81,20 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       if (user.status !== 'ACTIVE') {
         return res.status(403).json({ error: 'Account is not active' });
       }
-      (req as TursoRequest & { tursoUser?: unknown }).tursoUser = user;
+      req.tursoUser = user;
+      return next();
+    } catch (err) {
+      return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
+    }
+  };
+
+  const requireAdmin = async (req: TursoRequest, res: Response, next: NextFunction) => {
+    try {
+      const user = req.tursoUser || (await getTursoUser(req.verified!.sub));
+      if (!user || user.status !== 'ACTIVE' || !isAdminRole(user.role)) {
+        return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) เท่านั้น' });
+      }
+      req.tursoUser = user;
       return next();
     } catch (err) {
       return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
@@ -80,7 +115,11 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
           });
         }
         const message = err instanceof Error ? err.message : 'Internal error';
-        const code = /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN/.test(message) ? 403 : 500;
+        const code = /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
+          ? 403
+          : /ไม่พบ/.test(message)
+            ? 404
+            : 500;
         return res.status(code).json({ error: message });
       }
     };
@@ -191,6 +230,81 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       res.json({ ok: true, counts });
     })
   );
+
+  /* ==================== PHASE 2 ADMIN ==================== */
+
+  router.get('/admin/users', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json(await adminListUsers());
+  }));
+
+  router.post('/admin/users/:uid/status', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUserStatus(req.tursoUser!, req.params.uid, req.body?.status));
+  }));
+
+  router.post('/admin/users/:uid/role', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUserRole(req.tursoUser!, req.params.uid, req.body?.role));
+  }));
+
+  router.post('/admin/users/:uid/grade', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetUserGrade(req.tursoUser!, req.params.uid, req.body?.gradeLevel));
+  }));
+
+  router.post('/admin/users/:uid/display-name', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminUpdateDisplayName(req.tursoUser!, req.params.uid, req.body?.displayName));
+  }));
+
+  router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminAuthorizePasswordReset(req.tursoUser!, req.params.uid));
+  }));
+
+  router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json(await adminGetAuditLogs());
+  }));
+
+  router.get('/admin/security-summary', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json(await adminGetSecuritySummary());
+  }));
+
+  router.get('/admin/parent-links', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json(await adminListParentLinks());
+  }));
+
+  router.post('/admin/parent-links/:linkId/status', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminSetParentLinkStatus(req.tursoUser!, req.params.linkId, req.body?.status));
+  }));
+
+  router.get('/admin/students/:uid/insight', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await adminGetStudentInsight(req.params.uid));
+  }));
+
+  router.get('/shared-questions', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    const includePending = isAdminRole(req.tursoUser?.role);
+    res.json(await listSharedQuestions(includePending));
+  }));
+
+  router.post('/admin/shared-questions/queue', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await queueSharedQuestions(req.tursoUser!, req.body?.questions || []));
+  }));
+
+  router.post('/admin/shared-questions/:id/approve', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await approveSharedQuestion(req.tursoUser!, req.params.id));
+  }));
+
+  router.post('/admin/shared-questions/:id/reject', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await rejectSharedQuestion(req.tursoUser!, req.params.id));
+  }));
+
+  router.put('/system-settings', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await saveSystemSettings(req.tursoUser!, req.body || {}));
+  }));
+
+  router.post('/admin/announcements', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await saveAnnouncement(req.tursoUser!, req.body || {}));
+  }));
+
+  router.delete('/admin/announcements/:id', requireFirebase, requireAdmin, handle(async (req, res) => {
+    res.json(await deleteAnnouncement(req.tursoUser!, req.params.id));
+  }));
 
   return router;
 }

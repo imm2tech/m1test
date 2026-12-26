@@ -105,6 +105,42 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     created_at TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS shared_questions (
+    id TEXT PRIMARY KEY,
+    code TEXT,
+    review_status TEXT NOT NULL DEFAULT 'pending_review',
+    subject TEXT,
+    difficulty TEXT,
+    question_json TEXT NOT NULL,
+    created_by_uid TEXT,
+    approved_by_uid TEXT,
+    created_at TEXT,
+    updated_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shared_review ON shared_questions(review_status, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS parent_links (
+    link_id TEXT PRIMARY KEY,
+    parent_uid TEXT NOT NULL,
+    parent_name TEXT,
+    parent_email TEXT,
+    student_uid TEXT NOT NULL,
+    student_name TEXT,
+    student_username TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    linked_at TEXT,
+    updated_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_parent_links_student ON parent_links(student_uid, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_parent_links_parent ON parent_links(parent_uid, status)`,
+  `CREATE TABLE IF NOT EXISTS parent_invites (
+    code_hash TEXT PRIMARY KEY,
+    student_uid TEXT NOT NULL,
+    created_by_uid TEXT,
+    expires_at TEXT,
+    used_by_uid TEXT,
+    used_at TEXT,
+    created_at TEXT
+  )`,
 ];
 
 /** Idempotent schema creation; safe to call on every server start. */
