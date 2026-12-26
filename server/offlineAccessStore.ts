@@ -17,7 +17,7 @@ export async function getOfflineAccessStatus(db: Client = getTursoClient()) {
 }
 export async function setOfflineAccessCode(actor: TursoAuthUser, code: string, db: Client = getTursoClient()) {
   const clean = String(code || '').trim();
-  if (clean.length < 6) throw new Error('รหัสออฟไลน์ต้องมีอย่างน้อย 6 ตัวอักษร');
+  if (clean.length < 6 || clean.length > 32) throw new Error('รหัสออฟไลน์ต้องมี 6–32 ตัวอักษร (รหัสเดียวกันใช้เข้ารหัสชุดข้อสอบและเปิดเฉลย)');
   const { hash, salt } = hashPassword(clean); // scrypt, never store plaintext
   await ensureTursoSchema(db);
   await db.execute({

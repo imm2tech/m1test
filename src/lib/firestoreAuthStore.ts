@@ -86,7 +86,11 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
+    const err = new Error(
+      typeof data.error === 'string' ? data.error : `HTTP ${res.status}`
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }
@@ -699,12 +703,29 @@ export function subscribePersistentAuth(
       if (!cancelled) onReady({ user: null });
       return;
     }
-    try {
-      const resolved = await resolveFirebaseUserProfile();
-      if (!cancelled) onReady(resolved);
-    } catch {
+    const expiresAt = getSessionExpiresAt();
+    if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
       clearSessionToken();
       clearFirestoreClientCaches();
+      if (!cancelled) onReady({ user: null });
+      return;
+    }
+    try {
+      const resolved = await resolveFirebaseUserProfile();
+      if (!resolved.user) {
+        // Pending/suspended: the session must not linger in storage.
+        clearSessionToken();
+        clearFirestoreClientCaches();
+      }
+      if (!cancelled) onReady(resolved);
+    } catch (err) {
+      // Only an auth rejection ends the session. A network blip or a
+      // 503 from Turso must not permanently log the user out.
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        clearSessionToken();
+        clearFirestoreClientCaches();
+      }
       if (!cancelled) onReady({ user: null });
     }
   })();
@@ -791,7 +812,19 @@ export async function sendPasswordResetPersistent(_email: string): Promise<strin
 
 export async function logoutPersistent(): Promise<void> {
   try {
-    await publicFetch('/api/auth/logout', {});
+    // Send the Bearer token explicitly: relying on the cookie alone
+    // leaves the server session alive whenever the cookie is absent.
+    const token = getSessionToken();
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SmartM1Client',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: '{}',
+    });
+    void res;
   } catch {
     // still clear locally
   }

@@ -223,6 +223,14 @@ export function saveLastAuthenticatedUserForOffline(user: AuthUser): void {
   }
 }
 
+export function clearLastAuthenticatedUserForOffline(): void {
+  try {
+    window.localStorage.removeItem(OFFLINE_AUTH_USER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function getLastAuthenticatedUserForOffline(): AuthUser | null {
   try {
     const raw = window.localStorage.getItem(OFFLINE_AUTH_USER_KEY);
@@ -290,7 +298,7 @@ export async function verifyOfflineAccessCode(code:string):Promise<void>{
       try{window.localStorage.setItem(OFFLINE_UNLOCK_CACHE_KEY,JSON.stringify({...v,expiresAt:Date.now()+7*24*3600*1000}));}catch{}
       offlineAccessCodeMemory=clean; return;
     }
-    if(res.status===401||res.status===403) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
+    if(res.status===401||res.status===403||res.status===429) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
     if(res.status===404) throw new Error(typeof data?.error==='string'?data.error:'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน');
     throw new Error('offline');
   }catch(err){
@@ -307,12 +315,21 @@ export async function verifyOfflineAccessCode(code:string):Promise<void>{
   }
 }
 export async function adminSetOfflineAccessCode(code:string):Promise<void>{
+  const clean=code.trim();
+  if(clean.length<6||clean.length>32) throw new Error('รหัสออฟไลน์ต้องมี 6–32 ตัวอักษร');
   const token=getSessionToken();
-  const res=await fetch('/api/admin/offline-access-code',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:code.trim()})});
+  const res=await fetch('/api/admin/offline-access-code',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:clean})});
   const data=await res.json().catch(()=>({}));
   if(!res.ok) throw new Error(typeof data?.error==='string'?data.error:'ตั้งรหัสออฟไลน์ไม่สำเร็จ');
   const st=await fetch('/api/offline-access/status',{headers:{'X-Requested-With':'SmartM1Client'}}).then(r=>r.json()).catch(()=>null);
   if(!st?.configured) throw new Error('บันทึกรหัสออฟไลน์ไม่สำเร็จ กรุณาลองอีกครั้ง');
+  // Keep this device in sync with the rotated code. Packs encrypted
+  // with the old code still need a re-pack to open with the new one.
+  offlineAccessCodeMemory=clean;
+  try{
+    const v=await makeOfflineCodeVerifier(clean);
+    window.localStorage.setItem(OFFLINE_UNLOCK_CACHE_KEY,JSON.stringify({...v,expiresAt:Date.now()+7*24*3600*1000}));
+  }catch{}
 }
 /* ==================== API HELPERS (ADMIN-ONLY + ENCRYPTED) ==================== */
 
@@ -359,8 +376,8 @@ export async function fetchOfflinePackBundleFromServer(params: {
   encryptedAnswerVault: EncryptedAnswerVault;
 }> {
   const pin = params.unlockPin.trim();
-  if (pin.length < 4) {
-    throw new Error('กรุณาใส่รหัสออฟไลน์ของแอดมินอย่างน้อย 6 ตัวอักษร');
+  if (pin.length < 6 || pin.length > 32) {
+    throw new Error('กรุณาใส่รหัสออฟไลน์ของแอดมิน 6–32 ตัวอักษร');
   }
   const headers = await buildAdminAuthHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch('/api/offline-pack/bundle', {
@@ -512,7 +529,11 @@ export async function downloadAndInstallOfflinePack(
     estimatedSizeBytes: approxBytes,
   };
 
-  const code = offlineAccessCodeMemory || params.unlockPin;
+  // Questions and answer vault must share one code: the pin the
+  // server just verified, never a stale in-memory code from before
+  // a rotation.
+  const code = params.unlockPin.trim();
+  offlineAccessCodeMemory = code;
   const encryptedQuestions = await encryptOfflinePayload(JSON.stringify(sanitizedQuestions), code);
   const bundle: OfflinePackBundle = {
     meta: fullMeta,
@@ -533,12 +554,15 @@ export async function downloadAndInstallOfflinePack(
   return bundle;
 }
 
-export async function loadInstalledOfflinePack(): Promise<OfflinePackBundle | null> {
+export async function loadInstalledOfflinePack(
+  codeOverride?: string
+): Promise<OfflinePackBundle | null> {
   const bundle = await idbGet<OfflinePackBundle>(PACK_KEY_PRIMARY);
   if (!bundle) return null;
   if (bundle.encryptedQuestions) {
-    if (!offlineAccessCodeMemory) return null; // locked until admin code entered
-    const questions = JSON.parse(await decryptOfflinePayload(bundle.encryptedQuestions, offlineAccessCodeMemory)) as Question[];
+    const code = (codeOverride || offlineAccessCodeMemory || '').trim();
+    if (!code) return null; // locked until admin code entered
+    const questions = JSON.parse(await decryptOfflinePayload(bundle.encryptedQuestions, code)) as Question[];
     saveOfflinePackMetaFast(bundle.meta);
     return { ...bundle, questions };
   }
@@ -549,7 +573,14 @@ export async function loadInstalledOfflinePack(): Promise<OfflinePackBundle | nu
 export async function exportEncryptedOfflinePack(bundle: OfflinePackBundle): Promise<string> {
   const code = offlineAccessCodeMemory;
   if (!code) throw new Error('กรุณาใส่รหัสออฟไลน์ก่อนส่งออกไฟล์');
-  const encryptedQuestions = bundle.encryptedQuestions ?? await encryptOfflinePayload(JSON.stringify(bundle.questions.map(stripPlaintextAnswersForVault)), code);
+  if (!bundle.encryptedAnswerVault) throw new Error('ไม่พบคลังเฉลยเข้ารหัสในชุดข้อสอบนี้');
+  // Refuse to export a file whose answers do not open with the
+  // current code (e.g. pack made before a code rotation).
+  await decryptOfflineAnswerVault(bundle.encryptedAnswerVault, code);
+  const encryptedQuestions = bundle.questions.length > 0
+    ? await encryptOfflinePayload(JSON.stringify(bundle.questions.map(stripPlaintextAnswersForVault)), code)
+    : bundle.encryptedQuestions;
+  if (!encryptedQuestions) throw new Error('ไม่พบข้อสอบเข้ารหัสในชุดนี้ กรุณาแพ็กชุดใหม่ก่อนส่งออก');
   return JSON.stringify({ meta: bundle.meta, artworkUrls: bundle.artworkUrls, encryptedQuestions, encryptedAnswerVault: bundle.encryptedAnswerVault });
 }
 
@@ -573,6 +604,16 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
   if (!vault || vault.alg !== OFFLINE_VAULT_ALG || !vault.ctB64 || !vault.tagB64) {
     throw new Error(
       'ปฏิเสธการนำเข้า: ไฟล์ชุดออฟไลน์นี้ไม่ได้เข้ารหัสเฉลย (AES-256) กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go ของแอดมิน'
+    );
+  }
+  // Verify the answer vault opens with the same code before
+  // overwriting the installed pack; otherwise the exam would start
+  // fine and only fail at answer-unlock time.
+  try {
+    await decryptOfflineAnswerVault(vault, offlineAccessCodeMemory);
+  } catch {
+    throw new Error(
+      'ปฏิเสธการนำเข้า: เฉลยในไฟล์นี้เปิดด้วยรหัสออฟไลน์ปัจจุบันไม่ได้ (อาจแพ็กด้วยรหัสเก่า) กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบัน'
     );
   }
 
@@ -851,7 +892,7 @@ export async function decryptAndHydrateOfflineSessionQuestions(params: {
   choiceOrders?: Record<string, [number, number, number, number]>;
   pin: string;
 }): Promise<Question[]> {
-  const bundle = await loadInstalledOfflinePack();
+  const bundle = await loadInstalledOfflinePack(params.pin);
   if (!bundle?.encryptedAnswerVault) {
     throw new Error('ไม่พบคลังเฉลยเข้ารหัสในเครื่องนี้');
   }

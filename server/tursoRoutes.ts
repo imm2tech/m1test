@@ -7,8 +7,10 @@ import {
   loginWithPassword,
   registerWithPassword,
   resolveSessionUser,
+  revokeAllSessions,
   revokeSession,
   setUserPassword,
+  verifyUserPassword,
   userHasPassword,
   verifySessionTokenSignature,
 } from './tursoAuth.ts';
@@ -24,7 +26,6 @@ import {
   saveVenueChecklistItem,
   importFirestoreBackup,
   listAnnouncements,
-  lookupEmailByUsername,
   saveStudentState,
 } from './tursoStore.ts';
 import type { FirestoreImportPayload, TursoAuthUser } from './tursoStore.ts';
@@ -69,6 +70,8 @@ import {
   handleFunLabIntegrityEvent,
   handleFunLabIntegrityHeartbeat,
 } from './funLabIntegrity.ts';
+import { getSecondaryAdminPermissionsFromTurso } from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import {
   clearGameArenaRun,
   getGameArenaProfile,
@@ -104,16 +107,27 @@ function bearerToken(req: Request): string {
   return match ? decodeURIComponent(match[1]) : '';
 }
 
-function setSessionCookie(res: Response, token: string, expiresAt: string): void {
+function setSessionCookie(
+  res: Response,
+  token: string,
+  expiresAt: string,
+  rememberMe = true
+): void {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  // rememberMe=false must be a browser-session cookie: a persistent
+  // Expires cookie would keep the session alive on a shared computer
+  // after the browser closes, even though the token storage was
+  // session-only.
+  const expiry = rememberMe ? `; Expires=${new Date(expiresAt).toUTCString()}` : '';
   res.setHeader(
     'Set-Cookie',
-    `smart_m1_sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}${secure}`
+    `smart_m1_sid=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax${expiry}${secure}`
   );
 }
 
 function clearSessionCookie(res: Response): void {
-  res.setHeader('Set-Cookie', 'smart_m1_sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `smart_m1_sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
 }
 
 export function createTursoRouter(options: TursoRouterOptions = {}): Router {
@@ -121,7 +135,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   void options;
 
   const clientIp = (req: TursoRequest): string =>
-    String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    // trust proxy = 1 (server.ts): req.ip is proxy-vouched. The first
+    // X-Forwarded-For entry is client-spoofable and would bypass every
+    // per-IP limiter below and fake the session IP shown to admins.
+    String(req.ip || req.socket?.remoteAddress || 'unknown').trim().slice(0, 64);
 
   const requireFirebase = async (req: TursoRequest, res: Response, next: NextFunction) => {
     const token = bearerToken(req);
@@ -165,6 +182,31 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     }
   };
 
+  /**
+   * Granular secondary-admin permission gate. SUPER_ADMIN always passes;
+   * an ADMIN with no saved record keeps the legacy all-true defaults, but
+   * restrictions saved by the SUPER_ADMIN (now durable in Turso) are
+   * enforced here too, not only in the panels that already checked them.
+   */
+  const requirePermission =
+    (key: SecondaryAdminPermissionKey) =>
+    async (req: TursoRequest, res: Response, next: NextFunction) => {
+      const user = req.tursoUser;
+      if (!user) return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      if (user.role === 'SUPER_ADMIN') return next();
+      try {
+        const perms = await getSecondaryAdminPermissionsFromTurso(user.id);
+        if (perms && !perms[key]) {
+          return res
+            .status(403)
+            .json({ error: 'บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ส่วนนี้จากแอดมินหลัก' });
+        }
+        return next();
+      } catch {
+        return next();
+      }
+    };
+
   const handle =
     (fn: (req: TursoRequest, res: Response) => Promise<unknown>) =>
     async (req: TursoRequest, res: Response) => {
@@ -178,12 +220,24 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
             currentVersion: (err as { currentVersion?: number }).currentVersion,
           });
         }
-        const message = err instanceof Error ? err.message : 'Internal error';
-        const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(message) ? 401 : /ถูกใช้แล้ว|มีบัญชีอยู่แล้ว/.test(message) ? 409 : /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ/.test(message)
-          ? 403
-          : /ไม่พบ/.test(message)
-            ? 404
-            : 500;
+        const rawMessage = err instanceof Error ? err.message : 'Internal error';
+        if (/unique constraint/i.test(rawMessage)) {
+          return res
+            .status(409)
+            .json({ error: 'ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น' });
+        }
+        const message = rawMessage;
+        const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง|รหัสผ่านเดิมไม่ถูกต้อง/.test(message)
+          ? 401
+          : /ถูกใช้แล้ว|มีบัญชีอยู่แล้ว/.test(message)
+            ? 409
+            : /ถูกระงับ|อนุญาตเฉพาะ|ตั้งค่า SUPER_ADMIN|เฉพาะ|ไม่สามารถ|อยู่ระหว่างรอ|รอผู้ดูแลระบบอนุมัติ/.test(message)
+              ? 403
+              : /ไม่พบ/.test(message)
+                ? 404
+                : /กรุณา|ต้องมี|ต้องไม่|ไม่ถูกต้อง|รูปแบบ|ระดับชั้น|สถานะบัญชี|บทบาท|ชื่อแสดงผล|ข้อมูลบัญชี|venueId/.test(message)
+                  ? 400
+                  : 500;
         return res.status(code).json({ error: message });
       }
     };
@@ -275,7 +329,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       throw err;
     }
     clearLoginFailures(req, identifier);
-    setSessionCookie(res, result.token, result.expiresAt);
+    setSessionCookie(res, result.token, result.expiresAt, req.body?.rememberMe !== false);
     res.json(result);
   }));
 
@@ -325,44 +379,71 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/auth/set-password', requireFirebase, handle(async (req, res) => {
     const user = req.tursoUser!;
+    if (user.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'บัญชีนี้ไม่ได้เปิดใช้งาน' });
+    }
     // Changing an existing password requires the current one; first-time
-    // set (no password yet) is allowed with a valid session.
+    // set (no password yet) is allowed with a valid session. Verify
+    // directly (loginWithPassword would mint a throwaway session and
+    // write a LOGIN audit row) and rate-limit guesses like login, so a
+    // stolen session cannot brute-force the current password.
     const current = String(req.body?.currentPassword || '');
     if ((await userHasPassword(user.id)) && !current) {
       throw new Error('กรุณากรอกรหัสผ่านเดิมเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่าน');
     }
     if (current) {
-      await loginWithPassword(user.username || user.email, current, false).catch(() => {
-        throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
-      });
+      const key = `set-password:${user.id}`;
+      if (!checkLoginLock(req, res, key)) return;
+      if (!(await verifyUserPassword(user.id, current))) {
+        if (recordLoginFailure(req, res, key)) return;
+        throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
+      }
+      clearLoginFailures(req, key);
     }
     await setUserPassword(user.id, String(req.body?.newPassword || ''));
     clearSessionCookie(res);
     res.json({ ok: true, message: 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง' });
   }));
 
-  // Username lookup: count only misses (60/minute/IP) so normal family
-  // use is never blocked; found lookups clear nothing and cost nothing.
-  const lookupMisses = new Map<string, number[]>();
-  router.post('/auth/username-lookup', handle(async (req, res) => {
-    const ip = clientIp(req);
-    const now = Date.now();
-    const misses = (lookupMisses.get(ip) || []).filter((ts) => now - ts < 60_000);
-    if (misses.length >= 60) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((misses[0] + 60_000 - now) / 1000));
-      res.setHeader('Retry-After', String(retryAfterSeconds));
-      return res.status(429).json({
-        error: `ลองบ่อยเกินไป กรุณารออีก ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
-        retryAfterSeconds,
-      });
-    }
-    const email = await lookupEmailByUsername(String(req.body?.username || ''));
-    if (!email) {
-      misses.push(now); lookupMisses.set(ip, misses);
-      return res.status(404).json({ error: 'ไม่พบชื่อผู้ใช้นี้ กรุณาตรวจสอบชื่อผู้ใช้หรือใช้อีเมลเข้าสู่ระบบ' });
-    }
-    res.json({ email });
+  // Own sessions (Turso). These shadow the legacy SQLite handlers in
+  // routes.ts, which reported success while revoking nothing real.
+  router.get('/auth/sessions', requireFirebase, handle(async (req, res) => {
+    const sessions = (await adminListActiveSessions()).filter(
+      (s) => s.userId === req.tursoUser!.id
+    );
+    const currentSessionId = verifySessionTokenSignature(req.sessionToken || '')?.sid || '';
+    res.json({
+      sessions: sessions.map((s) => ({ ...s, current: s.id === currentSessionId })),
+      currentSessionId,
+    });
   }));
+
+  router.post('/auth/revoke-all-sessions', requireFirebase, handle(async (req, res) => {
+    await revokeAllSessions(req.tursoUser!.id);
+    clearSessionCookie(res);
+    res.json({ ok: true, message: 'ออกจากระบบทุกอุปกรณ์แล้ว กรุณาเข้าสู่ระบบอีกครั้ง' });
+  }));
+
+  // Phase 3 has no email verification / email password reset. Answer
+  // here so the legacy SQLite handlers (separate ephemeral account
+  // table) are never reached.
+  const legacyAuthGone = (_req: TursoRequest, res: Response) =>
+    res.status(410).json({
+      error: 'ระบบใหม่ไม่มีลิงก์ยืนยันอีเมลหรือรีเซ็ตรหัสผ่านทางอีเมล กรุณาให้ผู้ดูแลระบบตั้งรหัสผ่านใหม่ให้',
+    });
+  router.post('/auth/request-email-verification', legacyAuthGone);
+  router.post('/auth/verify-email', legacyAuthGone);
+  router.post('/auth/request-password-reset', legacyAuthGone);
+  router.post('/auth/reset-password', legacyAuthGone);
+
+  // Username -> email lookup is retired: phase 3 logs in with the
+  // username directly, so handing the account email to anyone who
+  // knows a username is a needless PII leak.
+  router.post('/auth/username-lookup', (_req, res) => {
+    res.status(410).json({
+      error: 'เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านได้โดยตรง ไม่ต้องใช้อีเมล',
+    });
+  });
 
   router.post(
     '/auth/resolve-profile',
@@ -443,12 +524,21 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await getOfflineAccessStatus());
   }));
   router.post('/offline-access/verify', handle(async (req, res) => {
+    // Same failed-attempt limiter as login: this single shared code
+    // unlocks offline mode and (as the pack key) the answer vault, so
+    // unauthenticated guessing must not be unlimited.
+    const key = 'offline-access-code';
+    if (!checkLoginLock(req, res, key)) return;
     const result = await verifyOfflineAccessCode(String(req.body?.code || ''));
     if (result === 'not_configured') return res.status(404).json({ error: 'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน', configured: false });
-    if (result !== 'ok') return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง', configured: true });
+    if (result !== 'ok') {
+      if (recordLoginFailure(req, res, key)) return;
+      return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง', configured: true });
+    }
+    clearLoginFailures(req, key);
     res.json({ ok: true, configured: true });
   }));
-  router.post('/admin/offline-access-code', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/offline-access-code', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (req, res) => {
     res.json(await setOfflineAccessCode(req.tursoUser!, String(req.body?.code || '')));
   }));
 
@@ -548,11 +638,15 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json({ sessions, currentUserId: req.tursoUser!.id, currentSessionId: verifySessionTokenSignature(req.sessionToken || '')?.sid || '' });
   }));
 
-  router.post('/admin/sessions/revoke', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/sessions/revoke', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     const sessionId = String(req.body?.sessionId || '').trim() || undefined;
     const targetUserId = String(req.body?.targetUserId || '').trim() || undefined;
     if (!sessionId && !targetUserId) return res.status(400).json({ error: 'ระบุเซสชันหรือผู้ใช้ที่ต้องการบังคับออก' });
-    const revokedCount = await adminRevokeSessions({ sessionId, targetUserId });
+    const revokedCount = await adminRevokeSessions({ sessionId, targetUserId }, undefined, {
+      id: req.tursoUser!.id,
+      role: req.tursoUser!.role,
+      currentSessionId: verifySessionTokenSignature(req.sessionToken || '')?.sid || '',
+    });
     res.json({ ok: true, revokedCount });
   }));
 
@@ -560,7 +654,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminListUsers());
   }));
 
-  router.post('/admin/users/:uid/status', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/status', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUserStatus(req.tursoUser!, req.params.uid, req.body?.status));
   }));
 
@@ -568,15 +662,15 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminSetUserRole(req.tursoUser!, req.params.uid, req.body?.role));
   }));
 
-  router.post('/admin/users/:uid/grade', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/grade', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUserGrade(req.tursoUser!, req.params.uid, req.body?.gradeLevel));
   }));
 
-  router.post('/admin/users/:uid/display-name', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/display-name', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminUpdateDisplayName(req.tursoUser!, req.params.uid, req.body?.displayName));
   }));
 
-  router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminAuthorizePasswordReset(req.tursoUser!, req.params.uid));
   }));
 
@@ -584,19 +678,19 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminDeleteUser(req.tursoUser!, req.params.uid));
   }));
 
-  router.post('/admin/users/:uid/set-password', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/set-password', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUserPassword(req.tursoUser!, req.params.uid, String(req.body?.newPassword || '')));
   }));
 
-  router.post('/admin/users/create-record', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/create-record', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminCreateUserRecord(req.tursoUser!, req.body || {}));
   }));
 
-  router.post('/admin/users/:uid/username', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/username', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUsername(req.tursoUser!, req.params.uid, req.body?.username));
   }));
 
-  router.post('/admin/users/:uid/email', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/users/:uid/email', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUserEmail(req.tursoUser!, req.params.uid, req.body?.email));
   }));
 
@@ -612,7 +706,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminListParentLinks());
   }));
 
-  router.post('/admin/parent-links/:linkId/status', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/parent-links/:linkId/status', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetParentLinkStatus(req.tursoUser!, req.params.linkId, req.body?.status));
   }));
 
@@ -625,27 +719,27 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await listSharedQuestions(includePending));
   }));
 
-  router.post('/admin/shared-questions/queue', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/shared-questions/queue', requireFirebase, requireAdmin, requirePermission('canManageQuestions'), handle(async (req, res) => {
     res.json(await queueSharedQuestions(req.tursoUser!, req.body?.questions || []));
   }));
 
-  router.post('/admin/shared-questions/:id/approve', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/shared-questions/:id/approve', requireFirebase, requireAdmin, requirePermission('canManageQuestions'), handle(async (req, res) => {
     res.json(await approveSharedQuestion(req.tursoUser!, req.params.id));
   }));
 
-  router.post('/admin/shared-questions/:id/reject', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/shared-questions/:id/reject', requireFirebase, requireAdmin, requirePermission('canManageQuestions'), handle(async (req, res) => {
     res.json(await rejectSharedQuestion(req.tursoUser!, req.params.id));
   }));
 
-  router.put('/system-settings', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.put('/system-settings', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (req, res) => {
     res.json(await saveSystemSettings(req.tursoUser!, req.body || {}));
   }));
 
-  router.post('/admin/announcements', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.post('/admin/announcements', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (req, res) => {
     res.json(await saveAnnouncement(req.tursoUser!, req.body || {}));
   }));
 
-  router.delete('/admin/announcements/:id', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.delete('/admin/announcements/:id', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (req, res) => {
     res.json(await deleteAnnouncement(req.tursoUser!, req.params.id));
   }));
 

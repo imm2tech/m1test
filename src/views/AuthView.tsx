@@ -111,6 +111,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setPendingVerifyEmail(res.firebaseEmail ?? regEmail ?? loginEmail);
       setPendingOwnerBootstrapEmail(null);
       if (res.message) setNotice(res.message);
+      return;
+    }
+    if (res.requiresAdminApproval) {
+      // Registration succeeded and is waiting for admin approval.
+      // Without this branch the form silently stayed put and users
+      // resubmitted into a duplicate-username error.
+      setNotice(
+        res.message ||
+          'สมัครบัญชีสำเร็จ กรุณารอผู้ดูแลระบบอนุมัติก่อนเข้าสู่ระบบ'
+      );
+      setLoginEmail(regUsername.trim().toLowerCase());
+      setRegPassword('');
+      setTab('login');
     }
   };
 

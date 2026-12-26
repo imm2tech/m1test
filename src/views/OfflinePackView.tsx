@@ -140,7 +140,18 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshLocalState = useCallback(async () => {
-    const bundle = await loadInstalledOfflinePack();
+    let bundle: Awaited<ReturnType<typeof loadInstalledOfflinePack>> = null;
+    try {
+      bundle = await loadInstalledOfflinePack();
+    } catch (err) {
+      setNotice({
+        kind: 'err',
+        text:
+          err instanceof Error
+            ? `เปิดชุดออฟไลน์ในเครื่องไม่ได้: ${err.message} หากเพิ่งเปลี่ยนรหัสออฟไลน์ กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบัน`
+            : 'เปิดชุดออฟไลน์ในเครื่องไม่ได้ กรุณาแพ็กชุดใหม่',
+      });
+    }
     setInstalledBundle(bundle);
     setInstalledMeta(bundle?.meta ?? getStoredOfflinePackMeta());
     setPendingItems(listOfflinePendingSyncItems());
@@ -190,8 +201,8 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
 
   const validateOfflineCode = (): { ok: true; code: string } | { ok: false; error: string } => {
     const code = offlineCode.trim();
-    if (code.length < 6) {
-      return { ok: false, error: 'กรุณาใส่รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ) อย่างน้อย 6 ตัวอักษร หากยังไม่ตั้ง ให้ตั้งใน Admin Center แผงศูนย์ควบคุมระบบก่อน' };
+    if (code.length < 6 || code.length > 32) {
+      return { ok: false, error: 'กรุณาใส่รหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบ) 6–32 ตัวอักษร หากยังไม่ตั้ง ให้ตั้งใน Admin Center แผงศูนย์ควบคุมระบบก่อน' };
     }
     return { ok: true, code };
   };
@@ -253,7 +264,21 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
   };
 
   const handleLaunchFromVault = async () => {
-    const bundle = installedBundle ?? (await loadInstalledOfflinePack());
+    let bundle = installedBundle;
+    if (!bundle) {
+      try {
+        bundle = await loadInstalledOfflinePack();
+      } catch (err) {
+        setNotice({
+          kind: 'err',
+          text:
+            err instanceof Error
+              ? `เปิดชุดออฟไลน์ไม่ได้: ${err.message} หากเพิ่งเปลี่ยนรหัสออฟไลน์ กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบัน`
+              : 'เปิดชุดออฟไลน์ไม่ได้ กรุณาแพ็กชุดใหม่',
+        });
+        return;
+      }
+    }
     const pool = bundle?.questions ?? [];
     if (pool.length === 0) {
       setNotice({

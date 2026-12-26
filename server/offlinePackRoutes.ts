@@ -28,6 +28,7 @@ import {
   type VerifiedExamPrincipal,
 } from './firebaseFirestoreAuthCheck.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { verifyOfflineAccessCode } from './offlineAccessStore.ts';
 import {
   encryptOfflineAnswerVaultServer,
   sanitizePinHint,
@@ -370,7 +371,7 @@ export function createOfflinePackRouter(
    * Encrypts ALL answer keys, explanations, hints, and explanation diagrams using AES-256-CTR + HMAC-SHA256
    * keyed by PBKDF2-SHA256(unlockPin). NEVER returns plaintext answers in the bundle!
    */
-  router.post('/offline-pack/bundle', requireAdminPrincipal, (req: OfflinePackReq, res: Response) => {
+  router.post('/offline-pack/bundle', requireAdminPrincipal, async (req: OfflinePackReq, res: Response) => {
     try {
       const principal = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -380,6 +381,22 @@ export function createOfflinePackRouter(
         return res.status(400).json({ error: pinCheck.error });
       }
       const pinHint = sanitizePinHint(body.pinHint);
+
+      // Single-code invariant, enforced server-side (not just by the
+      // client verifying first): the pack/answer vault must be keyed
+      // by the admin offline code, or offline unlock with that code
+      // could never open the answers.
+      const codeCheck = await verifyOfflineAccessCode(pinCheck.pin);
+      if (codeCheck === 'not_configured') {
+        return res.status(404).json({
+          error: 'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาตั้งรหัสใน Admin Center ก่อนแพ็กชุดข้อสอบ',
+        });
+      }
+      if (codeCheck !== 'ok') {
+        return res.status(401).json({
+          error: 'รหัสออฟไลน์ไม่ถูกต้อง ชุดข้อสอบต้องเข้ารหัสด้วยรหัสออฟไลน์ของแอดมินรหัสเดียวกันกับหน้าเข้าสู่ระบบ',
+        });
+      }
 
       ensureProtectedQuestionBankSeeded(db);
 

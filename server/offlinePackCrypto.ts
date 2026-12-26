@@ -46,14 +46,11 @@ export type SanitizedOfflineQuestion = Omit<
 
 export function validateUnlockPin(rawPin: unknown): { ok: true; pin: string } | { ok: false; error: string } {
   if (typeof rawPin !== 'string') {
-    return { ok: false, error: 'กรุณากำหนดรหัสปลดล็อก (PIN) สำหรับผู้ปกครอง/ครูอย่างน้อย 4 ตัวอักษร' };
+    return { ok: false, error: 'กรุณาใส่รหัสออฟไลน์ของแอดมิน (6–32 ตัวอักษร)' };
   }
   const pin = rawPin.trim();
-  if (pin.length < 4) {
-    return { ok: false, error: 'รหัสปลดล็อก (PIN) ต้องมีความยาวอย่างน้อย 4 ตัวอักษร' };
-  }
-  if (pin.length > 32) {
-    return { ok: false, error: 'รหัสปลดล็อก (PIN) ต้องไม่เกิน 32 ตัวอักษร' };
+  if (pin.length < 6 || pin.length > 32) {
+    return { ok: false, error: 'รหัสออฟไลน์ของแอดมินต้องมี 6–32 ตัวอักษร' };
   }
   return { ok: true, pin };
 }

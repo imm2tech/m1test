@@ -230,6 +230,13 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_integrity_events_created ON integrity_events(created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_integrity_events_uid ON integrity_events(uid, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS secondary_admin_permissions (
+    uid TEXT PRIMARY KEY,
+    admin_label TEXT NOT NULL DEFAULT '',
+    permissions_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS parent_invites (
     code_hash TEXT PRIMARY KEY,
     student_uid TEXT NOT NULL,

@@ -92,10 +92,9 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim().slice(0, 64);
-  }
+  // server.ts sets trust proxy = 1, so req.ip is the address Render's
+  // proxy vouches for. Taking the first X-Forwarded-For entry instead
+  // would let any client spoof its IP (rate-limit bypass, fake session IP).
   return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
@@ -576,7 +575,22 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const googleIdToken = typeof req.body?.googleIdToken === 'string' ? req.body.googleIdToken.trim() : '';
     const deploymentOwnerEmail = (process.env.DEPLOYMENT_OWNER_EMAIL || 'immb251@gmail.com').trim().toLowerCase();
 
-    if (envSecret.length > 0) {
+    // Legacy SQLite is ephemeral on Render (wiped every deploy), so an
+    // unguarded first-admin bootstrap would reopen to anyone after each
+    // deploy. The real owner already exists in Turso; this legacy path
+    // must stay locked unless a bootstrap secret is configured.
+    if (envSecret.length === 0) {
+      logAudit({
+        eventType: 'BOOTSTRAP_LOCKED_NO_SECRET',
+        status: 'BLOCKED',
+        ipAddress: ip,
+        detail: 'Legacy first-admin bootstrap denied: INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET is not configured',
+      });
+      return res.status(403).json({
+        error: 'ปิดการตั้งค่า SUPER_ADMIN ครั้งแรกแล้ว บัญชีเจ้าของระบบอยู่ใน Turso กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน',
+      });
+    }
+    {
       const secretOk = providedSecret.length > 0 && timingSafeStringEqual(providedSecret, envSecret);
       const ownerTokenOk = false;
       void googleIdToken;

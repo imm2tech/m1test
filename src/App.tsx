@@ -178,6 +178,7 @@ import {
   loadInstalledOfflinePack,
   markAllOfflineSyncItemsSynced,
   recordOfflineSeenQuestionIds,
+  clearLastAuthenticatedUserForOffline,
   saveLastAuthenticatedUserForOffline,
   selectEncryptedOfflineExamSet,
 } from './lib/offlinePackStore';
@@ -1572,6 +1573,10 @@ export default function App() {
       await logoutSession().catch(() => {});
     }
     clearCachedAccessToken();
+    // Explicit logout must not leave the remembered account behind
+    // for the next person on a shared device (optimistic re-entry /
+    // offline entry as that user).
+    clearLastAuthenticatedUserForOffline();
     setAuthUser(null);
     setHydratedUserId(null);
     setLegacyData(null);
@@ -1936,7 +1941,17 @@ export default function App() {
       perQuestionTargetSec?: number | null;
       seenQuestionIds?: string[];
     }) => {
-      const installedBundle = await loadInstalledOfflinePack();
+      let installedBundle;
+      try {
+        installedBundle = await loadInstalledOfflinePack();
+      } catch (err) {
+        setExamErrorBanner(
+          err instanceof Error
+            ? `เปิดชุดข้อสอบออฟไลน์ไม่ได้: ${err.message} หากเพิ่งเปลี่ยนรหัสออฟไลน์ กรุณาให้แอดมินแพ็กชุดใหม่ด้วยรหัสปัจจุบัน`
+            : 'เปิดชุดข้อสอบออฟไลน์ไม่ได้ กรุณาให้แอดมินแพ็กชุดใหม่'
+        );
+        return;
+      }
       const vaultAll = installedBundle?.questions ?? [];
       const isEncryptedVault = Boolean(installedBundle?.encryptedAnswerVault);
       const mergedSeen = Array.from(
@@ -2247,6 +2262,12 @@ export default function App() {
       }));
       setRunningSessionId(session.id);
       setMobileMenuOpen(false);
+    }).catch((err) => {
+      setExamErrorBanner(
+        err instanceof Error
+          ? `เปิดชุดฝึกออฟไลน์ไม่ได้: ${err.message} หากเพิ่งเปลี่ยนรหัสออฟไลน์ กรุณาให้แอดมินแพ็กชุดใหม่ด้วยรหัสปัจจุบัน`
+          : 'เปิดชุดฝึกออฟไลน์ไม่ได้ กรุณาให้แอดมินแพ็กชุดใหม่'
+      );
     });
   };
 

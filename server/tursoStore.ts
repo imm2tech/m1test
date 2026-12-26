@@ -3,6 +3,7 @@ import type { Client, Row } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { importFunLabProgressRows } from './tursoFunLabStore.ts';
 import {
+  computeEffectiveGradeLevel,
   DEFAULT_P6_M1_EXAM_DATE,
   DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   DEFAULT_P6_ONET_EXAM_DATE,
@@ -79,7 +80,22 @@ export function sanitizeUsername(raw: string, fallbackUid: string): string {
 }
 
 export function rowToUser(row: Row): TursoAuthUser {
-  const grade = typeof row.grade_level === 'string' ? row.grade_level : null;
+  const rawGrade = typeof row.grade_level === 'string' ? row.grade_level : null;
+  // Grade is admin-set, then auto-promotes every May 1 (see gradePolicy).
+  // Rows registered before grade_academic_year was recorded derive the
+  // stored year from created_at so promotion still happens for them.
+  const createdMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN;
+  const storedYear =
+    typeof row.grade_academic_year === 'number'
+      ? row.grade_academic_year
+      : Number.isFinite(createdMs)
+        ? bangkokAcademicYear(new Date(createdMs))
+        : undefined;
+  const effective =
+    rawGrade === 'P4' || rawGrade === 'P5' || rawGrade === 'P6'
+      ? computeEffectiveGradeLevel(rawGrade, storedYear)
+      : null;
+  const grade = effective ? effective.effectiveGrade : null;
   return {
     id: String(row.uid),
     username: String(row.username || ''),
@@ -95,9 +111,7 @@ export function rowToUser(row: Row): TursoAuthUser {
     ...(grade === 'P4' || grade === 'P5' || grade === 'P6'
       ? { gradeLevel: grade as 'P4' | 'P5' | 'P6' }
       : {}),
-    ...(typeof row.grade_academic_year === 'number'
-      ? { gradeAcademicYear: row.grade_academic_year }
-      : {}),
+    ...(effective ? { gradeAcademicYear: effective.storedAcademicYear } : {}),
     gradeLocked: Number(row.grade_locked ?? 1) === 1,
     createdAt: String(row.created_at || nowIso()),
     updatedAt: String(row.updated_at || nowIso()),

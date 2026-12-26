@@ -9,8 +9,103 @@ import {
   type SecondaryAdminPermissions,
   type SecondaryAdminRecord,
 } from '../src/lib/secondaryAdminTypes.ts';
+import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 
 const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+let hydratePromise: Promise<void> | null = null;
+
+/**
+ * Secondary-admin permissions used to live only in the ephemeral local
+ * SQLite file, so every deploy/restart silently reset restrictions set by
+ * the SUPER_ADMIN back to the all-true defaults. Turso is now the durable
+ * store: saves write through, and the local table is hydrated from Turso
+ * once per process (existing local rows are migrated up if Turso is empty).
+ */
+export function hydrateSecondaryAdminRecords(db: DatabaseSync): Promise<void> {
+  if (!hydratePromise) {
+    hydratePromise = (async () => {
+      const tdb = getTursoClient();
+      await ensureTursoSchema(tdb);
+      const res = await tdb.execute(
+        'SELECT uid, admin_label, permissions_json, updated_by, updated_at FROM secondary_admin_permissions'
+      );
+      if (res.rows.length === 0) {
+        const local = listSecondaryAdminRecords(db);
+        for (const rec of Object.values(local)) {
+          await persistSecondaryAdminRecordToTurso(rec);
+        }
+        return;
+      }
+      const stmt = db.prepare(`
+        INSERT INTO secondary_admin_permissions (uid, admin_label, permissions_json, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(uid) DO UPDATE SET
+          admin_label = excluded.admin_label,
+          permissions_json = excluded.permissions_json,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+      `);
+      for (const row of res.rows) {
+        stmt.run(
+          String(row.uid),
+          String(row.admin_label || ''),
+          String(row.permissions_json || '{}'),
+          String(row.updated_by || ''),
+          String(row.updated_at || '')
+        );
+      }
+    })().catch(() => {
+      hydratePromise = null;
+    });
+  }
+  return hydratePromise;
+}
+
+export async function persistSecondaryAdminRecordToTurso(
+  record: SecondaryAdminRecord
+): Promise<void> {
+  const tdb = getTursoClient();
+  await ensureTursoSchema(tdb);
+  await tdb.execute({
+    sql: `INSERT INTO secondary_admin_permissions (uid, admin_label, permissions_json, updated_by, updated_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(uid) DO UPDATE SET
+            admin_label = excluded.admin_label,
+            permissions_json = excluded.permissions_json,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at`,
+    args: [
+      record.uid,
+      record.adminLabel,
+      JSON.stringify(record.permissions),
+      record.updatedByUid,
+      record.updatedAt,
+    ],
+  });
+}
+
+/** Durable permissions for one ADMIN from Turso; null = no record (defaults). */
+export async function getSecondaryAdminPermissionsFromTurso(
+  uid: string
+): Promise<SecondaryAdminPermissions | null> {
+  if (!VALID_UID_REGEX.test(uid)) return null;
+  const tdb = getTursoClient();
+  await ensureTursoSchema(tdb);
+  const res = await tdb.execute({
+    sql: 'SELECT permissions_json FROM secondary_admin_permissions WHERE uid = ?',
+    args: [uid],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(String(row.permissions_json || ''));
+  } catch {
+    parsed = null;
+  }
+  return normalizeSecondaryAdminPermissions(parsed, DEFAULT_SECONDARY_ADMIN_PERMISSIONS);
+}
 
 export function ensureSecondaryAdminTable(db: DatabaseSync): void {
   db.exec(`
@@ -22,6 +117,7 @@ export function ensureSecondaryAdminTable(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
   `);
+  void hydrateSecondaryAdminRecords(db);
 }
 
 export function getSecondaryAdminRecord(db: DatabaseSync, uid: string): SecondaryAdminRecord | null {
@@ -121,13 +217,15 @@ export function saveSecondaryAdminRecord(
       updated_at = excluded.updated_at
   `).run(params.uid, cleanLabel, JSON.stringify(mergedPermissions), params.updatedByUid, nowIso);
 
-  return {
+  const record: SecondaryAdminRecord = {
     uid: params.uid,
     adminLabel: cleanLabel,
     permissions: mergedPermissions,
     updatedByUid: params.updatedByUid,
     updatedAt: nowIso,
   };
+  void persistSecondaryAdminRecordToTurso(record).catch(() => undefined);
+  return record;
 }
 
 export function getEffectivePermissionsForPrincipal(

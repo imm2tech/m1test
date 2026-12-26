@@ -355,6 +355,11 @@ export async function decryptOfflineAnswerVault(
   const expectedTag = b64ToBytes(vault.tagB64);
   const ciphertext = b64ToBytes(vault.ctB64);
   const iterations = Number(vault.iterations) > 0 ? Number(vault.iterations) : 100_000;
+  // A crafted pack with a huge iteration count would freeze the
+  // device at unlock time; real packs use 100_000.
+  if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 600_000) {
+    throw new Error('ข้อมูลคลังเฉลยเข้ารหัสไม่สมบูรณ์');
+  }
 
   let plainBytes: Uint8Array;
   try {
@@ -411,6 +416,7 @@ async function decryptVaultOffline(vault, rawPin){
   const pin=String(rawPin||'').trim();
   if(!pin)throw new Error('กรุณากรอกรหัสออฟไลน์ของแอดมิน');
   const pw=new TextEncoder().encode(pin),sa=b64ToU8(vault.saltB64),iv=b64ToU8(vault.ivB64),tg=b64ToU8(vault.tagB64),ct=b64ToU8(vault.ctB64),it=Number(vault.iterations)||100000;
+  if(!Number.isInteger(it)||it<10000||it>600000)throw new Error('ข้อมูลคลังเฉลยเข้ารหัสไม่สมบูรณ์');
   const pr=new TextEncoder().encode(VAULT_PREFIX);
   let pt;
   if(window.crypto&&window.crypto.subtle){
@@ -455,7 +461,9 @@ export async function decryptOfflinePayload(payload: EncryptedOfflinePayload, ra
   const code=String(rawCode||'').trim(); if(!code) throw new Error('กรุณาใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้');
   if(!payload||payload.alg!==OFFLINE_VAULT_ALG||!payload.ctB64) throw new Error('ไฟล์ชุดข้อสอบไม่ได้เข้ารหัสทั้งชุด');
   const salt=b64ToBytes(payload.saltB64), iv=b64ToBytes(payload.ivB64), ct=b64ToBytes(payload.ctB64);
-  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,payload.iterations||100_000,64);
+  const iterations=payload.iterations||100_000;
+  if(!Number.isInteger(iterations)||iterations<10_000||iterations>600_000) throw new Error('ไฟล์ชุดข้อสอบเข้ารหัสไม่สมบูรณ์');
+  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,iterations,64);
   const tag=hmacSha256Pure(derived.subarray(32,64),concatBytes(new TextEncoder().encode(MAC_DOMAIN_PREFIX),salt,iv,ct));
   if(!constantTimeEqual(tag,b64ToBytes(payload.tagB64))) throw new Error('รหัสออฟไลน์ไม่ถูกต้อง');
   return new TextDecoder().decode(aes256CtrPure(derived.subarray(0,32),iv,ct));

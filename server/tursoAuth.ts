@@ -221,6 +221,10 @@ export interface LoginResult {
   user: TursoAuthUser;
 }
 
+// Precomputed dummy credential so unknown-user logins pay the same
+// scrypt cost as wrong-password logins (no timing enumeration).
+const DUMMY_CREDENTIAL = hashPassword('dummy-password-for-timing-equalization');
+
 export async function loginWithPassword(
   identifier: string,
   password: string,
@@ -230,8 +234,11 @@ export async function loginWithPassword(
 ): Promise<LoginResult> {
   await ensureTursoSchema(db);
   const row = await findUserRowByIdentifier(identifier, db);
-  // Same generic error for unknown user / wrong password.
-  if (!row) throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+  // Same generic error (and same scrypt cost) for unknown user / wrong password.
+  if (!row) {
+    verifyPassword(String(password || ''), DUMMY_CREDENTIAL.hash, DUMMY_CREDENTIAL.salt);
+    throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+  }
   const hash = typeof row.password_hash === 'string' ? row.password_hash : '';
   const salt = typeof row.password_salt === 'string' ? row.password_salt : '';
   if (!hash || !salt) {
@@ -270,10 +277,20 @@ export async function registerWithPassword(
   db: Client = getTursoClient()
 ): Promise<{ user: TursoAuthUser; message: string }> {
   await ensureTursoSchema(db);
+  if (payload.role && payload.role !== 'STUDENT' && payload.role !== 'PARENT') {
+    throw new Error('ไม่สามารถสมัครเป็น ADMIN หรือ SUPER_ADMIN ด้วยตนเองได้ ต้องได้รับการอนุมัติจากผู้ดูแลระบบ');
+  }
   const role = payload.role === 'PARENT' ? 'PARENT' : 'STUDENT';
-  const username = sanitizeUsername(payload.username || '', '');
+  // Validate the raw username, not a sanitized version: sanitizing a
+  // Thai-only or symbol-only name silently produced the shared fallback
+  // "user_", which then collided for every such registrant and could
+  // not be used with username lookup.
+  const username = String(payload.username || '').trim().toLowerCase();
   const usernameError = validateUsername(username);
   if (usernameError) throw new Error(usernameError);
+  if (username.startsWith('user_')) {
+    throw new Error('ชื่อผู้ใช้ต้องไม่ขึ้นต้นด้วย user_ กรุณาเลือกชื่ออื่น');
+  }
   const email = normalizeEmail(payload.email || '');
   const emailError = validateEmail(email);
   if (emailError) throw new Error(emailError);
@@ -294,12 +311,25 @@ export async function registerWithPassword(
   const displayName =
     String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) ||
     username;
+  if (role === 'STUDENT' && !['P4', 'P5', 'P6'].includes(String(payload.gradeLevel))) {
+    throw new Error('กรุณาเลือกระดับชั้นเรียน (ป.4 / ป.5 / ป.6) ก่อนสมัครบัญชีนักเรียน');
+  }
   const gradeLevel = ['P4', 'P5', 'P6'].includes(String(payload.gradeLevel))
     ? String(payload.gradeLevel)
     : 'P6';
+  const gradeAcademicYear =
+    role === 'STUDENT'
+      ? (() => {
+          const shifted = new Date(Date.now() + 7 * 60 * 60 * 1000);
+          return shifted.getUTCMonth() + 1 >= 5
+            ? shifted.getUTCFullYear()
+            : shifted.getUTCFullYear() - 1;
+        })()
+      : null;
   const { hash, salt } = hashPassword(payload.password);
   const now = nowIso();
-  await db.execute({
+  try {
+    await db.execute({
     sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
             email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
             password_hash, password_salt, created_at, updated_at, last_login_at)
@@ -312,17 +342,40 @@ export async function registerWithPassword(
       role,
       payload.parentalConsentAccepted ? now : null,
       role === 'STUDENT' ? gradeLevel : null,
-      null,
+      gradeAcademicYear,
       hash,
       salt,
       now,
       now,
     ],
-  });
+    });
+  } catch (err) {
+    if (/unique constraint/i.test(err instanceof Error ? err.message : '')) {
+      throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+    }
+    throw err;
+  }
   await writeAudit(db, uid, role, 'REGISTER', uid, `Self-registered ${username} (${email}) pending approval`);
   const user = await getTursoUser(uid, db);
   if (!user) throw new Error('สมัครบัญชีไม่สำเร็จ');
   return { user, message: 'สมัครบัญชีสำเร็จ กรุณารอผู้ดูแลระบบอนุมัติก่อนเข้าสู่ระบบ' };
+}
+
+/** Verifies a user's current password without creating a session. */
+export async function verifyUserPassword(
+  uid: string,
+  password: string,
+  db: Client = getTursoClient()
+): Promise<boolean> {
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: 'SELECT password_hash, password_salt FROM users WHERE uid = ?',
+    args: [uid],
+  });
+  const hash = res.rows[0]?.password_hash;
+  const salt = res.rows[0]?.password_salt;
+  if (typeof hash !== 'string' || typeof salt !== 'string' || !hash || !salt) return false;
+  return verifyPassword(String(password || ''), hash, salt);
 }
 
 /** Sets a user's password hash and revokes all their sessions. */
@@ -405,7 +458,7 @@ export async function adminListActiveSessions(db: Client = getTursoClient()): Pr
                  u.username, u.display_name, u.role
           FROM auth_sessions s JOIN users u ON u.uid = s.user_uid
           WHERE s.revoked_at IS NULL AND s.expires_at > ?
-          ORDER BY s.last_seen_at DESC LIMIT 200`,
+          ORDER BY s.last_seen_at DESC LIMIT 500`,
     args: [nowIso()],
   });
   return res.rows.map((r) => ({
@@ -420,9 +473,34 @@ export async function adminListActiveSessions(db: Client = getTursoClient()): Pr
 /** Force sign-out one session or every session of a user. Returns revoked count. */
 export async function adminRevokeSessions(
   target: { sessionId?: string; targetUserId?: string },
-  db: Client = getTursoClient()
+  db: Client = getTursoClient(),
+  actor?: { id: string; role: string; currentSessionId?: string }
 ): Promise<number> {
   await ensureTursoSchema(db);
+  if (actor) {
+    if (target.sessionId && actor.currentSessionId && target.sessionId === actor.currentSessionId) {
+      throw new Error('ไม่สามารถตัดเซสชันปัจจุบันที่คุณกำลังใช้งานอยู่ได้ กรุณาใช้ปุ่มออกจากระบบ');
+    }
+    if (target.targetUserId && target.targetUserId === actor.id) {
+      throw new Error('ไม่สามารถบังคับออกจากระบบบัญชีของตนเองได้ กรุณาใช้ปุ่มออกจากระบบ');
+    }
+    if (actor.role !== 'SUPER_ADMIN') {
+      const owner = target.sessionId
+        ? await db.execute({
+            sql: 'SELECT u.role AS role, u.uid AS uid FROM auth_sessions s JOIN users u ON u.uid = s.user_uid WHERE s.id = ?',
+            args: [target.sessionId],
+          })
+        : await db.execute({
+            sql: 'SELECT role, uid FROM users WHERE uid = ?',
+            args: [target.targetUserId || ''],
+          });
+      const ownerRole = String(owner.rows[0]?.role || '');
+      const ownerUid = String(owner.rows[0]?.uid || '');
+      if (ownerUid && ownerUid !== actor.id && (ownerRole === 'ADMIN' || ownerRole === 'SUPER_ADMIN')) {
+        throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่บังคับออกจากระบบผู้ดูแลอื่นได้');
+      }
+    }
+  }
   const before = target.sessionId
     ? await db.execute({ sql: 'SELECT COUNT(*) AS c FROM auth_sessions WHERE id = ? AND revoked_at IS NULL', args: [target.sessionId] })
     : await db.execute({ sql: 'SELECT COUNT(*) AS c FROM auth_sessions WHERE user_uid = ? AND revoked_at IS NULL', args: [target.targetUserId || ''] });

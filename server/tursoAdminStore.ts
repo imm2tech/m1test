@@ -6,6 +6,7 @@ import {
   getSystemSettings,
   getTursoUser,
   isUsernameTaken,
+  rowToUser,
   sanitizeUsername,
 } from './tursoStore.ts';
 import {
@@ -15,7 +16,7 @@ import {
   normalizePretestVenues,
 } from '../src/lib/gradePolicy.ts';
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
-import { hashPassword, validatePasswordStrength } from './authCrypto.ts';
+import { hashPassword, validateEmail, validatePasswordStrength, validateUsername } from './authCrypto.ts';
 import { revokeAllSessions } from './tursoAuth.ts';
 
 /**
@@ -112,12 +113,10 @@ async function countActiveSuperAdmins(db: Client): Promise<number> {
 
 export async function adminListUsers(db: Client = getTursoClient()) {
   await ensureTursoSchema(db);
-  const res = await db.execute('SELECT uid FROM users ORDER BY created_at DESC LIMIT 200');
-  const users: TursoAuthUser[] = [];
-  for (const row of res.rows) {
-    const user = await getTursoUser(String(row.uid), db);
-    if (user) users.push(user);
-  }
+  // Single query (was N+1 with LIMIT 200, which silently hid every user
+  // beyond the newest 200 from Admin Center).
+  const res = await db.execute('SELECT * FROM users ORDER BY created_at DESC LIMIT 2000');
+  const users = res.rows.map((row) => rowToUser(row));
   users.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { users };
 }
@@ -134,12 +133,19 @@ export async function adminSetUserStatus(
   }
   const target = await requireTarget(targetUid, db);
   assertCanManageTarget(actor, target);
-  if (status === 'SUSPENDED') {
-    if (target.id === actor.id) throw new Error('ไม่สามารถระงับบัญชีตนเองได้');
+  if (status !== 'ACTIVE') {
+    // Covers SUSPENDED and PENDING_APPROVAL alike: sending yourself or
+    // the last active SUPER_ADMIN back to pending locks the whole
+    // system out just as surely as suspending them.
+    if (target.id === actor.id) throw new Error('ไม่สามารถระงับหรือส่งบัญชีตนเองกลับไปรออนุมัติได้');
     if (target.email.trim().toLowerCase() === OWNER_EMAIL) {
       throw new Error('ไม่สามารถระงับบัญชีเจ้าของระบบได้');
     }
-    if (target.role === 'SUPER_ADMIN' && (await countActiveSuperAdmins(db)) <= 1) {
+    if (
+      target.role === 'SUPER_ADMIN' &&
+      target.status === 'ACTIVE' &&
+      (await countActiveSuperAdmins(db)) <= 1
+    ) {
       throw new Error('ไม่สามารถระงับ SUPER_ADMIN คนสุดท้ายของระบบได้');
     }
   }
@@ -148,6 +154,12 @@ export async function adminSetUserStatus(
     sql: 'UPDATE users SET status = ?, updated_at = ? WHERE uid = ?',
     args: [status, now, target.id],
   });
+  if (status !== 'ACTIVE') {
+    // UI promises immediate sign-out on suspend; actually revoke sessions
+    // so a suspended account cannot keep using routes that only check
+    // identity, and does not silently regain access on reactivation.
+    await revokeAllSessions(target.id, db);
+  }
   await writeAudit(
     db,
     actor,
@@ -212,6 +224,7 @@ export async function adminSetUserGrade(
   if (!['P4', 'P5', 'P6'].includes(gradeLevel)) throw new Error('ระดับชั้นไม่ถูกต้อง');
   const target = await requireTarget(targetUid, db);
   assertCanManageTarget(actor, target);
+  if (target.role !== 'STUDENT') throw new Error('ตั้งระดับชั้นได้สำหรับบัญชีนักเรียนเท่านั้น');
   const academicYear = bangkokAcademicYear();
   await db.execute({
     sql: `UPDATE users SET grade_level = ?, grade_academic_year = ?, grade_locked = 1,
@@ -312,11 +325,20 @@ export async function adminCreateUserRecord(
   }
   const uid = String(payload.uid || '').trim() || `usr_${crypto.randomUUID()}`;
   const email = String(payload.email || '').trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error('ข้อมูลบัญชีไม่ถูกต้อง');
+  const emailError = validateEmail(email);
+  if (emailError) throw new Error(emailError);
+  const emailTaken = await db.execute({
+    sql: 'SELECT uid FROM users WHERE lower(email) = ? LIMIT 1',
+    args: [email],
+  });
+  if (emailTaken.rows[0]) throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาใช้อีเมลอื่น');
   const passwordError = validatePasswordStrength(payload.password || '');
   if (passwordError) throw new Error(passwordError);
   const { hash: passwordHash, salt: passwordSalt } = hashPassword(payload.password as string);
-  const username = sanitizeUsername(payload.username || email.split('@')[0], uid);
+  const username = String(payload.username || email.split('@')[0]).trim().toLowerCase();
+  const usernameError = validateUsername(username);
+  if (usernameError) throw new Error(usernameError);
+  if (username.startsWith('user_')) throw new Error('ชื่อผู้ใช้ต้องไม่ขึ้นต้นด้วย user_ กรุณาเลือกชื่ออื่น');
   if (await isUsernameTaken(username, uid, db)) throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
   const displayName = String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) || username;
   const gradeLevel = ['P4', 'P5', 'P6'].includes(String(payload.gradeLevel)) ? String(payload.gradeLevel) : 'P6';
@@ -349,6 +371,9 @@ export async function adminDeleteUser(
   db: Client = getTursoClient()
 ) {
   await ensureTursoSchema(db);
+  if (actor.role !== 'SUPER_ADMIN') {
+    throw new Error('เฉพาะ SUPER_ADMIN เท่านั้นที่สามารถลบบัญชีถาวรได้');
+  }
   const target = await requireTarget(targetUid, db);
   if (target.id === actor.id) throw new Error('ไม่สามารถลบบัญชีของตัวเองได้');
   if (target.email.trim().toLowerCase() === OWNER_EMAIL) {
@@ -361,9 +386,32 @@ export async function adminDeleteUser(
       throw new Error('ไม่สามารถลบ SUPER_ADMIN คนสุดท้ายได้');
     }
   }
+  // Remove the uid from homework target lists so pending-student counts
+  // do not keep counting a permanently deleted student.
+  try {
+    const hwRows = await db.execute({
+      sql: 'SELECT id, target_student_ids_json FROM daily_assignments WHERE target_student_ids_json LIKE ?',
+      args: [`%${target.id}%`],
+    });
+    for (const row of hwRows.rows) {
+      let ids: unknown = [];
+      try { ids = JSON.parse(String(row.target_student_ids_json || '[]')); } catch { ids = []; }
+      if (Array.isArray(ids) && ids.includes(target.id)) {
+        await db.execute({
+          sql: 'UPDATE daily_assignments SET target_student_ids_json = ? WHERE id = ?',
+          args: [JSON.stringify(ids.filter((x) => x !== target.id)), String(row.id)],
+        });
+      }
+    }
+  } catch {
+    // best-effort: core deletion below must still proceed
+  }
   await db.batch(
     [
       { sql: 'DELETE FROM auth_sessions WHERE user_uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM assignment_submissions WHERE student_id = ?', args: [target.id] },
+      { sql: 'DELETE FROM exam_sessions WHERE owner_user_id = ?', args: [target.id] },
+      { sql: 'DELETE FROM integrity_events WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM exam_history WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM student_states WHERE uid = ?', args: [target.id] },
       { sql: 'DELETE FROM funlab_progress WHERE uid = ?', args: [target.id] },
@@ -399,9 +447,9 @@ export async function adminSetUsername(
   await ensureTursoSchema(db);
   const target = await requireTarget(targetUid, db);
   assertCanManageTarget(actor, target);
-  const username = sanitizeUsername(String(usernameRaw || ''), '');
-  if (!username || username.startsWith('user_') || username.length < 3) {
-    throw new Error('ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร ใช้ a-z 0-9 _ . - เท่านั้น');
+  const username = String(usernameRaw || '').trim().toLowerCase();
+  if (validateUsername(username) || username.startsWith('user_')) {
+    throw new Error('ชื่อผู้ใช้ต้องมี 3–32 ตัวอักษร ใช้ a-z 0-9 _ . - เท่านั้น และไม่ขึ้นต้นด้วย user_');
   }
   if (await isUsernameTaken(username, target.id, db)) {
     throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
