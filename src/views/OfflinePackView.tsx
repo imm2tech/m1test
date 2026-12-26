@@ -37,11 +37,15 @@ import {
   downloadAndInstallOfflinePack,
   fetchOfflinePackBundleFromServer,
   fetchOfflinePackSummary,
+  getLastAuthenticatedUserForOffline,
   getOfflineForceModePref,
+  getOfflineSeenQuestionIds,
   getStoredOfflinePackMeta,
   importOfflinePackFromJsonFile,
   listOfflinePendingSyncItems,
   loadInstalledOfflinePack,
+  recordOfflineSeenQuestionIds,
+  selectQuestionsFromOfflineVault,
   setOfflineForceModePref,
   triggerFileDownload,
 } from '../lib/offlinePackStore';
@@ -208,18 +212,15 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       return;
     }
 
-    let filtered = pool.filter((q) => {
-      if (runSubject !== 'all' && q.subject !== runSubject) return false;
-      if (runGrade !== 'all' && (q.gradeLevel ?? 'P6') !== runGrade) return false;
-      return true;
+    const localUserId = getLastAuthenticatedUserForOffline()?.id ?? null;
+    const seenIds = getOfflineSeenQuestionIds(localUserId);
+    const chosen = selectQuestionsFromOfflineVault(pool, {
+      subject: runSubject,
+      gradeLevel: runGrade,
+      count: runCount,
+      seenQuestionIds: seenIds,
     });
-    if (filtered.length === 0) {
-      filtered = pool.filter((q) => runSubject === 'all' || q.subject === runSubject);
-    }
-    if (filtered.length === 0) filtered = [...pool];
-
-    const shuffled = [...filtered].sort(() => Math.random() - 0.5);
-    const chosen = shuffled.slice(0, Math.min(runCount, shuffled.length));
+    recordOfflineSeenQuestionIds(localUserId, chosen.map((q) => q.id));
     const subjectLabel =
       runSubject === 'all' ? 'รวมทุกวิชา' : SUBJECT_MAP[runSubject].nameTh;
 

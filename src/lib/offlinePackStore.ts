@@ -519,6 +519,93 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
+const OFFLINE_SEEN_LEDGER_PREFIX = 'smart_m1_seen_questions_v1_';
+
+export function getOfflineSeenQuestionIds(userId?: string | null): string[] {
+  try {
+    const key = `${OFFLINE_SEEN_LEDGER_PREFIX}${userId || 'local'}`;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordOfflineSeenQuestionIds(
+  userId: string | null | undefined,
+  questionIds: string[]
+): void {
+  if (!Array.isArray(questionIds) || questionIds.length === 0) return;
+  try {
+    const key = `${OFFLINE_SEEN_LEDGER_PREFIX}${userId || 'local'}`;
+    const existing = getOfflineSeenQuestionIds(userId);
+    const merged = Array.from(new Set([...existing, ...questionIds])).slice(-5000);
+    window.localStorage.setItem(key, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function shuffleQuestionChoicesOffline(q: Question): Question {
+  if (
+    !Array.isArray(q.choices) ||
+    q.choices.length !== 4 ||
+    typeof q.correctIndex !== 'number' ||
+    q.correctIndex < 0 ||
+    q.correctIndex > 3
+  ) {
+    return q;
+  }
+  const slots = [0, 1, 2, 3];
+  for (let i = slots.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = slots[i];
+    slots[i] = slots[j];
+    slots[j] = tmp;
+  }
+  const nextChoices = slots.map((idx) => q.choices[idx]) as [string, string, string, string];
+  const nextCorrect = slots.indexOf(q.correctIndex) as 0 | 1 | 2 | 3;
+  return {
+    ...q,
+    choices: nextChoices,
+    correctIndex: nextCorrect,
+  };
+}
+
+function pickBalancedOffline(pool: Question[], target: number, multiSubject: boolean): Question[] {
+  if (!multiSubject || pool.length <= target) {
+    return shuffleArray(pool).slice(0, target);
+  }
+  const bySubj = new Map<SubjectKey, Question[]>();
+  for (const q of shuffleArray(pool)) {
+    const arr = bySubj.get(q.subject) ?? [];
+    arr.push(q);
+    bySubj.set(q.subject, arr);
+  }
+  const subjKeys = shuffleArray(Array.from(bySubj.keys()));
+  const picked: Question[] = [];
+  const pickedIds = new Set<string>();
+  let progress = true;
+  while (picked.length < target && progress) {
+    progress = false;
+    for (const sk of subjKeys) {
+      if (picked.length >= target) break;
+      const bucket = bySubj.get(sk);
+      if (bucket && bucket.length > 0) {
+        const nextQ = bucket.shift()!;
+        if (!pickedIds.has(nextQ.id)) {
+          picked.push(nextQ);
+          pickedIds.add(nextQ.id);
+          progress = true;
+        }
+      }
+    }
+  }
+  return shuffleArray(picked);
+}
+
 export function selectQuestionsFromOfflineVault(
   vaultQuestions: Question[],
   params: {
@@ -538,7 +625,7 @@ export function selectQuestionsFromOfflineVault(
     const exact = params.questionIds
       .map((id) => idMap.get(id))
       .filter((q): q is Question => Boolean(q));
-    if (exact.length > 0) return exact;
+    if (exact.length > 0) return exact.map((q) => shuffleQuestionChoicesOffline({ ...q, pool: 'OFFLINE_PRACTICE' }));
   }
 
   const isStrictLowerPrimary =
@@ -579,14 +666,23 @@ export function selectQuestionsFromOfflineVault(
   if (filtered.length === 0) filtered = [...pool];
 
   const seenSet = new Set(params.seenQuestionIds ?? []);
-  const unseen = shuffleArray(filtered.filter((q) => !seenSet.has(q.id)));
-  const seen = shuffleArray(filtered.filter((q) => seenSet.has(q.id)));
-  const combined = [...unseen, ...seen];
-  const target = Math.max(1, Math.min(params.count, combined.length));
-  return combined.slice(0, target).map((q) => ({
-    ...q,
-    pool: 'OFFLINE_PRACTICE',
-  }));
+  const multiSubject =
+    (Array.isArray(params.subjects) && params.subjects.length > 1) ||
+    (!params.subjects && (!params.subject || params.subject === 'all'));
+  const unseenPool = filtered.filter((q) => !seenSet.has(q.id));
+  const seenPool = filtered.filter((q) => seenSet.has(q.id));
+  const target = Math.max(1, Math.min(params.count, filtered.length));
+
+  const pickedUnseen = pickBalancedOffline(unseenPool, Math.min(target, unseenPool.length), multiSubject);
+  const remaining = target - pickedUnseen.length;
+  const pickedSeen = remaining > 0 ? pickBalancedOffline(seenPool, remaining, multiSubject) : [];
+
+  return shuffleArray([...pickedUnseen, ...pickedSeen]).map((q) =>
+    shuffleQuestionChoicesOffline({
+      ...q,
+      pool: 'OFFLINE_PRACTICE',
+    })
+  );
 }
 
 /* ==================== OFFLINE SYNC OUTBOX ==================== */

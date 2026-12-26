@@ -13,7 +13,9 @@ import { evaluateAccessGate, getStudentGradeRecord, recordAntiSpeedAlert } from 
 import { grantServerReward } from './economyService.ts';
 import {
   getProtectedQuestionsByIds,
-  selectQuestionsForExam,
+  getStudentQuestionExposureMap,
+  recordStudentSeenQuestions,
+  selectQuestionsWithShortfallAnalysis,
   toSanitizedPublicQuestion,
 } from './secureQuestionStore.ts';
 import type { ProtectedQuestion, Question, SubjectKey } from '../src/types/exam.ts';
@@ -451,11 +453,18 @@ export function createMultiplayerHub(
           : 'trainee'
         : undefined;
 
-    const selected = selectQuestionsForExam(db, {
+    const hostExposure = getStudentQuestionExposureMap(db, p.id);
+    const hostSeenIds = new Set(hostExposure.keys());
+    const selection = selectQuestionsWithShortfallAnalysis(db, {
+      mode: 'practice',
       subject,
       gradeLevel: grade.effectiveGrade,
       count,
+      seenQuestionIds: hostSeenIds,
+      exposureMap: hostExposure,
+      shortfallResolution: 'include_review_repeats',
     });
+    const selected = selection.selected;
     if (selected.length === 0) {
       return res.status(404).json({ error: 'ไม่พบข้อสอบสำหรับสร้างห้องแข่งขัน' });
     }
@@ -517,6 +526,7 @@ export function createMultiplayerHub(
     };
 
     rooms.set(code, room);
+    recordStudentSeenQuestions(db, p.id, room.questionIds);
     return res.status(201).json({ room: serializeRoomForViewer(room, p.id) });
   });
 
@@ -570,6 +580,7 @@ export function createMultiplayerHub(
         answeredCurrentQuestion: false,
       });
       room.updatedAt = new Date().toISOString();
+      recordStudentSeenQuestions(db, p.id, room.questionIds);
       broadcastRoomState(room);
     }
 

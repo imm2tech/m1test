@@ -168,12 +168,14 @@ import {
   enqueueOfflineExamSync,
   getLastAuthenticatedUserForOffline,
   getOfflineForceModePref,
+  getOfflineSeenQuestionIds,
   getStoredOfflinePackMeta,
   isOfflineUser,
   listOfflinePendingSyncItems,
   loadAllOfflineVaultQuestions,
   loadInstalledOfflinePack,
   markAllOfflineSyncItemsSynced,
+  recordOfflineSeenQuestionIds,
   saveLastAuthenticatedUserForOffline,
   selectQuestionsFromOfflineVault,
 } from './lib/offlinePackStore';
@@ -1732,6 +1734,9 @@ export default function App() {
       seenQuestionIds?: string[];
     }) => {
       const vaultAll = await loadAllOfflineVaultQuestions();
+      const mergedSeen = Array.from(
+        new Set([...(params.seenQuestionIds ?? []), ...getOfflineSeenQuestionIds(authUser?.id)])
+      );
       const picked = selectQuestionsFromOfflineVault(vaultAll, {
         subject: params.subject ?? 'all',
         subjects: params.subjects,
@@ -1739,12 +1744,13 @@ export default function App() {
         difficulty: params.difficulty ?? 'all',
         count: params.count ?? 20,
         questionIds: params.questionIds,
-        seenQuestionIds: params.seenQuestionIds,
+        seenQuestionIds: mergedSeen,
       });
       if (picked.length === 0) {
         setExamErrorBanner('ไม่พบข้อสอบในคลังออฟไลน์ กรุณาไปที่หน้า Offline Pack & Go เพื่อดาวน์โหลดหรือนำเข้าชุดข้อสอบ');
         return;
       }
+      recordOfflineSeenQuestionIds(authUser?.id, picked.map((q) => q.id));
       mergeSessionQuestionsIntoMemory(picked);
       const session = createExamSession({
         mode: params.mode,
@@ -1799,11 +1805,12 @@ export default function App() {
       const clientSeenIds =
         !params.questionIds || params.questionIds.length === 0
           ? Array.from(
-              new Set(
-                [...db.history, ...db.activeSessions].flatMap((s) =>
+              new Set([
+                ...getOfflineSeenQuestionIds(authUser?.id),
+                ...[...db.history, ...db.activeSessions].flatMap((s) =>
                   Array.isArray(s.questionIds) ? s.questionIds : []
-                )
-              )
+                ),
+              ])
             )
           : undefined;
 
@@ -1830,6 +1837,7 @@ export default function App() {
           ...(shortfallResolution ? { shortfallResolution } : {}),
         });
         setPendingShortfall(null);
+        recordOfflineSeenQuestionIds(authUser?.id, res.session.questionIds);
         mergeSessionQuestionsIntoMemory(res.questions);
         setCompletedPreviewSession(null);
         setDb((prev) => ({
@@ -1956,12 +1964,22 @@ export default function App() {
       authUser?.role === 'STUDENT' && (activeGrade === 'P4' || activeGrade === 'P5')
         ? activeGrade
         : 'all';
+    const seenOffline = Array.from(
+      new Set([
+        ...getOfflineSeenQuestionIds(authUser?.id),
+        ...[...db.history, ...db.activeSessions].flatMap((s) =>
+          Array.isArray(s.questionIds) ? s.questionIds : []
+        ),
+      ])
+    );
     void loadAllOfflineVaultQuestions().then((vaultQuestions) => {
       const picked = selectQuestionsFromOfflineVault(vaultQuestions, {
         subject: 'all',
         gradeLevel: lockedLowerGrade,
         count: Math.min(20, vaultQuestions.length),
+        seenQuestionIds: seenOffline,
       });
+      recordOfflineSeenQuestionIds(authUser?.id, picked.map((q) => q.id));
       mergeSessionQuestionsIntoMemory(picked);
       const session = createExamSession({
         mode: 'practice',

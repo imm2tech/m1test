@@ -26,6 +26,11 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../src/lib/antiGuessingGuard.ts';
 import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
+import {
+  getStudentQuestionExposureMap,
+  recordStudentSeenQuestions,
+} from './secureQuestionStore.ts';
+import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
@@ -464,10 +469,16 @@ export function selectDailyPretestQuestions(
   db: DatabaseSync,
   studentUserId: string,
   gradeLevel: GradeLevel,
-  now: Date = new Date()
+  now: Date = new Date(),
+  extraSeenIds?: string[]
 ): ProtectedQuestion[] {
   const todayYmd = getBangkokDateKey(now);
   const cutoffYmd = addDaysToYmd(todayYmd, -6);
+
+  // Exclude ALL questions previously seen by this student across ALL modes (Exam Center, Quick Exam,
+  // Game Arena, Multiplayer, and all past Daily Pretests — never limited to 7 days!)
+  const globalExposure = getStudentQuestionExposureMap(db, studentUserId, extraSeenIds);
+  const excludeIds = new Set<string>(globalExposure.keys());
 
   const recentRows = db
     .prepare(
@@ -475,7 +486,6 @@ export function selectDailyPretestQuestions(
     )
     .all(studentUserId, cutoffYmd) as Array<{ question_ids_json: string }>;
 
-  const excludeIds = new Set<string>();
   for (const r of recentRows) {
     try {
       const ids = JSON.parse(r.question_ids_json) as unknown;
@@ -571,16 +581,36 @@ export function selectDailyPretestQuestions(
     if (isStrictLowerPrimary) {
       // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY (never P6 or Gifted/Olympiad)
       const curriculumPool = shuffleInPlace(loadCandidates(subject, true, true));
+      const unseenCurriculum = curriculumPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id));
+      if (unseenCurriculum.length < quota) {
+        const fresh = generateAndPersistFreshQuestions(db, {
+          subjects: [subject],
+          gradeLevel,
+          allowedDifficulties: ['BASIC', 'NORMAL'],
+          count: quota - unseenCurriculum.length + 2,
+        });
+        unseenCurriculum.push(...fresh);
+      }
       tiers = [
-        curriculumPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+        unseenCurriculum,
         curriculumPool.filter((q) => !pickedIds.has(q.id)),
       ];
     } else {
-      // P6: keep existing behavior unchanged
+      // P6: keep full difficulty range, auto-generate fresh unseen questions before ever repeating
       const gradePool = shuffleInPlace(loadCandidates(subject, true, false));
+      const unseenGrade = gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id));
+      if (unseenGrade.length < quota) {
+        const fresh = generateAndPersistFreshQuestions(db, {
+          subjects: [subject],
+          gradeLevel,
+          allowedDifficulties: ['BASIC', 'NORMAL', 'HARD'],
+          count: quota - unseenGrade.length + 2,
+        });
+        unseenGrade.push(...fresh);
+      }
       const fallbackPool = shuffleInPlace(loadCandidates(subject, false, false));
       tiers = [
-        gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
+        unseenGrade,
         fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
         gradePool.filter((q) => !pickedIds.has(q.id)),
         fallbackPool.filter((q) => !pickedIds.has(q.id)),
@@ -600,6 +630,7 @@ export function selectDailyPretestQuestions(
     }
   }
 
+  recordStudentSeenQuestions(db, studentUserId, picked.map((q) => q.id));
   return shuffleInPlace(picked);
 }
 

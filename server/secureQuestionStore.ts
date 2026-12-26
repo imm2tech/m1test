@@ -25,6 +25,7 @@ import type {
   UnseenShortfallResolution,
 } from '../src/types/exam.ts';
 import { INITIAL_QUESTIONS_600 } from './questionBank/questionsBank.ts';
+import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
 import { ORIGINAL_TRACK_QUESTIONS_36 } from './questionBank/originalTrackSet36.ts';
 import { PRIMARY_P4_P5_QUESTIONS_72 } from './questionBank/primaryP4P5Set72.ts';
 import { ENGLISH_MASTERY_P4_P6_60 } from './questionBank/englishMasterySet60.ts';
@@ -1839,7 +1840,7 @@ function fetchEligibleQuestions(
     if (activeSubjectSubset) {
       conditions.push(`subject IN (${activeSubjectSubset.map(() => '?').join(',')})`);
       binds.push(...activeSubjectSubset);
-    } else if (subject !== 'all') {
+    } else if (subject && subject !== 'all') {
       conditions.push('subject = ?');
       binds.push(subject);
     }
@@ -1866,7 +1867,7 @@ function fetchEligibleQuestions(
   if (activeSubjectSubset) {
     conditions.push(`subject IN (${activeSubjectSubset.map(() => '?').join(',')})`);
     binds.push(...activeSubjectSubset);
-  } else if (subject !== 'all') {
+  } else if (subject && subject !== 'all') {
     conditions.push('subject = ?');
     binds.push(subject);
   }
@@ -1893,24 +1894,92 @@ export interface StudentQuestionExposure {
   lastChoicePerm?: [number, number, number, number];
 }
 
+const initializedSeenTables = new WeakSet<DatabaseSync>();
+
+function ensureStudentSeenTable(db: DatabaseSync): void {
+  if (initializedSeenTables.has(db)) return;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS student_seen_questions (
+      owner_user_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      seen_count INTEGER NOT NULL DEFAULT 1,
+      last_seen_at TEXT NOT NULL,
+      PRIMARY KEY (owner_user_id, question_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_student_seen_owner ON student_seen_questions(owner_user_id, last_seen_at DESC);
+  `);
+  initializedSeenTables.add(db);
+}
+
+/**
+ * Permanently records question IDs served to a student across ANY mode (Exam Center, Quick Exam,
+ * Daily Pretest, Adaptive, Game Arena, Multiplayer) so deleted sessions or mode switches NEVER
+ * cause questions to repeat.
+ */
+export function recordStudentSeenQuestions(
+  db: DatabaseSync,
+  ownerUserId: string,
+  questionIds: string[]
+): void {
+  if (!ownerUserId || !Array.isArray(questionIds) || questionIds.length === 0) return;
+  ensureStudentSeenTable(db);
+  const nowIso = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO student_seen_questions (owner_user_id, question_id, seen_count, last_seen_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT(owner_user_id, question_id) DO UPDATE SET
+      seen_count = student_seen_questions.seen_count + 1,
+      last_seen_at = excluded.last_seen_at
+  `);
+  for (const rawId of questionIds) {
+    if (typeof rawId !== 'string') continue;
+    const id = rawId.trim();
+    if (!id) continue;
+    stmt.run(ownerUserId, id, nowIso);
+  }
+}
+
 /**
  * Collects chronological exposure count, recency sequence, and last displayed choice permutation
- * for every question previously served to a student across all exam and arena sessions.
- * Enables strict exhaust-before-cycle selection and anti-guessing choice rotation.
+ * for every question previously served to a student across ALL exam, pretest, arena, and multiplayer sessions.
+ * Enables strict global non-repetition and anti-guessing choice rotation.
  */
 export function getStudentQuestionExposureMap(
   db: DatabaseSync,
   ownerUserId: string,
   extraSeenIds?: string[]
 ): Map<string, StudentQuestionExposure> {
+  ensureStudentSeenTable(db);
   const map = new Map<string, StudentQuestionExposure>();
+  let orderSeq = 0;
+
+  // 1) Persistent global seen ledger (survives deleted sessions + tracks Daily Pretest & Multiplayer)
+  try {
+    const ledgerRows = db
+      .prepare(
+        'SELECT question_id, seen_count FROM student_seen_questions WHERE owner_user_id = ? ORDER BY last_seen_at ASC'
+      )
+      .all(ownerUserId) as Array<{ question_id: string; seen_count: number }>;
+    for (const lr of ledgerRows) {
+      const id = String(lr.question_id || '').trim();
+      if (!id) continue;
+      orderSeq += 1;
+      map.set(id, {
+        seenCount: Math.max(1, Number(lr.seen_count) || 1),
+        lastSeenOrder: orderSeq,
+      });
+    }
+  } catch {
+    // ignore if table unavailable
+  }
+
+  // 2) All historical exam/arena sessions (also provides choice_orders_json for slot rotation)
   const rows = db
     .prepare(
       'SELECT question_ids_json, choice_orders_json FROM secure_exam_sessions WHERE owner_user_id = ? ORDER BY started_at ASC, rowid ASC'
     )
     .all(ownerUserId) as Array<{ question_ids_json: string; choice_orders_json: string | null }>;
 
-  let orderSeq = 0;
   for (const row of rows) {
     let choiceOrders: Record<string, unknown> = {};
     if (row.choice_orders_json) {
@@ -1941,7 +2010,7 @@ export function getStudentQuestionExposureMap(
               ? (rawPerm as [number, number, number, number])
               : prev?.lastChoicePerm;
           map.set(id, {
-            seenCount: (prev?.seenCount ?? 0) + 1,
+            seenCount: Math.max((prev?.seenCount ?? 0), 1),
             lastSeenOrder: orderSeq,
             lastChoicePerm: validPerm,
           });
@@ -1952,8 +2021,39 @@ export function getStudentQuestionExposureMap(
     }
   }
 
+  // 3) All historical Daily Pretest passes (ever — not limited to 7 days)
+  try {
+    const dpRows = db
+      .prepare('SELECT question_ids_json FROM daily_pretest_passes WHERE student_user_id = ?')
+      .all(ownerUserId) as Array<{ question_ids_json: string }>;
+    for (const r of dpRows) {
+      try {
+        const ids = JSON.parse(r.question_ids_json) as unknown;
+        if (Array.isArray(ids)) {
+          for (const rawId of ids) {
+            if (typeof rawId !== 'string') continue;
+            const id = rawId.trim();
+            if (!id) continue;
+            orderSeq += 1;
+            const prev = map.get(id);
+            map.set(id, {
+              seenCount: Math.max(prev?.seenCount ?? 0, 1),
+              lastSeenOrder: Math.max(prev?.lastSeenOrder ?? 0, orderSeq),
+              lastChoicePerm: prev?.lastChoicePerm,
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore if table not initialized yet
+  }
+
+  // 4) Client-reported seen IDs (Firestore / localStorage history across restarts & offline mode)
   if (Array.isArray(extraSeenIds)) {
-    for (const rawId of extraSeenIds.slice(0, 3000)) {
+    for (const rawId of extraSeenIds.slice(0, 6000)) {
       if (typeof rawId !== 'string') continue;
       const id = rawId.trim();
       if (!id) continue;
@@ -2077,6 +2177,37 @@ export function selectQuestionsWithShortfallAnalysis(
   const seenSet = params.seenQuestionIds ?? new Set<string>();
   const unseenPool = eligible.filter((q) => !seenSet.has(q.id));
   const seenPool = eligible.filter((q) => seenSet.has(q.id));
+
+  // Auto-replenish with brand-new curriculum-aligned questions whenever unseen pool is insufficient
+  // so students ALWAYS receive fresh, non-repeating questions across all 6 subjects!
+  if (unseenPool.length < safeCount && !sourceTagFilter) {
+    const genSubjects: SubjectKey[] = activeSubjects
+      ? activeSubjects
+      : params.subject && params.subject !== 'all'
+        ? [params.subject]
+        : (SUBJECTS.map((s) => s.key) as SubjectKey[]);
+    const genGrade: GradeLevel = gradeFilter ?? 'P6';
+    const genDifficulties: Difficulty[] = diffFilter
+      ? [diffFilter]
+      : track === 'gifted'
+        ? ['HARD', 'EXPERT']
+        : genGrade === 'P4' || genGrade === 'P5'
+          ? ['BASIC', 'NORMAL']
+          : ['BASIC', 'NORMAL', 'HARD'];
+    const neededFresh = Math.max(safeCount - unseenPool.length + 6, 8);
+    const freshlyGenerated = generateAndPersistFreshQuestions(db, {
+      subjects: genSubjects,
+      gradeLevel: genGrade,
+      allowedDifficulties: genDifficulties,
+      count: neededFresh,
+    });
+    for (const fq of freshlyGenerated) {
+      if (!seenSet.has(fq.id)) {
+        unseenPool.push(fq);
+        eligible.push(fq);
+      }
+    }
+  }
 
   // Case 1: Sufficient unseen eligible questions -> pick strictly unseen (0 repeats)
   if (unseenPool.length >= safeCount) {
@@ -2310,6 +2441,27 @@ export function pickNextAdaptiveQuestion(
     if (unseen.length > 0) {
       const picked = shuffleArrayInPlace([...unseen])[0];
       if (picked) return picked;
+    }
+
+    // Auto-generate fresh unseen adaptive questions before ever repeating a seen question
+    const genSubjects: SubjectKey[] = activeSubjects
+      ? activeSubjects
+      : params.subject && params.subject !== 'all'
+        ? [params.subject]
+        : (SUBJECTS.map((s) => s.key) as SubjectKey[]);
+    const genGrade: GradeLevel = gradeFilter ?? 'P6';
+    const safeDiff: Difficulty =
+      (genGrade === 'P4' || genGrade === 'P5') && (diff === 'HARD' || diff === 'EXPERT')
+        ? 'NORMAL'
+        : diff;
+    const freshAdaptive = generateAndPersistFreshQuestions(db, {
+      subjects: genSubjects,
+      gradeLevel: genGrade,
+      allowedDifficulties: [safeDiff],
+      count: 4,
+    }).filter((q) => !params.excludeIds.has(q.id) && !seenSet.has(q.id));
+    if (freshAdaptive.length > 0) {
+      return freshAdaptive[0];
     }
 
     // All in this tier seen -> strictly exhaust lowest seenCount & oldest-seen window first

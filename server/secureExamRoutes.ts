@@ -53,6 +53,7 @@ import {
   listQuestionMetadataIndex,
   pickNextAdaptiveQuestion,
   queryProtectedQuestionsPaginated,
+  recordStudentSeenQuestions,
   revalidateProtectedQuestionsAdmin,
   selectQuestionsForExam,
   selectQuestionsWithShortfallAnalysis,
@@ -2060,7 +2061,13 @@ export function createSecureExamRouter(
         const studentGrade = getStudentGradeRecord(db, principal.id);
         const effectiveGrade =
           gradeLevel !== 'all' ? gradeLevel : studentGrade.effectiveGrade;
-        selected = selectDailyPretestQuestions(db, principal.id, effectiveGrade);
+        selected = selectDailyPretestQuestions(
+          db,
+          principal.id,
+          effectiveGrade,
+          new Date(),
+          clientSeenQuestionIds
+        );
         sessionTotalQuestions = selected.length;
         if (selected.length === 0) {
           return res.status(400).json({ error: 'No active questions matched the Daily Pretest criteria' });
@@ -2192,6 +2199,8 @@ export function createSecureExamRouter(
         integrityJson,
         adaptiveMetaJson
       );
+
+      recordStudentSeenQuestions(db, principal.id, questionIds);
 
       const row = db
         .prepare('SELECT * FROM secure_exam_sessions WHERE id = ?')
@@ -3006,6 +3015,7 @@ export function createSecureExamRouter(
           });
           if (nextQ) {
             questionIds.push(nextQ.id);
+            recordStudentSeenQuestions(db, principal.id, [nextQ.id]);
             attempts[nextQ.id] = {
               questionId: nextQ.id,
               selectedIndex: null,
