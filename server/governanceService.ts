@@ -37,6 +37,62 @@ import {
 import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/* ===== Daily Pretest pass token (survives deploy/restart) =====
+ * SQLite บน Render แผนฟรีอยู่บนพื้นที่ชั่วคราว deploy/รีสตาร์ทแล้วบันทึกสอบผ่านหาย
+ * จึงออก token ที่เซ็นด้วย PRETEST_PASS_SECRET (เก็บใน env ของ Render ไม่หายตาม deploy)
+ * ให้ client เก็บไว้และแนบกลับมาทุกครั้งที่เช็ก gate เซิร์ฟเวอร์ตรวจลายเซ็น+ผู้ใช้+วันที่
+ */
+function pretestPassSecret(): string {
+  return (process.env.PRETEST_PASS_SECRET ?? '').trim();
+}
+
+export function signDailyPretestPassToken(params: {
+  studentUserId: string;
+  bangkokDate: string;
+  score: number;
+  totalQuestions: number;
+}): string | null {
+  const secret = pretestPassSecret();
+  if (!secret) return null;
+  const payload = Buffer.from(
+    JSON.stringify({
+      u: params.studentUserId,
+      d: params.bangkokDate,
+      s: params.score,
+      t: params.totalQuestions,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyDailyPretestPassToken(
+  token: string | null | undefined,
+  params: { studentUserId: string; bangkokDate: string; passScore: number }
+): { score: number; totalQuestions: number } | null {
+  const secret = pretestPassSecret();
+  if (!secret || !token || typeof token !== 'string' || token.length > 1024) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      u?: string; d?: string; s?: number; t?: number;
+    };
+    if (data.u !== params.studentUserId || data.d !== params.bangkokDate) return null;
+    const score = Number(data.s) || 0;
+    const totalQuestions = Number(data.t) || 0;
+    if (score < params.passScore || totalQuestions < 1) return null;
+    return { score, totalQuestions };
+  } catch {
+    return null;
+  }
+}
+
 const PIN_LOCKOUT_MAX_ATTEMPTS = 5;
 const PIN_LOCKOUT_MINUTES = 10;
 
@@ -334,6 +390,7 @@ export function evaluateAccessGate(
     role: string;
     targetAction?: 'exam' | 'game' | 'multiplayer' | 'daily_pretest' | 'status';
     now?: Date;
+    passToken?: string | null;
   }
 ): AccessGateEvaluation {
   const now = params.now ?? new Date();
@@ -380,6 +437,21 @@ export function evaluateAccessGate(
       }
       if (sScore >= settings.pretestPassScore && Number(sr.total_questions) >= 1) {
         passedToday = true;
+      }
+    }
+  }
+
+  // Token ที่เซ็นไว้ตอนสอบผ่าน ใช้ยืนยันข้าม deploy/รีสตาร์ทที่ล้าง SQLite
+  if (!passedToday && params.passToken) {
+    const verified = verifyDailyPretestPassToken(params.passToken, {
+      studentUserId: params.userId,
+      bangkokDate: clock.bangkokDate,
+      passScore: settings.pretestPassScore,
+    });
+    if (verified) {
+      passedToday = true;
+      if (bestScoreToday === null || verified.score > bestScoreToday) {
+        bestScoreToday = verified.score;
       }
     }
   }
@@ -691,6 +763,7 @@ export function recordDailyPretestCompletion(
   passScoreRequired: number;
   score: number;
   totalQuestions: number;
+  passToken: string | null;
 } {
   const now = params.now ?? new Date();
   const bangkokDate = getBangkokDateKey(now);
@@ -753,6 +826,14 @@ export function recordDailyPretestCompletion(
     passScoreRequired,
     score: params.score,
     totalQuestions: params.totalQuestions,
+    passToken: passed
+      ? signDailyPretestPassToken({
+          studentUserId: params.studentUserId,
+          bangkokDate,
+          score: params.score,
+          totalQuestions: params.totalQuestions,
+        })
+      : null,
   };
 }
 

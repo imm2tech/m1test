@@ -1,4 +1,5 @@
 import { firebaseAuth } from './firebaseClient';
+import { getStoredPretestPassToken } from './pretestPassToken';
 import type { GradeLevel, Question, SubjectKey } from '../types/exam';
 import type { EnabledGameModesMap, GradeGamePolicyMap } from './gameModeToggles';
 import type { AntiGuessingPolicy } from './antiGuessingGuard';
@@ -182,6 +183,10 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
     'Content-Type': 'application/json',
     'X-Requested-With': 'SmartM1Client',
   };
+  const passToken = getStoredPretestPassToken();
+  if (passToken) {
+    headers['X-Pretest-Pass-Token'] = passToken;
+  }
   try {
     const current = firebaseAuth?.currentUser;
     if (current) {

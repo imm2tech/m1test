@@ -170,6 +170,7 @@ export function createGovernanceEconomyRouter(
       userId: p.id,
       role: p.role,
       targetAction,
+      passToken: req.header('x-pretest-pass-token') ?? null,
     });
     const announcements = db
       .prepare(
@@ -662,6 +663,7 @@ export function createGovernanceEconomyRouter(
       userId: p.id,
       role: p.role,
       targetAction: 'game',
+      passToken: req.header('x-pretest-pass-token') ?? null,
     });
     if (!gate.allowed) {
       return res.status(403).json({

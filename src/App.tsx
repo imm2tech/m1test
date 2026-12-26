@@ -114,6 +114,7 @@ import {
   submitSecureExamSession,
   syncSecureExamProgress,
 } from './lib/secureExamClient';
+import { storePretestPassToken } from './lib/pretestPassToken';
 import {
   ActivityLiveState,
   captureAndUploadScreenSnapshot,
@@ -477,6 +478,14 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
+
+  // ซิงก์ token สอบผ่าน Daily Pretest จากข้อมูลคลาวด์ลงเครื่อง
+  // ให้ป้ายผ่านแล้ว/การปลดล็อกยังอยู่หลังเซิร์ฟเวอร์ deploy หรือเปลี่ยนเครื่อง
+  useEffect(() => {
+    if (db.dailyPretest.passToken) {
+      storePretestPassToken(db.dailyPretest.passToken);
+    }
+  }, [db.dailyPretest.passToken]);
 
   // Load persisted Math, English & Science Foundation progress for current signed-in user
   useEffect(() => {
@@ -2460,6 +2469,7 @@ export default function App() {
       setExamErrorBanner(null);
       try {
         let evaluated: ExamSession;
+        let pretestPassToken: string | null = null;
 
         if (finalRaw.serverManaged) {
           // Send ONLY raw selections & timing — NEVER send client score or isCorrect!
@@ -2531,6 +2541,10 @@ export default function App() {
                 rewardCoins: res.pretestResult.rewardCoins,
                 rewardXp: res.pretestResult.rewardXp,
               });
+              if (res.pretestResult.passed && res.pretestResult.passToken) {
+                pretestPassToken = res.pretestResult.passToken;
+                storePretestPassToken(pretestPassToken);
+              }
               window.dispatchEvent(new CustomEvent('smart-m1:governance-refresh'));
             }
           } catch (submitErr) {
@@ -2619,7 +2633,15 @@ export default function App() {
 
         const nextDailyPretest =
           evaluated.mode === 'daily_pretest'
-            ? recordDailyPretestCompletion(prev.dailyPretest, evaluated)
+            ? {
+                ...recordDailyPretestCompletion(prev.dailyPretest, evaluated),
+                ...(pretestPassToken
+                  ? {
+                      passToken: pretestPassToken,
+                      passTokenDate: (evaluated.completedAt ?? new Date().toISOString()).slice(0, 10),
+                    }
+                  : {}),
+              }
             : prev.dailyPretest;
 
         const nextHistory = [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)];

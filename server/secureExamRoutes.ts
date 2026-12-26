@@ -1942,6 +1942,7 @@ export function createSecureExamRouter(
         userId: principal.id,
         role: principal.role,
         targetAction: mode === 'daily_pretest' ? 'daily_pretest' : 'exam',
+        passToken: req.header('x-pretest-pass-token') ?? null,
       });
       if (!accessGate.allowed) {
         logAudit({

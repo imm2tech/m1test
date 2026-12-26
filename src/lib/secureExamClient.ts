@@ -25,6 +25,7 @@ import {
   UnseenShortfallResolution,
 } from '../types/exam';
 import { firebaseAuth } from './firebaseClient';
+import { getStoredPretestPassToken } from './pretestPassToken';
 
 export interface QuestionMetadataIndexItem {
   id: string;
@@ -131,6 +132,10 @@ async function buildAuthHeaders(isMutation: boolean): Promise<Record<string, str
   if (isMutation) {
     headers['Content-Type'] = 'application/json';
     headers['X-Requested-With'] = 'SmartM1Client';
+  }
+  const passToken = getStoredPretestPassToken();
+  if (passToken) {
+    headers['X-Pretest-Pass-Token'] = passToken;
   }
   const fbUser = firebaseAuth.currentUser;
   if (fbUser) {
@@ -605,6 +610,7 @@ export async function submitSecureExamSession(
     passScoreRequired: number;
     score?: number;
     totalQuestions?: number;
+    passToken?: string | null;
   };
 }> {
   return apiJson(`/api/exam/sessions/${encodeURIComponent(sessionId)}/submit`, {

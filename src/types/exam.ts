@@ -943,6 +943,9 @@ export interface DailyPretestState {
   longestStreak: number;
   lastCompletedDate: string | null;
   records: DailyPretestRecord[];
+  // Token เซิร์ฟเวอร์เซ็นยืนยันสอบผ่านวันนี้ เก็บข้าม deploy/เครื่อง (ซิงก์คลาวด์)
+  passToken?: string | null;
+  passTokenDate?: string | null;
 }
 
 export type StudyPhaseKey =
