@@ -1996,10 +1996,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
 
           <div className="rounded-xl border border-red-200 bg-white p-6">
             <h2 className="text-base font-semibold text-slate-900">
-              เหตุการณ์กันทุจริตข้อสอบ (เตือน / ยกเลิกชุดเด้งทำใหม่)
+              เหตุการณ์กันทุจริตข้อสอบและ Fun Lab (เตือน / ยกเลิกชุดเด้งทำใหม่)
             </h2>
             <p className="mt-1 text-xs text-slate-600">
-              เกินเกณฑ์สลับแท็บ ออกจากหน้าสอบนาน คัดลอกวาง DevTools ตอบเร็วผิดปกติ กดรัว รีเฟรช หรือเปิดสอบซ้อน ชุดจะถูกยกเลิก ไม่ให้คะแนน
+              เกินเกณฑ์สลับแท็บ ออกจากหน้าสอบนาน คัดลอกวาง DevTools ตอบเร็วผิดปกติ กดรัว รีเฟรช หรือเปิดสอบซ้อน ชุดจะถูกยกเลิก ไม่ให้คะแนน · Fun Lab (ด่านไต่ระดับ/ห้องทดลองภาพ ทั้ง 3 วิชา) ใช้เกณฑ์เดียวกัน เกินเกณฑ์ยกเลิกชุด/ภารกิจ ไม่บันทึกผ่าน
             </p>
             <div className="mt-4 max-h-96 overflow-auto rounded-lg border border-slate-100">
               <table className="w-full min-w-[760px] border-collapse text-left text-xs">
@@ -2007,6 +2007,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   <tr>
                     <th className="px-3 py-2">เวลา</th>
                     <th className="px-3 py-2">นักเรียน</th>
+                    <th className="px-3 py-2">โหมด / ด่าน</th>
                     <th className="px-3 py-2">เหตุการณ์</th>
                     <th className="px-3 py-2">สาเหตุ</th>
                     <th className="px-3 py-2">ถูกยกเลิกสะสม</th>
@@ -2014,13 +2015,31 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {integrityEvents.length === 0 ? (
-                    <tr><td className="px-3 py-3 text-slate-500" colSpan={5}>ยังไม่มีเหตุการณ์</td></tr>
+                    <tr><td className="px-3 py-3 text-slate-500" colSpan={6}>ยังไม่มีเหตุการณ์</td></tr>
                   ) : integrityEvents.map((e) => (
                     <tr key={e.id} className={e.event_type === 'integrity_cancel' ? 'bg-red-50' : ''}>
                       <td className="px-3 py-2 font-mono text-slate-500 whitespace-nowrap">{formatDateTimeTh(e.created_at)}</td>
                       <td className="px-3 py-2 text-slate-800">
                         {e.display_name || e.username || e.uid}
                         {e.grade_level ? ` (${e.grade_level})` : ''}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
+                        {e.mode && e.mode.startsWith('fun_lab:')
+                          ? (() => {
+                              const parts = e.mode.split(':');
+                              const subjectTh =
+                                parts[1] === 'math'
+                                  ? 'คณิต'
+                                  : parts[1] === 'english'
+                                    ? 'อังกฤษ'
+                                    : parts[1] === 'science'
+                                      ? 'วิทย์'
+                                      : parts[1];
+                              const kindTh =
+                                parts[2] === 'visual_lab' ? 'ห้องทดลองภาพ' : 'ด่านไต่ระดับ';
+                              return `Fun Lab ${subjectTh} · ${kindTh} (${parts[3] ?? ''})`;
+                            })()
+                          : e.mode || 'ข้อสอบหลัก'}
                       </td>
                       <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap">
                         {e.event_type === 'integrity_cancel' ? 'ยกเลิกชุด' : e.event_type}

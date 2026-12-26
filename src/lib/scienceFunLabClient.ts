@@ -1,4 +1,13 @@
 import { getSessionToken } from './sessionToken';
+import type {
+  FunLabIntegrityContext,
+  FunLabIntegrityCounts,
+} from './funLabIntegrity';
+
+export interface FunLabIntegritySubmitPayload {
+  context: FunLabIntegrityContext;
+  counts: FunLabIntegrityCounts;
+}
 import {
   ScienceFoundationGateEvaluation,
   ScienceQuestStageId,
@@ -88,11 +97,12 @@ export interface CompleteScienceLabResponse {
 
 export async function submitScienceVisualLabCompletion(
   labId: ScienceVisualLabId,
-  challengesCleared: number
+  challengesCleared: number,
+  integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteScienceLabResponse> {
   const res = await apiJson<CompleteScienceLabResponse>('/api/science-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared }),
+    body: JSON.stringify({ labId, challengesCleared, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeScienceFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };
@@ -116,7 +126,7 @@ export async function submitScienceQuestStageAnswers(
   stageId: ScienceQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string }
+  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
 ): Promise<CompleteScienceStageResponse> {
   const res = await apiJson<CompleteScienceStageResponse>('/api/science-foundation/stage-complete', {
     method: 'POST',
@@ -126,6 +136,7 @@ export async function submitScienceQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+      ...(options?.integrity ? { integrity: options.integrity } : {}),
       ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),
   });

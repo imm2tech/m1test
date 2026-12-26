@@ -64,6 +64,11 @@ import {
   revokeParentStudentLink,
   updateParentChildGoals,
 } from './tursoParentStore.ts';
+import { listIntegrityEvents } from './tursoIntegrityStore.ts';
+import {
+  handleFunLabIntegrityEvent,
+  handleFunLabIntegrityHeartbeat,
+} from './funLabIntegrity.ts';
 import {
   clearGameArenaRun,
   getGameArenaProfile,
@@ -500,6 +505,40 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       res.json({ ok: true, counts });
     })
   );
+
+  /* ===== Fun Lab integrity (เกณฑ์เดียวกับข้อสอบหลัก บันทึกลง integrity_events) ===== */
+
+  router.post('/fun-lab/integrity-event', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    const result = await handleFunLabIntegrityEvent(req.tursoUser!.id, req.body || {});
+    res.json({
+      ok: result.ok,
+      cancelled: result.cancel,
+      reasonCode: result.reasonCode,
+      reasonTh: result.reasonTh,
+    });
+  }));
+
+  router.post('/fun-lab/integrity-heartbeat', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    const result = await handleFunLabIntegrityHeartbeat({
+      uid: req.tursoUser!.id,
+      context: req.body?.context,
+      instanceId: req.body?.instanceId,
+      counts: req.body?.counts,
+    });
+    res.json({
+      ok: result.ok,
+      concurrent: result.concurrent,
+      concurrentCount: result.concurrentCount,
+      warningTh: result.warningTh,
+      cancelled: result.cancel,
+      reasonCode: result.reasonCode,
+      reasonTh: result.reasonTh,
+    });
+  }));
+
+  router.get('/admin/integrity-events', requireFirebase, requireAdmin, handle(async (_req, res) => {
+    res.json({ events: await listIntegrityEvents(100) });
+  }));
 
   /* ==================== PHASE 2 ADMIN ==================== */
 

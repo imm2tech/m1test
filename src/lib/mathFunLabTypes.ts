@@ -183,7 +183,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'จำนวนใดเป็น ห.ร.ม. (ตัวหารร่วมมาก) ของ 18 และ 24?',
-        visualCueTh: 'ห.ร.ม. = ตัวเลขที่มากที่สุดที่หารทั้ง 18 และ 24 ลงตัวพร้อมกัน',
+        visualCueTh: 'ตัวหารร่วมมากต้องหารทั้งสองจำนวนลงตัวพร้อมกัน — ตัวที่ใหญ่ที่สุดในกลุ่มนั้นคือตัวไหน?',
         choices: ['3', '4', '6', '12'],
         correctIndex: 2,
         hints: [
@@ -210,7 +210,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'ผลบวกของ 1/4 + 2/4 เท่ากับข้อใด?',
-        visualCueTh: 'ตัวส่วนเท่ากันแล้ว (เลข 4) → นำตัวเศษด้านบนบวกกันได้เลย ตัวส่วนคงเดิม!',
+        visualCueTh: 'ชิ้นมีขนาดเท่ากันแล้ว — รวมจำนวนชิ้นด้านบนได้เลยไหม แล้วตัวส่วนต้องเปลี่ยนหรือเปล่า?',
         choices: ['3/8', '3/4', '2/4', '1/2'],
         correctIndex: 1,
         hints: [
@@ -240,7 +240,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'ผลบวกของ 1/2 + 1/4 เท่ากับข้อใด?',
-        visualCueTh: 'แปลง 1/2 ให้มีตัวส่วนเป็น 4 ก่อน (นึกถึงพิซซ่าครึ่งถาด = 2 ชิ้นจาก 4 ชิ้น)',
+        visualCueTh: 'ชิ้นยังขนาดไม่เท่ากัน — จะตัดครึ่งถาดให้เป็นชิ้นขนาดเดียวกับอีกเศษส่วนได้อย่างไร?',
         choices: ['2/6', '3/4', '2/4', '1/6'],
         correctIndex: 1,
         hints: [
@@ -255,7 +255,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'มีเค้กอยู่ 1 ก้อน น้องกินไป 3/8 ของก้อน จะเหลือเค้กอยู่กี่ส่วนของก้อน?',
-        visualCueTh: 'เค้กเต็ม 1 ก้อน = 8/8 ของก้อน',
+        visualCueTh: 'เค้กเต็มก้อนเขียนเป็นเศษส่วนที่มีตัวส่วนเดียวกับส่วนที่กินไปได้อย่างไร?',
         choices: ['5/8', '4/8', '3/8', '6/8'],
         correctIndex: 0,
         hints: [
@@ -270,7 +270,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'ผลลัพธ์ของ 2.4 + 1.35 − 0.75 เท่ากับข้อใด?',
-        visualCueTh: 'ตั้งจุดทศนิยมให้ตรงกันเสมอ (2.4 = 2.40)',
+        visualCueTh: 'ตั้งจุดทศนิยมให้ตรงกันเสมอ — จำนวนที่มีทศนิยมน้อยหลักกว่าต้องเติมอะไรท้ายก่อนคิด?',
         choices: ['2.90', '3.00', '3.10', '2.85'],
         correctIndex: 1,
         hints: [
@@ -327,7 +327,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'กระเป๋าราคา 400 บาท ลดราคา 20% ต้องจ่ายเงินจริงกี่บาท?',
-        visualCueTh: 'จ่ายจริง = ราคาเต็ม − เงินที่ลด (หรือคิด 80% ของ 400 ได้เลย)',
+        visualCueTh: 'จ่ายจริงน้อยกว่าราคาเต็มเสมอ — ส่วนที่หายไปคือเงินส่วนลดหรือเงินที่ต้องจ่าย?',
         choices: ['300 บาท', '320 บาท', '340 บาท', '380 บาท'],
         correctIndex: 1,
         hints: [
@@ -342,7 +342,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'ดินสอ 4 แท่ง ราคา 28 บาท ถ้าซื้อดินสอ 7 แท่ง ต้องจ่ายเงินกี่บาท?',
-        visualCueTh: 'บัญญัติไตรยางศ์ง่ายนิดเดียว: หาราคา "1 แท่ง" ก่อน แล้วค่อยคูณ 7',
+        visualCueTh: 'บัญญัติไตรยางศ์: รู้ราคารวมของหลายแท่ง จะหาราคาของแท่งเดียวได้อย่างไร?',
         choices: ['42 บาท', '49 บาท', '56 บาท', '35 บาท'],
         correctIndex: 1,
         hints: [
@@ -384,7 +384,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'ถ้า x + 9 = 17 แล้วค่าของ x เท่ากับเท่าไร?',
-        visualCueTh: 'นึกถึงตาชั่ง: เอา 9 ออกทั้งสองฝั่ง จะเหลือ x ตัวเดียว!',
+        visualCueTh: 'นึกถึงตาชั่ง: ทำอะไรกับฝั่งหนึ่ง ต้องทำแบบเดียวกันกับอีกฝั่งเสมอ',
         choices: ['6', '7', '8', '9'],
         correctIndex: 2,
         hints: [
@@ -399,7 +399,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'ถ้า 4x = 36 แล้วค่าของ x เท่ากับข้อใด?',
-        visualCueTh: '4x คือ 4 คูณกับ x → อยากเหลือ x เดียว ให้หารด้วย 4 ทั้งสองฝั่ง',
+        visualCueTh: 'ตัวเลขที่ติดกับ x คือการคูณกันอยู่ — จะย้อนกลับให้เหลือ x ตัวเดียวได้อย่างไร?',
         choices: ['7', '8', '9', '12'],
         correctIndex: 2,
         hints: [
@@ -414,7 +414,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'ถ้า 2x + 5 = 19 แล้วค่าของ x เท่ากับเท่าไร?',
-        visualCueTh: 'ทำ 2 ขั้น: ขั้นที่ 1 ลบ 5 ทั้งสองฝั่ง → ขั้นที่ 2 หารด้วย 2 ทั้งสองฝั่ง',
+        visualCueTh: 'สมการสองชั้น: จะย้อนกลับทีละชั้นจากชั้นนอกสุดก่อนได้อย่างไร?',
         choices: ['6', '7', '8', '12'],
         correctIndex: 1,
         hints: [
@@ -429,7 +429,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'ถ้า 3x − 4 = 14 แล้วค่าของ x เท่ากับข้อใด?',
-        visualCueTh: 'ฝั่งซ้ายลบ 4 อยู่ → ให้ "บวก 4" ทั้งสองฝั่งก่อน แล้วค่อยหาร 3',
+        visualCueTh: 'ฝั่งซ้ายถูกลบค่าคงที่อยู่ — จะย้อนกลับด้วยวิธีตรงข้ามได้อย่างไร?',
         choices: ['4', '5', '6', '7'],
         correctIndex: 2,
         hints: [
@@ -444,7 +444,7 @@ export const MATH_QUEST_STAGES: readonly MathQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'สองเท่าของจำนวนหนึ่งรวมกับ 6 มีค่าเท่ากับ 24 จำนวนนั้นคือข้อใด?',
-        visualCueTh: 'ให้จำนวนนั้นเป็น x → "สองเท่า" คือ 2x · "รวมกับ 6" คือ + 6',
+        visualCueTh: 'แปลข้อความเป็นสมการก่อน: ให้จำนวนที่ต้องการหาเป็น x แล้วเขียนความสัมพันธ์ทีละส่วน',
         choices: ['7', '8', '9', '10'],
         correctIndex: 2,
         hints: [

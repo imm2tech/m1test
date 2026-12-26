@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -56,6 +56,11 @@ import {
   normalizeFunLabSessionSeed,
 } from '../lib/funLabQuestionExpander';
 import type { FunLabQuestionCount } from '../lib/funLabQuestionExpander';
+import {
+  FunLabIntegrityAlert,
+  FunLabIntegrityCancelledPanel,
+  useFunLabIntegrityGuard,
+} from '../components/FunLabIntegrityGuard';
 
 interface MathFunLabViewProps {
   userId: string;
@@ -155,6 +160,43 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
     [selectedQuestionCount]
   );
 
+  // กันทุจริต Fun Lab: เกณฑ์เดียวกับข้อสอบหลัก (เตือนก่อน เกินเกณฑ์ยกเลิกชุด/ภารกิจ
+  // ไม่ให้คะแนน ไม่บันทึกผ่าน เด้งทำใหม่) บันทึกเหตุการณ์ลง Turso ให้แอดมินเห็น
+  const [labResetNonce, setLabResetNonce] = useState(0);
+  const [stageAttemptNonce, setStageAttemptNonce] = useState(0);
+  const integrityContext =
+    sectionTab === 'visual_labs'
+      ? {
+          subject: 'math' as const,
+          kind: 'visual_lab' as const,
+          unitId: activeLabId,
+          unitTitleTh:
+            MATH_VISUAL_LABS.find((l) => l.id === activeLabId)?.titleTh ?? activeLabId,
+        }
+      : activeStage && !stageResult
+        ? {
+            subject: 'math' as const,
+            kind: 'stage' as const,
+            unitId: activeStage.id,
+            unitTitleTh: activeStage.titleTh,
+          }
+        : null;
+  const integrityGuard = useFunLabIntegrityGuard({
+    active: integrityContext !== null,
+    attemptKey: integrityContext
+      ? integrityContext.kind === 'stage'
+        ? `stage:${integrityContext.unitId}:${stageSessionSeed}:${stageAttemptNonce}`
+        : `lab:${integrityContext.unitId}:${labResetNonce}`
+      : 'none',
+    context: integrityContext,
+    armOnFirstInteraction: integrityContext?.kind === 'visual_lab',
+  });
+
+  useEffect(() => {
+    if (activeStageId) integrityGuard.noteQuestionShown();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStageId, qIndex, stageAttemptNonce]);
+
   const creditLocalArenaCoins = (coins: number, _label: string, _detail: string) => {
     if (coins <= 0) return;
     try {
@@ -170,10 +212,11 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   };
 
   const handleCompleteVisualLab = async (labId: MathVisualLabId, challengesCleared: number) => {
+    if (integrityGuard.isCancelled()) return;
     setSavingLab(true);
     setBannerMsg(null);
     try {
-      const res = await submitMathVisualLabCompletion(labId, challengesCleared);
+      const res = await submitMathVisualLabCompletion(labId, challengesCleared, integrityGuard.getSubmitPayload());
       onProgressChange(res.progress);
       const labMeta = MATH_VISUAL_LABS.find((l) => l.id === labId);
       if (res.coinsAwarded > 0) {
@@ -195,10 +238,9 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               : `บันทึกผลการฝึก "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว`,
       });
     } catch (err) {
-      setBannerMsg({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'บันทึกผลการทดลองไม่สำเร็จ กรุณาลองใหม่',
-      });
+      const message = err instanceof Error ? err.message : 'บันทึกผลการทดลองไม่สำเร็จ กรุณาลองใหม่';
+      if (message.includes('ถูกยกเลิก')) integrityGuard.cancelFromServer(message);
+      setBannerMsg({ kind: 'error', text: message });
     } finally {
       setSavingLab(false);
     }
@@ -210,6 +252,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
     setActiveStageId(stageId);
     setActiveQuestionCount(countToUse);
     setStageSessionSeed(freshSeed);
+    setStageAttemptNonce((prev) => prev + 1);
     setQIndex(0);
     setSelectedChoice(null);
     setHintStep(0);
@@ -230,6 +273,10 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
     if (!activeStage || selectedChoice === null) return;
     const q = activeQuestions[qIndex];
     if (!q) return;
+    if (checkedState === 'IDLE') {
+      integrityGuard.noteAnswerChecked(q.promptTh, qIndex + 1);
+      if (integrityGuard.isCancelled()) return;
+    }
     const isCorrect = selectedChoice === q.correctIndex;
 
     if (isCorrect) {
@@ -273,6 +320,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
       return;
     }
 
+    if (integrityGuard.isCancelled()) return;
     // Submit entire stage for server-authoritative grading
     setSubmittingStage(true);
     setBannerMsg(null);
@@ -285,6 +333,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           questionCount: activeQuestionCount,
           sessionSeed: stageSessionSeed,
           gradeLevel: studentGradeLevel,
+          integrity: integrityGuard.getSubmitPayload(),
         }
       );
       onProgressChange(res.progress);
@@ -316,10 +365,9 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
         });
       }
     } catch (err) {
-      setBannerMsg({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'ส่งคำตอบตรวจไม่สำเร็จ กรุณาลองอีกครั้ง',
-      });
+      const message = err instanceof Error ? err.message : 'ส่งคำตอบตรวจไม่สำเร็จ กรุณาลองอีกครั้ง';
+      if (message.includes('ถูกยกเลิก')) integrityGuard.cancelFromServer(message);
+      setBannerMsg({ kind: 'error', text: message });
     } finally {
       setSubmittingStage(false);
     }
@@ -493,6 +541,8 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
         </div>
       )}
 
+      <FunLabIntegrityAlert alert={integrityGuard.alert} onDismiss={integrityGuard.dismissAlert} />
+
       {/* ==================== SECTION 1: 3 VISUAL MATH LABS ==================== */}
       {sectionTab === 'visual_labs' && (
         <div className="space-y-5">
@@ -532,28 +582,38 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
             })}
           </div>
 
+          {integrityGuard.cancelled && (
+            <FunLabIntegrityCancelledPanel
+              reasonTh={integrityGuard.cancelled.reasonTh}
+              kind="visual_lab"
+              onRestart={() => setLabResetNonce((prev) => prev + 1)}
+            />
+          )}
+
           {/* Active Visual Lab Sandbox */}
+          <div className={integrityGuard.cancelled ? 'pointer-events-none select-none opacity-60' : 'select-none'}>
           {activeLabId === 'balance_scale' && (
-            <EquationBalanceLab
+            <EquationBalanceLab key={`lab-${activeLabId}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.balance_scale?.passed)}
               saving={savingLab}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'pizza_fraction' && (
-            <PizzaFractionLab
+            <PizzaFractionLab key={`lab-${activeLabId}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.pizza_fraction?.passed)}
               saving={savingLab}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'geometry_grid' && (
-            <GeometryGridLab
+            <GeometryGridLab key={`lab-${activeLabId}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.geometry_grid?.passed)}
               saving={savingLab}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
+          </div>
         </div>
       )}
 
@@ -652,8 +712,18 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
       )}
 
       {/* ==================== ACTIVE STAGE QUESTION RUNNER ==================== */}
-      {sectionTab === 'quest_stages' && activeStage && !stageResult && (
-        <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+      {sectionTab === 'quest_stages' && activeStage && !stageResult && integrityGuard.cancelled && (
+        <div className="mx-auto max-w-3xl">
+          <FunLabIntegrityCancelledPanel
+            reasonTh={integrityGuard.cancelled.reasonTh}
+            kind="stage"
+            onRestart={() => startStage(activeStage.id, activeQuestionCount)}
+          />
+        </div>
+      )}
+
+      {sectionTab === 'quest_stages' && activeStage && !stageResult && !integrityGuard.cancelled && (
+        <div className="mx-auto max-w-3xl select-none rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
           {(() => {
             const q = activeQuestions[qIndex];
             if (!q) return null;
@@ -768,7 +838,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                         key={idx}
                         type="button"
                         disabled={checkedState === 'CONFIRMED'}
-                        onClick={() => setSelectedChoice(idx)}
+                        onClick={() => { integrityGuard.recordChoiceClick(); setSelectedChoice(idx); }}
                         className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm font-semibold transition-all ${
                           showCorrect
                             ? 'border-emerald-500 bg-emerald-50 text-emerald-950'

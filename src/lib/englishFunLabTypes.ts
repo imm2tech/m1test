@@ -123,7 +123,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกคำนำหน้านามที่ถูกต้อง: "My sister eats ___ apple every morning."',
-        visualCueTh: 'กฎสำคัญ: ใช้ an หน้าคำที่ออกเสียงสระ (a, e, i, o, u) และใช้ a หน้าเสียงพยัญชนะ',
+        visualCueTh: '🍎 แอปเปิลหนึ่งผลทุกเช้า — ลองออกเสียงคำหลังช่องว่างช้า ๆ เสียงแรกที่ได้ยินเป็นเสียงแบบไหน?',
         choices: ['a', 'an', 'the', 'many'],
         correctIndex: 1,
         hints: [
@@ -138,7 +138,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกคำนำหน้านามที่ถูกต้อง: "He waited for ___ hour at the bus stop."',
-        visualCueTh: 'กับดักยอดฮิต! ดูที่ "เสียงอ่าน" ไม่ใช่แค่ตัวอักษรตัวแรก (hour อ่านว่า อาว-เออะ)',
+        visualCueTh: '🚌 รอรถที่ป้ายเป็นเวลานาน — คำบอกเวลาหลังช่องว่างอ่านออกเสียงอย่างไร ตัวอักษรแรกออกเสียงหรือไม่?',
         choices: ['a', 'an', 'some', 'these'],
         correctIndex: 1,
         hints: [
@@ -153,7 +153,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกคำนำหน้านามที่ถูกต้อง: "___ sun rises in the east."',
-        visualCueTh: 'สิ่งที่มีเพียงหนึ่งเดียวในโลก (sun, moon, earth, sky) ต้องใช้คำนำหน้านามเฉพาะ',
+        visualCueTh: '🌅 พระอาทิตย์ขึ้นทางทิศตะวันออก — สิ่งที่พูดถึงมีเพียงหนึ่งเดียวหรือเป็นสิ่งทั่วไป?',
         choices: ['A', 'An', 'The', 'Some'],
         correctIndex: 2,
         hints: [
@@ -168,7 +168,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'ข้อใดเป็นรูปพหูพจน์ (Plural) ที่ถูกต้องของประโยค: "There are five ___ in the playground."',
-        visualCueTh: 'คำว่า child เป็นนามพหูพจน์เปลี่ยนรูป (Irregular Plural) ไม่เติม s ตรงๆ!',
+        visualCueTh: '🧒 เด็กหลายคนในสนามเด็กเล่น — คำว่าเด็กเมื่อมีมากกว่าหนึ่งคน รูปคำเปลี่ยนไปอย่างไร?',
         choices: ['childs', 'childes', 'children', 'child'],
         correctIndex: 2,
         hints: [
@@ -183,7 +183,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_1',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'ข้อใดใช้คำบอกปริมาณกับคำนามนับไม่ได้ถูกต้อง: "Please give me ___ water."',
-        visualCueTh: 'water (น้ำ) เป็นคำนามนับไม่ได้ (Uncountable Noun) ใช้ a / an / many ไม่ได้!',
+        visualCueTh: '💧 ขอน้ำดื่มหนึ่งแก้ว — น้ำนับเป็นชิ้น ๆ ได้หรือตวงเป็นปริมาณ?',
         choices: ['a', 'an', 'many', 'some'],
         correctIndex: 3,
         hints: [
@@ -210,7 +210,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "My father ___ a doctor at a big hospital."',
-        visualCueTh: 'My father = 1 คน (แทนด้วย He) → ใช้ is, am หรือ are?',
+        visualCueTh: '👨‍⚕️ พ่อทำงานเป็นหมอที่โรงพยาบาลใหญ่ — ประธานในประโยคมีกี่คน?',
         choices: ['am', 'is', 'are', 'were'],
         correctIndex: 1,
         hints: [
@@ -225,7 +225,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "Mint and Ploy ___ to school by bus every day."',
-        visualCueTh: 'นับจำนวนประธานให้ดี! Mint and Ploy มี 2 คน (เทียบเท่า They)',
+        visualCueTh: '🚌 เด็กสองคนนั่งรถไปโรงเรียนทุกวัน — นับประธานในประโยคได้กี่คน?',
         choices: ['go', 'goes', 'going', 'is going'],
         correctIndex: 0,
         hints: [
@@ -240,7 +240,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "She ___ her homework every evening."',
-        visualCueTh: 'She = ประธานเอกพจน์ 1 คน ใน Present Simple → กริยาต้องเติม s หรือ es!',
+        visualCueTh: '📝 เธอทำการบ้านทุกเย็น — ประธานมีกี่คน และเป็นกิจวัตรหรือเหตุการณ์ครั้งเดียว?',
         choices: ['do', 'does', 'doing', 'done'],
         correctIndex: 1,
         hints: [
@@ -255,7 +255,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกสรรพนามที่ถูกต้อง: "Look at Pim! ___ is wearing ___ new blue dress."',
-        visualCueTh: 'ช่องแรกอยู่หน้ากริยา (ประธาน) · ช่องสองวางหน้าคำนาม "new blue dress" (แสดงความเป็นเจ้าของ)',
+        visualCueTh: '👗 พิมใส่ชุดเดรสสีน้ำเงินตัวใหม่ — สองช่องว่างทำหน้าที่ต่างกันอย่างไร ช่องไหนอยู่หน้ากริยา ช่องไหนอยู่หน้าคำนาม?',
         choices: ['Her / she', 'She / her', 'She / hers', 'He / his'],
         correctIndex: 1,
         hints: [
@@ -270,7 +270,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_2',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'เลือกคำถามที่ถูกต้อง: "___ your brother like playing football?"',
-        visualCueTh: 'สังเกตคำว่า like (กริยาแท้) และประธาน "your brother" (พี่/น้องชาย 1 คน)',
+        visualCueTh: '⚽ ถามว่าพี่ชายชอบเล่นฟุตบอลไหม — ประธานมีกี่คน และในประโยคมีกริยาแท้อยู่แล้วหรือไม่?',
         choices: ['Do', 'Does', 'Is', 'Are'],
         correctIndex: 1,
         hints: [
@@ -297,7 +297,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "Listen! The birds ___ in the tree right now."',
-        visualCueTh: 'คีย์เวิร์ด: "Listen!" และ "right now" = กำลังเกิดขึ้นตอนนี้ (is/am/are + V-ing)',
+        visualCueTh: '🐦 ฟังเสียงนกร้องบนต้นไม้ — เหตุการณ์นี้เกิดตอนนี้ กิจวัตร หรือจบไปแล้ว?',
         choices: ['sing', 'sang', 'are singing', 'will sing'],
         correctIndex: 2,
         hints: [
@@ -312,7 +312,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "We ___ to Chiang Mai last weekend."',
-        visualCueTh: 'คีย์เวิร์ด: "last weekend" (สุดสัปดาห์ที่แล้ว) = อดีตจบไปแล้ว ใช้กริยาช่อง 2 (V2)',
+        visualCueTh: '🧳 เดินทางไปเชียงใหม่สุดสัปดาห์ที่ผ่านมา — เหตุการณ์จบไปแล้วหรือยังไม่เกิด?',
         choices: ['go', 'goes', 'went', 'will go'],
         correctIndex: 2,
         hints: [
@@ -327,7 +327,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "Tomorrow, our class ___ the science museum."',
-        visualCueTh: 'คีย์เวิร์ด: "Tomorrow" (พรุ่งนี้) = อนาคต ใช้ will + กริยาช่อง 1 ไม่ผัน',
+        visualCueTh: '🔬 พรุ่งนี้ห้องเรียนจะไปพิพิธภัณฑ์วิทยาศาสตร์ — เหตุการณ์อยู่ช่วงเวลาไหน?',
         choices: ['visited', 'visits', 'will visit', 'visiting'],
         correctIndex: 2,
         hints: [
@@ -342,7 +342,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "Did you ___ your grandmother yesterday?"',
-        visualCueTh: 'กับดักข้อสอบ ม.1! หลัง Did / Didn\'t กริยาต้องกลับเป็นช่อง 1 ไม่เติม ed!',
+        visualCueTh: '👵 เมื่อวานไปเยี่ยมคุณยายไหม — คำแรกของประโยคทำหน้าที่บอกเวลาไปแล้ว กริยาแท้ต้องผันซ้ำอีกหรือไม่?',
         choices: ['visited', 'visit', 'visiting', 'visits'],
         correctIndex: 1,
         hints: [
@@ -357,7 +357,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_3',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'เลือกกริยาที่ถูกต้อง: "Water ___ at 100 degrees Celsius."',
-        visualCueTh: 'ความจริงทางวิทยาศาสตร์ที่เป็นจริงเสมอ ใช้ Present Simple (V1 / V-s)',
+        visualCueTh: '🌡️ น้ำกับอุณหภูมิ 100 องศาเซลเซียส — ประโยคนี้เป็นความจริงเสมอหรือเหตุการณ์ครั้งเดียว?',
         choices: ['boil', 'boils', 'boiled', 'is boiling'],
         correctIndex: 1,
         hints: [
@@ -384,7 +384,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกคำบุพบทที่ถูกต้อง: "Our English test starts ___ 9:00 a.m. ___ Monday."',
-        visualCueTh: 'จำง่าย: at + เวลาเป๊ะ (นาฬิกา) · on + วัน/วันที่ · in + เดือน/ปี/ฤดู',
+        visualCueTh: '🕘 สอบภาษาอังกฤษเช้าวันจันทร์ — ช่องแรกอยู่หน้าเวลาแบบไหน และช่องสองอยู่หน้าอะไร?',
         choices: ['in / on', 'at / on', 'on / at', 'at / in'],
         correctIndex: 1,
         hints: [
@@ -399,7 +399,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'เลือกคำถามที่ตรงกับคำตอบ: "A: ___ do you go to school?  B: By bicycle."',
-        visualCueTh: 'คำตอบ "By bicycle" บอก "วิธีการเดินทาง" → ถามว่า "อย่างไร"',
+        visualCueTh: '🚲 เดินทางไปโรงเรียนด้วยจักรยาน — ข้อมูลที่ตอบมาบอกเรื่องสถานที่ เวลา บุคคล หรือวิธีการ?',
         choices: ['Where', 'When', 'How', 'Who'],
         correctIndex: 2,
         hints: [
@@ -414,7 +414,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกคำเชื่อมที่ถูกต้อง: "Ton stayed at home ___ he had a high fever."',
-        visualCueTh: 'ประโยคหน้า = ผลลัพธ์ (อยู่บ้าน) · ประโยคหลัง = สาเหตุ (มีไข้สูง)',
+        visualCueTh: '🤒 ต้นอยู่บ้านและมีไข้สูง — ส่วนไหนเป็นสาเหตุ และส่วนไหนเป็นผลลัพธ์?',
         choices: ['but', 'because', 'or', 'so'],
         correctIndex: 1,
         hints: [
@@ -429,7 +429,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'เลือกคำเชื่อมที่ถูกต้อง: "The math problem was difficult, ___ Nida solved it."',
-        visualCueTh: 'ความหมายขัดแย้งกัน! (โจทย์ยาก ↔ นิดาแก้ได้สำเร็จ)',
+        visualCueTh: '🧩 โจทย์คณิตยากมาก นิดาแก้ได้สำเร็จ — สองส่วนของประโยคคล้อยตามกันหรือสวนทางกัน?',
         choices: ['and', 'because', 'but', 'or'],
         correctIndex: 2,
         hints: [
@@ -444,7 +444,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_4',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'เลือกคำถามที่ถูกต้อง: "A: ___ is this backpack?  B: It is 450 baht."',
-        visualCueTh: 'คำตอบเป็น "ราคาเงิน (450 baht)" → ถามราคาใช้ How much หรือ How many?',
+        visualCueTh: '🎒 กระเป๋าเป้ใบนี้ราคา 450 บาท — ข้อมูลที่ตอบมาเป็นราคา จำนวนชิ้น ระยะเวลา หรือความบ่อย?',
         choices: ['How many', 'How much', 'How long', 'How often'],
         correctIndex: 1,
         hints: [
@@ -471,7 +471,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_5',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'บทสนทนา: "A: Thank you so much for helping me!  B: ___"',
-        visualCueTh: 'เมื่อมีคนกล่าวขอบคุณ (Thank you) เราควรตอบกลับอย่างสุภาพว่า "ด้วยความยินดี / ไม่เป็นไร"',
+        visualCueTh: '🙏 เพื่อนกล่าวขอบคุณที่ช่วยเขา — เราควรตอบรับอย่างไรให้สุภาพ?',
         choices: ['Never mind.', 'You are welcome.', 'See you later.', 'Excuse me.'],
         correctIndex: 1,
         hints: [
@@ -486,7 +486,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_5',
         levelTag: 'พื้นฐานง่าย',
         promptTh: 'บทสนทนาที่ร้านอาหาร: "Waiter: May I take your order?  Customer: ___"',
-        visualCueTh: 'พนักงานถามว่า "ขอรับรายการอาหารเลยไหมครับ?" → ลูกค้าต้องสั่งอาหารอย่างสุภาพ',
+        visualCueTh: '🍽️ ที่ร้านอาหาร พนักงานกำลังขอรับรายการอาหาร — ลูกค้าควรตอบอย่างไร?',
         choices: [
           'I am fine, thank you.',
           'Yes, I would like fried rice, please.',
@@ -506,7 +506,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_5',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'อ่านป้ายประกาศ: "SCHOOL LIBRARY — Please keep quiet and do not bring food or drinks inside." ข้อใดปฏิบัติถูกต้อง?',
-        visualCueTh: 'จับคีย์เวิร์ด: "keep quiet" (เงียบ) และ "do not bring food or drinks" (ห้ามนำอาหาร/เครื่องดื่มเข้า)',
+        visualCueTh: '📚 ป้ายในห้องสมุดโรงเรียน — ป้ายขอให้ทำอะไร และห้ามนำอะไรเข้าไป?',
         choices: [
           'Eat a sandwich while reading.',
           'Talk loudly with friends.',
@@ -526,7 +526,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_5',
         levelTag: 'ฝึกคล่อง',
         promptTh: 'อ่านข้อความสั้น: "Maya wakes up at 6:00 a.m. She walks her dog before breakfast, then catches the 7:15 bus to school." มายาทำสิ่งใดเป็นอันดับแรกหลังตื่นนอน?',
-        visualCueTh: 'เรียงลำดับเวลาให้ดี! คำว่า "before breakfast" = ก่อนอาหารเช้า',
+        visualCueTh: '🐕 กิจกรรมยามเช้าของมายาก่อนขึ้นรถไปโรงเรียน — เรียงลำดับเหตุการณ์ในข้อความอย่างไร?',
         choices: [
           'Catches the bus to school',
           'Eats breakfast',
@@ -546,7 +546,7 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
         stageId: 'stage_5',
         levelTag: 'ท้าทาย ม.1',
         promptTh: 'อ่านข้อความ: "The zoo opens from 9:00 a.m. to 5:00 p.m. Tickets are 100 baht for adults and half price for children under 12." เด็กอายุ 11 ปีต้องจ่ายค่าเข้าชมกี่บาท?',
-        visualCueTh: 'คีย์เวิร์ดสำคัญ: "half price" = ครึ่งราคา · "under 12" = อายุต่ำกว่า 12 ปี',
+        visualCueTh: '🦁 สวนสัตว์เปิดเก้าโมงเช้าถึงห้าโมงเย็น เด็กอายุ 11 ปีเข้าชม — อายุของเด็กเข้าเงื่อนไขราคาพิเศษในประกาศหรือไม่?',
         choices: ['100 baht', '75 baht', '50 baht', 'Free'],
         correctIndex: 2,
         hints: [
@@ -595,28 +595,28 @@ export const ENGLISH_QUEST_STAGES: readonly EnglishQuestStageMeta[] = [
 { id: 'ef_s8_q10', stageId: 'stage_8', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: Last week, she ___ a new bag.', visualCueTh: '👜 สัปดาห์ที่แล้วเธอซื้อกระเป๋าใบใหม่', choices: ['buy', 'buys', 'bought', 'will buy'], correctIndex: 2, hints: ["วงคำบอกเวลาต้นประโยค: เป็นสัปดาห์ที่แล้ว การซื้อกระเป๋าจึงเกิดขึ้นและจบไปแล้ว", "อดีตที่จบแล้วใช้กริยาช่องสอง และกริยาแปลว่าซื้อเป็นกริยาผิดปกติที่เปลี่ยนรูปพิเศษ ไม่เติมตัวลงท้ายตามกฎ", "ตัดรูปปัจจุบันและรูปอนาคตออก แล้วเลือกตัวเลือกที่เป็นรูปช่องสองเปลี่ยนพิเศษของกริยาแปลว่าซื้อ"], explanationTh: "Last week เป็นอดีต และ buy เป็นกริยาผิดปกติที่เปลี่ยนเป็น bought: \"Last week, she bought a new bag.\"" },
 ] },
 { id: 'stage_9', order: 9, titleTh: 'ด่านพิเศษ 9 · บุพบท Wh-Questions และคำเชื่อมขั้นท้าทาย', shortTitleTh: 'บุพบทและคำถาม', subtitleTh: 'in/on/at, Wh-Questions และคำเชื่อมประโยค', topicTagTh: 'Prepositions & Questions', passMinCorrect: 8, rewardCoins: 50, questions: [
-{ id: 'ef_s9_q1', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: The cat is ___ the table.', visualCueTh: '🐱 แมวอยู่ใต้โต๊ะ', choices: ['under', 'on', 'in', 'between'], correctIndex: 0, hints: ["ดูตำแหน่งของแมวเทียบกับโต๊ะในสถานการณ์: แมวอยู่ด้านล่างพื้นโต๊ะ ไม่ได้อยู่บนหรือข้างใน", "คำบุพบทบอกตำแหน่งแยกตามความสัมพันธ์: ด้านบน ด้านใน ระหว่างสองสิ่ง และด้านล่างใช้คำคนละคำกัน", "เลือกคำบุพบทที่แปลว่าใต้หรือด้านล่าง ตัดคำที่แปลว่าบน ใน และระหว่างออก"], explanationTh: "ตำแหน่งใต้สิ่งของใช้ under: \"The cat is under the table.\" (on คือบน ส่วน in คือข้างใน)" },
+{ id: 'ef_s9_q1', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: The cat is ___ the table.', visualCueTh: '🐱 แมวกับโต๊ะ — แมวอยู่ตำแหน่งไหนเมื่อเทียบกับโต๊ะ?', choices: ['under', 'on', 'in', 'between'], correctIndex: 0, hints: ["ดูตำแหน่งของแมวเทียบกับโต๊ะในสถานการณ์: แมวอยู่ด้านล่างพื้นโต๊ะ ไม่ได้อยู่บนหรือข้างใน", "คำบุพบทบอกตำแหน่งแยกตามความสัมพันธ์: ด้านบน ด้านใน ระหว่างสองสิ่ง และด้านล่างใช้คำคนละคำกัน", "เลือกคำบุพบทที่แปลว่าใต้หรือด้านล่าง ตัดคำที่แปลว่าบน ใน และระหว่างออก"], explanationTh: "ตำแหน่งใต้สิ่งของใช้ under: \"The cat is under the table.\" (on คือบน ส่วน in คือข้างใน)" },
 { id: 'ef_s9_q2', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: School starts ___ 8 o clock.', visualCueTh: '🕗 โรงเรียนเริ่มเวลาแปดนาฬิกา', choices: ['in', 'at', 'on', 'by'], correctIndex: 1, hints: ["ช่องว่างอยู่หน้าเวลาแบบนาฬิกาเป๊ะ ๆ ที่โรงเรียนเริ่มเรียน", "บุพบทเวลาแยกเป็นกลุ่ม: จุดเวลาเฉพาะใช้กลุ่มหนึ่ง วันใช้กลุ่มหนึ่ง และเดือนหรือปีใช้กลุ่มช่วงกว้าง เช่น หน้าเวลาเที่ยงก็ใช้กลุ่มจุดเวลาเดียวกัน", "เลือกตัวเลือกบุพบทของจุดเวลา ตัดบุพบทของวัน เดือน และทิศทางออก"], explanationTh: "เวลาที่ระบุนาฬิกาใช้ at: \"School starts at 8 o'clock.\" (on ใช้กับวัน ส่วน in ใช้กับเดือน/ปี)" },
 { id: 'ef_s9_q3', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: I was born ___ May.', visualCueTh: '🎂 ฉันเกิดในเดือนพฤษภาคม', choices: ['at', 'on', 'in', 'to'], correctIndex: 2, hints: ["ช่องว่างอยู่หน้าชื่อเดือนเกิด ไม่ใช่วันที่เจาะจงหรือเวลาแบบนาฬิกา", "บุพบทเวลาแยกเป็นกลุ่ม: เดือน ปี และฤดูซึ่งเป็นช่วงกว้างใช้กลุ่มหนึ่ง ส่วนวันและจุดเวลาเฉพาะใช้กลุ่มที่แคบกว่า เช่น หน้าชื่อปีก็ใช้กลุ่มช่วงกว้างเดียวกัน", "เลือกตัวเลือกบุพบทของช่วงเวลากว้าง ตัดบุพบทของจุดเวลา วัน และทิศทางออก"], explanationTh: "หน้าชื่อเดือนใช้ in: \"I was born in May.\" (on ใช้กับวัน/วันที่ ส่วน at ใช้กับเวลา)" },
 { id: 'ef_s9_q4', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: ___ is your name?', visualCueTh: '🙋 ถามชื่อ', choices: ['Where', 'When', 'Why', 'What'], correctIndex: 3, hints: ["ประโยคถามชื่อของผู้ที่พูดด้วย คำตอบที่คาดหวังคือชื่อ ไม่ใช่สถานที่ เวลา หรือเหตุผล", "คำถามแต่ละคำถามคนละเรื่อง: สถานที่ เวลา เหตุผล และสิ่งหรือชื่อใช้คำถามคนละคำกัน", "เลือกคำถามที่ใช้ถามว่าอะไรหรือชื่ออะไร ตัดคำถามสถานที่ เวลา และเหตุผลออก"], explanationTh: "การถามชื่อใช้ What (อะไร): \"What is your name?\" แปลว่า คุณชื่ออะไร" },
 { id: 'ef_s9_q5', stageId: 'stage_9', levelTag: 'พื้นฐานง่าย', promptTh: 'เติมคำที่ถูกต้อง: ___ do you live?', visualCueTh: '🏡 ถามว่าอาศัยอยู่ที่ไหน', choices: ['Where', 'What', 'Who', 'When'], correctIndex: 0, hints: ["ประโยคถามเรื่องการอยู่อาศัย คำตอบที่คาดหวังคือสถานที่หรือเมืองที่อาศัยอยู่", "คำถามแต่ละคำถามคนละเรื่อง: สิ่งของ บุคคล เวลา และสถานที่มีคำถามเฉพาะของตัวเอง", "เลือกคำถามที่แปลว่าที่ไหน ตัดคำถามสิ่งของ บุคคล และเวลาออก"], explanationTh: "การถามสถานที่อยู่อาศัยใช้ Where (ที่ไหน): \"Where do you live?\" แปลว่า คุณอาศัยอยู่ที่ไหน" },
 { id: 'ef_s9_q6', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: ___ old are you?', visualCueTh: '🎂 ถามอายุ', choices: ['What', 'How', 'Where', 'Why'], correctIndex: 1, hints: ["สังเกตคำคุณศัพท์หลังช่องว่าง: เป็นคำที่ใช้ถามอายุ ไม่ใช่ถามสิ่งของ สถานที่ หรือเหตุผล", "สำนวนถามอายุเป็นคู่คำตายตัวที่เริ่มด้วยคำถามแปลว่าอย่างไรหรือเท่าไร แล้วตามด้วยคำบอกอายุ", "เลือกคำถามต้นสำนวนถามอายุ ตัดคำถามสิ่งของ สถานที่ และเหตุผลออก"], explanationTh: "ถามอายุใช้สำนวนตายตัว How old: \"How old are you?\" แปลว่า คุณอายุเท่าไร" },
-{ id: 'ef_s9_q7', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: She is kind ___ helpful.', visualCueTh: '💛 เธอใจดีและช่วยเหลือผู้อื่น', choices: ['but', 'so', 'and', 'because'], correctIndex: 2, hints: ["เทียบคุณสมบัติสองอย่างของเธอ: ใจดีและช่วยเหลือผู้อื่น ทั้งสองอย่างไปในทิศทางเดียวกัน", "คำเชื่อมต้องบอกความสัมพันธ์: ข้อมูลที่เสริมกันใช้คำเชื่อมกลุ่มเพิ่มข้อมูล ส่วนความขัดแย้ง ผลลัพธ์ และเหตุผลใช้กลุ่มอื่น", "เลือกคำเชื่อมที่แปลว่าและเพื่อเชื่อมคุณสมบัติสองอย่างเข้าด้วยกัน"], explanationTh: "ทั้งสองคุณสมบัติเสริมกันในทางบวก จึงเชื่อมด้วย and (และ): \"She is kind and helpful.\"" },
-{ id: 'ef_s9_q8', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: It rained heavily, ___ we stayed at home.', visualCueTh: '🌧️ ฝนตกหนัก เราจึงอยู่บ้าน', choices: ['but', 'because', 'or', 'so'], correctIndex: 3, hints: ["แยกเหตุกับผล: ส่วนแรกฝนตกหนัก ส่วนหลังคือการอยู่บ้านซึ่งเป็นผลที่ตามมา", "คำเชื่อมต้องบอกทิศทางให้ถูก: ถ้าส่วนหลังเป็นผลลัพธ์ใช้คำเชื่อมกลุ่มผล แต่ถ้าส่วนหลังเป็นสาเหตุจึงใช้คำเชื่อมกลุ่มเหตุผล", "เลือกคำเชื่อมที่แปลว่าดังนั้นและวางหน้าผลลัพธ์ ตัดคำเชื่อมขัดแย้ง ทางเลือก และเหตุผลออก"], explanationTh: "ประโยคหลังเป็นผลลัพธ์จากฝนตกหนัก จึงเชื่อมด้วย so (ดังนั้น): \"It rained heavily, so we stayed at home.\"" },
-{ id: 'ef_s9_q9', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: He was tired, ___ he kept working.', visualCueTh: '💪 เขาเหนื่อยแต่ยังทำงานต่อ', choices: ['but', 'and', 'so', 'because'], correctIndex: 0, hints: ["เทียบสองส่วน: ส่วนแรกเขารู้สึกเหนื่อย ส่วนหลังเขายังทำงานต่อ ความหมายจึงสวนทางกับที่คาด", "เมื่อสองส่วนขัดแย้งกันต้องใช้คำเชื่อมแสดงความขัดแย้ง ไม่ใช่คำเชื่อมเพิ่มข้อมูล ผลลัพธ์ หรือเหตุผล", "เลือกคำเชื่อมที่แปลว่าแต่ เพื่อเชื่อมความเหนื่อยกับการทำงานต่อ"], explanationTh: "ทั้งสองประโยคขัดแย้งกัน (เหนื่อย แต่ ยังทำต่อ) จึงใช้ but: \"He was tired, but he kept working.\"" },
+{ id: 'ef_s9_q7', stageId: 'stage_9', levelTag: 'ฝึกคล่อง', promptTh: 'เติมคำที่ถูกต้อง: She is kind ___ helpful.', visualCueTh: '💛 คุณสมบัติสองอย่างของเธอ — สองอย่างนี้คล้อยตามกันหรือสวนทางกัน?', choices: ['but', 'so', 'and', 'because'], correctIndex: 2, hints: ["เทียบคุณสมบัติสองอย่างของเธอ: ใจดีและช่วยเหลือผู้อื่น ทั้งสองอย่างไปในทิศทางเดียวกัน", "คำเชื่อมต้องบอกความสัมพันธ์: ข้อมูลที่เสริมกันใช้คำเชื่อมกลุ่มเพิ่มข้อมูล ส่วนความขัดแย้ง ผลลัพธ์ และเหตุผลใช้กลุ่มอื่น", "เลือกคำเชื่อมที่แปลว่าและเพื่อเชื่อมคุณสมบัติสองอย่างเข้าด้วยกัน"], explanationTh: "ทั้งสองคุณสมบัติเสริมกันในทางบวก จึงเชื่อมด้วย and (และ): \"She is kind and helpful.\"" },
+{ id: 'ef_s9_q8', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: It rained heavily, ___ we stayed at home.', visualCueTh: '🌧️ ฝนตกหนักกับการอยู่บ้าน — ส่วนไหนเป็นเหตุ ส่วนไหนเป็นผล?', choices: ['but', 'because', 'or', 'so'], correctIndex: 3, hints: ["แยกเหตุกับผล: ส่วนแรกฝนตกหนัก ส่วนหลังคือการอยู่บ้านซึ่งเป็นผลที่ตามมา", "คำเชื่อมต้องบอกทิศทางให้ถูก: ถ้าส่วนหลังเป็นผลลัพธ์ใช้คำเชื่อมกลุ่มผล แต่ถ้าส่วนหลังเป็นสาเหตุจึงใช้คำเชื่อมกลุ่มเหตุผล", "เลือกคำเชื่อมที่แปลว่าดังนั้นและวางหน้าผลลัพธ์ ตัดคำเชื่อมขัดแย้ง ทางเลือก และเหตุผลออก"], explanationTh: "ประโยคหลังเป็นผลลัพธ์จากฝนตกหนัก จึงเชื่อมด้วย so (ดังนั้น): \"It rained heavily, so we stayed at home.\"" },
+{ id: 'ef_s9_q9', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: He was tired, ___ he kept working.', visualCueTh: '💪 ความเหนื่อยกับการทำงานต่อ — สองส่วนนี้คล้อยตามกันหรือสวนทางกัน?', choices: ['but', 'and', 'so', 'because'], correctIndex: 0, hints: ["เทียบสองส่วน: ส่วนแรกเขารู้สึกเหนื่อย ส่วนหลังเขายังทำงานต่อ ความหมายจึงสวนทางกับที่คาด", "เมื่อสองส่วนขัดแย้งกันต้องใช้คำเชื่อมแสดงความขัดแย้ง ไม่ใช่คำเชื่อมเพิ่มข้อมูล ผลลัพธ์ หรือเหตุผล", "เลือกคำเชื่อมที่แปลว่าแต่ เพื่อเชื่อมความเหนื่อยกับการทำงานต่อ"], explanationTh: "ทั้งสองประโยคขัดแย้งกัน (เหนื่อย แต่ ยังทำต่อ) จึงใช้ but: \"He was tired, but he kept working.\"" },
 { id: 'ef_s9_q10', stageId: 'stage_9', levelTag: 'ท้าทาย ม.1', promptTh: 'เติมคำที่ถูกต้อง: ___ book is this? It has your name on it.', visualCueTh: '📕 หนังสือเล่มนี้เป็นของใคร มีชื่อเธออยู่', choices: ['Who', 'Whose', 'What', 'Where'], correctIndex: 1, hints: ["ประโยคถามเกี่ยวกับหนังสือ และประโยคถัดไปบอกว่ามีชื่อของคุณอยู่บนหนังสือ จึงเป็นเรื่องความเป็นเจ้าของ", "คำถามถามเจ้าของต่างจากคำถามถามบุคคล สิ่งของ หรือสถานที่ และมักวางหน้าคำนามที่ถามถึงเจ้าของ เช่น หน้าคำว่าปากกาก็ใช้คำถามกลุ่มเดียวกัน", "เลือกคำถามที่แปลว่าของใคร ตัดคำถามบุคคล สิ่งของ และสถานที่ออก"], explanationTh: "การถามความเป็นเจ้าของใช้ Whose (ของใคร) วางหน้าคำนาม: \"Whose book is this?\"" },
 ] },
 { id: 'stage_10', order: 10, titleTh: 'ด่านพิเศษ 10 · บทสนทนาและอ่านจับใจความ', shortTitleTh: 'บทสนทนาและป้าย', subtitleTh: 'ตอบบทสนทนา อ่านป้าย และข้อความสั้น', topicTagTh: 'Dialogue & Reading', passMinCorrect: 8, rewardCoins: 50, questions: [
 { id: 'ef_s10_q1', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'A: How are you? B: ___', visualCueTh: '👋 ทักทายถามสารทุกข์สุขดิบ', choices: ['I am fine, thank you.', 'I am ten years old.', 'I live in Bangkok.', 'It is a book.'], correctIndex: 0, hints: ["ดูคำถามแรกก่อน: เป็นการถามสารทุกข์สุขดิบ ไม่ได้ถามอายุ ที่อยู่ หรือสิ่งของ", "บทสนทนาทักทายมีคู่ถามตอบเฉพาะ: คำถามเรื่องความเป็นอยู่ต้องตอบเรื่องสภาพของตัวเองพร้อมคำขอบคุณอย่างสุภาพ", "ตัดตัวเลือกบอกอายุ บอกที่อยู่ และบอกสิ่งของออก แล้วเลือกตัวเลือกตอบว่าสบายดี"], explanationTh: "ตอบคำทักทาย How are you? ด้วยการบอกว่าสบายดี: \"I am fine, thank you.\"" },
-{ id: 'ef_s10_q2', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'ป้าย NO PARKING หมายความว่าอย่างไร?', visualCueTh: '🚫🅿️ ป้ายห้ามจอดรถ', choices: ['จอดรถได้', 'ห้ามจอดรถ', 'ที่จอดรถเต็ม', 'ระวังรถ'], correctIndex: 1, hints: ["แยกป้ายเป็นสองส่วน: ส่วนแรกเป็นคำปฏิเสธ ส่วนหลังเกี่ยวกับการนำรถไปจอด", "ป้ายคำสั่งที่มีคำปฏิเสธนำหน้าเป็นการสั่งไม่ให้ทำสิ่งนั้น ต่างจากป้ายบอกว่าเต็มหรือป้ายเตือนให้ระวัง", "เลือกตัวเลือกที่เป็นคำสั่งห้ามเกี่ยวกับการจอด ตัดตัวเลือกอนุญาต บอกว่าเต็ม และเตือนอันตรายออก"], explanationTh: "ป้าย NO PARKING ประกอบด้วย NO (ห้าม) + PARKING (การจอดรถ) จึงหมายถึงห้ามจอดรถ" },
+{ id: 'ef_s10_q2', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'ป้าย NO PARKING หมายความว่าอย่างไร?', visualCueTh: '🚫🅿️ ป้ายจราจรข้างถนน — ป้ายนี้สั่งหรือห้ามทำอะไร?', choices: ['จอดรถได้', 'ห้ามจอดรถ', 'ที่จอดรถเต็ม', 'ระวังรถ'], correctIndex: 1, hints: ["แยกป้ายเป็นสองส่วน: ส่วนแรกเป็นคำปฏิเสธ ส่วนหลังเกี่ยวกับการนำรถไปจอด", "ป้ายคำสั่งที่มีคำปฏิเสธนำหน้าเป็นการสั่งไม่ให้ทำสิ่งนั้น ต่างจากป้ายบอกว่าเต็มหรือป้ายเตือนให้ระวัง", "เลือกตัวเลือกที่เป็นคำสั่งห้ามเกี่ยวกับการจอด ตัดตัวเลือกอนุญาต บอกว่าเต็ม และเตือนอันตรายออก"], explanationTh: "ป้าย NO PARKING ประกอบด้วย NO (ห้าม) + PARKING (การจอดรถ) จึงหมายถึงห้ามจอดรถ" },
 { id: 'ef_s10_q3', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'ป้ายในห้องสมุดเขียนว่า Please be quiet. หมายความว่าอย่างไร?', visualCueTh: '🤫 ป้ายในห้องสมุด', choices: ['กรุณาเดินเร็ว', 'กรุณาปิดหนังสือ', 'กรุณาเงียบ', 'กรุณาออกไป'], correctIndex: 2, hints: ["สังเกตสถานที่และคำสำคัญในป้ายห้องสมุด: เป็นการขออย่างสุภาพให้ลดเสียงลง", "คำสำคัญในป้ายหมายถึงไม่ส่งเสียงดัง ต่างจากการเดินเร็ว ปิดหนังสือ หรือออกไปจากห้อง", "เลือกตัวเลือกที่ขอให้อยู่ในความสงบ ตัดตัวเลือกเรื่องการเดิน หนังสือ และการออกไปออก"], explanationTh: "Please be quiet. แปลว่า กรุณาเงียบ เพราะ quiet คือเงียบ เป็นกฎสำคัญของห้องสมุด" },
-{ id: 'ef_s10_q4', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Tom likes football. He plays it every Sunday. Tom เล่นฟุตบอลเมื่อไร?', visualCueTh: '⚽ ทอมเล่นฟุตบอลทุกวันอาทิตย์', choices: ['ทุกวัน', 'ทุกวันเสาร์', 'ทุกเย็น', 'ทุกวันอาทิตย์'], correctIndex: 3, hints: ["วงคำบอกความถี่และชื่อวันในข้อความ: เขาเล่นฟุตบอลซ้ำเป็นประจำตามรอบสัปดาห์ ไม่ใช่ทุกวันหรือทุกเย็น", "คำบอกความถี่ที่อยู่หน้าชื่อวันหมายถึงทำซ้ำในวันนั้นของทุกสัปดาห์ ต้องจับคู่ทั้งความถี่และชื่อวันให้ตรงข้อความ", "เลือกตัวเลือกที่รวมความถี่รายสัปดาห์กับชื่อวันเดียวกับในข้อความ ตัดตัวเลือกทุกวัน วันอื่น และช่วงเย็นออก"], explanationTh: "ข้อความระบุชัดว่า \"He plays it every Sunday.\" ทอมจึงเล่นฟุตบอลทุกวันอาทิตย์" },
+{ id: 'ef_s10_q4', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Tom likes football. He plays it every Sunday. Tom เล่นฟุตบอลเมื่อไร?', visualCueTh: '⚽ ทอมกับฟุตบอล — ข้อความบอกว่าเขาเล่นบ่อยแค่ไหน?', choices: ['ทุกวัน', 'ทุกวันเสาร์', 'ทุกเย็น', 'ทุกวันอาทิตย์'], correctIndex: 3, hints: ["วงคำบอกความถี่และชื่อวันในข้อความ: เขาเล่นฟุตบอลซ้ำเป็นประจำตามรอบสัปดาห์ ไม่ใช่ทุกวันหรือทุกเย็น", "คำบอกความถี่ที่อยู่หน้าชื่อวันหมายถึงทำซ้ำในวันนั้นของทุกสัปดาห์ ต้องจับคู่ทั้งความถี่และชื่อวันให้ตรงข้อความ", "เลือกตัวเลือกที่รวมความถี่รายสัปดาห์กับชื่อวันเดียวกับในข้อความ ตัดตัวเลือกทุกวัน วันอื่น และช่วงเย็นออก"], explanationTh: "ข้อความระบุชัดว่า \"He plays it every Sunday.\" ทอมจึงเล่นฟุตบอลทุกวันอาทิตย์" },
 { id: 'ef_s10_q5', stageId: 'stage_10', levelTag: 'พื้นฐานง่าย', promptTh: 'A: Thank you very much. B: ___', visualCueTh: '🙏 ขอบคุณมาก', choices: ['You are welcome.', 'Good night.', 'See you later.', 'I am sorry.'], correctIndex: 0, hints: ["ดูประโยคแรกก่อน: อีกฝ่ายกำลังกล่าวขอบคุณอย่างมาก ไม่ได้กล่าวลา ขอโทษ หรือทักทายก่อนนอน", "บทสนทนามาตรฐานมีคู่ตอบรับเฉพาะ: คำขอบคุณต้องตอบรับด้วยสำนวนแสดงความยินดี", "ตัดสำนวนก่อนนอน สำนวนลา และสำนวนขอโทษออก แล้วเลือกสำนวนตอบรับคำขอบคุณ"], explanationTh: "เมื่อมีคนขอบคุณ (Thank you) คำตอบรับที่สุภาพและถูกต้องคือ \"You are welcome.\"" },
-{ id: 'ef_s10_q6', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'A: What time is it? B: It is half past seven. ตอนนี้เวลาเท่าไร?', visualCueTh: '🕢 นาฬิกาบอกเวลาเจ็ดโมงครึ่ง', choices: ['7.00 น.', '7.30 น.', '7.15 น.', '8.30 น.'], correctIndex: 1, hints: ["แยกสำนวนบอกเวลาเป็นสองส่วน: ส่วนแรกหมายถึงครึ่งชั่วโมง ส่วนหลังบอกว่าเลยชั่วโมงที่ระบุไปแล้ว", "การบอกเวลาแบบนี้ให้นำชั่วโมงที่ระบุเป็นฐาน แล้วบวกเวลาเพิ่มอีกครึ่งชั่วโมง ไม่ใช่เวลาตรงชั่วโมงหรืออีกสิบห้านาที", "คำนวณเวลาจากชั่วโมงฐานบวกครึ่งชั่วโมง แล้วเลือกตัวเลือกที่ตรงกับผลคำนวณนั้น"], explanationTh: "half past seven หมายถึงครึ่งชั่วโมงหลังเจ็ดนาฬิกา คือเวลา 7.30 น." },
-{ id: 'ef_s10_q7', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'ประกาศ: The school is closed on Sunday. โรงเรียนปิดวันใด?', visualCueTh: '🏫 ประกาศโรงเรียนปิดวันอาทิตย์', choices: ['วันเสาร์', 'วันจันทร์', 'วันอาทิตย์', 'ทุกวัน'], correctIndex: 2, hints: ["วงชื่อวันในประกาศก่อน: โรงเรียนปิดในวันนั้น และโจทย์ถามว่าปิดวันใด", "วิธีทำข้อประกาศคือจับคู่ชื่อวันในข้อความกับชื่อวันภาษาไทยในตัวเลือกให้ตรงกัน อย่าสับสนกับคำบอกความถี่", "เลือกตัวเลือกชื่อวันที่ตรงกับชื่อวันในประกาศ ตัดชื่อวันอื่นและตัวเลือกบอกความถี่ออก"], explanationTh: "ประกาศระบุว่า \"The school is closed on Sunday.\" โรงเรียนจึงปิดในวันอาทิตย์" },
+{ id: 'ef_s10_q6', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'A: What time is it? B: It is half past seven. ตอนนี้เวลาเท่าไร?', visualCueTh: '🕢 นาฬิกาบนผนัง — สำนวนบอกเวลาในข้อความหมายถึงเวลาใด?', choices: ['7.00 น.', '7.30 น.', '7.15 น.', '8.30 น.'], correctIndex: 1, hints: ["แยกสำนวนบอกเวลาเป็นสองส่วน: ส่วนแรกหมายถึงครึ่งชั่วโมง ส่วนหลังบอกว่าเลยชั่วโมงที่ระบุไปแล้ว", "การบอกเวลาแบบนี้ให้นำชั่วโมงที่ระบุเป็นฐาน แล้วบวกเวลาเพิ่มอีกครึ่งชั่วโมง ไม่ใช่เวลาตรงชั่วโมงหรืออีกสิบห้านาที", "คำนวณเวลาจากชั่วโมงฐานบวกครึ่งชั่วโมง แล้วเลือกตัวเลือกที่ตรงกับผลคำนวณนั้น"], explanationTh: "half past seven หมายถึงครึ่งชั่วโมงหลังเจ็ดนาฬิกา คือเวลา 7.30 น." },
+{ id: 'ef_s10_q7', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'ประกาศ: The school is closed on Sunday. โรงเรียนปิดวันใด?', visualCueTh: '🏫 ประกาศหน้าโรงเรียน — โรงเรียนปิดในวันใดของสัปดาห์?', choices: ['วันเสาร์', 'วันจันทร์', 'วันอาทิตย์', 'ทุกวัน'], correctIndex: 2, hints: ["วงชื่อวันในประกาศก่อน: โรงเรียนปิดในวันนั้น และโจทย์ถามว่าปิดวันใด", "วิธีทำข้อประกาศคือจับคู่ชื่อวันในข้อความกับชื่อวันภาษาไทยในตัวเลือกให้ตรงกัน อย่าสับสนกับคำบอกความถี่", "เลือกตัวเลือกชื่อวันที่ตรงกับชื่อวันในประกาศ ตัดชื่อวันอื่นและตัวเลือกบอกความถี่ออก"], explanationTh: "ประกาศระบุว่า \"The school is closed on Sunday.\" โรงเรียนจึงปิดในวันอาทิตย์" },
 { id: 'ef_s10_q8', stageId: 'stage_10', levelTag: 'ท้าทาย ม.1', promptTh: 'A: Can I borrow your pen? B: ___', visualCueTh: '🖊️ ขอยืมปากกา', choices: ['Yes, I can swim.', 'No, it is mine yesterday.', 'I am a pen.', 'Sure. Here you are.'], correctIndex: 3, hints: ["ดูคำขอแรกก่อน: อีกฝ่ายขอยืมปากกา คำตอบที่เหมาะสมจึงเป็นการตกลงและยื่นของให้", "บทสนทนาขอยืมของมีคู่ตอบเฉพาะ: ตอบตกลงอย่างสุภาพพร้อมบอกว่านี่ของที่ขอ ต่างจากประโยคบอกความสามารถหรือบอกตัวตน", "ตัดตัวเลือกเรื่องว่ายน้ำ ประโยคผิดเวลา และประโยคบอกว่าเป็นปากกาออก แล้วเลือกตัวเลือกตกลงพร้อมยื่นของให้"], explanationTh: "ตอบรับคำขอยืมของอย่างสุภาพใช้ \"Sure. Here you are.\" ซึ่งแปลว่า ได้สิ นี่ครับ/ค่ะ พร้อมยื่นปากกาให้" },
-{ id: 'ef_s10_q9', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Anna has a red bag. Her brother has a blue bag. กระเป๋าของ Anna สีอะไร?', visualCueTh: '🎒 กระเป๋าสีแดงและสีน้ำเงิน', choices: ['สีแดง', 'สีน้ำเงิน', 'สีเขียว', 'สีเหลือง'], correctIndex: 0, hints: ["แยกเจ้าของกระเป๋าสองใบให้ดี: โจทย์ถามกระเป๋าของแอนนา ไม่ใช่ของพี่ชายของเธอ", "วิธีทำข้ออ่านสั้นคือจับคู่เจ้าของกับคำบอกสีในประโยคของเจ้าของคนนั้นเท่านั้น สีในประโยคของอีกคนเป็นตัวลวง", "เลือกตัวเลือกสีที่ตรงกับคำบอกสีในประโยคของแอนนา ตัดสีของพี่ชายและสีอื่นออก"], explanationTh: "ข้อความระบุว่า \"Anna has a red bag.\" กระเป๋าของ Anna จึงเป็นสีแดง ส่วนสีน้ำเงินเป็นของพี่ชายเธอ" },
-{ id: 'ef_s10_q10', stageId: 'stage_10', levelTag: 'ท้าทาย ม.1', promptTh: 'ป้าย EXIT หมายความว่าอย่างไร?', visualCueTh: '🚪 ป้ายทางออก', choices: ['ทางเข้า', 'ทางออก', 'ห้องน้ำ', 'บันได'], correctIndex: 1, hints: ["สังเกตป้ายสั้น ๆ นี้: เป็นป้ายบอกทิศทางในอาคาร ใช้เมื่อต้องการออกจากสถานที่", "ป้ายทิศทางตรงข้ามกันต้องแยกให้ชัด: ทิศเข้าสู่อาคารกับทิศออกจากอาคารใช้คำคนละคำ และต่างจากป้ายห้องน้ำหรือบันได", "เลือกตัวเลือกที่หมายถึงช่องทางสำหรับออกจากอาคาร ตัดตัวเลือกทิศเข้า ห้องน้ำ และบันไดออก"], explanationTh: "ป้าย EXIT หมายถึงทางออก ส่วนทางเข้าใช้คำว่า ENTRANCE เป็นคู่ตรงข้ามที่ข้อสอบชอบสลับให้สับสน" },
+{ id: 'ef_s10_q9', stageId: 'stage_10', levelTag: 'ฝึกคล่อง', promptTh: 'อ่านข้อความ: Anna has a red bag. Her brother has a blue bag. กระเป๋าของ Anna สีอะไร?', visualCueTh: '🎒 กระเป๋าสองใบของพี่น้อง — ใบไหนเป็นของแอนนา?', choices: ['สีแดง', 'สีน้ำเงิน', 'สีเขียว', 'สีเหลือง'], correctIndex: 0, hints: ["แยกเจ้าของกระเป๋าสองใบให้ดี: โจทย์ถามกระเป๋าของแอนนา ไม่ใช่ของพี่ชายของเธอ", "วิธีทำข้ออ่านสั้นคือจับคู่เจ้าของกับคำบอกสีในประโยคของเจ้าของคนนั้นเท่านั้น สีในประโยคของอีกคนเป็นตัวลวง", "เลือกตัวเลือกสีที่ตรงกับคำบอกสีในประโยคของแอนนา ตัดสีของพี่ชายและสีอื่นออก"], explanationTh: "ข้อความระบุว่า \"Anna has a red bag.\" กระเป๋าของ Anna จึงเป็นสีแดง ส่วนสีน้ำเงินเป็นของพี่ชายเธอ" },
+{ id: 'ef_s10_q10', stageId: 'stage_10', levelTag: 'ท้าทาย ม.1', promptTh: 'ป้าย EXIT หมายความว่าอย่างไร?', visualCueTh: '🚪 ป้ายเหนือประตูในอาคาร — ป้ายนี้ชี้ไปทางไหน?', choices: ['ทางเข้า', 'ทางออก', 'ห้องน้ำ', 'บันได'], correctIndex: 1, hints: ["สังเกตป้ายสั้น ๆ นี้: เป็นป้ายบอกทิศทางในอาคาร ใช้เมื่อต้องการออกจากสถานที่", "ป้ายทิศทางตรงข้ามกันต้องแยกให้ชัด: ทิศเข้าสู่อาคารกับทิศออกจากอาคารใช้คำคนละคำ และต่างจากป้ายห้องน้ำหรือบันได", "เลือกตัวเลือกที่หมายถึงช่องทางสำหรับออกจากอาคาร ตัดตัวเลือกทิศเข้า ห้องน้ำ และบันไดออก"], explanationTh: "ป้าย EXIT หมายถึงทางออก ส่วนทางเข้าใช้คำว่า ENTRANCE เป็นคู่ตรงข้ามที่ข้อสอบชอบสลับให้สับสน" },
 ] },
 ] as const;
 

@@ -1,4 +1,13 @@
 import { getSessionToken } from './sessionToken';
+import type {
+  FunLabIntegrityContext,
+  FunLabIntegrityCounts,
+} from './funLabIntegrity';
+
+export interface FunLabIntegritySubmitPayload {
+  context: FunLabIntegrityContext;
+  counts: FunLabIntegrityCounts;
+}
 import {
   MathFoundationGateEvaluation,
   MathQuestStageId,
@@ -88,11 +97,12 @@ export interface CompleteMathLabResponse {
 
 export async function submitMathVisualLabCompletion(
   labId: MathVisualLabId,
-  challengesCleared: number
+  challengesCleared: number,
+  integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteMathLabResponse> {
   const res = await apiJson<CompleteMathLabResponse>('/api/math-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared }),
+    body: JSON.stringify({ labId, challengesCleared, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeMathFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };
@@ -116,7 +126,7 @@ export async function submitMathQuestStageAnswers(
   stageId: MathQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string }
+  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
 ): Promise<CompleteMathStageResponse> {
   const res = await apiJson<CompleteMathStageResponse>('/api/math-foundation/stage-complete', {
     method: 'POST',
@@ -126,6 +136,7 @@ export async function submitMathQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+      ...(options?.integrity ? { integrity: options.integrity } : {}),
       ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),
   });

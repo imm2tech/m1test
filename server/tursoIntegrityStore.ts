@@ -44,3 +44,21 @@ export async function listIntegrityEvents(
   });
   return res.rows.map((r) => ({ ...(r as Record<string, unknown>) }));
 }
+
+/** เหตุการณ์ทั้งหมดของชุดเดียว (ใช้ตรวจตัวนับซ้ำก่อนบันทึกผ่าน Fun Lab) */
+export async function listIntegrityEventsBySession(
+  sessionId: string,
+  db: Client = getTursoClient()
+): Promise<Array<Record<string, unknown>>> {
+  await ensureTursoSchema(db);
+  const res = await db.execute({
+    sql: `SELECT id, uid, session_id, mode, event_type, reason_code,
+                 detail, counts_json, created_at
+          FROM integrity_events
+          WHERE session_id = ?
+          ORDER BY created_at ASC
+          LIMIT 200`,
+    args: [sessionId],
+  });
+  return res.rows.map((r) => ({ ...(r as Record<string, unknown>) }));
+}

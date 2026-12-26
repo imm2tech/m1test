@@ -35,6 +35,7 @@ import {
   normalizeFunLabSessionSeed,
 } from '../src/lib/funLabQuestionExpander.ts';
 import { resolveFunLabGradeLevel } from './funLabGradeResolver.ts';
+import { checkFunLabSubmitIntegrity } from './funLabIntegrity.ts';
 
 interface ScienceReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -385,6 +386,24 @@ export function createScienceFoundationRouter(
       }
 
       const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
+    // กันทุจริต Fun Lab: เกินเกณฑ์เดียวกับข้อสอบหลัก = ไม่บันทึกผ่าน ไม่ให้เหรียญ
+    const labIntegrityVerdict = await checkFunLabSubmitIntegrity({
+      uid: p.id,
+      subject: 'science',
+      kind: 'visual_lab',
+      unitId: labId,
+      unitTitleTh: labMeta.titleTh,
+      integrity: (body as { integrity?: unknown }).integrity,
+    });
+    if (labIntegrityVerdict.cancel) {
+      return res.status(409).json({
+        error: `ภารกิจห้องทดลองถูกยกเลิก: ${labIntegrityVerdict.reasonTh} ไม่บันทึกผ่าน กรุณาเริ่มภารกิจใหม่`,
+        code: 'INTEGRITY_CANCELLED',
+        integrityCancelled: true,
+        reasonCode: labIntegrityVerdict.reasonCode,
+        reasonTh: labIntegrityVerdict.reasonTh,
+      });
+    }
       const nowIso = new Date().toISOString();
       try {
         const current = await getScienceFoundationProgress(db, p.id);
@@ -479,6 +498,24 @@ export function createScienceFoundationRouter(
         return res.status(400).json({ error: 'Invalid Science quest stage ID' });
       }
       const stageMeta = SCIENCE_QUEST_STAGES.find((s) => s.id === stageId)!;
+    // กันทุจริต Fun Lab: เกินเกณฑ์เดียวกับข้อสอบหลัก = ยกเลิกชุด ไม่ให้คะแนน ไม่ผ่านด่าน
+    const stageIntegrityVerdict = await checkFunLabSubmitIntegrity({
+      uid: p.id,
+      subject: 'science',
+      kind: 'stage',
+      unitId: stageId,
+      unitTitleTh: stageMeta.titleTh,
+      integrity: (body as { integrity?: unknown }).integrity,
+    });
+    if (stageIntegrityVerdict.cancel) {
+      return res.status(409).json({
+        error: `ชุดด่านถูกยกเลิก: ${stageIntegrityVerdict.reasonTh} ไม่ให้คะแนน ไม่ผ่านด่าน กรุณาทำชุดใหม่`,
+        code: 'INTEGRITY_CANCELLED',
+        integrityCancelled: true,
+        reasonCode: stageIntegrityVerdict.reasonCode,
+        reasonTh: stageIntegrityVerdict.reasonTh,
+      });
+    }
       const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
       const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
