@@ -202,6 +202,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [pinChangeMsg, setPinChangeMsg] = useState<string | null>(null);
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [adminSearch, setAdminSearch] = useState('');
   const [linkParentId, setLinkParentId] = useState('');
   const [linkStudentId, setLinkStudentId] = useState('');
   const [provisionSteps, setProvisionSteps] = useState<ProvisionProgress[]>([]);
@@ -1099,6 +1100,78 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             ส่งออก Acceptance Report
           </button>
         </div>
+      </div>
+
+
+      {/* Admin settings search */}
+      <div className="relative max-w-xl">
+        <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2">
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
+          <input
+            value={adminSearch}
+            onChange={(e) => setAdminSearch(e.target.value)}
+            placeholder="ค้นหาการตั้งค่า เช่น รหัสออฟไลน์ วันสอบ เซสชัน เกม การบ้าน"
+            className="w-full bg-transparent text-sm outline-none"
+          />
+          {adminSearch && (
+            <button type="button" onClick={() => setAdminSearch('')} className="text-xs font-semibold text-slate-500 hover:text-slate-800">
+              ล้าง
+            </button>
+          )}
+        </div>
+        {adminSearch.trim() && (() => {
+          const q = adminSearch.trim().toLowerCase();
+          const entries: Array<{ label: string; tab: AdminTab; anchor: string; keywords: string }> = [
+            { label: 'รหัสเข้าโหมดออฟไลน์ (แอดมินตั้ง)', tab: 'governance', anchor: 'รหัสเข้าโหมดออฟไลน์', keywords: 'รหัสออฟไลน์ offline pin ออฟไลน์' },
+            { label: 'วันสอบ O-NET / ม.1 และ Daily Pretest', tab: 'governance', anchor: 'กำหนดวันสอบ', keywords: 'วันสอบ onet o-net ม.1 pretest เคอร์ฟิว curfew' },
+            { label: 'สนาม pretest โรงเรียนเป้าหมาย', tab: 'governance', anchor: 'pretest', keywords: 'pretest สนามสอบ โรงเรียนเป้าหมาย ntun สตรีวิทยา' },
+            { label: 'เซสชันที่กำลังเข้าสู่ระบบ / บังคับออก', tab: 'overview', anchor: 'เซสชัน', keywords: 'เซสชัน session ล็อกอิน อุปกรณ์ ip ออกทุกอุปกรณ์' },
+            { label: 'ภาพรวมและบริหารนักเรียน', tab: 'overview', anchor: 'ภาพรวม', keywords: 'ภาพรวม นักเรียน เหรียญ' },
+            { label: 'สั่งการบ้านรายวันและตรวจส่งงาน', tab: 'assignments', anchor: 'การบ้าน', keywords: 'การบ้าน homework สั่งงาน ตรวจงาน' },
+            { label: 'เปิด/ปิดระบบและควบคุมผู้ใช้สด', tab: 'live_control', anchor: 'ควบคุม', keywords: 'ล็อกระบบ เปิดปิดระบบ ควบคุมสด เกม game arena ลานเกม' },
+            { label: 'แอดมินหลักและแอดมินรอง', tab: 'sub_admins', anchor: 'แอดมิน', keywords: 'แอดมินรอง สิทธิ์ admin' },
+            { label: 'ติดตามผู้ใช้งานและภาพหน้าจอ', tab: 'monitor', anchor: 'ภาพหน้าจอ', keywords: 'ภาพหน้าจอ screenshot ติดตาม monitor ออนไลน์' },
+            { label: 'ผู้ใช้และบทบาท Users & Roles', tab: 'users', anchor: 'Users', keywords: 'ผู้ใช้ users roles อนุมัติ รหัสผ่าน ชั้นเรียน ลบผู้ใช้' },
+            { label: 'ตรวจคุณภาพข้อสอบ Academic QC', tab: 'academic_qc', anchor: 'Academic', keywords: 'คุณภาพข้อสอบ qc คลังข้อสอบ' },
+            { label: 'นโยบาย Mastery Policy', tab: 'mastery_policy', anchor: 'Mastery', keywords: 'mastery นโยบาย ผ่านด่าน' },
+            { label: 'ความปลอดภัยและบันทึก Audit Logs', tab: 'security', anchor: 'Security', keywords: 'ความปลอดภัย security audit ทุจริต integrity บันทึก' },
+            { label: 'Cloud Provisioning และ Installer', tab: 'cloud', anchor: 'Cloud', keywords: 'cloud sheets drive ติดตั้ง' },
+            { label: 'ทดสอบอัตโนมัติ QA', tab: 'qa', anchor: 'QA', keywords: 'qa ทดสอบ acceptance' },
+            { label: 'สำรองข้อมูล Rollback Watchdog', tab: 'maintenance', anchor: 'Backup', keywords: 'สำรอง backup rollback watchdog logs กู้คืน' },
+          ];
+          const hits = entries.filter((e) => (e.label + ' ' + e.keywords).toLowerCase().includes(q));
+          return (
+            <div className="absolute z-30 mt-1 w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
+              {hits.length === 0 ? (
+                <div className="px-3 py-2.5 text-xs text-slate-500">ไม่พบการตั้งค่าที่ตรงกับ "{adminSearch.trim()}"</div>
+              ) : hits.map((hit) => (
+                <button
+                  key={hit.label}
+                  type="button"
+                  className="block w-full px-3 py-2.5 text-left text-sm text-slate-800 hover:bg-slate-50"
+                  onClick={() => {
+                    setTab(hit.tab);
+                    setAdminSearch('');
+                    window.setTimeout(() => {
+                      const els = Array.from(document.querySelectorAll('h2,h3,h4'));
+                      const el = els.find((n) => (n.textContent || '').toLowerCase().includes(hit.anchor.toLowerCase())) as HTMLElement | undefined;
+                      if (el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        const prev = el.style.cssText;
+                        el.style.cssText = prev + ';outline:3px solid #f59e0b;outline-offset:4px;border-radius:6px;transition:outline-color 1s';
+                        window.setTimeout(() => { el.style.cssText = prev; }, 2600);
+                      } else {
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                    }, 350);
+                  }}
+                >
+                  {hit.label}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Sub-navigation Tabs */}
