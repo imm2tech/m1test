@@ -28,6 +28,7 @@ import {
 } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { createSecureExamRouter } from './secureExamRoutes.ts';
+import { createTursoRouter } from './tursoRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
 import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
 import { createUserControlRouter, getGlobalLiveControlFromDb } from './userControlRoutes.ts';
@@ -2540,6 +2541,13 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const checksum = sha256Hex(JSON.stringify(payloadBody));
     return res.json({ ...payloadBody, checksum });
   });
+
+  // Phase 1 Turso API (profile / student state / settings / announcements / restore import)
+  router.use(
+    createTursoRouter({
+      googleTokenVerifier: options.googleTokenVerifier,
+    })
+  );
 
   // V3.0.4 Server-Only Protected Question Bank & Secure Exam Engine API
   router.use(

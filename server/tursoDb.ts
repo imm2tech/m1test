@@ -1,0 +1,123 @@
+import { createClient } from '@libsql/client';
+import type { Client } from '@libsql/client';
+
+/**
+ * Turso (libSQL) connection for phase 1 of the Firestore migration.
+ * Production: TURSO_DATABASE_URL (libsql://...) + TURSO_AUTH_TOKEN from Render env.
+ * Local/dev/test: falls back to a local SQLite file so the server still boots
+ * without Turso credentials. Never hardcode the token.
+ */
+
+let client: Client | null = null;
+let schemaReady: Promise<void> | null = null;
+
+export function getTursoClient(): Client {
+  if (client) return client;
+  const url = (process.env.TURSO_DATABASE_URL || '').trim();
+  const authToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+  if (url) {
+    client = createClient(authToken ? { url, authToken } : { url });
+  } else {
+    const localPath = (process.env.TURSO_LOCAL_PATH || 'data/turso-local.db').trim();
+    client = createClient({ url: `file:${localPath}` });
+  }
+  return client;
+}
+
+/** Test hook: inject a client (e.g. local file) and reset schema state. */
+export function setTursoClientForTest(next: Client | null): void {
+  client = next;
+  schemaReady = null;
+}
+
+export const TURSO_SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS users (
+    uid TEXT PRIMARY KEY,
+    username TEXT,
+    email TEXT,
+    display_name TEXT,
+    role TEXT NOT NULL DEFAULT 'STUDENT',
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    auth_provider TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    parental_consent_at TEXT,
+    grade_level TEXT,
+    grade_academic_year INTEGER,
+    grade_locked INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT,
+    updated_at TEXT,
+    last_login_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
+  `CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status)`,
+  `CREATE TABLE IF NOT EXISTS student_states (
+    uid TEXT PRIMARY KEY,
+    profile_json TEXT NOT NULL DEFAULT '{}',
+    active_sessions_json TEXT NOT NULL DEFAULT '[]',
+    wrong_book_json TEXT NOT NULL DEFAULT '{}',
+    daily_pretest_json TEXT NOT NULL DEFAULT '{}',
+    study_plan_json TEXT NOT NULL DEFAULT '{}',
+    target_schools_json TEXT NOT NULL DEFAULT '[]',
+    legacy_claimed_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS exam_history (
+    uid TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    mode TEXT,
+    title TEXT,
+    subject_filter TEXT,
+    score INTEGER,
+    total_questions INTEGER,
+    accuracy REAL,
+    elapsed_sec INTEGER,
+    completed_at TEXT,
+    session_json TEXT NOT NULL,
+    created_at TEXT,
+    PRIMARY KEY (uid, session_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_history_uid_completed ON exam_history(uid, completed_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS system_config (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_by_uid TEXT,
+    updated_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS announcements (
+    id TEXT PRIMARY KEY,
+    title TEXT,
+    body TEXT,
+    severity TEXT NOT NULL DEFAULT 'info',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_by_uid TEXT,
+    created_at TEXT,
+    updated_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    actor_uid TEXT,
+    actor_role TEXT,
+    event_type TEXT,
+    target_id TEXT,
+    status TEXT,
+    detail TEXT,
+    created_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC)`,
+];
+
+/** Idempotent schema creation; safe to call on every server start. */
+export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      for (const sql of TURSO_SCHEMA_STATEMENTS) {
+        await db.execute(sql);
+      }
+    })().catch((err) => {
+      schemaReady = null;
+      throw err;
+    });
+  }
+  return schemaReady;
+}

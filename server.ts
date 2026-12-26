@@ -8,6 +8,7 @@ import {
   getAuthDatabase,
 } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
+import { ensureTursoSchema } from './server/tursoDb.ts';
 
 import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
 
@@ -18,6 +19,13 @@ async function startServer() {
   app.get('/favicon.ico', (_req, res) => {
     res.status(204).end();
   });
+
+  try {
+    await ensureTursoSchema();
+    console.log('[turso] schema ready');
+  } catch (err) {
+    console.error('[turso] schema init failed, Turso API will return errors:', err);
+  }
 
   const db = getAuthDatabase();
   const hubHolder: { current: MultiplayerHub | null } = { current: null };
