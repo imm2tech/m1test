@@ -20,6 +20,7 @@ export interface EnrichedIllustration {
 
 type Q = Pick<Question, 'subject' | 'topic' | 'subtopic' | 'question' | 'illustration_type' | 'illustration_data'> & {
   choices?: string[];
+  correctIndex?: number;
 };
 
 const has = (text: string, ...words: string[]): boolean => words.some((w) => text.includes(w));
@@ -74,7 +75,13 @@ type ConceptVariant =
   | 'energy_scene'
   | 'timeline_clock'
   | 'unit_ruler'
-  | 'arithmetic_scene';
+  | 'arithmetic_scene'
+  | 'angle_scene'
+  | 'compass_scene'
+  | 'map_scale_scene'
+  | 'contour_scene'
+  | 'globe_grid_scene'
+  | 'econ_curve_scene';
 
 const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
   motion: ['สถานีเริ่มต้น', 'เคลื่อนที่เข้าหากัน', 'จุดสวนกัน ?', 'สิ่งที่โจทย์ถาม = ?'],
@@ -83,7 +90,7 @@ const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
   food_chain: ['ผู้ผลิต (พืช)', 'ผู้บริโภคพืช', 'ผู้บริโภคสัตว์', 'ผู้ย่อยสลาย'],
   water_cycle: ['น้ำระเหย', 'ควบแน่นเป็นเมฆ', 'ฝนตก', 'ไหลรวมลงแหล่งน้ำ'],
   length_scene: ['ช่วงแรกในโจทย์', 'ช่วงที่สองในโจทย์', 'ตัดออกตามโจทย์', 'ที่เหลือ = ?'],
-  astronomy: ['ดวงอาทิตย์ให้แสง', 'โลกโคจร/หมุน', 'ดวงจันทร์โคจร', 'ตำแหน่ง = ?'],
+  astronomy: ['แหล่งกำเนิดแสง', 'การโคจร/หมุนรอบตัวเอง', 'ตำแหน่งสัมพันธ์', 'ผลที่สังเกต = ?'],
   light_optics: ['แหล่งกำเนิดแสง', 'เดินทางเส้นตรง', 'กระทบวัตถุ/ตัวกลาง', 'ผลที่สังเกต = ?'],
   sound_wave: ['แหล่งกำเนิดสั่น', 'คลื่นผ่านตัวกลาง', 'หูรับเสียง', 'สมบัติเสียง = ?'],
   plant_parts: ['ราก', 'ลำต้น', 'ใบ', 'ดอกและผล'],
@@ -93,6 +100,12 @@ const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
   timeline_clock: ['เวลาเริ่มต้น', 'ช่วงเวลา', 'เวลาสิ้นสุด', 'เวลาที่ถาม = ?'],
   unit_ruler: ['ค่าในหน่วยเดิม', 'เทียบขั้นหน่วย', 'หน่วยที่โจทย์ถาม', 'คำตอบ = ?'],
   arithmetic_scene: ['ตัวตั้งในโจทย์', 'ตัวดำเนินการ', 'จัดลำดับให้ถูก', 'ผลลัพธ์ = ?'],
+  angle_scene: ['แขนของมุม', 'เทียบมุมฉาก 90°', 'ขนาดมุมในโจทย์', 'สิ่งที่ถาม = ?'],
+  compass_scene: ['ทิศเหนือ (N) ด้านบน', 'สังเกตทิศอ้างอิง', 'หมุนหรือเทียบทิศ', 'ทิศที่ถาม = ?'],
+  map_scale_scene: ['มาตราส่วนในโจทย์', 'ระยะบนแผนที่', 'เทียบระยะจริง', 'ระยะทางจริง = ?'],
+  contour_scene: ['สังเกตเส้นชั้นความสูง', 'ระยะห่างระหว่างเส้น', 'วิเคราะห์ความชัน', 'ภูมิประเทศ = ?'],
+  globe_grid_scene: ['ทรงกลมโลก', 'เส้นอ้างอิงแนวนอน/ตั้ง', 'เทียบตำแหน่ง', 'ชื่อเส้น = ?'],
+  econ_curve_scene: ['แกนราคา (P)', 'แกนปริมาณ (Q)', 'ทิศทางราคาในโจทย์', 'ปริมาณที่เปลี่ยน = ?'],
 };
 
 function concept(
@@ -1050,12 +1063,28 @@ function enrichMath(q: Q): EnrichedIllustration {
     const h = numberAfter(t, 'สูง');
     return { type: 'geometry', data: { shape: 'triangle', title: 'แผนภาพรูปสามเหลี่ยม', base: base ? `ฐาน ${fmt(base)}` : 'ฐาน = ?', height: h ? `สูง ${fmt(h)}` : 'สูง = ?' } };
   }
-  if (((has(head2, 'มุม') && !has(head2, 'สี่เหลี่ยมมุมฉาก')) || has(t, 'มุมแหลม', 'มุมป้าน', 'มุมตรง', 'มุมกลับ', 'มุมประชิด', 'ขนาดของมุม', 'วัดมุม', 'เส้นสมมาตร', 'รังสี')) && !has(t, 'พื้นที่', 'เส้นรอบรูป')) {
-    return compare('เทียบขนาดมุมกับมุมฉาก', [
-      { heading: 'เล็กกว่ามุมฉาก', lines: ['มุมแหลม < 90°'] },
-      { heading: 'เท่ากับมุมฉาก', lines: ['มุมฉาก = 90°'] },
-      { heading: 'ใหญ่กว่ามุมฉาก', lines: ['มุมป้าน > 90°', 'มุมตรง = 180°'] },
-    ], 'เทียบมุมในโจทย์กับ 90 องศาก่อนเลือกชนิดของมุม');
+  if (((has(head2, 'มุม') && !has(head2, 'สี่เหลี่ยมมุมฉาก')) || has(t, 'มุมแหลม', 'มุมป้าน', 'มุมตรง', 'มุมกลับ', 'มุมประชิด', 'ขนาดของมุม', 'วัดมุม', 'เส้นสมมาตร', 'รังสี', 'เข็มสั้นกับเข็มยาว')) && !has(t, 'พื้นที่', 'เส้นรอบรูป')) {
+    const clockHourM = q.question.match(/เวลา\s*(\d{1,2})\s*นาฬิกา/);
+    const degM = q.question.match(/(\d+(?:\.\d+)?)\s*(?:องศา|°)/);
+    const visualDeg = clockHourM
+      ? ((Number(clockHourM[1]) % 12) * 30 || 90)
+      : degM
+        ? Number(degM[1])
+        : 120;
+    const isAskingDeg = has(q.question, 'กี่องศา', 'ขนาดกี่องศา', 'มุมกันกี่องศา');
+    return concept(
+      clockHourM ? `มุมระหว่างเข็มนาฬิกาเวลา ${clockHourM[1]}:00 น.` : 'แผนภาพแสดงขนาดของมุมจากโจทย์',
+      'angle_scene',
+      {
+        angleDeg: Math.max(15, Math.min(340, visualDeg)),
+        angleLabel: isAskingDeg ? '?°' : `${fmt(visualDeg)}°`,
+        questionLabel: isAskingDeg ? 'ขนาดมุม = ?°' : 'ชนิดของมุม = ?',
+        clockHour: clockHourM ? Number(clockHourM[1]) : undefined,
+        note: clockHourM
+          ? 'เทียบช่องระหว่างตัวเลขบนหน้าปัดนาฬิกา (ทั้งวงกลม 360° ÷ 12 ช่อง)'
+          : 'สังเกตขนาดมุมในภาพเทียบกับเส้นประอ้างอิงมุมฉาก 90°',
+      }
+    );
   }
   if (
     has(t, 'สี่เหลี่ยม', 'พื้นที่', 'เส้นรอบรูป', 'รั้ว', 'ปูกระเบื้อง', 'แปลงที่ดิน', 'สวนรูป', 'ที่ดินรูป') &&
@@ -1207,29 +1236,29 @@ function astronomyDiagram(q: Q): EnrichedIllustration {
     : /กลางวัน|กลางคืน|หมุนรอบตัวเอง|ขึ้นทางทิศตะวันออก|ตกทางทิศตะวันตก/.test(t) ? 'day_night'
     : 'solar_system';
   const titles: Record<string, string> = {
-    eclipse_solar: 'ตำแหน่งดวงอาทิตย์–ดวงจันทร์–โลก',
-    eclipse_lunar: 'ตำแหน่งดวงอาทิตย์–โลก–ดวงจันทร์',
-    moon_phase: 'ดวงจันทร์โคจรรอบโลก',
-    seasons: 'โลกโคจรรอบดวงอาทิตย์ แกนเอียงคงทิศ',
-    day_night: 'โลกหมุนรอบตัวเองรับแสงอาทิตย์',
-    solar_system: 'วงโคจรรอบดวงอาทิตย์',
-    satellite: 'ดาวเทียมโคจรรอบโลก',
-    horizon_angle: 'มุมเงยจากขอบฟ้า',
+    eclipse_solar: 'ตำแหน่งสามดวงในแนวเส้นตรง (สุริยุปราคา)',
+    eclipse_lunar: 'ตำแหน่งสามดวงในแนวเส้นตรง (จันทรุปราคา)',
+    moon_phase: 'รูปร่างส่วนสว่างของดวงจันทร์ (ข้างขึ้น–ข้างแรม)',
+    seasons: 'ตำแหน่งโลกกับแกนเอียงในรอบ 1 ปี',
+    day_night: 'ด้านรับแสงและด้านมืดของโลก',
+    solar_system: 'ระบบสุริยะและวงโคจรของดาวเคราะห์',
+    satellite: 'ดาวเทียมในวงโคจรรอบโลก',
+    horizon_angle: 'มุมเงยของดาวจากเส้นขอบฟ้า',
   };
   const notes: Record<string, string> = {
-    eclipse_solar: 'สามดวงอยู่แนวเดียวกัน ระยะห่างระหว่างดวงเป็น ?',
-    eclipse_lunar: 'เงาของโลกทอดไปทางดวงจันทร์ ตำแหน่งที่เกิด = ?',
-    moon_phase: 'ส่วนสว่างของดวงจันทร์หันเข้าหาดวงอาทิตย์เสมอ',
-    seasons: 'แกนโลกเอียงและชี้ทิศเดิมตลอดรอบโคจร 1 ปี',
-    day_night: 'ด้านรับแสงกับด้านไม่รับแสงสลับกันเมื่อโลกหมุน',
-    solar_system: 'ดาวเคราะห์แต่ละดวงโคจรรอบดวงอาทิตย์เป็นวงของตัวเอง',
-    satellite: 'คาบการโคจรเทียบกับการหมุนของโลก = ?',
-    horizon_angle: 'วัดมุมจากเส้นขอบฟ้าขึ้นไปถึงดาว = ?',
+    eclipse_solar: 'สังเกตตำแหน่งการเรียงตัวของสามดวง → เหตุการณ์ที่เกิด = ?',
+    eclipse_lunar: 'สังเกตเงาที่ทอดผ่านแนวเส้นตรง → ตำแหน่งที่เกิด = ?',
+    moon_phase: 'สังเกตส่วนสว่างของดวงจันทร์ที่มองเห็นจากโลก → สาเหตุ = ?',
+    seasons: 'สังเกตความเอียงของแกนโลกเทียบแสงสว่าง → สาเหตุ = ?',
+    day_night: 'สังเกตด้านสว่างและด้านมืดที่สลับกัน → สาเหตุ = ?',
+    solar_system: 'สังเกตศูนย์กลางระบบและวงโคจรของดาวเคราะห์ = ?',
+    satellite: 'เทียบคาบการโคจรกับการหมุนของโลก = ?',
+    horizon_angle: 'วัดมุมจากเส้นขอบฟ้าขึ้นไปถึงตำแหน่งดาว = ?',
   };
   return concept(titles[mode], 'astronomy', {
     mode,
     note: notes[mode],
-    steps: ['ดวงอาทิตย์ให้แสง', 'โลกโคจร/หมุน', 'ดวงจันทร์โคจร', 'ตำแหน่ง = ?'],
+    steps: ['แหล่งกำเนิดแสง', 'ตำแหน่งสัมพันธ์ของดาว', 'การเคลื่อนที่ในวงโคจร', 'คำตอบ = ?'],
   });
 }
 
@@ -1242,16 +1271,16 @@ function lightOpticsDiagram(q: Q): EnrichedIllustration {
     : /หักเห|หลอดดูด|ก้นถ้วย|เหรียญ.*ถ้วย|ผิวน้ำ|เลนส์/.test(t) ? 'refraction'
     : 'reflection';
   const titles: Record<string, string> = {
-    shadow: 'แสงและเงาบนฉากรับภาพ',
-    prism: 'แสงผ่านปริซึมและตัวกลางสี',
-    refraction: 'การหักเหของแสงผ่านตัวกลางต่างชนิด',
-    reflection: 'การสะท้อนของแสงบนกระจกเงา',
+    shadow: 'ทางเดินแสงและเงาบนฉากรับภาพ',
+    prism: 'ทางเดินแสงผ่านปริซึมและตัวกลางสี',
+    refraction: 'ทางเดินแสงเมื่อผ่านรอยต่อตัวกลางต่างชนิด',
+    reflection: 'ทางเดินแสงเมื่อตกกระทบพื้นผิวเรียบ',
   };
   const notes: Record<string, string> = {
-    shadow: 'แสงเดินทางเป็นเส้นตรง วัตถุทึบแสงกั้นทางเดินแสงเกิดเงา',
-    prism: 'แสงขาวประกอบด้วยแสงหลายสี แยกหรือกรองตามตัวกลาง',
-    refraction: 'แสงเปลี่ยนแนวเมื่อผ่านตัวกลางที่มีความหนาแน่นต่างกัน',
-    reflection: 'สังเกตเส้นปกติ มุมตกกระทบ และมุมสะท้อน = ?',
+    shadow: 'แสงเดินทางเป็นเส้นตรง วัตถุทึบแสงกั้นทางเดินแสง → ลักษณะเงา = ?',
+    prism: 'สังเกตการเปลี่ยนสีหรือกระจายแสงหลังผ่านตัวกลาง → ผลที่เกิด = ?',
+    refraction: 'สังเกตแนวรังสีแสงเมื่อเปลี่ยนตัวกลางจากอากาศสู่น้ำ → ปรากฏการณ์ = ?',
+    reflection: 'สังเกตเส้นปกติ รังสีตกกระทบ และรังสีสะท้อน → ปรากฏการณ์ = ?',
   };
   return concept(titles[mode], 'light_optics', { mode, note: notes[mode] });
 }
@@ -1377,9 +1406,9 @@ function enrichScience(q: Q): EnrichedIllustration {
   // 6) Static electricity and magnetism before circuits.
   if (has(t, 'ไฟฟ้าสถิต', 'ประจุไฟฟ้า', 'ลูกโป่งถู', 'เศษกระดาษ', 'ขัดถู', 'ลูกพิท')) {
     const mode = /2 อัน|2 หลอด|เหมือนกันทั้งคู่|ลูกพิท/.test(q.question) ? 'repel' : 'attract';
-    return concept('แรงไฟฟ้าสถิตจากการขัดถู', 'static_electric', {
+    return concept('การขัดถูวัตถุและแรงดึงดูด–ผลัก', 'static_electric', {
       mode,
-      note: 'ประจุต่างชนิดดูดกัน ประจุชนิดเดียวกันผลักกัน',
+      note: 'สังเกตผลหลังขัดถูวัตถุสองชนิดเข้าด้วยกัน → แรงที่เกิด = ?',
     });
   }
   if (has(t, 'แม่เหล็กไฟฟ้า', 'แม่เหล็ก', 'ขั้วเหนือ', 'ขั้วใต้', 'เข็มทิศ')) {
@@ -1428,12 +1457,17 @@ function enrichScience(q: Q): EnrichedIllustration {
   // 10) Nutrition / digestion.
   if (has(head, 'สารอาหาร', 'ย่อยอาหาร', 'โภชนาการ')
     || has(t, 'ย่อยอาหาร', 'กระเพาะอาหาร', 'ลำไส้เล็ก', 'ทดสอบสารอาหาร', 'อาหารหลัก 5 หมู่')) {
+    const asksOrgan = has(q.question, 'อวัยวะใด', 'บริเวณใด', 'ที่ใด', 'ส่วนใด');
     return {
       type: 'human_body',
       data: {
         title: 'เส้นทางอาหารในระบบย่อยอาหาร',
-        steps: ['ปาก', 'หลอดอาหาร', 'กระเพาะอาหาร', 'ลำไส้เล็ก'],
-        note: 'อาหารแต่ละประเภทเริ่มย่อยที่อวัยวะต่างกัน',
+        steps: asksOrgan
+          ? ['ปาก', 'หลอดอาหาร', 'อวัยวะที่ 3 (?)', 'อวัยวะที่ 4 (?)']
+          : ['ปาก', 'หลอดอาหาร', 'กระเพาะอาหาร', 'ลำไส้เล็ก'],
+        note: asksOrgan
+          ? 'อาหารเคลื่อนที่ตามลำดับทางเดินอาหาร → อวัยวะที่โจทย์ถาม = ?'
+          : 'อาหารแต่ละประเภทเริ่มย่อยที่อวัยวะต่างกัน',
         caption: 'แผนภาพระบบย่อยอาหาร (แตะเพื่อขยาย)',
       },
     };
@@ -1581,11 +1615,22 @@ function enrichScience(q: Q): EnrichedIllustration {
         { heading: 'แก่นโลก', lines: ['ชั้นในสุด ร้อนที่สุด'] },
       ]);
     }
-    return compare('หินสามประเภท', [
-      { heading: 'หินอัคนี', lines: ['แมกมา/ลาวาเย็นตัว'] },
-      { heading: 'หินตะกอน', lines: ['ตะกอนทับถม อัดแน่น', 'พบซากดึกดำบรรพ์ได้'] },
-      { heading: 'หินแปร', lines: ['หินเดิมถูกความร้อน', 'หรือแรงกดทับ'] },
-    ]);
+    const asksRockType = has(q.question, 'หินประเภทใด', 'หินชนิดใด', 'จัดเป็นหิน');
+    return compare(
+      'กระบวนการเกิดหิน 3 กลุ่ม',
+      asksRockType
+        ? [
+            { heading: 'กลุ่มที่ 1 (?)', lines: ['แมกมา/ลาวาเย็นตัว', 'และตกผลึกแข็ง'] },
+            { heading: 'กลุ่มที่ 2 (?)', lines: ['ตะกอนทับถมเป็นชั้น', 'อัดแน่นเชื่อมประสาน'] },
+            { heading: 'กลุ่มที่ 3 (?)', lines: ['หินเดิมแปรสภาพด้วย', 'ความร้อนและความดัน'] },
+          ]
+        : [
+            { heading: 'หินอัคนี', lines: ['แมกมา/ลาวาเย็นตัว'] },
+            { heading: 'หินตะกอน', lines: ['ตะกอนทับถมเป็นชั้น'] },
+            { heading: 'หินแปร', lines: ['ถูกความร้อนและแรงดัน'] },
+          ],
+      'วิเคราะห์ลักษณะการเกิดในโจทย์เพื่อระบุชนิดของหิน = ?'
+    );
   }
 
   // 23) Materials and their properties.
@@ -1607,15 +1652,259 @@ function enrichScience(q: Q): EnrichedIllustration {
   return givenDataTable(q, 'จัดข้อมูลโจทย์วิทยาศาสตร์ก่อนคิด');
 }
 
+/* ------------------------------------------- APTITUDE / SOCIAL / ENG / THAI */
+
+function extractQuotedNoticeLines(text: string): string[] {
+  const quoteMatch = text.match(/[“"]([^”"]{16,320})[”"]/);
+  if (!quoteMatch) return [];
+  const raw = quoteMatch[1].trim();
+  const split = raw
+    .split(/\n|(?:\s*[—–|]\s*)|(?:\.\s+)/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  return split.slice(0, 5).map((s) => clip(s, 58));
+}
+
+function enrichAptitude(q: Q): EnrichedIllustration | null {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+
+  // 1) Explicit number sequence (e.g. "7, 13, 19, 25, 31, ?")
+  const seqMatch = q.question.match(/(\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){2,6})/);
+  if (seqMatch && has(t, 'แบบรูป', 'อนุกรม', 'ลำดับ', '?', 'จำนวนถัดไป', 'แทนเครื่องหมาย')) {
+    const items = seqMatch[1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (items.length >= 3) {
+      return concept('แบบรูปอนุกรมจำนวนจากโจทย์', 'sequence', {
+        items,
+        note: 'หาความสัมพันธ์ระหว่างพจน์ที่ติดกัน (ผลต่าง/ตัวคูณ) → ค่า ?',
+      });
+    }
+  }
+
+  // 2) 3D Painted Cube / Grid Cube (e.g. "ลูกบาศก์ขนาด 3×3×3") — require explicit 3D cube wording
+  const hasCubeWord = has(q.question, 'ลูกบาศก์', 'ทรงสี่เหลี่ยมมุมฉาก', 'กล่องสี่เหลี่ยม', 'ลูกเต๋า');
+  const cubeM = hasCubeWord ? q.question.match(/(\d+)\s*[×xX*]\s*(\d+)\s*[×xX*]\s*(\d+)/) : null;
+  if (cubeM || has(q.question, 'ลูกบาศก์ขนาด', 'ลูกบาศก์เล็ก', 'ลูกบาศก์ใหญ่')) {
+    const a = cubeM ? Number(cubeM[1]) : 3;
+    const b = cubeM ? Number(cubeM[2]) : a;
+    const c = cubeM ? Number(cubeM[3]) : a;
+    return {
+      type: 'geometry',
+      data: {
+        shape: 'cuboid',
+        title: `ลูกบาศก์ขนาด ${a} × ${b} × ${c} หน่วย`,
+        width: `${a} หน่วย`,
+        depth: `${b} หน่วย`,
+        height: `${c} หน่วย`,
+        note: 'แยกพิจารณาตำแหน่งมุม ขอบ หน้า และแกนกลาง → จำนวนที่ถาม = ?',
+        caption: 'แผนภาพลูกบาศก์ 3 มิติ (แตะเพื่อขยาย)',
+      },
+    };
+  }
+
+  // 3) Compass / Direction reasoning
+  if (has(q.question, 'ทิศเหนือ', 'ทิศใต้', 'ทิศตะวันออก', 'ทิศตะวันตก', 'เข็มทิศ', 'ตามเข็มนาฬิกา', 'ทวนเข็มนาฬิกา')) {
+    const hideEast = has(q.question, 'ทิศตะวันออกจะอยู่ด้านใด', 'หันไปทางทิศใด', 'อยู่ทางทิศใด');
+    return concept('เข็มทิศและการหมุนทิศทาง', 'compass_scene', {
+      highlightStart: has(q.question, 'ทิศเหนือ') ? 'N' : 'N',
+      maskDirection: hideEast ? 'all_except_N' : 'none',
+      note: 'อ้างอิงทิศเหนือ (N) ด้านบน แล้วหมุนตามเงื่อนไขในโจทย์ → ทิศปลายทาง = ?',
+    });
+  }
+
+  // 4) Clock / Time angle or schedule
+  if (has(q.question, 'เข็มสั้น', 'เข็มยาว', 'นาฬิกา')) {
+    const hourM = q.question.match(/(\d{1,2})\s*(?:นาฬิกา|:00)/);
+    if (hourM && has(q.question, 'มุม', 'องศา')) {
+      const hr = Number(hourM[1]);
+      return concept(`มุมระหว่างเข็มนาฬิกาเวลา ${hr}:00 น.`, 'angle_scene', {
+        angleDeg: ((hr % 12) * 30) || 90,
+        angleLabel: '?°',
+        questionLabel: 'มุมระหว่างเข็ม = ?°',
+        clockHour: hr,
+        note: 'หน้าปัดนาฬิกา 1 รอบ = 360° แบ่ง 12 ช่องเท่ากัน',
+      });
+    }
+    return timelineClockDiagram(q);
+  }
+
+  // 5) Balance scale / weight comparison
+  if (has(q.question, 'ตาชั่ง', 'สมดุล', 'หนักเท่ากับ', 'ชั่งน้ำหนัก')) {
+    return concept('ตาชั่งสมดุลเทียบน้ำหนักจากโจทย์', 'scale', {
+      leftLabel: 'ฝั่งซ้ายในโจทย์',
+      rightLabel: 'ฝั่งขวาในโจทย์ = ?',
+      note: 'ตั้งสมการเทียบค่าสองฝั่งของตาชั่งที่สมดุลกัน',
+    });
+  }
+
+  return null;
+}
+
+function enrichSocial(q: Q): EnrichedIllustration | null {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+
+  // 1) Map Scale (มาตราส่วน 1 : 50,000)
+  const scaleM = q.question.match(/1\s*:\s*([\d,]+)/);
+  if (scaleM || has(q.question, 'มาตราส่วน')) {
+    const ratio = scaleM ? `1 : ${scaleM[1]}` : '1 : N';
+    const distM = q.question.match(/(\d+(?:\.\d+)?)\s*(?:เซนติเมตร|ซม\.)/);
+    return concept('มาตราส่วนแผนที่และระยะทางจริง', 'map_scale_scene', {
+      scaleRatio: ratio,
+      mapDistance: distM ? `${distM[1]} ซม. บนแผนที่` : 'ระยะบนแผนที่',
+      note: 'ระยะทางจริง = ระยะบนแผนที่ × ตัวส่วนมาตราส่วน (1 กม. = 100,000 ซม.)',
+    });
+  }
+
+  // 2) Topographic Contour Lines (เส้นชั้นความสูง)
+  if (has(q.question, 'เส้นชั้นความสูง', 'ความลาดชัน')) {
+    return concept('เส้นชั้นความสูงบนแผนที่ภูมิประเทศ', 'contour_scene', {
+      note: 'สังเกตระยะห่างระหว่างเส้นชั้นความสูงฝั่งซ้าย (ชิดกัน) กับฝั่งขวา (ห่างกัน) → ลักษณะพื้นที่ = ?',
+    });
+  }
+
+  // 3) Compass & Map Directions
+  if (has(q.question, 'สัญลักษณ์ทิศเหนือ', 'เข็มทิศ', 'ทิศเหนือชี้ขึ้น', 'ทิศตะวันออกเฉียง', 'ทิศตะวันตกเฉียง')) {
+    const asksDir = has(q.question, 'ด้านใด', 'ทิศใด');
+    return concept('สัญลักษณ์ทิศบนแผนที่มาตรฐาน', 'compass_scene', {
+      highlightStart: 'N',
+      maskDirection: asksDir ? 'all_except_N' : 'none',
+      note: 'เมื่อทิศเหนือ (N) ชี้ขึ้นด้านบน ให้ระบุตำแหน่งทิศที่โจทย์ถาม = ?',
+    });
+  }
+
+  // 4) Globe Grid (Equator / Latitude / Longitude / Meridian)
+  if (has(q.question, 'เส้นศูนย์สูตร', 'ละติจูด', 'ลองจิจูด', 'เส้นเมริเดียน', 'เส้นสมมติที่ลากในแนวนอน', 'เส้นสมมติที่ลากในแนวตั้ง')) {
+    const focusAxis = has(q.question, 'แนวนอน', 'เหนือ-ใต้', 'เส้นศูนย์สูตร', 'ละติจูด')
+      ? 'horizontal'
+      : 'vertical';
+    return concept('เส้นโครงข่ายพิกัดภูมิศาสตร์บนลูกโลก', 'globe_grid_scene', {
+      focusAxis,
+      note: 'สังเกตแนวเส้นสมมติรอบโลก (แนวนอนขนานเส้นศูนย์สูตร vs แนวตั้งเชื่อมขั้วโลก) → ชื่อเส้น = ?',
+    });
+  }
+
+  // 5) Economics Supply & Demand (กฎอุปสงค์ / กฎอุปทาน)
+  if (has(q.question, 'กฎอุปสงค์', 'กฎอุปทาน', 'อุปสงค์', 'อุปทาน') && has(q.question, 'ราคา', 'ปริมาณ')) {
+    const priceUp = has(q.question, 'ราคาสูงขึ้น', 'ราคาสินค้าชนิดหนึ่งสูงขึ้น', 'ราคาเพิ่มขึ้น', 'แพงขึ้น');
+    return concept('ความสัมพันธ์ระหว่างราคาและปริมาณสินค้า', 'econ_curve_scene', {
+      priceDirection: priceUp ? 'up' : 'down',
+      mode: has(q.question, 'อุปทาน') ? 'supply' : 'demand',
+      note: 'สังเกตทิศทางราคา (P) ในโจทย์ แล้ววิเคราะห์การเปลี่ยนแปลงของปริมาณ (Q) = ?',
+    });
+  }
+
+  return null;
+}
+
+function enrichEnglish(q: Q): EnrichedIllustration | null {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  const isVisualNotice =
+    /(sign|notice|poster|weather forecast|schedule|timetable|book fair|club notice|trip notice|medicine label|library is open|menu|ticket)/i.test(
+      t
+    );
+  if (!isVisualNotice) return null;
+
+  const lines = extractQuotedNoticeLines(q.question);
+  if (lines.length === 0) return null;
+
+  const title = /weather/i.test(t)
+    ? 'Weather Forecast Board'
+    : /sign|quiet|danger|warning/i.test(t)
+      ? 'Public Sign / Notice'
+      : /trip|schedule|timetable|fair|club|library/i.test(t)
+        ? 'School Notice & Schedule'
+        : 'Information Notice';
+
+  return {
+    type: 'english_scene',
+    data: {
+      title,
+      lines,
+      footer: 'Read the visual notice carefully before choosing your answer',
+      caption: 'ป้ายประกาศ / ตารางข้อมูลจากโจทย์ (แตะเพื่อขยาย)',
+    },
+  };
+}
+
+function enrichThai(q: Q): EnrichedIllustration | null {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  if (!has(t, 'อ่านประกาศ', 'อ่านป้าย', 'ป้ายประกาศ', 'ป้ายโฆษณา', 'ข้อความต่อไปนี้')) {
+    return null;
+  }
+  const quoteMatch = q.question.match(/[“"]([^”"]{24,360})[”"]/);
+  if (!quoteMatch) return null;
+  return {
+    type: 'thai_reading',
+    data: {
+      title: 'ข้อความ / ประกาศจากโจทย์',
+      passage: clip(quoteMatch[1].trim(), 220),
+      note: 'อ่านใจความสำคัญและเงื่อนไขในประกาศให้ครบก่อนตอบ',
+      caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
+    },
+  };
+}
+
 /**
- * Returns a generated illustration for Math/Science questions that have none,
- * or null when the question already has one / is another subject.
+ * Deterministic server-side anti-leak filter:
+ * Never allows a generated illustration's text labels/titles/notes to reveal
+ * an exact correct choice string (len >= 4) that wasn't already printed in the question.
+ */
+function maskAnswerInValue(val: unknown, answer: string): unknown {
+  if (typeof val === 'string') {
+    if (val.includes(answer)) {
+      return val.split(answer).join('?');
+    }
+    return val;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => maskAnswerInValue(item, answer));
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = maskAnswerInValue(v, answer);
+    }
+    return out;
+  }
+  return val;
+}
+
+function sanitizeGeneratedIllustration(
+  enriched: EnrichedIllustration,
+  q: Q
+): EnrichedIllustration {
+  if (!Array.isArray(q.choices) || typeof q.correctIndex !== 'number') return enriched;
+  const answer = (q.choices[q.correctIndex] || '').trim();
+  if (answer.length < 4 || q.question.includes(answer)) return enriched;
+  // Never strip quoted reading/notice text in english_scene or thai_reading
+  if (enriched.type === 'english_scene' || enriched.type === 'thai_reading') return enriched;
+  return {
+    type: enriched.type,
+    data: maskAnswerInValue(enriched.data, answer) as Record<string, unknown>,
+  };
+}
+
+/**
+ * Returns a generated illustration for questions that benefit from a clear visual
+ * (all Math & Science + visual-context Aptitude, Social, English, Thai),
+ * or null when the question already has one or is plain text-only.
  */
 export function enrichMathScienceIllustration(q: Q): EnrichedIllustration | null {
-  if (q.subject !== 'math' && q.subject !== 'science') return null;
   if (q.illustration_type && q.illustration_type !== 'none' && q.illustration_data) return null;
-  return q.subject === 'math' ? enrichMath(q) : enrichScience(q);
+  let generated: EnrichedIllustration | null = null;
+  if (q.subject === 'math') generated = enrichMath(q);
+  else if (q.subject === 'science') generated = enrichScience(q);
+  else if (q.subject === 'aptitude') generated = enrichAptitude(q);
+  else if (q.subject === 'social') generated = enrichSocial(q);
+  else if (q.subject === 'english') generated = enrichEnglish(q);
+  else if (q.subject === 'thai') generated = enrichThai(q);
+  return generated ? sanitizeGeneratedIllustration(generated, q) : null;
 }
+
+export const enrichQuestionIllustration = enrichMathScienceIllustration;
 
 /** Applies enrichment in place on a cloned question object and returns it. */
 export function withMathScienceIllustration<T extends Q>(q: T): T {

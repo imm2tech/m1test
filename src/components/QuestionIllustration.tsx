@@ -2162,6 +2162,243 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
     );
   }
 
+  if (variant === 'angle_scene') {
+    const rawDeg = Number(data.angleDeg ?? 120);
+    const deg = Number.isFinite(rawDeg) ? Math.max(15, Math.min(340, rawDeg)) : 120;
+    const angleLabel = str(data.angleLabel, `${deg}°`);
+    const questionLabel = str(data.questionLabel, 'ชนิดของมุม = ?');
+    const clockHour = typeof data.clockHour === 'number' ? data.clockHour : null;
+    const contentBottom = 186;
+    const H = contentBottom + noteBlockH(note);
+
+    if (clockHour !== null) {
+      const cx = 148;
+      const cy = 110;
+      const r = 62;
+      const hrRad = (((clockHour % 12) * 30 - 90) * Math.PI) / 180;
+      const hx = cx + Math.cos(hrRad) * 36;
+      const hy = cy + Math.sin(hrRad) * 36;
+      const minX = cx;
+      const minY = cy - 48;
+      const arcR = 24;
+      const a1x = cx;
+      const a1y = cy - arcR;
+      const a2x = cx + Math.cos(hrRad) * arcR;
+      const a2y = cy + Math.sin(hrRad) * arcR;
+      const largeArc = deg > 180 ? 1 : 0;
+      return (
+        <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+          <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+          <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+          <circle cx={cx} cy={cy} r={r} fill="#FFFFFF" stroke="#0F4C81" strokeWidth="2.5" />
+          {[12, 3, 6, 9].map((n, idx) => {
+            const rad = ((idx * 90 - 90) * Math.PI) / 180;
+            return (
+              <text key={n} x={cx + Math.cos(rad) * 48} y={cy + Math.sin(rad) * 48 + 4} textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="700">
+                {n}
+              </text>
+            );
+          })}
+          <path d={`M ${a1x} ${a1y} A ${arcR} ${arcR} 0 ${largeArc} 1 ${a2x} ${a2y}`} fill="none" stroke="#D97706" strokeWidth="2.4" strokeDasharray="4,2" />
+          <line x1={cx} y1={cy} x2={minX} y2={minY} stroke="#0284C7" strokeWidth="3" strokeLinecap="round" />
+          <line x1={cx} y1={cy} x2={hx} y2={hy} stroke="#0F4C81" strokeWidth="4" strokeLinecap="round" />
+          <circle cx={cx} cy={cy} r="4.5" fill="#0F172A" />
+          <rect x="242" y="68" width="174" height="82" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" strokeDasharray="5,3" />
+          <text x="329" y="96" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">เวลา {clockHour}:00 น.</text>
+          <WrappedText x={329} y={124} maxWidth={154} fontSize={14} fill="#0F172A" fontWeight="800" text={questionLabel} />
+          {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+        </svg>
+      );
+    }
+
+    const vx = 180;
+    const vy = 152;
+    const rayLen = 104;
+    const rad = (-deg * Math.PI) / 180;
+    const rx = vx + Math.cos(rad) * rayLen;
+    const ry = vy + Math.sin(rad) * rayLen;
+    const arcR = 40;
+    const ax = vx + Math.cos(rad) * arcR;
+    const ay = vy + Math.sin(rad) * arcR;
+    const largeArc = deg > 180 ? 1 : 0;
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* 90-degree dashed reference line */}
+        <line x1={vx} y1={vy} x2={vx} y2={vy - 96} stroke="#94A3B8" strokeWidth="1.6" strokeDasharray="4,4" />
+        <rect x={vx} y={vy - 14} width="14" height="14" fill="none" stroke="#94A3B8" strokeWidth="1.2" />
+        <text x={vx + 6} y={vy - 99} fill="#64748B" fontSize="10.5" fontWeight="600">เส้นอ้างอิง 90°</text>
+        {/* Base horizontal ray + second ray */}
+        <line x1={vx} y1={vy} x2={vx + rayLen} y2={vy} stroke="#0F4C81" strokeWidth="3" strokeLinecap="round" />
+        <line x1={vx} y1={vy} x2={rx} y2={ry} stroke="#0284C7" strokeWidth="3" strokeLinecap="round" />
+        <path d={`M ${vx + arcR} ${vy} A ${arcR} ${arcR} 0 ${largeArc} 0 ${ax} ${ay}`} fill="none" stroke="#D97706" strokeWidth="2.5" />
+        <circle cx={vx} cy={vy} r="4.5" fill="#0F172A" />
+        <text x={vx + 48} y={vy - 24} fill="#B45309" fontSize="13" fontWeight="800">{angleLabel}</text>
+        <rect x="294" y="66" width="126" height="58" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <WrappedText x={357} y={98} maxWidth={112} fontSize={12} fill="#0F172A" fontWeight="700" text={questionLabel} />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'compass_scene') {
+    const maskAllExceptN = str(data.maskDirection, 'none') === 'all_except_N';
+    const cx = 148;
+    const cy = 114;
+    const contentBottom = 186;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <circle cx={cx} cy={cy} r="58" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="2" />
+        <line x1={cx} y1={cy - 44} x2={cx} y2={cy + 44} stroke="#94A3B8" strokeWidth="1.6" strokeDasharray="3,3" />
+        <line x1={cx - 44} y1={cy} x2={cx + 44} y2={cy} stroke="#94A3B8" strokeWidth="1.6" strokeDasharray="3,3" />
+        {/* North arrow */}
+        <polygon points={`${cx},${cy - 44} ${cx - 8},${cy - 22} ${cx + 8},${cy - 22}`} fill="#DC2626" />
+        <polygon points={`${cx},${cy + 44} ${cx - 6},${cy + 24} ${cx + 6},${cy + 24}`} fill="#CBD5E1" />
+        <text x={cx} y={cy - 64} textAnchor="middle" fill="#DC2626" fontSize="12.5" fontWeight="800">เหนือ (N)</text>
+        <text x={cx + 76} y={cy + 4} textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="700">{maskAllExceptN ? '?' : 'ออก (E)'}</text>
+        <text x={cx} y={cy + 74} textAnchor="middle" fill="#475569" fontSize="12" fontWeight="700">{maskAllExceptN ? '?' : 'ใต้ (S)'}</text>
+        <text x={cx - 76} y={cy + 4} textAnchor="middle" fill="#475569" fontSize="12" fontWeight="700">{maskAllExceptN ? '?' : 'ตก (W)'}</text>
+        <rect x="256" y="68" width="164" height="86" rx="10" fill="#EFF6FF" stroke="#0284C7" strokeWidth="1.6" />
+        <text x="338" y="96" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="700">จุดอ้างอิงบนแผนที่</text>
+        <WrappedText x={338} y={120} maxWidth={146} fontSize={11.5} fill="#334155" text="ทิศเหนือ (N) ชี้ขึ้นด้านบน ทิศที่โจทย์ถาม = ?" />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'map_scale_scene') {
+    const scaleRatio = str(data.scaleRatio, '1 : 50,000');
+    const mapDistance = str(data.mapDistance, 'ระยะบนแผนที่');
+    const contentBottom = 166;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <rect x="26" y="46" width="388" height="44" rx="8" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.5" />
+        <text x="220" y="73" textAnchor="middle" fill="#0F4C81" fontSize="14" fontWeight="800">มาตราส่วน {scaleRatio}</text>
+        {/* Alternating cartographic scale bar */}
+        <rect x="46" y="108" width="60" height="14" fill="#0F172A" stroke="#0F172A" />
+        <rect x="106" y="108" width="60" height="14" fill="#FFFFFF" stroke="#0F172A" />
+        <rect x="166" y="108" width="60" height="14" fill="#0F172A" stroke="#0F172A" />
+        <text x="46" y="138" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">0</text>
+        <text x="106" y="138" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">1 ซม.</text>
+        <text x="166" y="138" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">2 ซม.</text>
+        <text x="226" y="138" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">3 ซม.</text>
+        <rect x="256" y="102" width="158" height="48" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <WrappedText x={335} y={120} maxWidth={144} fontSize={11} fill="#92400E" fontWeight="700" text={mapDistance} />
+        <text x="335" y="139" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">ระยะทางจริง = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'contour_scene') {
+    const contentBottom = 178;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Left: tightly spaced contours */}
+        <rect x="22" y="42" width="188" height="126" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+        <ellipse cx="116" cy="96" rx="58" ry="38" fill="none" stroke="#B45309" strokeWidth="1.6" />
+        <ellipse cx="116" cy="96" rx="48" ry="31" fill="none" stroke="#B45309" strokeWidth="1.6" />
+        <ellipse cx="116" cy="96" rx="38" ry="24" fill="none" stroke="#B45309" strokeWidth="1.6" />
+        <ellipse cx="116" cy="96" rx="26" ry="16" fill="none" stroke="#B45309" strokeWidth="1.6" />
+        <text x="116" y="100" textAnchor="middle" fill="#92400E" fontSize="10.5" fontWeight="700">400 ม.</text>
+        <text x="116" y="156" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="700">เส้นชิดกันมาก → ความชัน = ?</text>
+        {/* Right: widely spaced contours */}
+        <rect x="230" y="42" width="188" height="126" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+        <ellipse cx="324" cy="96" rx="68" ry="42" fill="none" stroke="#0284C7" strokeWidth="1.6" />
+        <ellipse cx="324" cy="96" rx="42" ry="26" fill="none" stroke="#0284C7" strokeWidth="1.6" />
+        <ellipse cx="324" cy="96" rx="18" ry="11" fill="none" stroke="#0284C7" strokeWidth="1.6" />
+        <text x="324" y="156" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="700">เส้นห่างกันมาก → ความชัน = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'globe_grid_scene') {
+    const isHorizontal = str(data.focusAxis, 'horizontal') === 'horizontal';
+    const cx = 136;
+    const cy = 112;
+    const r = 56;
+    const contentBottom = 184;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <circle cx={cx} cy={cy} r={r} fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.2" />
+        {/* Horizontal parallels */}
+        <line x1={cx - r} y1={cy} x2={cx + r} y2={cy} stroke={isHorizontal ? '#DC2626' : '#64748B'} strokeWidth={isHorizontal ? '2.6' : '1.4'} />
+        <ellipse cx={cx} cy={cy - 24} rx="49" ry="7" fill="none" stroke={isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
+        <ellipse cx={cx} cy={cy + 24} rx="49" ry="7" fill="none" stroke={isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
+        {/* Vertical meridians */}
+        <line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke={!isHorizontal ? '#DC2626' : '#64748B'} strokeWidth={!isHorizontal ? '2.6' : '1.4'} />
+        <ellipse cx={cx} cy={cy} rx="26" ry={r} fill="none" stroke={!isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={!isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
+        <text x={cx} y={cy - 62} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">ขั้วโลกเหนือ</text>
+        <text x={cx} y={cy + 70} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">ขั้วโลกใต้</text>
+        <rect x="228" y="64" width="190" height="92" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <WrappedText
+          x={323}
+          y={94}
+          maxWidth={172}
+          fontSize={12}
+          fill="#92400E"
+          fontWeight="700"
+          text={isHorizontal ? 'แนวเส้นสีแดงลากแนวนอนรอบโลก' : 'แนวเส้นสีแดงลากแนวตั้งเชื่อมขั้วโลก'}
+        />
+        <text x="323" y="136" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">ชื่อเส้นสมมติ = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'econ_curve_scene') {
+    const priceUp = str(data.priceDirection, 'up') === 'up';
+    const isSupply = str(data.mode, 'demand') === 'supply';
+    const contentBottom = 180;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Price-Quantity Axes */}
+        <line x1="66" y1="48" x2="66" y2="156" stroke="#0F172A" strokeWidth="2.2" />
+        <line x1="66" y1="156" x2="226" y2="156" stroke="#0F172A" strokeWidth="2.2" />
+        <text x="58" y="54" textAnchor="end" fill="#0F4C81" fontSize="11.5" fontWeight="700">ราคา (P)</text>
+        <text x="226" y="172" textAnchor="end" fill="#0F4C81" fontSize="11.5" fontWeight="700">ปริมาณ (Q)</text>
+        {/* Neutral dashed indicator */}
+        <circle cx="146" cy="102" r="5" fill="#0284C7" />
+        <line x1="66" y1="102" x2="146" y2="102" stroke="#94A3B8" strokeDasharray="3,3" />
+        <line x1="146" y1="102" x2="146" y2="156" stroke="#94A3B8" strokeDasharray="3,3" />
+        {/* Price arrow */}
+        <line x1="46" y1={priceUp ? 132 : 76} x2="46" y2={priceUp ? 76 : 132} stroke="#DC2626" strokeWidth="2.8" />
+        <polygon points={priceUp ? '46,66 40,80 52,80' : '46,142 40,128 52,128'} fill="#DC2626" />
+        <rect x="248" y="58" width="172" height="96" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="334" y="84" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">
+          {priceUp ? 'ราคาสินค้าสูงขึ้น (P ↑)' : 'ราคาสินค้าลดลง (P ↓)'}
+        </text>
+        <WrappedText
+          x={334}
+          y={114}
+          maxWidth={154}
+          fontSize={12}
+          fill="#0F172A"
+          fontWeight="800"
+          text={isSupply ? 'ปริมาณเสนอขาย = ?' : 'ปริมาณความต้องการซื้อ = ?'}
+        />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
   // Fallback for legacy cached flow data (never generated for new Math/Science enrichments)
   const steps = Array.isArray(data.steps) && (data.steps as string[]).length > 0
     ? (data.steps as string[]).slice(0, 4)

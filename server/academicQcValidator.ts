@@ -122,7 +122,7 @@ const ALLOWED_ILLUSTRATIONS_BY_SUBJECT: Record<SubjectKey, Set<IllustrationType>
   ]),
   english: new Set(['none', 'english_scene', 'chart_table']),
   thai: new Set(['none', 'thai_reading', 'chart_table']),
-  social: new Set(['none', 'map_timeline', 'chart_table']),
+  social: new Set(['none', 'map_timeline', 'chart_table', 'concept_diagram']),
   aptitude: new Set([
     'none',
     'aptitude_pattern',

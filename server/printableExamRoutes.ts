@@ -7,6 +7,7 @@ import {
 } from '../src/types/exam.ts';
 import type {
   GradeLevel,
+  IllustrationType,
   ProtectedQuestion,
   SubjectKey,
 } from '../src/types/exam.ts';
@@ -45,6 +46,8 @@ export interface PrintableExamQuestionItem {
   question: string;
   choices: [string, string, string, string];
   recommendedSeconds: number;
+  illustration_type: IllustrationType;
+  illustration_data?: Record<string, unknown>;
   correctIndex?: 0 | 1 | 2 | 3;
   explanation?: string;
 }
@@ -372,6 +375,8 @@ export function createPrintableExamRouter(
           question: q.question,
           choices: q.choices,
           recommendedSeconds: q.recommendedSeconds || 60,
+          illustration_type: q.illustration_type ?? 'none',
+          illustration_data: q.illustration_data,
         };
         if (includeKeyNow) {
           base.correctIndex = q.correctIndex;

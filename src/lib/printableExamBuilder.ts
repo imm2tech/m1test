@@ -1,4 +1,4 @@
-import { CHOICE_LABELS, GradeLevel, SUBJECT_MAP, SubjectKey } from '../types/exam';
+import { CHOICE_LABELS, GradeLevel, IllustrationType, SUBJECT_MAP, SubjectKey } from '../types/exam';
 import { getSessionToken } from './sessionToken';
 import { getBangkokDateKey } from './dateUtils';
 
@@ -21,6 +21,8 @@ export interface PrintableQuestionItem {
   question: string;
   choices: [string, string, string, string];
   recommendedSeconds: number;
+  illustration_type?: IllustrationType;
+  illustration_data?: Record<string, unknown>;
   correctIndex?: 0 | 1 | 2 | 3;
   explanation?: string;
 }

@@ -26,6 +26,7 @@ import {
   generatePrintableExamSheet,
 } from '../lib/printableExamBuilder';
 import { buildSmartRevisionPlan } from '../lib/smartRevisionEngine';
+import { QuestionIllustration } from './QuestionIllustration';
 
 interface PrintableExamModalProps {
   open: boolean;
@@ -349,6 +350,14 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                     <p className="mt-1 whitespace-pre-line text-sm text-slate-900 leading-relaxed">
                       {q.question}
                     </p>
+                    {q.illustration_type && q.illustration_type !== 'none' && q.illustration_data && (
+                      <div className="my-2 max-w-md">
+                        <QuestionIllustration
+                          type={q.illustration_type}
+                          data={q.illustration_data}
+                        />
+                      </div>
+                    )}
                     <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-sm text-slate-800">
                       {q.choices.map((choice, idx) => (
                         <div key={idx} className="flex gap-2">

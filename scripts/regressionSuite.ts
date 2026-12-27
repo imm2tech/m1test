@@ -7,6 +7,7 @@ import { SESSION_COOKIE_NAME, createApiRouter } from '../server/routes.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getOrComputeAcademicQcReport,
+  getProtectedQuestionsByIds,
   getQuestionBankAggregateStats,
 } from '../server/secureQuestionStore.ts';
 import { sha256Hex } from '../server/authCrypto.ts';
@@ -86,6 +87,51 @@ async function main(): Promise<void> {
     assert.equal(qc.duplicateQuestions, 0, `Expected 0 duplicates, got ${qc.duplicateQuestions}`);
     assert.equal(qc.blockedFromExamCount, 0, `Expected 0 blocked, got ${qc.blockedFromExamCount}`);
     assert.equal(qc.approvedForExamCount, qc.totalQuestions, 'Not all questions are approved');
+  });
+
+  await runTest('All 4,000 illustrations have 0 empty payloads, 0 answer leaks, and cover visual subjects', () => {
+    const allIds = (
+      db.prepare('SELECT id FROM protected_questions WHERE active = 1').all() as Array<{ id: string }>
+    ).map((r) => r.id);
+    const qs = Array.from(getProtectedQuestionsByIds(db, allIds).values());
+    let emptyDataCount = 0;
+    let leakCount = 0;
+    let mathScienceMissing = 0;
+    let aptitudeWithIll = 0;
+    let socialWithIll = 0;
+    let englishWithIll = 0;
+
+    for (const q of qs) {
+      const hasIll = q.illustration_type && q.illustration_type !== 'none' && Boolean(q.illustration_data);
+      if (q.illustration_type && q.illustration_type !== 'none' && !q.illustration_data) {
+        emptyDataCount += 1;
+      }
+      if ((q.subject === 'math' || q.subject === 'science') && !hasIll) {
+        mathScienceMissing += 1;
+      }
+      if (q.subject === 'aptitude' && hasIll) aptitudeWithIll += 1;
+      if (q.subject === 'social' && hasIll) socialWithIll += 1;
+      if (q.subject === 'english' && hasIll) englishWithIll += 1;
+
+      if (
+        hasIll &&
+        q.illustration_type !== 'english_scene' &&
+        q.illustration_type !== 'thai_reading' &&
+        q.illustration_type !== 'chart_table'
+      ) {
+        const ans = (q.choices?.[q.correctIndex] || '').trim();
+        if (ans.length >= 4 && !q.question.includes(ans) && JSON.stringify(q.illustration_data).includes(ans)) {
+          leakCount += 1;
+        }
+      }
+    }
+
+    assert.equal(emptyDataCount, 0, `Found ${emptyDataCount} illustrations with empty payload`);
+    assert.equal(mathScienceMissing, 0, `Found ${mathScienceMissing} math/science questions missing illustrations`);
+    assert.equal(leakCount, 0, `Found ${leakCount} illustrations leaking exact answer`);
+    assert.ok(aptitudeWithIll >= 150, `Expected >= 150 illustrated aptitude items, got ${aptitudeWithIll}`);
+    assert.ok(socialWithIll >= 25, `Expected >= 25 illustrated social items, got ${socialWithIll}`);
+    assert.ok(englishWithIll >= 55, `Expected >= 55 illustrated english items, got ${englishWithIll}`);
   });
 
   // Boot an ephemeral Express server on port 0 for API & security smoke tests
