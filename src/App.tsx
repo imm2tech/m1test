@@ -4357,6 +4357,9 @@ export default function App() {
                   onResumeSession={handleResumeSession}
                   onSubmitInterruptedSession={(sess) => void handleSubmitInterruptedSession(sess)}
                   onDeleteActiveSession={handleDeleteActiveSession}
+                  onStartRemedialDrill={(title, ids) =>
+                    handleStartTargetedByIds('weak_point', title, ids)
+                  }
                 />
               )}
 

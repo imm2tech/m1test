@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Clock, GraduationCap, Play, ShieldCheck, Target } from 'lucide-react';
+import { Clock, GraduationCap, Play, Printer, ShieldCheck, Target } from 'lucide-react';
 import {
   AppDatabase,
   Difficulty,
@@ -13,6 +13,7 @@ import {
   FullMockBlueprint,
   computeTargetSchoolReadiness,
 } from '../lib/smartRevisionEngine';
+import { PrintableExamModal } from './PrintableExamModal';
 
 interface FullMockPretestArenaProps {
   db: AppDatabase;
@@ -42,6 +43,7 @@ export const FullMockPretestArena: React.FC<FullMockPretestArenaProps> = ({
   onStartConfiguredExam,
 }) => {
   const [selectedId, setSelectedId] = useState<FullMockBlueprint['id']>('general_5subj');
+  const [printModalOpen, setPrintModalOpen] = useState(false);
 
   const selectedBlueprint = useMemo(
     () => FULL_MOCK_BLUEPRINTS.find((b) => b.id === selectedId) ?? FULL_MOCK_BLUEPRINTS[0],
@@ -92,9 +94,19 @@ export const FullMockPretestArena: React.FC<FullMockPretestArenaProps> = ({
             จับเวลาตามโครงสร้างสนามสอบจริง คำนวณคะแนนถ่วงน้ำหนักรายวิชาฝั่งเซิร์ฟเวอร์ และเทียบเกณฑ์โรงเรียนเป้าหมายทันทีหลังส่งกระดาษคำตอบ
           </p>
         </div>
-        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-          <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          <span>ไม่เฉลยระหว่างทำ · ตรวจคะแนนฝั่งเซิร์ฟเวอร์</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+            <span>ไม่เฉลยระหว่างทำ · ตรวจคะแนนฝั่งเซิร์ฟเวอร์</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPrintModalOpen(true)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Printer className="h-3.5 w-3.5 text-[#0F4C81]" />
+            พิมพ์ข้อสอบกระดาษ A4 + OMR
+          </button>
         </div>
       </div>
 
@@ -240,6 +252,14 @@ export const FullMockPretestArena: React.FC<FullMockPretestArenaProps> = ({
           </table>
         </div>
       </div>
+
+      <PrintableExamModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        db={db}
+        defaultPreset={selectedBlueprint.id}
+        defaultGradeLevel={gradeLevel}
+      />
     </section>
   );
 };

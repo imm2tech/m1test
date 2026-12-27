@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
+import {
+  buildSmartRevisionPlan,
+  computeTargetSchoolReadiness,
+} from '../src/lib/smartRevisionEngine';
+import {
+  computeWeeklyProgressTrend,
+  diagnoseExamSession,
+} from '../src/lib/progressDiagnosisEngine';
+import {
+  buildPrintableExamHtml,
+  type PrintableExamSheetResponse,
+} from '../src/lib/printableExamBuilder';
+
+function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
+  return {
+    id,
+    code: `TEST-${id}`,
+    subject,
+    topic,
+    subtopic: topic,
+    difficulty: 'NORMAL',
+    gradeLevel: 'P6',
+    question: `โจทย์ทดสอบ ${id}`,
+    choices: ['ตัวเลือก ก', 'ตัวเลือก ข', 'ตัวเลือก ค', 'ตัวเลือก ง'],
+    hint: 'คำใบ้ทดสอบ',
+    recommendedSeconds: recSec,
+    active: true,
+    illustration_type: 'none',
+  };
+}
+
+function makeMinimalDb(questions: Question[], history: ExamSession[], wrongBook: AppDatabase['wrongBook']): AppDatabase {
+  return {
+    schemaVersion: '3.3.1',
+    profile: {
+      name: 'นักเรียนทดสอบ',
+      grade: 'ป.6',
+      targetSchool: 'โรงเรียนทดสอบ',
+      dailyGoalQuestions: 10,
+      parentPin: '',
+    },
+    questions,
+    activeSessions: [],
+    history,
+    wrongBook,
+    backups: [],
+    cloud: {
+      driveFolderId: null,
+      driveFolderUrl: null,
+      spreadsheetId: null,
+      spreadsheetUrl: null,
+      sourceZipFileId: null,
+      sourceZipUrl: null,
+      lastSyncedAt: null,
+      installedVersion: '3.3.1',
+      installRuns: 0,
+      userEmail: null,
+    },
+    logs: [],
+    lastWatchdog: null,
+    dailyPretest: {
+      defaultCount: 6,
+      reminderEnabled: false,
+      reminderTime: '18:00',
+      currentStreak: 0,
+      longestStreak: 0,
+      lastCompletedDate: null,
+      records: [],
+    },
+    studyPlan: {
+      startDate: '2026-12-01',
+      examDate: '2027-03-01',
+      baseDailyQuestions: 10,
+      autoAdjustWorkload: true,
+      completedMilestones: [],
+    },
+    targetSchools: [],
+    learningResources: [],
+    expansion: {
+      maxCapacity: 50000,
+      pendingQuestions: [],
+      totalGeneratedCount: 0,
+      lastGeneratedAt: null,
+      syncedQuestionIds: [],
+      lastIncrementalSyncAt: null,
+    },
+    adminSecurity: {
+      pinRequired: false,
+      pinHash: '',
+      isDefaultPin: true,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+function runClientEngineTests(): void {
+  console.log('\n[2/2] Running Client Engine & XSS Safeguard Unit Tests...');
+
+  const questions: Question[] = [
+    makeQuestion('q_due', 'math', 'เศษส่วน', 60),
+    makeQuestion('q_slow', 'science', 'ไฟฟ้า', 50),
+    makeQuestion('q_weak_1', 'math', 'ร้อยละ', 60),
+    makeQuestion('q_weak_2', 'math', 'ร้อยละ', 60),
+    makeQuestion('q_fast_wrong', 'english', 'Grammar', 50),
+    makeQuestion('q_skipped', 'thai', 'การอ่าน', 50),
+    makeQuestion('q_social', 'social', 'ภูมิศาสตร์', 50),
+    makeQuestion('q_apt', 'aptitude', 'อนุกรม', 55),
+  ];
+
+  const sessionWeek1: ExamSession = {
+    id: 'sess_w1',
+    mode: 'full_mock',
+    title: 'จำลองสอบสัปดาห์ 1',
+    subjectFilter: 'all',
+    questionIds: ['q_due', 'q_slow', 'q_weak_1', 'q_fast_wrong', 'q_skipped'],
+    attempts: {
+      q_due: {
+        questionId: 'q_due',
+        selectedIndex: 1,
+        isCorrect: false,
+        timeSpentSec: 55,
+        flagged: false,
+        answeredAt: '2026-12-10T08:00:00.000Z',
+      },
+      q_slow: {
+        questionId: 'q_slow',
+        selectedIndex: 0,
+        isCorrect: true,
+        timeSpentSec: 120,
+        flagged: false,
+        answeredAt: '2026-12-10T08:02:00.000Z',
+      },
+      q_weak_1: {
+        questionId: 'q_weak_1',
+        selectedIndex: 2,
+        isCorrect: false,
+        timeSpentSec: 95,
+        flagged: false,
+        answeredAt: '2026-12-10T08:04:00.000Z',
+      },
+      q_fast_wrong: {
+        questionId: 'q_fast_wrong',
+        selectedIndex: 3,
+        isCorrect: false,
+        timeSpentSec: 5,
+        flagged: false,
+        answeredAt: '2026-12-10T08:04:05.000Z',
+      },
+      q_skipped: {
+        questionId: 'q_skipped',
+        selectedIndex: null,
+        skipped: true,
+        isCorrect: false,
+        timeSpentSec: 0,
+        flagged: false,
+        answeredAt: null,
+      },
+    },
+    currentIndex: 4,
+    elapsedSec: 275,
+    timeLimitSec: 3600,
+    perQuestionTargetSec: 60,
+    isPaused: false,
+    status: 'completed',
+    startedAt: '2026-12-10T07:55:00.000Z',
+    updatedAt: '2026-12-10T08:05:00.000Z',
+    completedAt: '2026-12-10T08:05:00.000Z',
+    score: 1,
+    totalQuestions: 5,
+    accuracy: 20,
+    avgTimePerQuestionSec: 55,
+  };
+
+  const wrongBook: AppDatabase['wrongBook'] = {
+    q_due: {
+      questionId: 'q_due',
+      wrongCount: 2,
+      lastWrongAt: '2026-12-08T08:00:00.000Z',
+      lastSelectedIndex: 1,
+      mastered: false,
+      masteredAt: null,
+      note: '',
+      nextReviewAt: '2026-12-09T08:00:00.000Z',
+    },
+  };
+
+  const db = makeMinimalDb(questions, [sessionWeek1], wrongBook);
+
+  // 1. Smart Revision prioritization
+  const plan = buildSmartRevisionPlan(db, 6);
+  assert.equal(plan.isPersonalized, true);
+  assert.ok(plan.questionIds.includes('q_due'), 'Due wrong question must be included');
+  assert.ok(plan.questionIds.includes('q_slow'), 'Slow-response question must be included');
+  assert.ok(plan.questionIds.includes('q_weak_2'), 'Unseen weak-topic question should be included');
+  console.log('  PASS  buildSmartRevisionPlan prioritizes due wrong, slow response, and weak topics');
+
+  // 2. Honest untested Target School Readiness
+  const emptyDb = makeMinimalDb(questions, [], {});
+  const emptyReadiness = computeTargetSchoolReadiness(emptyDb);
+  assert.ok(
+    emptyReadiness.every((r) => r.weightedScorePct === null && r.status === 'untested'),
+    'Untested student must never receive fabricated readiness scores'
+  );
+  console.log('  PASS  computeTargetSchoolReadiness returns honest null scores when untested');
+
+  // 3. Weekly Progress Trend & Post-Exam Diagnosis
+  const weekly = computeWeeklyProgressTrend(db, 8);
+  assert.equal(weekly.points.length, 1);
+  assert.equal(weekly.points[0].sessionsCount, 1);
+
+  const qMap = new Map(questions.map((q) => [q.id, q]));
+  const diag = diagnoseExamSession(sessionWeek1, qMap, wrongBook);
+  assert.equal(diag.correctCount, 1);
+  assert.equal(diag.wrongOrMissedCount, 4);
+  assert.equal(diag.causes.conceptOrCalculation, 1); // q_due
+  assert.equal(diag.causes.timePressure, 1); // q_weak_1 (95s > 81s)
+  assert.equal(diag.causes.rapidCareless, 1); // q_fast_wrong (5s <= 8s)
+  assert.equal(diag.causes.notLearnedOrSkipped, 1); // q_skipped
+  assert.equal(diag.remedialQuestionIds.length, 4);
+  console.log('  PASS  diagnoseExamSession classifies all 4 root causes accurately');
+
+  // 4. Printable HTML XSS escaping
+  const xssSheet: PrintableExamSheetResponse = {
+    ok: true,
+    sheetId: 'PRINT-XSS1',
+    generatedAt: new Date().toISOString(),
+    title: '<script>alert("xss")</script> ชุดทดสอบ',
+    preset: 'custom',
+    gradeLevel: 'P6',
+    examTrack: 'all',
+    totalQuestions: 1,
+    estimatedMinutes: 10,
+    answerKeyIncluded: true,
+    answerKeyAuthorized: true,
+    answerKeyNoticeTh: '',
+    questions: [
+      {
+        number: 1,
+        id: 'q1',
+        code: 'XSS-01',
+        subject: 'math',
+        topic: '<b>เรขาคณิต</b>',
+        subtopic: 'มุม',
+        difficulty: 'NORMAL',
+        gradeLevel: 'P6',
+        question: '<img src=x onerror=alert(1)> 2 + 2 เท่ากับเท่าไร',
+        choices: ['3', '4', '<script>x</script>', '6'],
+        recommendedSeconds: 60,
+        correctIndex: 1,
+        explanation: '<script>steal()</script> 2 + 2 = 4',
+      },
+    ],
+  };
+
+  const html = buildPrintableExamHtml(xssSheet, {
+    studentName: '<script>evil()</script>',
+    targetSchool: 'รร.ทดสอบ',
+    includeOmrSheet: true,
+    includeAnswerKey: true,
+  });
+  assert.ok(!html.includes('<script>'), 'Raw <script> tag must be escaped in printable HTML');
+  assert.ok(!html.includes('<img src=x'), 'Raw <img> tag must be escaped in printable HTML');
+  assert.ok(html.includes('&lt;script&gt;'), 'Escaped script text should remain safely visible');
+  console.log('  PASS  buildPrintableExamHtml escapes all untrusted HTML/XSS vectors');
+}
+
+runClientEngineTests();

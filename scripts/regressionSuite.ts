@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { getAuthDatabase, resetSingletonDbForTests } from '../server/db.ts';
+import { SESSION_COOKIE_NAME, createApiRouter } from '../server/routes.ts';
+import {
+  ensureProtectedQuestionBankSeeded,
+  getOrComputeAcademicQcReport,
+  getQuestionBankAggregateStats,
+} from '../server/secureQuestionStore.ts';
+import { sha256Hex } from '../server/authCrypto.ts';
+
+interface TestResult {
+  name: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+
+const results: TestResult[] = [];
+
+async function runTest(name: string, fn: () => Promise<void> | void): Promise<void> {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`  PASS  ${name} (${Date.now() - t0}ms)`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    results.push({ name, ok: false, ms: Date.now() - t0, error: msg });
+    console.error(`  FAIL  ${name}: ${msg}`);
+  }
+}
+
+function seedTestUserWithSession(
+  db: ReturnType<typeof getAuthDatabase>,
+  opts: { id: string; username: string; email: string; role: 'STUDENT' | 'PARENT' | 'SUPER_ADMIN' }
+): string {
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const rawToken = `tok_${crypto.randomBytes(16).toString('hex')}`;
+  const tokenHash = sha256Hex(rawToken);
+
+  db.prepare(
+    `INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, password_salt, role, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'test_hash', 'test_salt', ?, 'ACTIVE', ?, ?)`
+  ).run(opts.id, opts.username, opts.email, opts.username, opts.role, now, now);
+
+  db.prepare(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(`sess_${crypto.randomBytes(8).toString('hex')}`, opts.id, tokenHash, expiresAt, now, now);
+
+  return rawToken;
+}
+
+async function main(): Promise<void> {
+  console.log('\n[1/2] Running Native Node.js v22 ESM Server & Bank Regression Suite...');
+  resetSingletonDbForTests();
+  const db = getAuthDatabase(':memory:');
+  ensureProtectedQuestionBankSeeded(db);
+
+  await runTest('Question Bank has >= 4,000 active questions across all 6 subjects & P4–P6', () => {
+    const stats = getQuestionBankAggregateStats(db);
+    assert.ok(
+      stats.activeCount >= 4000,
+      `Expected >= 4000 active questions, got ${stats.activeCount}`
+    );
+    for (const subj of ['math', 'science', 'english', 'thai', 'social', 'aptitude'] as const) {
+      assert.ok((stats.bySubject[subj] ?? 0) > 100, `Subject ${subj} count too low`);
+    }
+    for (const grade of ['P4', 'P5', 'P6'] as const) {
+      assert.ok((stats.byGradeLevel[grade] ?? 0) > 500, `Grade ${grade} count too low`);
+    }
+  });
+
+  await runTest('Academic QC report passes with 100% APPROVED, 0 REJECTED, 0 duplicates', () => {
+    const qc = getOrComputeAcademicQcReport(db, true);
+    assert.equal(qc.byStatus.REJECTED, 0, `Expected 0 rejected, got ${qc.byStatus.REJECTED}`);
+    assert.equal(
+      qc.byStatus.REVIEW_REQUIRED,
+      0,
+      `Expected 0 review_required, got ${qc.byStatus.REVIEW_REQUIRED}`
+    );
+    assert.equal(qc.duplicateQuestions, 0, `Expected 0 duplicates, got ${qc.duplicateQuestions}`);
+    assert.equal(qc.blockedFromExamCount, 0, `Expected 0 blocked, got ${qc.blockedFromExamCount}`);
+    assert.equal(qc.approvedForExamCount, qc.totalQuestions, 'Not all questions are approved');
+  });
+
+  // Boot an ephemeral Express server on port 0 for API & security smoke tests
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+  app.use('/api', createApiRouter(db));
+
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const studentToken = seedTestUserWithSession(db, {
+      id: 'reg_student_1',
+      username: 'reg_student',
+      email: 'reg_student@example.com',
+      role: 'STUDENT',
+    });
+    const parentToken = seedTestUserWithSession(db, {
+      id: 'reg_parent_1',
+      username: 'reg_parent',
+      email: 'reg_parent@example.com',
+      role: 'PARENT',
+    });
+    const adminToken = seedTestUserWithSession(db, {
+      id: 'reg_admin_1',
+      username: 'reg_admin',
+      email: 'reg_admin@example.com',
+      role: 'SUPER_ADMIN',
+    });
+
+    await runTest('CSRF guard blocks POST /api/printable-exam/generate without X-Requested-With (403)', async () => {
+      const res = await fetch(`${baseUrl}/api/printable-exam/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset: 'general_5subj', count: 20, includeAnswerKey: true }),
+      });
+      assert.equal(res.status, 403);
+    });
+
+    await runTest('Unauthenticated POST /api/printable-exam/generate returns 401', async () => {
+      const res = await fetch(`${baseUrl}/api/printable-exam/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+        },
+        body: JSON.stringify({ preset: 'general_5subj', count: 20, includeAnswerKey: true }),
+      });
+      assert.equal(res.status, 401);
+    });
+
+    await runTest('STUDENT printable exam strips answer keys for uncompleted questions', async () => {
+      const res = await fetch(`${baseUrl}/api/printable-exam/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Authorization: `Bearer ${studentToken}`,
+        },
+        body: JSON.stringify({
+          preset: 'general_5subj',
+          gradeLevel: 'P6',
+          count: 25,
+          includeAnswerKey: true,
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        ok: boolean;
+        totalQuestions: number;
+        answerKeyIncluded: boolean;
+        answerKeyAuthorized: boolean;
+        questions: Array<{ correctIndex?: number; explanation?: string }>;
+      };
+      assert.equal(data.ok, true);
+      assert.equal(data.totalQuestions, 25);
+      assert.equal(data.answerKeyIncluded, false);
+      assert.equal(data.answerKeyAuthorized, false);
+      assert.ok(
+        data.questions.every((q) => q.correctIndex === undefined && q.explanation === undefined),
+        'Answer keys leaked to student printable sheet!'
+      );
+    });
+
+    await runTest('PARENT printable exam includes verified answer key & explanations', async () => {
+      const res = await fetch(`${baseUrl}/api/printable-exam/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Authorization: `Bearer ${parentToken}`,
+        },
+        body: JSON.stringify({
+          preset: 'gifted_smte',
+          gradeLevel: 'P6',
+          count: 20,
+          includeAnswerKey: true,
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        ok: boolean;
+        totalQuestions: number;
+        answerKeyIncluded: boolean;
+        answerKeyAuthorized: boolean;
+        questions: Array<{ correctIndex?: number; explanation?: string }>;
+      };
+      assert.equal(data.ok, true);
+      assert.equal(data.totalQuestions, 20);
+      assert.equal(data.answerKeyIncluded, true);
+      assert.equal(data.answerKeyAuthorized, true);
+      assert.ok(
+        data.questions.every(
+          (q) =>
+            typeof q.correctIndex === 'number' &&
+            q.correctIndex >= 0 &&
+            q.correctIndex <= 3 &&
+            typeof q.explanation === 'string' &&
+            q.explanation.length > 0
+        ),
+        'Parent printable sheet missing valid answer key/explanation'
+      );
+    });
+
+    await runTest('SUPER_ADMIN GET /api/admin/command/export-csv returns valid CSV', async () => {
+      const res = await fetch(`${baseUrl}/api/admin/command/export-csv`, {
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
+      });
+      assert.equal(res.status, 200);
+      const ct = res.headers.get('content-type') || '';
+      assert.ok(ct.includes('text/csv'), `Expected text/csv, got ${ct}`);
+      const csv = await res.text();
+      assert.ok(csv.length > 20 && csv.includes(','), 'Expected non-empty CSV output');
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    resetSingletonDbForTests();
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(
+    `Server Regression Summary: ${results.length - failed.length}/${results.length} passed.`
+  );
+  if (failed.length > 0) {
+    process.exit(1);
+  }
+}
+
+void main();

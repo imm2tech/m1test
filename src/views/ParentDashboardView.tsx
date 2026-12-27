@@ -70,6 +70,8 @@ import {
   countIntegrityEvidenceItems,
   formatBangkokTimeOnly,
 } from '../components/IntegrityEvidencePanel';
+import { PrintableExamModal } from '../components/PrintableExamModal';
+import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosisPanel';
 
 interface ParentDashboardViewProps {
   db: AppDatabase;
@@ -98,6 +100,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [examDateInput, setExamDateInput] = useState<string>(db.studyPlan.examDate);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [printExamModalOpen, setPrintExamModalOpen] = useState<boolean>(false);
   const [copiedLineSummary, setCopiedLineSummary] = useState<boolean>(false);
   const [expandedEvidenceSessionId, setExpandedEvidenceSessionId] = useState<string | null>(null);
   const [parentHasPin, setParentHasPin] = useState<boolean>(false);
@@ -500,6 +503,14 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
             >
               <FileDown className="h-4 w-4" />
               {exportingPdf ? 'กำลังสร้าง PDF 2 หน้า...' : 'ส่งออกรายงาน PDF (2 หน้า)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintExamModalOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-sm font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+            >
+              <Printer className="h-4 w-4" />
+              พิมพ์ข้อสอบ + เฉลย A4
             </button>
             <button
               type="button"
@@ -1833,8 +1844,18 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
               </form>
             </div>
           </div>
+
+          {/* Weekly Progress Trend & Post-Exam Root-Cause Diagnosis */}
+          <ProgressTrendDiagnosisPanel db={viewDb} />
         </>
       )}
+
+      <PrintableExamModal
+        open={printExamModalOpen}
+        onClose={() => setPrintExamModalOpen(false)}
+        db={viewDb}
+        defaultPreset="general_5subj"
+      />
 
       <ConfirmDialog
         open={Boolean(pendingConfirm)}

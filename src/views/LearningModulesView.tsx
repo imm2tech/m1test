@@ -69,6 +69,7 @@ import {
   countIntegrityEvidenceItems,
 } from '../components/IntegrityEvidencePanel';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
+import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosisPanel';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
@@ -913,6 +914,7 @@ interface ExamHistoryViewProps {
   onResumeSession?: (session: ExamSession) => void;
   onSubmitInterruptedSession?: (session: ExamSession) => void;
   onDeleteActiveSession?: (sessionId: string) => void;
+  onStartRemedialDrill?: (title: string, questionIds: string[]) => void;
 }
 
 export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
@@ -921,6 +923,7 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
   onResumeSession,
   onSubmitInterruptedSession,
   onDeleteActiveSession,
+  onStartRemedialDrill,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(db.history[0]?.id ?? null);
   const [modeFilter, setModeFilter] = useState<string>('all');
@@ -1145,6 +1148,14 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Weekly Progress Trend & Post-Exam Mistake Diagnosis */}
+      <ProgressTrendDiagnosisPanel
+        db={db}
+        questionMap={mergedQuestionMap}
+        selectedSession={effectiveSelectedSession}
+        onStartRemedialDrill={onStartRemedialDrill}
+      />
 
       {trendData.length >= 2 && (
         <div className="rounded-xl border border-slate-200 bg-white p-5">

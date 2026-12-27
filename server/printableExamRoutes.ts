@@ -1,0 +1,412 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  normalizeGradeLevelFilter,
+} from '../src/types/exam.ts';
+import type {
+  GradeLevel,
+  ProtectedQuestion,
+  SubjectKey,
+} from '../src/types/exam.ts';
+import type { DbUserRow } from './db.ts';
+import { sha256Hex } from './authCrypto.ts';
+import {
+  ensureProtectedQuestionBankSeeded,
+  getProtectedQuestionsByIds,
+  selectQuestionsWithShortfallAnalysis,
+} from './secureQuestionStore.ts';
+import {
+  resolveFirebaseBearerPrincipal,
+  type VerifiedExamPrincipal,
+} from './firebaseFirestoreAuthCheck.ts';
+import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+
+export interface PrintableExamRouterOptions {
+  sessionCookieName: string;
+  googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
+  firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+}
+
+interface PrintableReq extends Request {
+  verifiedPrincipal?: VerifiedExamPrincipal;
+}
+
+export interface PrintableExamQuestionItem {
+  number: number;
+  id: string;
+  code: string;
+  subject: SubjectKey;
+  topic: string;
+  subtopic: string;
+  difficulty: string;
+  gradeLevel: GradeLevel;
+  question: string;
+  choices: [string, string, string, string];
+  recommendedSeconds: number;
+  correctIndex?: 0 | 1 | 2 | 3;
+  explanation?: string;
+}
+
+const VALID_SUBJECTS: readonly SubjectKey[] = [
+  'math',
+  'science',
+  'english',
+  'thai',
+  'social',
+  'aptitude',
+] as const;
+
+const VALID_TRACKS = new Set(['all', 'pretest', 'general', 'gifted']);
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function getStudentCompletedQuestionIds(db: DatabaseSync, userId: string): Set<string> {
+  const allowed = new Set<string>();
+  try {
+    const rows = db
+      .prepare(
+        "SELECT question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ? AND status = 'completed'"
+      )
+      .all(userId) as Array<{ question_ids_json: string }>;
+    for (const r of rows) {
+      try {
+        const ids = JSON.parse(r.question_ids_json);
+        if (Array.isArray(ids)) {
+          for (const id of ids) {
+            if (typeof id === 'string') allowed.add(id);
+          }
+        }
+      } catch {
+        // ignore malformed row
+      }
+    }
+  } catch {
+    // table may not exist in minimal unit-test DBs
+  }
+  return allowed;
+}
+
+function buildPresetQuotas(
+  preset: string,
+  count: number
+): Partial<Record<SubjectKey, number>> | undefined {
+  if (preset === 'general_5subj') {
+    const weights: Array<[SubjectKey, number]> = [
+      ['math', 0.25],
+      ['science', 0.25],
+      ['english', 0.2],
+      ['thai', 0.15],
+      ['social', 0.15],
+    ];
+    return allocateQuotas(weights, count);
+  }
+  if (preset === 'gifted_smte') {
+    const weights: Array<[SubjectKey, number]> = [
+      ['math', 0.4],
+      ['science', 0.35],
+      ['english', 0.15],
+      ['aptitude', 0.1],
+    ];
+    return allocateQuotas(weights, count);
+  }
+  if (preset === 'ep_program') {
+    const weights: Array<[SubjectKey, number]> = [
+      ['english', 0.45],
+      ['math', 0.3],
+      ['science', 0.25],
+    ];
+    return allocateQuotas(weights, count);
+  }
+  return undefined;
+}
+
+function allocateQuotas(
+  weights: Array<[SubjectKey, number]>,
+  total: number
+): Partial<Record<SubjectKey, number>> {
+  const quotas: Partial<Record<SubjectKey, number>> = {};
+  let assigned = 0;
+  for (let i = 0; i < weights.length; i += 1) {
+    const [subj, ratio] = weights[i];
+    const q = i === weights.length - 1 ? Math.max(1, total - assigned) : Math.max(1, Math.round(total * ratio));
+    quotas[subj] = q;
+    assigned += q;
+  }
+  // Normalize sum strictly to total
+  while (assigned > total) {
+    const maxKey = weights
+      .map(([s]) => s)
+      .sort((a, b) => (quotas[b] ?? 0) - (quotas[a] ?? 0))[0];
+    if ((quotas[maxKey] ?? 0) <= 1) break;
+    quotas[maxKey] = (quotas[maxKey] ?? 1) - 1;
+    assigned -= 1;
+  }
+  while (assigned < total) {
+    const firstKey = weights[0][0];
+    quotas[firstKey] = (quotas[firstKey] ?? 0) + 1;
+    assigned += 1;
+  }
+  return quotas;
+}
+
+export function createPrintableExamRouter(
+  db: DatabaseSync,
+  options: PrintableExamRouterOptions
+): Router {
+  const router = express.Router();
+  const resolveFirebasePrincipal =
+    options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
+
+  const requireActiveUser = async (
+    req: PrintableReq,
+    res: Response,
+    next: NextFunction
+  ) => {
+    const authHeader = req.headers.authorization;
+    let rawToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+
+    if (!rawToken) {
+      const cookies = parseCookies(req.headers.cookie);
+      rawToken = cookies[options.sessionCookieName] || '';
+    }
+
+    if (!rawToken) {
+      return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนสร้างชุดข้อสอบพิมพ์กระดาษ' });
+    }
+
+    if (rawToken.split('.').length === 3) {
+      try {
+        const principal = await resolveFirebasePrincipal(
+          rawToken,
+          options.googleTokenVerifier ? { tokenVerifier: options.googleTokenVerifier } : undefined
+        );
+        if (principal.status !== 'ACTIVE') {
+          return res.status(403).json({ error: 'บัญชีนี้ยังไม่เปิดใช้งาน' });
+        }
+        req.verifiedPrincipal = principal;
+        return next();
+      } catch {
+        return res.status(401).json({ error: 'โทเค็นยืนยันตัวตนไม่ถูกต้องหรือหมดอายุ' });
+      }
+    }
+
+    const tokenHash = sha256Hex(rawToken);
+    const sessionRow = db
+      .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+      .get(tokenHash) as
+      | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+      | undefined;
+
+    if (
+      !sessionRow ||
+      sessionRow.revoked_at ||
+      new Date(sessionRow.expires_at).getTime() <= Date.now()
+    ) {
+      return res.status(401).json({ error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง' });
+    }
+
+    const userRow = db
+      .prepare('SELECT id, email, display_name, role, status FROM users WHERE id = ?')
+      .get(sessionRow.user_id) as Pick<DbUserRow, 'id' | 'email' | 'display_name' | 'role' | 'status'> | undefined;
+
+    if (!userRow || userRow.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'บัญชีนี้ไม่มีสิทธิ์ใช้งานระบบ' });
+    }
+
+    req.verifiedPrincipal = {
+      id: userRow.id,
+      email: userRow.email,
+      displayName: userRow.display_name,
+      role: userRow.role as VerifiedExamPrincipal['role'],
+      status: 'ACTIVE',
+      authSource: 'sqlite_session',
+    };
+    return next();
+  };
+
+  router.post(
+    '/printable-exam/generate',
+    requireActiveUser,
+    (req: PrintableReq, res: Response) => {
+      ensureProtectedQuestionBankSeeded(db);
+
+      const principal = req.verifiedPrincipal!;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+      const preset = typeof body.preset === 'string' ? body.preset.trim() : 'general_5subj';
+      const rawCount = Number(body.count ?? 25);
+      const count = Number.isFinite(rawCount)
+        ? Math.max(5, Math.min(100, Math.round(rawCount)))
+        : 25;
+
+      const rawSubject = typeof body.subject === 'string' ? body.subject.trim() : 'all';
+      const subject: SubjectKey | 'all' =
+        rawSubject === 'all' || (VALID_SUBJECTS as readonly string[]).includes(rawSubject)
+          ? (rawSubject as SubjectKey | 'all')
+          : 'all';
+
+      const gradeLevel = normalizeGradeLevelFilter(
+        typeof body.gradeLevel === 'string' ? body.gradeLevel : 'P6'
+      );
+
+      const rawTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
+      const examTrack = (VALID_TRACKS.has(rawTrack) ? rawTrack : 'all') as
+        | 'all'
+        | 'pretest'
+        | 'general'
+        | 'gifted';
+
+      const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+      const requestAnswerKey = body.includeAnswerKey !== false;
+
+      const requestedQuestionIds: string[] = Array.isArray(body.questionIds)
+        ? body.questionIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .slice(0, 100)
+        : [];
+
+      let selected: ProtectedQuestion[] = [];
+      if (requestedQuestionIds.length > 0) {
+        const byId = getProtectedQuestionsByIds(db, requestedQuestionIds);
+        for (const id of requestedQuestionIds) {
+          const found = byId.get(id);
+          if (found && found.active !== false) {
+            selected.push(found);
+          }
+          if (selected.length >= count) break;
+        }
+      } else {
+        const quotas = buildPresetQuotas(preset, count);
+        const subjectsFilter = quotas
+          ? (Object.keys(quotas) as SubjectKey[])
+          : subject === 'all'
+            ? undefined
+            : [subject];
+
+        const effectiveTrack =
+          preset === 'gifted_smte' ? 'gifted' : examTrack;
+
+        const result = selectQuestionsWithShortfallAnalysis(db, {
+          mode: 'exam',
+          subject: subjectsFilter && subjectsFilter.length === 1 ? subjectsFilter[0] : 'all',
+          subjects: subjectsFilter,
+          difficulty: 'all',
+          gradeLevel,
+          examTrack: effectiveTrack,
+          count,
+          subjectQuotas: quotas,
+          seenQuestionIds: new Set<string>(),
+          shortfallResolution: 'include_review_repeats',
+        });
+        selected = result.selected;
+      }
+
+      if (selected.length === 0) {
+        return res.status(404).json({
+          error: 'ไม่พบข้อสอบที่ตรงกับเงื่อนไขที่เลือก กรุณาปรับตัวกรองแล้วลองใหม่',
+        });
+      }
+
+      // Role-based Answer Key Safeguard:
+      // PARENT / ADMIN / SUPER_ADMIN always authorized for Answer Keys;
+      // STUDENT may only receive Answer Keys for questions already completed in their own exam history.
+      const isPrivilegedRole =
+        principal.role === 'PARENT' ||
+        principal.role === 'ADMIN' ||
+        principal.role === 'SUPER_ADMIN';
+
+      let answerKeyAuthorized = isPrivilegedRole;
+      let answerKeyNoticeTh = '';
+
+      if (!isPrivilegedRole && requestAnswerKey) {
+        const completedIds = getStudentCompletedQuestionIds(db, principal.id);
+        const allAlreadyCompleted = selected.every((q) => completedIds.has(q.id));
+        if (allAlreadyCompleted) {
+          answerKeyAuthorized = true;
+        } else {
+          answerKeyAuthorized = false;
+          answerKeyNoticeTh =
+            'เพื่อคงมาตรฐานความปลอดภัยข้อสอบ ระบบจะซ่อนแผ่นเฉลยสำหรับข้อที่ยังไม่เคยส่งตรวจ (ผู้ปกครองหรือผู้ดูแลระบบสามารถพิมพ์พร้อมเฉลยแยกหน้าได้ทันที)';
+        }
+      }
+
+      const includeKeyNow = requestAnswerKey && answerKeyAuthorized;
+      const totalSeconds = selected.reduce(
+        (sum, q) => sum + Math.max(40, q.recommendedSeconds || 60),
+        0
+      );
+      const estimatedMinutes = Math.max(10, Math.round(totalSeconds / 60));
+
+      const items: PrintableExamQuestionItem[] = selected.map((q, idx) => {
+        const base: PrintableExamQuestionItem = {
+          number: idx + 1,
+          id: q.id,
+          code: q.code,
+          subject: q.subject,
+          topic: q.topic,
+          subtopic: q.subtopic,
+          difficulty: q.difficulty,
+          gradeLevel: q.gradeLevel ?? 'P6',
+          question: q.question,
+          choices: q.choices,
+          recommendedSeconds: q.recommendedSeconds || 60,
+        };
+        if (includeKeyNow) {
+          base.correctIndex = q.correctIndex;
+          base.explanation = q.explanation;
+        }
+        return base;
+      });
+
+      const presetTitles: Record<string, string> = {
+        general_5subj: 'ชุดข้อสอบจำลองเข้า ม.1 รอบทั่วไป (5 วิชา)',
+        gifted_smte: 'ชุดข้อสอบจำลองเข้า ม.1 ห้องเรียนพิเศษ Gifted / SMTE',
+        ep_program: 'ชุดข้อสอบจำลองเข้า ม.1 ห้องเรียนพิเศษ EP',
+        wrong_book: 'ชุดฝึกซ่อมทบทวนจุดอ่อนเฉพาะบุคคล',
+        custom: 'ชุดข้อสอบฝึกทำลงกระดาษ',
+      };
+
+      const title = rawTitle || presetTitles[preset] || 'ชุดข้อสอบจำลองเตรียมสอบเข้า ม.1';
+
+      return res.json({
+        ok: true,
+        sheetId: `PRINT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+        generatedAt: new Date().toISOString(),
+        title,
+        preset,
+        gradeLevel,
+        examTrack,
+        totalQuestions: items.length,
+        estimatedMinutes,
+        answerKeyIncluded: includeKeyNow,
+        answerKeyAuthorized,
+        answerKeyNoticeTh,
+        questions: items,
+      });
+    }
+  );
+
+  return router;
+}

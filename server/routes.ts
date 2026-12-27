@@ -39,6 +39,7 @@ import { createLearningSuiteRouter } from './learningSuiteRoutes.ts';
 import { createMultiplayerHub } from './multiplayerRoutes.ts';
 import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { createOfflinePackRouter } from './offlinePackRoutes.ts';
+import { createPrintableExamRouter } from './printableExamRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedFirebaseIdToken } from './googleTokenVerify.ts';
@@ -2579,6 +2580,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // Offline Pack & Go Bundler (Summary + Verified Balanced Question Vault Export)
   router.use(
     createOfflinePackRouter(db, {
+      sessionCookieName: SESSION_COOKIE_NAME,
+      googleTokenVerifier: options.googleTokenVerifier,
+      firebasePrincipalResolver: options.firebasePrincipalResolver,
+    })
+  );
+
+  // Printable A4 Exam Sheet + OMR Bubble Sheet + Role-Authorized Answer Key
+  router.use(
+    createPrintableExamRouter(db, {
       sessionCookieName: SESSION_COOKIE_NAME,
       googleTokenVerifier: options.googleTokenVerifier,
       firebasePrincipalResolver: options.firebasePrincipalResolver,
