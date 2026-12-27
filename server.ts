@@ -103,7 +103,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        // Hashed build assets never change: let browsers/CDN keep them so
+        // the free instance is not re-serving multi-MB chunks every visit.
+        setHeaders: (res, filePath) => {
+          if (/\/assets\//.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -117,6 +129,13 @@ async function startServer() {
       `SMART M.1 EXAM MASTER server running on http://0.0.0.0:${PORT} (AUTH_DB_PATH=${getActiveAuthDbPath()})`
     );
   });
+  // Render's proxy reuses upstream connections longer than Node's default
+  // 5s keep-alive; when the proxy sends a request on a socket Node already
+  // closed, users see intermittent 502 Bad Gateway (x-render-routing:
+  // no-deploy) while the process itself never restarts. Keep sockets open
+  // longer than the proxy idle timeout.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   hubHolder.current?.attachWebSocketServer(server);
 
   const gracefulShutdown = () => {

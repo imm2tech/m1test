@@ -54,7 +54,9 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   // Activity monitor (screenshots are large: keep the latest 100 rows total)
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },
   { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000 },
-  { table: 'user_presence' },
+  // user_presence is ephemeral heartbeat state (written every ~15s per
+  // user): mirroring it only burns CPU/network on the free instance and
+  // restoring stale presence after a deploy is wrong, so it is excluded.
   { table: 'anti_speed_alerts', orderBy: 'created_at DESC', maxRows: 1000 },
   // Audit + game records
   { table: 'audit_logs', orderBy: 'timestamp DESC', maxRows: 5000 },
@@ -66,6 +68,15 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
 const DURABLE_TABLE_NAMES = new Set(DURABLE_TABLES.map((s) => s.table));
 const CHUNK_MAX_CHARS = 400_000;
 const DEBOUNCE_MS = 1200;
+// Large/frequently-written tables mirror less often: heartbeat-driven
+// activity/snapshot writes must not queue full-table snapshots back to
+// back on a 0.1-CPU free instance (event-loop stalls -> proxy 502s).
+const TABLE_DEBOUNCE_MS: Record<string, number> = {
+  user_screen_snapshots: 30_000,
+  user_activity_events: 20_000,
+  audit_logs: 10_000,
+  student_seen_questions: 10_000,
+};
 
 export function durableMirrorEnabled(): boolean {
   if (process.env.DURABLE_MIRROR === 'off') return false;
@@ -96,6 +107,31 @@ function decodeValue(value: unknown): unknown {
 
 let mirrorQueue: Promise<void> = Promise.resolve();
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// Tables with a mirror already queued or running, and tables dirtied
+// again while their mirror runs. Without this, frequent writes enqueue
+// unbounded full-table mirrors that backlog and starve request handling.
+const mirrorActive = new Set<string>();
+const mirrorDirtyAgain = new Set<string>();
+
+function enqueueMirror(db: DatabaseSync, spec: DurableTableSpec): void {
+  if (mirrorActive.has(spec.table)) {
+    mirrorDirtyAgain.add(spec.table);
+    return;
+  }
+  mirrorActive.add(spec.table);
+  mirrorQueue = mirrorQueue
+    .then(() => mirrorTableNow(db, spec))
+    .catch((err) => {
+      console.error(
+        `[durable] mirror ${spec.table} failed:`,
+        err instanceof Error ? err.message : err
+      );
+    })
+    .finally(() => {
+      mirrorActive.delete(spec.table);
+      if (mirrorDirtyAgain.delete(spec.table)) enqueueMirror(db, spec);
+    });
+}
 
 function localTableExists(db: DatabaseSync, table: string): boolean {
   const row = db
@@ -103,6 +139,8 @@ function localTableExists(db: DatabaseSync, table: string): boolean {
     .get(table) as { name: string } | undefined;
   return Boolean(row);
 }
+
+const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function mirrorTableNow(db: DatabaseSync, spec: DurableTableSpec): Promise<void> {
   if (!localTableExists(db, spec.table)) return;
@@ -120,7 +158,12 @@ async function mirrorTableNow(db: DatabaseSync, spec: DurableTableSpec): Promise
   const chunks: string[] = [];
   let current: string[] = [];
   let currentChars = 2;
+  let rowsSinceYield = 0;
   for (const row of rows) {
+    if (++rowsSinceYield >= 200) {
+      rowsSinceYield = 0;
+      await yieldEventLoop();
+    }
     const encoded: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
     const json = JSON.stringify(encoded);
@@ -152,14 +195,11 @@ async function mirrorTablePerRow(
   rows: Array<Record<string, unknown>>
 ): Promise<void> {
   const client = getTursoClient();
-  const encodedRows = rows.map((row) => {
-    const encoded: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
-    const json = JSON.stringify(encoded);
-    const rowKey = String(row.id ?? crypto.createHash('sha256').update(json).digest('hex'));
-    const rowHash = crypto.createHash('sha256').update(json).digest('hex');
-    return { rowKey, rowHash, json };
-  });
+  // Snapshot rows are immutable once written (keyed by id): fetch existing
+  // keys first and only stringify/hash rows Turso does not have yet.
+  // Previously every mirror re-stringified and SHA-256 hashed all 40
+  // screenshot rows synchronously, stalling the event loop for seconds
+  // on the free instance and causing intermittent proxy 502s.
   const existingRs = await client.execute({
     sql: 'SELECT row_key, row_hash FROM durable_rows WHERE table_name = ?',
     args: [spec.table],
@@ -170,6 +210,20 @@ async function mirrorTablePerRow(
       String(r.row_hash),
     ])
   );
+  const encodedRows: Array<{ rowKey: string; rowHash: string; json: string }> = [];
+  for (const row of rows) {
+    const rowKey = row.id != null ? String(row.id) : null;
+    if (rowKey && existing.has(rowKey)) {
+      encodedRows.push({ rowKey, rowHash: existing.get(rowKey) as string, json: '' });
+      continue;
+    }
+    const encoded: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
+    const json = JSON.stringify(encoded);
+    const rowHash = crypto.createHash('sha256').update(json).digest('hex');
+    encodedRows.push({ rowKey: rowKey ?? rowHash, rowHash, json });
+    await yieldEventLoop();
+  }
   const now = new Date().toISOString();
   const statements: Array<{ sql: string; args: unknown[] }> = [];
   const currentKeys = new Set(encodedRows.map((r) => r.rowKey));
@@ -204,12 +258,8 @@ export function scheduleDurableMirror(db: DatabaseSync, table: string): void {
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     pendingTimers.delete(table);
-    mirrorQueue = mirrorQueue
-      .then(() => mirrorTableNow(db, spec))
-      .catch((err) => {
-        console.error(`[durable] mirror ${table} failed:`, err instanceof Error ? err.message : err);
-      });
-  }, DEBOUNCE_MS);
+    enqueueMirror(db, spec);
+  }, TABLE_DEBOUNCE_MS[table] ?? DEBOUNCE_MS);
   if (typeof timer.unref === 'function') timer.unref();
   pendingTimers.set(table, timer);
 }
@@ -220,7 +270,7 @@ export async function flushDurableMirror(db: DatabaseSync): Promise<void> {
     clearTimeout(timer);
     const spec = DURABLE_TABLES.find((s) => s.table === table);
     if (spec) {
-      mirrorQueue = mirrorQueue.then(() => mirrorTableNow(db, spec)).catch(() => undefined);
+      enqueueMirror(db, spec);
     }
   }
   pendingTimers.clear();

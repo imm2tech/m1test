@@ -73,6 +73,17 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2}'],
+          // Do not precache heavy lazy chunks: every deploy made each
+          // device re-download ~23 MB through the free instance, which
+          // starved request handling (intermittent 502s). These load on
+          // demand and are runtime-cached by the browser instead.
+          globIgnores: [
+            '**/feature-admin-*.js',
+            '**/feature-game-arena-*.js',
+            '**/feature-parent-*.js',
+            '**/vendor-firebase-*.js',
+            '**/vendor-charts-*.js',
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
