@@ -59,6 +59,7 @@ import { ONET_P6_ENGLISH_80 } from './questionBank/onetP6English80.ts';
 import { CURATED_M1_EXPANSION_120 } from './questionBank/curatedM1Expansion120.ts';
 import { CURATED_M1_EXPANSION_V350_120 } from './questionBank/curatedM1ExpansionV350.ts';
 import { CURATED_M1_EXPANSION_V360_120 } from './questionBank/curatedM1ExpansionV360.ts';
+import { FB_INSPIRED_EXPANSION_150 } from './questionBank/fbInspiredExpansion150.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -199,6 +200,10 @@ function rowToProtectedQuestion(row: ProtectedQuestionRow): ProtectedQuestion {
     answerCheckRule,
     explanation: row.explanation,
     hint: row.hint,
+    hints: (() => {
+      const m = /^ขั้นที่ 1: (.+) \| ขั้นที่ 2: (.+) \| ขั้นที่ 3: (.+)$/.exec(row.hint || '');
+      return m ? ([m[1], m[2], m[3]] as [string, string, string]) : undefined;
+    })(),
     recommendedSeconds: row.recommended_seconds,
     active: Boolean(row.active),
     illustration_type: row.illustration_type || 'none',
@@ -1406,6 +1411,75 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
 
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_6_0_CURATED_M1_EXPANSION_120',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent 2026-12-27 migration: seed 150 original FB-topic-inspired
+  // questions (90 math, 24 science, 24 English, 12 social; P4/P5/P6 x50).
+  // Prompts/numbers/contexts are newly authored, not copied from source
+  // pages. Math/science diagrams are generated answer-free at read time
+  // by questionIllustrationEnricher. Teacher review: 0 items.
+  const fbInspiredApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('FB_INSPIRED_ORIGINAL_150_20261227') as { key: string } | undefined;
+
+  if (!fbInspiredApplied) {
+    const nowIso = new Date().toISOString();
+    const insertFbStmt = db.prepare(`
+      INSERT OR REPLACE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of FB_INSPIRED_EXPANSION_150) {
+        insertFbStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 55,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original FB-topic-inspired item 2026-12-27; answer independently computed; teacher review 0']),
+          q.sourceTag ?? 'FB_INSPIRED_ORIGINAL_20261227',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'FB_INSPIRED_ORIGINAL_150_20261227',
         nowIso
       );
       db.exec('COMMIT');
