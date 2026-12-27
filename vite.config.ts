@@ -10,8 +10,8 @@ export default defineConfig(() => {
   const pkgJson = JSON.parse(
     fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8')
   ) as { version?: string; revision?: string };
-  const appVersion = (pkgJson.version || '3.3.0').trim();
-  const appRevision = (pkgJson.revision || 'rev.08').trim();
+  const appVersion = (pkgJson.version || '3.3.1').trim();
+  const appRevision = (pkgJson.revision || 'rev.09').trim();
   const commitSha =
     process.env.RENDER_GIT_COMMIT ||
     process.env.GITHUB_SHA ||
