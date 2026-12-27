@@ -366,7 +366,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminMsg(null);
     try {
       const res = await adminSetUserStatus(target.id, nextStatus);
-      setManagedUsers((prev) => prev.map((u) => (u.id === target.id ? res.user : u)));
+      setManagedUsers((prev) =>
+        prev.map((u) => (u.id === target.id ? res.user ?? { ...u, status: nextStatus } : u))
+      );
       setAdminMsg(
         nextStatus === 'SUSPENDED'
           ? `ระงับบัญชี @${target.username} และยกเลิกเซสชันทั้งหมดทันทีแล้ว`
@@ -388,7 +390,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminMsg(null);
     try {
       const res = await adminSetUserRole(target.id, nextRole);
-      setManagedUsers((prev) => prev.map((u) => (u.id === target.id ? res.user : u)));
+      setManagedUsers((prev) =>
+        prev.map((u) => (u.id === target.id ? res.user ?? { ...u, role: nextRole } : u))
+      );
       setAdminMsg(`เปลี่ยนบทบาทของ ${target.username} เป็น ${nextRole} เรียบร้อยแล้ว`);
       void refreshAdminServerData();
     } catch (err) {
@@ -456,7 +460,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     setAdminMsg(null);
     try {
       const roleRes = await adminSetUserRole(user.id, 'ADMIN');
-      setManagedUsers((prev) => prev.map((u) => (u.id === user.id ? roleRes.user : u)));
+      setManagedUsers((prev) =>
+        prev.map((u) => (u.id === user.id ? roleRes.user ?? { ...u, role: 'ADMIN' } : u))
+      );
       const permRes = await adminUpdateSecondaryAdminPermissions(user.id, {
         adminLabel,
         permissions,
@@ -504,7 +510,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         changed.push('ชื่อผู้ใช้');
       }
       if (editDisplayName.trim() !== target.displayName) {
-        updatedUser = (await adminUpdateUserDisplayName(target.id, editDisplayName)).user;
+        const displayRes = await adminUpdateUserDisplayName(target.id, editDisplayName);
+        updatedUser = displayRes.user ?? { ...updatedUser, displayName: editDisplayName.trim() };
         changed.push('ชื่อแสดงผล');
       }
       const nextEmail = editEmail.trim().toLowerCase();
@@ -513,11 +520,13 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         changed.push('อีเมล');
       }
       if (isSuperAdmin && !isSelf && editRole !== target.role) {
-        updatedUser = (await adminSetUserRole(target.id, editRole)).user;
+        const roleRes = await adminSetUserRole(target.id, editRole);
+        updatedUser = roleRes.user ?? { ...updatedUser, role: editRole };
         changed.push('บทบาท');
       }
       if (!isSelf && editStatus !== target.status) {
-        updatedUser = (await adminSetUserStatus(target.id, editStatus)).user;
+        const statusRes = await adminSetUserStatus(target.id, editStatus);
+        updatedUser = statusRes.user ?? { ...updatedUser, status: editStatus };
         changed.push('สถานะ');
       }
       if (updatedUser.role === 'STUDENT' && editGrade !== (target.gradeLevel || 'P6')) {

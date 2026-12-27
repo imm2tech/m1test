@@ -13,7 +13,10 @@ export async function signInBasicGoogleForIdToken(): Promise<{
 }> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(firebaseAuth, provider);
+  const result = await signInWithPopup(
+    firebaseAuth as unknown as Parameters<typeof signInWithPopup>[0],
+    provider
+  );
   const idToken = await result.user.getIdToken(true);
   if (!idToken) {
     throw new Error('ไม่สามารถรับ ID Token จาก Google ได้');

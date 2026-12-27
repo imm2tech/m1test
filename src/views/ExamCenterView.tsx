@@ -40,6 +40,7 @@ import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
+import { FullMockPretestArena } from '../components/FullMockPretestArena';
 import { NTUN_SIMULATOR_STRUCTURES } from '../lib/gradePolicy';
 
 interface ExamCenterViewProps {
@@ -702,6 +703,13 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           />
         </div>
       </div>
+
+      {/* Full Mock Pretest 5-Subject Arena & Target School Readiness Estimator */}
+      <FullMockPretestArena
+        db={db}
+        gradeLevel={gradeLevel}
+        onStartConfiguredExam={onStartConfiguredExam}
+      />
 
       {/* Categorized Mock Exam Tracks (Pre-Test / General / Gifted — Original Questions) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">

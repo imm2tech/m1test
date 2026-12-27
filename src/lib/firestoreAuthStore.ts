@@ -449,8 +449,8 @@ export async function adminListUsersFirestore(): Promise<{ users: AuthUser[] }> 
 export async function adminSetUserStatusFirestore(
   userId: string,
   status: AccountStatus
-): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(
+): Promise<{ ok: boolean; user?: AuthUser }> {
+  return apiFetch<{ ok: boolean; user?: AuthUser }>(
     `/api/admin/users/${encodeURIComponent(userId)}/status`,
     { method: 'POST', body: JSON.stringify({ status }) }
   );
@@ -458,8 +458,8 @@ export async function adminSetUserStatusFirestore(
 export async function adminSetUserRoleFirestore(
   userId: string,
   role: UserRole
-): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(
+): Promise<{ ok: boolean; user?: AuthUser }> {
+  return apiFetch<{ ok: boolean; user?: AuthUser }>(
     `/api/admin/users/${encodeURIComponent(userId)}/role`,
     { method: 'POST', body: JSON.stringify({ role }) }
   );
@@ -493,8 +493,8 @@ export async function adminGetSecuritySummaryFirestore(): Promise<AdminSecurityD
 export async function adminUpdateUserDisplayNameFirestore(
   userId: string,
   displayName: string
-): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(
+): Promise<{ ok: boolean; user?: AuthUser }> {
+  return apiFetch<{ ok: boolean; user?: AuthUser }>(
     `/api/admin/users/${encodeURIComponent(userId)}/display-name`,
     { method: 'POST', body: JSON.stringify({ displayName }) }
   );

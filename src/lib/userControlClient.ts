@@ -4,6 +4,7 @@ import {
   firestoreDb,
 } from './firebaseClient';
 import { recordFirestoreRead, recordFirestoreWrite } from './firestoreUsage';
+import { getSessionToken } from './sessionToken';
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
   ForceRefreshMode,
@@ -33,16 +34,26 @@ import {
 const _fsStub = (..._args: unknown[]): never => {
   throw new Error('Firestore removed in phase 3');
 };
-const doc = _fsStub as (...args: unknown[]) => unknown;
-const collection = _fsStub as (...args: unknown[]) => unknown;
-const getDoc = _fsStub as (...args: unknown[]) => Promise<never>;
-const getDocs = _fsStub as (...args: unknown[]) => Promise<never>;
-const setDoc = _fsStub as (...args: unknown[]) => Promise<never>;
-const updateDoc = _fsStub as (...args: unknown[]) => Promise<never>;
-const onSnapshot = _fsStub as (...args: unknown[]) => () => void;
-const serverTimestamp = _fsStub as (...args: unknown[]) => unknown;
-const query = _fsStub as (...args: unknown[]) => unknown;
-const limit = _fsStub as (...args: unknown[]) => unknown;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const doc = _fsStub as (...args: unknown[]) => any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const collection = _fsStub as (...args: unknown[]) => any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const getDoc = _fsStub as (...args: unknown[]) => Promise<any>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const getDocs = _fsStub as (...args: unknown[]) => Promise<any>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const setDoc = _fsStub as (...args: unknown[]) => Promise<any>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const updateDoc = _fsStub as (...args: unknown[]) => Promise<any>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const onSnapshot = _fsStub as (ref: any, onNext: (snap: any) => void, onError?: (err: any) => void) => () => void;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const serverTimestamp = _fsStub as (...args: unknown[]) => any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const query = _fsStub as (...args: unknown[]) => any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const limit = _fsStub as (...args: unknown[]) => any;
 
 function toIsoString(val: unknown): string {
   if (!val) return '';
@@ -438,7 +449,7 @@ export async function adminFetchAllUserControls(): Promise<AdminUserControlsOver
         getDoc(doc(firestoreDb, 'system_config', 'live_control')),
       ]);
       recordFirestoreRead(colSnap.size + 1);
-      colSnap.forEach((docSnap) => {
+      colSnap.forEach((docSnap: { id: string; data: () => unknown }) => {
         const fsRec = normalizeFirestoreUserControl(docSnap.id, docSnap.data() as Record<string, unknown>);
         controls[docSnap.id] = pickFresherUserControl(controls[docSnap.id] ?? null, fsRec);
       });
@@ -659,7 +670,7 @@ export async function adminListSecondaryAdminPermissions(): Promise<
     try {
       const snap = await getDocs(query(collection(firestoreDb, 'admins'), limit(100)));
       recordFirestoreRead(Math.max(1, snap.size));
-      snap.forEach((docSnap) => {
+      snap.forEach((docSnap: { id: string; data: () => unknown }) => {
         const d = docSnap.data() as Record<string, unknown>;
         if (!records[docSnap.id] && (d.adminLabel || d.permissions)) {
           records[docSnap.id] = {

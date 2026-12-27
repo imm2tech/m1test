@@ -664,9 +664,15 @@ export async function importFirestoreBackup(
     for (const u of payload.users || []) {
       const oldUid = String(u.uid || u.id || '');
       if (!oldUid) continue;
-      const hit =
-        (u.username && byName.get(String(u.username).toLowerCase())) ||
-        (u.email && byEmail.get(String(u.email).toLowerCase()));
+      const unameHit =
+        typeof u.username === 'string' && u.username
+          ? byName.get(u.username.toLowerCase())
+          : undefined;
+      const uemailHit =
+        typeof u.email === 'string' && u.email
+          ? byEmail.get(u.email.toLowerCase())
+          : undefined;
+      const hit = unameHit || uemailHit;
       if (hit && hit !== oldUid) uidMap.set(oldUid, hit);
     }
   }

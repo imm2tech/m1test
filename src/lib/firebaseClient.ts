@@ -11,8 +11,15 @@ export const FIRESTORE_DATABASE_ID = 'turso';
 export const firebaseClientConfig = Object.freeze({}) as Record<string, string>;
 
 export const firebaseApp = null;
-export const firebaseAuth: { currentUser: null } = { currentUser: null };
-export const firestoreDb = null;
+export const firebaseAuth: {
+  currentUser: {
+    uid: string;
+    email?: string | null;
+    getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  } | null;
+} = { currentUser: null };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const firestoreDb: any = null;
 
 export enum OperationType {
   CREATE = 'create',

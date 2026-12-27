@@ -68,6 +68,7 @@ import {
   IntegrityEvidencePanel,
   countIntegrityEvidenceItems,
 } from '../components/IntegrityEvidencePanel';
+import { SmartRevisionCard } from '../components/SmartRevisionCard';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
@@ -135,6 +136,8 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
             : 'เริ่มทำชุดประเมินหาจุดอ่อน (10 ข้อ)'}
         </button>
       </div>
+
+      <SmartRevisionCard db={db} onStartTargetedDrill={onStartTargetedDrill} compact />
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-[780px] border-collapse text-left text-sm">

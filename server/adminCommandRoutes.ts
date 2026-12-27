@@ -1159,9 +1159,9 @@ export function createAdminCommandRouter(
   );
 
   // GET /api/admin/command/export-csv
-  router.get('/admin/command/export-csv', requireVerifiedAdmin, (req: AdminCmdReq, res: Response) => {
+  router.get('/admin/command/export-csv', requireVerifiedAdmin, async (req: AdminCmdReq, res: Response) => {
     try {
-      const snapshot = computeCohortSnapshot(db, req.authSessionId);
+      const snapshot = await computeCohortSnapshot(db, req.authSessionId);
       const headers = [
         'ชื่อแสดงผล',
         'ชื่อผู้ใช้',

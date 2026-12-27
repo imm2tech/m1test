@@ -41,6 +41,7 @@ import type { MultiplayerHub } from './multiplayerRoutes.ts';
 import { createOfflinePackRouter } from './offlinePackRoutes.ts';
 import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import type { VerifiedFirebaseIdToken } from './googleTokenVerify.ts';
 import { getTursoUser } from './tursoStore.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
 
@@ -64,7 +65,7 @@ interface RateBucket {
 
 export interface ApiRouterOptions {
   /** Optional override for Google ID token verifier in automated tests */
-  googleTokenVerifier?: unknown;
+  googleTokenVerifier?: (idToken: string) => Promise<VerifiedFirebaseIdToken>;
   /** Optional override for Firebase Bearer principal resolver in automated tests */
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
   /** Optional callback invoked with the MultiplayerHub so server.ts can attach WebSocket upgrades */

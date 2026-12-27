@@ -67,6 +67,7 @@ import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GovernanceBanner } from '../components/GovernanceBanner';
+import { SmartRevisionCard } from '../components/SmartRevisionCard';
 import {
   PET_IMAGE_SRC,
   getLevelInfo,
@@ -810,6 +811,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Automated Daily Smart Revision (Wrong + Slow + Weak Topics) */}
+      <SmartRevisionCard db={db} onStartTargetedDrill={onStartTargetedDrill} />
 
       {/* P3-METRICS & P3-LEARNING: Separated Evidence Breakdown + Single Recommended Next Action */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
