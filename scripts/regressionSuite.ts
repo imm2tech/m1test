@@ -335,6 +335,21 @@ async function main(): Promise<void> {
       assert.equal(fetched.config.targetQuestions, 12);
       assert.equal(fetched.config.rewardCoins, 60);
     });
+
+    await runTest('GET /api/health reports bankReady=true and >= 4,000 active questions', async () => {
+      const res = await fetch(`${baseUrl}/api/health`);
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        ok: boolean;
+        bankReady: boolean;
+        activeQuestions: number;
+        uptimeSec: number;
+      };
+      assert.equal(data.ok, true);
+      assert.equal(data.bankReady, true);
+      assert.ok(data.activeQuestions >= 4000, `Expected >= 4000 activeQuestions, got ${data.activeQuestions}`);
+      assert.ok(typeof data.uptimeSec === 'number' && data.uptimeSec >= 0);
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSingletonDbForTests();

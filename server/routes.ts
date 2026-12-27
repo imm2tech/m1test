@@ -449,8 +449,12 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   const LEGACY_SCHEMA_VERSION = '3.0.5';
 
   router.get('/health', (_req, res) => {
+    const stats = getQuestionBankAggregateStats(db);
     res.json({
       ok: true,
+      bankReady: stats.activeCount > 0,
+      activeQuestions: stats.activeCount,
+      uptimeSec: Math.round(process.uptime()),
       version: serverAppVersion,
       revision: serverAppRevision,
       versionTag: serverVersionTag,

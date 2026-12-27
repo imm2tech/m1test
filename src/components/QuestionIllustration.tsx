@@ -2399,6 +2399,288 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
     );
   }
 
+  if (variant === 'matchstick_scene') {
+    const shapeKind = str(data.shapeKind, 'square') === 'triangle' ? 'triangle' : 'square';
+    const targetStep = str(data.targetStep, 'รูปที่ N');
+    const counts = Array.isArray(data.counts) && (data.counts as number[]).length >= 3
+      ? (data.counts as number[]).slice(0, 3)
+      : shapeKind === 'triangle'
+        ? [3, 5, 7]
+        : [4, 7, 10];
+    const contentBottom = 176;
+    const H = contentBottom + noteBlockH(note);
+    const drawCluster = (ox: number, oy: number, n: number) => {
+      if (shapeKind === 'triangle') {
+        const s = 24;
+        const h = 21;
+        const els: React.ReactNode[] = [];
+        for (let i = 0; i < n; i++) {
+          const x1 = ox + i * s;
+          const x2 = x1 + s;
+          const xm = x1 + s / 2;
+          els.push(
+            <g key={i}>
+              <line x1={x1} y1={oy + h} x2={x2} y2={oy + h} stroke="#B45309" strokeWidth="2.8" strokeLinecap="round" />
+              <line x1={x1} y1={oy + h} x2={xm} y2={oy} stroke="#B45309" strokeWidth="2.8" strokeLinecap="round" />
+              <line x1={xm} y1={oy} x2={x2} y2={oy + h} stroke="#B45309" strokeWidth="2.8" strokeLinecap="round" />
+              <circle cx={xm} cy={oy} r="2.6" fill="#DC2626" />
+              <circle cx={x1} cy={oy + h} r="2.6" fill="#DC2626" />
+              <circle cx={x2} cy={oy + h} r="2.6" fill="#DC2626" />
+            </g>
+          );
+        }
+        return els;
+      }
+      const s = 22;
+      const els: React.ReactNode[] = [];
+      for (let i = 0; i < n; i++) {
+        const x1 = ox + i * s;
+        els.push(
+          <g key={i}>
+            <rect x={x1} y={oy} width={s} height={s} fill="#FEF3C7" fillOpacity="0.45" stroke="#B45309" strokeWidth="2.6" rx="1" />
+            <circle cx={x1} cy={oy} r="2.4" fill="#DC2626" />
+            <circle cx={x1 + s} cy={oy} r="2.4" fill="#DC2626" />
+            <circle cx={x1} cy={oy + s} r="2.4" fill="#DC2626" />
+            <circle cx={x1 + s} cy={oy + s} r="2.4" fill="#DC2626" />
+          </g>
+        );
+      }
+      return els;
+    };
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Step 1 */}
+        <rect x="16" y="44" width="84" height="118" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+        <text x="58" y="64" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">รูปที่ 1</text>
+        {drawCluster(46, 86, 1)}
+        <text x="58" y="146" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="700">{counts[0]} ก้าน</text>
+        {/* Step 2 */}
+        <rect x="108" y="44" width="96" height="118" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+        <text x="156" y="64" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">รูปที่ 2</text>
+        {drawCluster(132, 86, 2)}
+        <text x="156" y="146" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="700">{counts[1]} ก้าน</text>
+        {/* Step 3 */}
+        <rect x="212" y="44" width="112" height="118" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+        <text x="268" y="64" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">รูปที่ 3</text>
+        {drawCluster(232, 86, 3)}
+        <text x="268" y="146" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="700">{counts[2]} ก้าน</text>
+        {/* Target N */}
+        <rect x="334" y="44" width="90" height="118" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" strokeDasharray="5,3" />
+        <WrappedText x={379} y={76} maxWidth={80} fontSize={11.5} fill="#92400E" fontWeight="700" text={targetStep} />
+        <text x="379" y="122" textAnchor="middle" fill="#0F172A" fontSize="22" fontWeight="800">?</text>
+        <text x="379" y="146" textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="700">กี่ก้าน</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'grid_puzzle_scene') {
+    const rows = Math.max(2, Math.min(4, Math.round(num(data.rows, 3))));
+    const cols = Math.max(2, Math.min(4, Math.round(num(data.cols, 3))));
+    const isMagic = Boolean(data.isMagicSquare);
+    const cells = Array.isArray(data.cells) ? (data.cells as string[]) : [];
+    const targetSum = str(data.targetSum, '');
+    const questionBoxText = str(data.questionLabel, isMagic ? 'ค่าในช่อง ? = เท่าไร' : 'นับจำนวนรูปทั้งหมด = ?');
+    const cellSize = rows >= 4 ? 30 : 38;
+    const gridW = cols * cellSize;
+    const gridH = rows * cellSize;
+    const gx = 46;
+    const gy = 54;
+    const contentBottom = Math.max(178, gy + gridH + 22);
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {Array.from({ length: rows }).map((_, r) =>
+          Array.from({ length: cols }).map((__, c) => {
+            const idx = r * cols + c;
+            const label = cells[idx] ?? (isMagic ? '?' : '');
+            const isUnknown = label === '?';
+            return (
+              <g key={`${r}-${c}`}>
+                <rect
+                  x={gx + c * cellSize}
+                  y={gy + r * cellSize}
+                  width={cellSize}
+                  height={cellSize}
+                  fill={isUnknown ? '#FEF3C7' : '#FFFFFF'}
+                  stroke="#0F4C81"
+                  strokeWidth="1.8"
+                />
+                {label && (
+                  <text
+                    x={gx + c * cellSize + cellSize / 2}
+                    y={gy + r * cellSize + cellSize / 2 + 5}
+                    textAnchor="middle"
+                    fill={isUnknown ? '#B45309' : '#0F172A'}
+                    fontSize="14"
+                    fontWeight="800"
+                  >
+                    {label}
+                  </text>
+                )}
+              </g>
+            );
+          })
+        )}
+        <text x={gx + gridW / 2} y={gy + gridH + 16} textAnchor="middle" fill="#475569" fontSize="11" fontWeight="700">
+          ตารางขนาด {rows} × {cols} ช่อง
+        </text>
+        <rect x="218" y="60" width="202" height="96" rx="10" fill="#EFF6FF" stroke="#0284C7" strokeWidth="1.6" />
+        {targetSum && (
+          <text x="319" y="88" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="700">
+            ผลรวมทุกแถว/หลัก = {targetSum}
+          </text>
+        )}
+        <WrappedText
+          x={319}
+          y={targetSum ? 116 : 104}
+          maxWidth={182}
+          fontSize={13}
+          fill="#0F172A"
+          fontWeight="800"
+          text={questionBoxText}
+        />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'cube_net_scene') {
+    const faces = Array.isArray(data.faces) && (data.faces as string[]).length >= 6
+      ? (data.faces as string[]).slice(0, 6)
+      : ['1', '2', '3', '4', '5', '6'];
+    // Cross net: row of 4 (faces[0..3]), top over index 1 (faces[4]), bottom under index 1 (faces[5])
+    const s = 34;
+    const ox = 46;
+    const oy = 84;
+    const coords = [
+      { x: ox, y: oy, lbl: faces[0] },
+      { x: ox + s, y: oy, lbl: faces[1] },
+      { x: ox + s * 2, y: oy, lbl: faces[2] },
+      { x: ox + s * 3, y: oy, lbl: faces[3] },
+      { x: ox + s, y: oy - s, lbl: faces[4] },
+      { x: ox + s, y: oy + s, lbl: faces[5] },
+    ];
+    const contentBottom = 172;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {coords.map((fc, i) => (
+          <g key={i}>
+            <rect x={fc.x} y={fc.y} width={s} height={s} fill={i === 1 ? '#E0F2FE' : '#FFFFFF'} stroke="#0F4C81" strokeWidth="1.8" />
+            <text x={fc.x + s / 2} y={fc.y + s / 2 + 5} textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">
+              {fc.lbl}
+            </text>
+          </g>
+        ))}
+        <rect x="220" y="58" width="200" height="92" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="320" y="88" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">พับขึ้นเป็นลูกบาศก์ 6 หน้า</text>
+        <text x="320" y="118" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">หน้าตรงข้ามกัน = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'triangle_count_scene') {
+    const segments = Math.max(2, Math.min(6, Math.round(num(data.segments, 4))));
+    const apexX = 140;
+    const apexY = 52;
+    const baseY = 152;
+    const baseLeft = 44;
+    const baseRight = 236;
+    const step = (baseRight - baseLeft) / segments;
+    const contentBottom = 178;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <polygon points={`${apexX},${apexY} ${baseLeft},${baseY} ${baseRight},${baseY}`} fill="#E0F2FE" fillOpacity="0.6" stroke="#0F4C81" strokeWidth="2.2" />
+        {Array.from({ length: segments - 1 }).map((_, idx) => {
+          const bx = baseLeft + (idx + 1) * step;
+          return <line key={idx} x1={apexX} y1={apexY} x2={bx} y2={baseY} stroke="#0284C7" strokeWidth="1.8" />;
+        })}
+        {Array.from({ length: segments }).map((_, idx) => {
+          const cx = baseLeft + (idx + 0.5) * step;
+          return (
+            <text key={idx} x={cx} y={baseY + 15} textAnchor="middle" fill="#475569" fontSize="10.5" fontWeight="700">
+              {idx + 1}
+            </text>
+          );
+        })}
+        <rect x="256" y="64" width="164" height="84" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="338" y="92" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="700">ฐานแบ่งเป็น {segments} ช่องย่อย</text>
+        <text x="338" y="122" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">สามเหลี่ยมทั้งหมด = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'dice_scene') {
+    const topFace = str(data.topFace, '?');
+    const frontFace = str(data.frontFace, '?');
+    const rightFace = str(data.rightFace, '?');
+    const contentBottom = 178;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Isometric standard die */}
+        <polygon points="122,56 174,80 122,104 70,80" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="2" />
+        <polygon points="70,80 122,104 122,158 70,134" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2" />
+        <polygon points="174,80 122,104 122,158 174,134" fill="#BAE6FD" stroke="#0F4C81" strokeWidth="2" />
+        <text x="122" y="85" textAnchor="middle" fill="#0F172A" fontSize="15" fontWeight="800">{topFace}</text>
+        <text x="96" y="124" textAnchor="middle" fill="#0F4C81" fontSize="15" fontWeight="800">{frontFace}</text>
+        <text x="148" y="124" textAnchor="middle" fill="#0F4C81" fontSize="15" fontWeight="800">{rightFace}</text>
+        <text x="122" y="172" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">ด้านล่าง / ด้านที่ซ่อน = ?</text>
+        <rect x="206" y="60" width="214" height="94" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="313" y="88" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">ลูกเต๋ามาตรฐาน (แต้ม 1–6)</text>
+        <text x="313" y="112" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="600">ผลรวม 2 ด้านตรงข้าม = 7</text>
+        <text x="313" y="138" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">แต้มด้านที่โจทย์ถาม = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'budget_scene') {
+    const totalLabel = str(data.totalLabel, 'รายรับรวมในโจทย์');
+    const spentLabel = str(data.spentLabel, 'รายจ่ายที่ระบุ');
+    const remainLabel = str(data.remainLabel, 'เงินออม / เหลือ = ?');
+    const spentRatio = Math.max(0.25, Math.min(0.75, num(data.spentRatio, 0.6)));
+    const barW = 376;
+    const spentW = Math.round(barW * spentRatio);
+    const remainW = barW - spentW;
+    const contentBottom = 166;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Total top bracket */}
+        <line x1="32" y1="62" x2="408" y2="62" stroke="#0F4C81" strokeWidth="1.8" />
+        <line x1="32" y1="58" x2="32" y2="68" stroke="#0F4C81" strokeWidth="1.8" />
+        <line x1="408" y1="58" x2="408" y2="68" stroke="#0F4C81" strokeWidth="1.8" />
+        <text x="220" y="54" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="800">{totalLabel}</text>
+        {/* Proportional stacked bar */}
+        <rect x="32" y="74" width={spentW} height="48" rx="6" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.8" />
+        <WrappedText x={32 + spentW / 2} y={102} maxWidth={Math.max(70, spentW - 12)} fontSize={11.5} fill="#0F4C81" fontWeight="700" text={spentLabel} />
+        <rect x={32 + spentW} y="74" width={remainW} height="48" rx="6" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" strokeDasharray="5,3" />
+        <WrappedText x={32 + spentW + remainW / 2} y={102} maxWidth={Math.max(70, remainW - 10)} fontSize={11.5} fill="#92400E" fontWeight="800" text={remainLabel} />
+        <text x="220" y="148" textAnchor="middle" fill="#475569" fontSize="11.5" fontWeight="600">
+          รายรับรวม = รายจ่าย + เงินออม/คงเหลือ → คำนวณส่วนที่ถาม = ?
+        </text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
   // Fallback for legacy cached flow data (never generated for new Math/Science enrichments)
   const steps = Array.isArray(data.steps) && (data.steps as string[]).length > 0
     ? (data.steps as string[]).slice(0, 4)

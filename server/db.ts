@@ -614,6 +614,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_assignments_active_created ON daily_assignments(active, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_assignment_subs_assignment ON assignment_submissions(assignment_id);
     CREATE INDEX IF NOT EXISTS idx_assignment_subs_student ON assignment_submissions(student_id);
+    CREATE INDEX IF NOT EXISTS idx_user_presence_seen ON user_presence(last_seen_at DESC);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables

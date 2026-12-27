@@ -13,6 +13,7 @@ import {
   type PrintableExamSheetResponse,
 } from '../src/lib/printableExamBuilder';
 import { buildDailyAutopilotPlan } from '../src/lib/dailyAutopilotEngine';
+import { buildReadinessCoachSummary } from '../src/lib/readinessCoachEngine';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -297,6 +298,15 @@ function runClientEngineTests(): void {
   assert.equal(midDayPlan.completedCount, 1);
   assert.equal(midDayPlan.nextStep?.id, 'smart_revision');
   console.log('  PASS  buildDailyAutopilotPlan queues 3 daily missions, switches weekend mock, and advances automatically');
+
+  // 6. Readiness Coach countdown, 7-day velocity & high-ROI weak topic detection
+  const coachNow = new Date('2026-12-12T09:00:00+07:00');
+  const coach = buildReadinessCoachSummary(db, coachNow);
+  assert.equal(coach.daysUntilExam, 79, 'Days between 2026-12-12 and 2027-03-01 should be 79');
+  assert.equal(coach.questionsLast7Days, 5, 'Should count all 5 answered/skipped items from recent 7 days');
+  assert.equal(coach.activeDaysLast7, 1);
+  assert.ok(coach.weeklyPacePct > 0 && coach.weeklyPacePct <= 100);
+  console.log('  PASS  buildReadinessCoachSummary computes exam countdown, 7-day pace, and high-ROI targets');
 }
 
 runClientEngineTests();

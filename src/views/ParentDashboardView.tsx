@@ -72,6 +72,7 @@ import {
 } from '../components/IntegrityEvidencePanel';
 import { PrintableExamModal } from '../components/PrintableExamModal';
 import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosisPanel';
+import { buildDailyAutopilotPlan } from '../lib/dailyAutopilotEngine';
 
 interface ParentDashboardViewProps {
   db: AppDatabase;
@@ -248,6 +249,8 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     () => computeTimeframeReport(viewDb.history, timeframe),
     [viewDb.history, timeframe]
   );
+
+  const childAutopilot = useMemo(() => buildDailyAutopilotPlan(viewDb), [viewDb]);
 
   const subjectChartData = analytics.subjectStats.map((s) => ({
     วิชา: s.nameTh,
@@ -731,6 +734,65 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         </div>
       ) : (
         <>
+          {/* Parent Oversight: Today's 3-Step Autopilot Routine Progress */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-[#0F4C81]">
+                    ภารกิจอัตโนมัติวันนี้ของ {viewDb.profile.name}
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                    เสร็จแล้ว {childAutopilot.completedCount}/{childAutopilot.totalSteps} ด่าน
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-500">{childAutopilot.dateKey}</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  {childAutopilot.allCompleted
+                    ? `ยอดเยี่ยม! ${viewDb.profile.name} ทำภารกิจครบทั้ง 3 ด่านประจำ${childAutopilot.dayNameTh}แล้ว`
+                    : `ด่านถัดไป: ${childAutopilot.nextStep?.titleTh ?? 'เริ่มภารกิจวันนี้'} (เหลืออีก ~${childAutopilot.totalRemainingMinutes} นาที)`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintExamModalOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 print:hidden"
+              >
+                <Printer className="h-3.5 w-3.5 text-[#0F4C81]" />
+                พิมพ์ใบงานเสริม A4
+              </button>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {childAutopilot.steps.map((step, idx) => (
+                <div
+                  key={step.id}
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                    step.completed
+                      ? 'border-emerald-200 bg-emerald-50/50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50/50 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      ด่าน {idx + 1}: {step.titleTh}
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        step.completed ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {step.completed ? 'เสร็จแล้ว ✓' : 'รอทำ'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{step.subtitleTh}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Timeframe Switcher (Daily / Weekly / Monthly) */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5">
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">

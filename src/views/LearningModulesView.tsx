@@ -264,6 +264,7 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   const [filter, setFilter] = useState<
     'due' | 'pending' | 'wrong_only' | 'unknown_only' | 'not_learned_yet' | 'mastered' | 'all'
   >('due');
+  const [subjectFilter, setSubjectFilter] = useState<'all' | SubjectKey>('all');
   const [lessonModal, setLessonModal] = useState<{
     lessons: TopicMiniLesson[];
     reason: 'not_learned_yet' | 'unknown' | 'review';
@@ -352,7 +353,7 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
   ).length;
   const notLearnedCount = notLearnedEntries.length;
 
-  const visible = entries.filter((e) => {
+  const statusFiltered = entries.filter((e) => {
     if (filter === 'due') return dueIdSet.has(e.question.id);
     if (filter === 'pending') return !e.entry.mastered;
     if (filter === 'wrong_only') return !isNotLearnedEntry(e.entry) && e.entry.entryReason !== 'unknown';
@@ -361,6 +362,24 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
     if (filter === 'mastered') return e.entry.mastered;
     return true;
   });
+
+  const subjectCounts = useMemo(() => {
+    const counts: Partial<Record<SubjectKey, number>> = {};
+    for (const item of statusFiltered) {
+      counts[item.question.subject] = (counts[item.question.subject] ?? 0) + 1;
+    }
+    return counts;
+  }, [statusFiltered]);
+
+  const visible = useMemo(
+    () =>
+      subjectFilter === 'all'
+        ? statusFiltered
+        : statusFiltered.filter((e) => e.question.subject === subjectFilter),
+    [statusFiltered, subjectFilter]
+  );
+
+  const visibleRetestIds = useMemo(() => visible.map((v) => v.question.id), [visible]);
 
   // Load authorized post-submission review details from server on demand for visible wrong items
   useEffect(() => {
@@ -466,6 +485,55 @@ export const WrongBookView: React.FC<WrongBookViewProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Subject Filter + 1-Click Filtered Remediation */}
+      {entries.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-slate-500 mr-1">กรองรายวิชา:</span>
+            <button
+              type="button"
+              onClick={() => setSubjectFilter('all')}
+              className={`min-h-[32px] rounded-md border px-2.5 py-1 text-xs font-medium ${
+                subjectFilter === 'all'
+                  ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81] font-semibold'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              ทุกวิชา ({statusFiltered.length})
+            </button>
+            {SUBJECTS.map((s) => {
+              const cnt = subjectCounts[s.key] ?? 0;
+              if (cnt === 0 && subjectFilter !== s.key) return null;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSubjectFilter(s.key)}
+                  className={`min-h-[32px] rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    subjectFilter === s.key
+                      ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81] font-semibold'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {s.nameTh} ({cnt})
+                </button>
+              );
+            })}
+          </div>
+
+          {subjectFilter !== 'all' && visibleRetestIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onStartWrongRetest(visibleRetestIds)}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              ซ่อมเฉพาะ{SUBJECT_MAP[subjectFilter].nameTh} ({visibleRetestIds.length} ข้อ)
+            </button>
+          )}
+        </div>
+      )}
 
       {notLearnedCount > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">

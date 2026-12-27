@@ -63,6 +63,12 @@ type ConceptVariant =
   | 'motion'
   | 'percent_scene'
   | 'photosynthesis'
+  | 'matchstick_scene'
+  | 'grid_puzzle_scene'
+  | 'cube_net_scene'
+  | 'triangle_count_scene'
+  | 'dice_scene'
+  | 'budget_scene'
   | 'food_chain'
   | 'water_cycle'
   | 'length_scene'
@@ -1684,6 +1690,79 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 2a) Matchstick / Toothpick geometric sequences
+  if (has(q.question, 'ไม้ขีด', 'ไม้จิ้มฟัน')) {
+    const isTri = has(q.question, 'สามเหลี่ยม');
+    const targetM = q.question.match(/(\d+)\s*(?:รูป|ขั้น)/g);
+    const lastTarget = targetM && targetM.length > 0 ? targetM[targetM.length - 1] : 'รูปที่ N';
+    return concept(
+      isTri ? 'แบบรูปไม้ขีดสร้างรูปสามเหลี่ยมต่อกัน' : 'แบบรูปไม้จิ้มฟันสร้างรูปสี่เหลี่ยมต่อกัน',
+      'matchstick_scene',
+      {
+        shapeKind: isTri ? 'triangle' : 'square',
+        counts: isTri ? [3, 5, 7] : [4, 7, 10],
+        targetStep: lastTarget,
+        note: 'สังเกตจำนวนก้านที่เพิ่มขึ้นทีละรูป → หาจำนวนก้านทั้งหมด = ?',
+      }
+    );
+  }
+
+  // 2b) Cube Cross Net (+ net folded into cube)
+  if (has(q.question, 'แผ่นกระดาษรูปกากบาท', 'พับเป็นลูกบาศก์')) {
+    const numsInQ = q.question.match(/\b[1-6]\b/g) ?? [];
+    const uniqueFaces = Array.from(new Set(numsInQ)).slice(0, 6);
+    const faces = uniqueFaces.length === 6 ? uniqueFaces : ['1', '2', '3', '4', '5', '6'];
+    return concept('แผ่นคลี่รูปกากบาท (+) พับเป็นลูกบาศก์', 'cube_net_scene', {
+      faces,
+      note: 'ไล่พับแต่ละหน้าขึ้นตั้งฉากจากฐานกลางเพื่อหาหน้าตรงข้าม = ?',
+    });
+  }
+
+  // 2c) Standard Dice opposite faces
+  if (has(q.question, 'ลูกเต๋ามาตรฐาน') || (has(q.question, 'ลูกเต๋า') && has(q.question, 'ตรงข้าม', 'แต้ม'))) {
+    const topM = q.question.match(/(?:ด้านบน|หงาย|ออกแต้ม)\s*(?:ออกแต้ม\s*)?([1-6])/);
+    return concept('ลูกเต๋ามาตรฐาน (หน้าตรงข้ามรวมกันได้ 7)', 'dice_scene', {
+      topFace: topM ? topM[1] : '?',
+      frontFace: '?',
+      rightFace: '?',
+      note: 'หน้าตรงข้ามของลูกเต๋ามาตรฐานรวมกันได้ 7 เสมอ → หน้าตรงข้าม = ?',
+    });
+  }
+
+  // 2d) Subdivided Triangle Counting
+  if (has(q.question, 'สามเหลี่ยมใหญ่') && has(q.question, 'แบ่งฐานออกเป็น')) {
+    const segM = q.question.match(/แบ่งฐานออกเป็น\s*(\d+)\s*ส่วน/);
+    const segments = segM ? Number(segM[1]) : 4;
+    return concept('การนับจำนวนรูปสามเหลี่ยมอย่างเป็นระบบ', 'triangle_count_scene', {
+      segments,
+      note: 'นับสามเหลี่ยมขนาด 1 ช่อง, 2 ช่อง, ... รวมกันทั้งหมด = ?',
+    });
+  }
+
+  // 2e) Grid Counting & Magic Square
+  if (has(q.question, 'จัตุรัสกล', 'ตารางขนาด 3 × 3', 'ตารางขนาด 3x3', 'ตารางขนาด 4 × 4', 'เส้นทางสั้นที่สุดบนตาราง')) {
+    const isMagic = has(q.question, 'จัตุรัสกล');
+    const dimM = q.question.match(/(\d)\s*[×xX]\s*(\d)/);
+    const rows = dimM ? Number(dimM[1]) : 3;
+    const cols = dimM ? Number(dimM[2]) : 3;
+    const sumM = q.question.match(/เท่ากับ\s*(\d+)/);
+    return concept(
+      isMagic ? 'ตารางจัตุรัสกล (Magic Square)' : `ตารางขนาด ${rows} × ${cols} ช่อง`,
+      'grid_puzzle_scene',
+      {
+        rows,
+        cols,
+        isMagicSquare: isMagic,
+        targetSum: isMagic ? (sumM ? sumM[1] : '15') : '',
+        cells: isMagic ? ['?', '?', '?', '?', '?', '?', '?', '?', '?'] : [],
+        questionLabel: isMagic ? 'ค่าในช่องที่โจทย์ถาม = ?' : 'จำนวนรูป/เส้นทางทั้งหมด = ?',
+        note: isMagic
+          ? 'ผลบวกทุกแถว ทุกหลัก และเส้นทแยงมุมเท่ากันทั้งหมด → ช่องที่ถาม = ?'
+          : 'นับแยกทีละขนาด (1×1, 2×2, 3×3) อย่างเป็นระบบไม่ให้ซ้ำหรือตกหล่น',
+      }
+    );
+  }
+
   // 2) 3D Painted Cube / Grid Cube (e.g. "ลูกบาศก์ขนาด 3×3×3") — require explicit 3D cube wording
   const hasCubeWord = has(q.question, 'ลูกบาศก์', 'ทรงสี่เหลี่ยมมุมฉาก', 'กล่องสี่เหลี่ยม', 'ลูกเต๋า');
   const cubeM = hasCubeWord ? q.question.match(/(\d+)\s*[×xX*]\s*(\d+)\s*[×xX*]\s*(\d+)/) : null;
@@ -1707,9 +1786,9 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
 
   // 3) Compass / Direction reasoning
   if (has(q.question, 'ทิศเหนือ', 'ทิศใต้', 'ทิศตะวันออก', 'ทิศตะวันตก', 'เข็มทิศ', 'ตามเข็มนาฬิกา', 'ทวนเข็มนาฬิกา')) {
-    const hideEast = has(q.question, 'ทิศตะวันออกจะอยู่ด้านใด', 'หันไปทางทิศใด', 'อยู่ทางทิศใด');
+    const hideEast = has(q.question, 'ทิศตะวันออกจะอยู่ด้านใด', 'หันไปทางทิศใด', 'อยู่ทางทิศใด', 'มือขวา', 'ด้านขวามือ', 'ทิศใด');
     return concept('เข็มทิศและการหมุนทิศทาง', 'compass_scene', {
-      highlightStart: has(q.question, 'ทิศเหนือ') ? 'N' : 'N',
+      highlightStart: 'N',
       maskDirection: hideEast ? 'all_except_N' : 'none',
       note: 'อ้างอิงทิศเหนือ (N) ด้านบน แล้วหมุนตามเงื่อนไขในโจทย์ → ทิศปลายทาง = ?',
     });
@@ -1744,8 +1823,6 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
 }
 
 function enrichSocial(q: Q): EnrichedIllustration | null {
-  const t = `${q.topic} ${q.subtopic} ${q.question}`;
-
   // 1) Map Scale (มาตราส่วน 1 : 50,000)
   const scaleM = q.question.match(/1\s*:\s*([\d,]+)/);
   if (scaleM || has(q.question, 'มาตราส่วน')) {
@@ -1765,10 +1842,10 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
-  // 3) Compass & Map Directions
-  if (has(q.question, 'สัญลักษณ์ทิศเหนือ', 'เข็มทิศ', 'ทิศเหนือชี้ขึ้น', 'ทิศตะวันออกเฉียง', 'ทิศตะวันตกเฉียง')) {
-    const asksDir = has(q.question, 'ด้านใด', 'ทิศใด');
-    return concept('สัญลักษณ์ทิศบนแผนที่มาตรฐาน', 'compass_scene', {
+  // 3) Compass & Map Directions (including facing North/East questions)
+  if (has(q.question, 'สัญลักษณ์ทิศเหนือ', 'เข็มทิศ', 'ทิศเหนือชี้ขึ้น', 'ทิศตะวันออกเฉียง', 'ทิศตะวันตกเฉียง', 'หันหน้าไปทางทิศ', 'หันหน้าเข้าหาดวงอาทิตย์')) {
+    const asksDir = has(q.question, 'ด้านใด', 'ทิศใด', 'มือขวา', 'ด้านขวามือ', 'มือซ้าย');
+    return concept('สัญลักษณ์ทิศและเข็มทิศมาตรฐาน', 'compass_scene', {
       highlightStart: 'N',
       maskDirection: asksDir ? 'all_except_N' : 'none',
       note: 'เมื่อทิศเหนือ (N) ชี้ขึ้นด้านบน ให้ระบุตำแหน่งทิศที่โจทย์ถาม = ?',
@@ -1793,6 +1870,23 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
       priceDirection: priceUp ? 'up' : 'down',
       mode: has(q.question, 'อุปทาน') ? 'supply' : 'demand',
       note: 'สังเกตทิศทางราคา (P) ในโจทย์ แล้ววิเคราะห์การเปลี่ยนแปลงของปริมาณ (Q) = ?',
+    });
+  }
+
+  // 6) Household Income / Expense / Savings Economics Bar
+  if (has(q.question, 'รายได้', 'ค่าขนม') && has(q.question, 'บาท') && has(q.question, 'ใช้จ่าย', 'ซื้อ', 'ออม')) {
+    const amounts = [...q.question.matchAll(/(\d[\d,]*)\s*บาท/g)].map((m) => m[1]);
+    const incomeStr = amounts[0] ? `รายรับ ${amounts[0]} บาท` : 'รายรับรวมในโจทย์';
+    const spentStr = amounts[1] ? `รายจ่าย ${amounts[1]} บาท` : 'รายจ่ายตามโจทย์';
+    const incNum = amounts[0] ? Number(amounts[0].replace(/,/g, '')) : 0;
+    const spNum = amounts[1] ? Number(amounts[1].replace(/,/g, '')) : 0;
+    const ratio = incNum > 0 && spNum > 0 && spNum < incNum ? spNum / incNum : 0.62;
+    return concept('แผนภาพวางแผนรายรับ–รายจ่ายและเงินออม', 'budget_scene', {
+      totalLabel: incomeStr,
+      spentLabel: spentStr,
+      remainLabel: 'ส่วนที่โจทย์ถาม = ?',
+      spentRatio: ratio,
+      note: 'แยกส่วนรายรับ รายจ่ายจำเป็น และเงินออมตามเงื่อนไขโจทย์ก่อนคำนวณ',
     });
   }
 
@@ -1831,17 +1925,17 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
 
 function enrichThai(q: Q): EnrichedIllustration | null {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
-  if (!has(t, 'อ่านประกาศ', 'อ่านป้าย', 'ป้ายประกาศ', 'ป้ายโฆษณา', 'ข้อความต่อไปนี้')) {
+  if (!has(t, 'อ่านประกาศ', 'อ่านป้าย', 'ป้ายประกาศ', 'ป้ายโฆษณา', 'ข้อความต่อไปนี้', 'บทความ:', 'ข้อความ:')) {
     return null;
   }
-  const quoteMatch = q.question.match(/[“"]([^”"]{24,360})[”"]/);
+  const quoteMatch = q.question.match(/[“"']([^”"']{26,360})[”"']/);
   if (!quoteMatch) return null;
   return {
     type: 'thai_reading',
     data: {
-      title: 'ข้อความ / ประกาศจากโจทย์',
+      title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา') ? 'ป้ายประกาศ / ข้อความจากโจทย์' : 'ข้อความสำหรับอ่านจับใจความ',
       passage: clip(quoteMatch[1].trim(), 220),
-      note: 'อ่านใจความสำคัญและเงื่อนไขในประกาศให้ครบก่อนตอบ',
+      note: 'อ่านใจความสำคัญและเงื่อนไขในกรอบข้อความให้ครบก่อนตอบ',
       caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
     },
   };

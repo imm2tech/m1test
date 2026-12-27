@@ -69,6 +69,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
 import { DailyAutopilotCard } from '../components/DailyAutopilotCard';
+import { ReadinessCoachBar } from '../components/ReadinessCoachBar';
 import {
   PET_IMAGE_SRC,
   getLevelInfo,
@@ -828,6 +829,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             : undefined
         }
       />
+
+      {/* Exam-Day Countdown & Study Velocity Coach */}
+      <ReadinessCoachBar db={db} onStartTargetedDrill={onStartTargetedDrill} />
 
       {/* Automated Daily Smart Revision (Wrong + Slow + Weak Topics) */}
       <SmartRevisionCard db={db} onStartTargetedDrill={onStartTargetedDrill} />
