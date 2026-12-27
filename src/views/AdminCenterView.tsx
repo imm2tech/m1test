@@ -109,6 +109,7 @@ import {
 import type { GlobalLiveControlRecord } from '../lib/userControlTypes';
 import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
 import { AdminAssignmentsPanel } from '../components/AdminAssignmentsPanel';
+import FirestoreRestorePanel from '../components/FirestoreRestorePanel';
 import {
   adminBatchApprovePendingUsers,
   adminCreateDirectParentLink,
@@ -1138,6 +1139,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             { label: 'Cloud Provisioning และ Installer', tab: 'cloud', anchor: 'สถานะการยืนยันตัวตนและสิทธิ์ Google Drive', keywords: 'cloud sheets drive ติดตั้ง' },
             { label: 'ทดสอบอัตโนมัติ QA', tab: 'qa', anchor: 'ชุดทดสอบอัตโนมัติแบบเรียลไทม์', keywords: 'qa ทดสอบ acceptance' },
             { label: 'สำรองข้อมูล Rollback Watchdog', tab: 'maintenance', anchor: 'จุดสำรองข้อมูลและกู้คืน', keywords: 'สำรอง backup rollback watchdog logs กู้คืน' },
+            { label: 'กู้คืนข้อมูลเก่าจาก Firestore (Restore)', tab: 'security', anchor: 'กู้คืนข้อมูลเก่าจาก Firestore', keywords: 'restore firestore ข้อมูลเก่า กู้คืน ประวัติสอบ fun lab' },
           ];
           const hits = entries.filter((e) => (e.label + ' ' + e.keywords).toLowerCase().includes(q));
           return (
@@ -2070,6 +2072,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               ไม่ต้องทำ Migration และไม่มีโควตารายวันให้หมด
             </p>
           </div>
+
+          {isSuperAdmin && <FirestoreRestorePanel />}
 
           <div className="rounded-xl border border-red-200 bg-white p-6">
             <h2 className="text-base font-semibold text-slate-900">

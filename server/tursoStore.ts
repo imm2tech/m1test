@@ -634,6 +634,8 @@ export interface FirestoreImportPayload {
   scienceFoundation?: Array<Record<string, unknown>>;
   parentLinks?: Array<Record<string, unknown>>;
   sharedQuestions?: Array<Record<string, unknown>>;
+  dailyAssignments?: Array<Record<string, unknown>>;
+  assignmentSubmissions?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -647,7 +649,32 @@ export async function importFirestoreBackup(
   db: Client = getTursoClient()
 ) {
   await ensureTursoSchema(db);
-  const counts = { users: 0, adminsApplied: 0, studentStates: 0, examHistory: 0, systemConfig: 0, announcements: 0, mathFoundation: 0, englishFoundation: 0, scienceFoundation: 0, parentLinks: 0, sharedQuestions: 0, skippedNewer: 0 };
+  const counts = { users: 0, adminsApplied: 0, studentStates: 0, examHistory: 0, systemConfig: 0, announcements: 0, mathFoundation: 0, englishFoundation: 0, scienceFoundation: 0, parentLinks: 0, sharedQuestions: 0, dailyAssignments: 0, assignmentSubmissions: 0, skippedNewer: 0, skippedExisting: 0, unmappedUids: 0 };
+  // Map legacy Firebase uid -> current Turso uid by username/email so data
+  // lands on the recreated accounts (@mali/@mung/@immb251) instead of ghosts.
+  const uidMap = new Map<string, string>();
+  {
+    const cur = await db.execute('SELECT uid, username, email FROM users');
+    const byName = new Map<string, string>();
+    const byEmail = new Map<string, string>();
+    for (const r of cur.rows) {
+      if (r.username) byName.set(String(r.username).toLowerCase(), String(r.uid));
+      if (r.email) byEmail.set(String(r.email).toLowerCase(), String(r.uid));
+    }
+    for (const u of payload.users || []) {
+      const oldUid = String(u.uid || u.id || '');
+      if (!oldUid) continue;
+      const hit =
+        (u.username && byName.get(String(u.username).toLowerCase())) ||
+        (u.email && byEmail.get(String(u.email).toLowerCase()));
+      if (hit && hit !== oldUid) uidMap.set(oldUid, hit);
+    }
+  }
+  const mapUid = (uid: string): string => {
+    const hit = uidMap.get(uid);
+    if (!hit && uid) counts.unmappedUids += 0; // counted at call sites needing it
+    return hit || uid;
+  };
   const now = nowIso();
   const iso = (v: unknown): string | null =>
     typeof v === 'string' && v ? v : null;
@@ -657,8 +684,11 @@ export async function importFirestoreBackup(
     if (!uid) continue;
     const existing = await getTursoUser(uid, db);
     const backupUpdated = iso(u.updatedAt) || '';
-    if (existing && existing.updatedAt > backupUpdated && existing.role !== 'STUDENT') {
-      counts.skippedNewer += 1;
+    // Restore must never overwrite a current account (profile/role/status/
+    // grade/password live on Turso now). Only insert accounts Turso lacks,
+    // and skip ones already mapped to a recreated account.
+    if (existing || uidMap.has(uid)) {
+      counts.skippedExisting += 1;
       continue;
     }
     await db.execute({
@@ -697,12 +727,17 @@ export async function importFirestoreBackup(
   }
 
   for (const a of payload.admins || []) {
-    const uid = String(a.uid || a.id || '');
+    const uid = mapUid(String(a.uid || a.id || ''));
     if (!uid || (a.role !== 'ADMIN' && a.role !== 'SUPER_ADMIN')) continue;
+    // Upgrade-only: never downgrade SUPER_ADMIN, never suspend from backup.
     const res = await db.execute({
-      sql: `UPDATE users SET role = ?, status = CASE WHEN ? = 'SUSPENDED' THEN 'SUSPENDED' ELSE status END,
+      sql: `UPDATE users SET role = CASE
+              WHEN users.role = 'SUPER_ADMIN' THEN users.role
+              WHEN ? = 'SUPER_ADMIN' THEN 'SUPER_ADMIN'
+              WHEN users.role = 'ADMIN' THEN users.role
+              ELSE 'ADMIN' END,
               updated_at = ? WHERE uid = ?`,
-      args: [String(a.role), String(a.status || 'ACTIVE'), now, uid],
+      args: [String(a.role), now, uid],
     });
     counts.adminsApplied += Number(res.rowsAffected || 0);
     if (a.role === 'SUPER_ADMIN') {
@@ -715,7 +750,7 @@ export async function importFirestoreBackup(
   }
 
   for (const s of payload.studentStates || []) {
-    const uid = String(s.ownerUid || s.uid || s.id || '');
+    const uid = mapUid(String(s.ownerUid || s.uid || s.id || ''));
     if (!uid) continue;
     const backupUpdated = iso(s.updatedAt) || '';
     const existing = await db.execute({
@@ -723,11 +758,12 @@ export async function importFirestoreBackup(
       args: [uid],
     });
     const existingUpdated = existing.rows[0] ? String(existing.rows[0].updated_at || '') : '';
-    // Merge rule: keep whichever side is newer; equal/older backup never clobbers new data.
-    if (existing.rows[0] && existingUpdated > backupUpdated) {
-      counts.skippedNewer += 1;
+    // Current Turso state always wins; backup state only fills a missing row.
+    if (existing.rows[0]) {
+      counts.skippedExisting += 1;
       continue;
     }
+    void existingUpdated;
     await db.execute({
       sql: `INSERT INTO student_states (uid, profile_json, active_sessions_json, wrong_book_json,
               daily_pretest_json, study_plan_json, target_schools_json, legacy_claimed_at, version, updated_at)
@@ -760,7 +796,7 @@ export async function importFirestoreBackup(
   // examHistory entries: { uid/ownerUid, session } or flat session with ownerUid.
   const byUid = new Map<string, unknown[]>();
   for (const h of payload.examHistory || []) {
-    const uid = String(h.ownerUid || h.uid || '');
+    const uid = mapUid(String(h.ownerUid || h.uid || ''));
     if (!uid) continue;
     const sess = (h.sessionData && typeof h.sessionData === 'object' ? h.sessionData : h) as Record<string, unknown>;
     const withId = { ...sess, id: String(sess.id || h.id || ''), completedAt: sess.completedAt || h.completedAt };
@@ -771,23 +807,13 @@ export async function importFirestoreBackup(
     counts.examHistory += await insertHistoryItems(db, uid, items);
   }
 
-  for (const c of payload.systemConfig || []) {
-    const key = String(c.key || c.id || '');
-    if (!key || key === 'bootstrap') continue;
-    await db.execute({
-      sql: `INSERT INTO system_config (key, value_json, updated_by_uid, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
-              updated_by_uid = excluded.updated_by_uid, updated_at = excluded.updated_at`,
-      args: [key, JSON.stringify(c.value ?? c), iso(c.updatedByUid), iso(c.updatedAt) || now],
-    });
-    counts.systemConfig += 1;
-  }
+  // systemConfig from backup is never applied: current settings win.
+  counts.skippedExisting += (payload.systemConfig || []).length;
 
   for (const a of payload.announcements || []) {
     const id = String(a.id || '');
     if (!id) continue;
-    await db.execute({
+    const annRes = await db.execute({
       sql: `INSERT OR IGNORE INTO announcements (id, title, body, severity, active, created_by_uid, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
@@ -796,24 +822,25 @@ export async function importFirestoreBackup(
         String(a.body || ''),
         a.severity === 'urgent' || a.severity === 'warning' ? String(a.severity) : 'info',
         a.active === false ? 0 : 1,
-        String(a.createdByUid || ''),
+        mapUid(String(a.createdByUid || '')),
         iso(a.createdAt) || now,
         iso(a.updatedAt) || now,
       ],
     });
-    counts.announcements += 1;
+    counts.announcements += Number(annRes.rowsAffected || 0);
   }
 
   // Fun Lab progress: merge pass-by-pass so neither Firestore nor newer
   // Turso progress is ever lost (see mergeFunLabProgressData).
-  counts.mathFoundation = await importFunLabProgressRows('math', payload.mathFoundation || [], db);
-  counts.englishFoundation = await importFunLabProgressRows('english', payload.englishFoundation || [], db);
-  counts.scienceFoundation = await importFunLabProgressRows('science', payload.scienceFoundation || [], db);
+  const mapRows = (rows: Array<Record<string, unknown>>) => rows.map((r) => ({ ...r, id: mapUid(String(r.id || r.uid || '')), uid: mapUid(String(r.uid || r.id || '')) }));
+  counts.mathFoundation = await importFunLabProgressRows('math', mapRows(payload.mathFoundation || []), db);
+  counts.englishFoundation = await importFunLabProgressRows('english', mapRows(payload.englishFoundation || []), db);
+  counts.scienceFoundation = await importFunLabProgressRows('science', mapRows(payload.scienceFoundation || []), db);
 
   for (const l of payload.parentLinks || []) {
     const id = String(l.id || l.linkId || '');
-    const studentUid = String(l.studentUid || '');
-    const parentUid = String(l.parentUid || '');
+    const studentUid = mapUid(String(l.studentUid || ''));
+    const parentUid = mapUid(String(l.parentUid || ''));
     if (!id || !studentUid || !parentUid) continue;
     const res = await db.execute({
       sql: `INSERT OR IGNORE INTO parent_links (link_id, student_uid, parent_uid, status, linked_at, updated_at)
@@ -833,12 +860,49 @@ export async function importFirestoreBackup(
         id,
         JSON.stringify(q.data && typeof q.data === 'object' ? q.data : q),
         String(q.reviewStatus || q.status || 'pending'),
-        String(q.createdByUid || ''),
+        mapUid(String(q.createdByUid || '')),
         iso(q.createdAt) || now,
         iso(q.updatedAt) || now,
       ],
     });
     counts.sharedQuestions += Number(res.rowsAffected || 0);
+  }
+
+  for (const a of payload.dailyAssignments || []) {
+    const id = String(a.id || '');
+    if (!id) continue;
+    const res = await db.execute({
+      sql: `INSERT OR IGNORE INTO daily_assignments (id, title, subject, topic, target_questions,
+              target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th,
+              active, created_by_uid, created_by_name, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, String(a.title || 'การบ้าน'), String(a.subject || 'math'), String(a.topic || ''),
+        Number(a.targetQuestions || a.target_questions || 10),
+        Number(a.targetMinAccuracyPct || a.target_min_accuracy_pct || 70),
+        Number(a.rewardCoins || a.reward_coins || 40), String(a.dueAt || a.due_at || ''),
+        JSON.stringify(Array.isArray(a.targetStudentIds) ? a.targetStudentIds.map((x) => mapUid(String(x))) : []),
+        String(a.noteTh || a.note_th || ''), a.active === false ? 0 : 1,
+        mapUid(String(a.createdByUid || a.created_by_uid || '')), String(a.createdByName || ''),
+        iso(a.createdAt) || now, iso(a.updatedAt) || now],
+    });
+    counts.dailyAssignments += Number(res.rowsAffected || 0);
+  }
+  for (const sub of payload.assignmentSubmissions || []) {
+    const id = String(sub.id || '');
+    const assignmentId = String(sub.assignmentId || sub.assignment_id || '');
+    const studentId = mapUid(String(sub.studentId || sub.student_id || ''));
+    if (!id || !assignmentId || !studentId) continue;
+    const res = await db.execute({
+      sql: `INSERT OR IGNORE INTO assignment_submissions (id, assignment_id, student_id, score,
+              total_questions, accuracy_pct, passed, coins_awarded, submitted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, assignmentId, studentId, Number(sub.score || 0),
+        Number(sub.totalQuestions || sub.total_questions || 0),
+        Number(sub.accuracyPct || sub.accuracy_pct || 0),
+        sub.passed ? 1 : 0, Number(sub.coinsAwarded || sub.coins_awarded || 0),
+        iso(sub.submittedAt) || now],
+    });
+    counts.assignmentSubmissions += Number(res.rowsAffected || 0);
   }
 
   return counts;
