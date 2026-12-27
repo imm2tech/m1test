@@ -24,6 +24,7 @@ import {
   PretestVenue,
   SubjectAccuracyStat,
   computeExamTimeline,
+  computeP6PretestApplyPopupItems,
   computeVenueReminders,
   formatThaiDateShort,
   recommendPretestTracks,
@@ -51,6 +52,9 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
   const [showTimeline, setShowTimeline] = useState(false);
   const [checklist, setChecklist] = useState<VenueChecklistItem[]>([]);
+  const [venuesLoaded, setVenuesLoaded] = useState(false);
+  const [checklistLoaded, setChecklistLoaded] = useState(false);
+  const [popupAckVersion, setPopupAckVersion] = useState(0);
   const [seatDrafts, setSeatDrafts] = useState<Record<string, string>>({});
 
   const loadStatus = useCallback(async () => {
@@ -60,10 +64,12 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
       // สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings รวมเข้าเส้นเวลาเดียวกัน
       void getSystemSettingsFirestore()
         .then((sys) => setPretestVenues(sys.pretestVenues ?? []))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => setVenuesLoaded(true));
       void getVenueChecklistFirestore()
         .then(setChecklist)
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => setChecklistLoaded(true));
       onStatusLoaded?.(data);
     } catch {
       // Gracefully hide banner when offline or unauthenticated
@@ -117,6 +123,36 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   const isP6 = gate.grade.effectiveGrade === 'P6';
   const visiblePretestVenues = isP6 ? pretestVenues : [];
   const venueReminders = computeVenueReminders(timeline, visiblePretestVenues, checklist);
+  // เด้งเตือนสมัครพรีเทสเด็ก ป.6 ทุกบัญชี (28 ธ.ค. 2569): แสดงบนแดชบอร์ดเท่านั้น
+  // จึงไม่เด้งกลางชุดสอบที่กำลังทำ (หน้าแดชบอร์ดถูกแทนที่ด้วยห้องสอบ)
+  // แอดมิน (isExemptRole) ไม่โดนเตือนแบบเด็ก ป.4/ป.5 ไม่เห็นเลย
+  // รอโหลดสนามและเช็กลิสต์ก่อน กันเด้งผิดทั้งที่ติ๊กสมัครแล้ว
+  void popupAckVersion;
+  const popupAckKey = `smart_m1_p6_pretest_popup_ack_${wallet.userId}_${gate.bangkokDate}`;
+  const popupAckedToday = (() => {
+    try {
+      return window.localStorage.getItem(popupAckKey) === '1';
+    } catch {
+      return false;
+    }
+  })();
+  const pretestPopupItems =
+    isP6 && !gate.isExemptRole && venuesLoaded && checklistLoaded && !popupAckedToday
+      ? computeP6PretestApplyPopupItems(
+          gate.grade.effectiveGrade,
+          pretestVenues,
+          checklist,
+          gate.bangkokDate
+        )
+      : [];
+  const ackPretestPopupToday = () => {
+    try {
+      window.localStorage.setItem(popupAckKey, '1');
+    } catch {
+      // ignore quota errors
+    }
+    setPopupAckVersion((v) => v + 1);
+  };
   const recommendations =
     isP6 ? recommendPretestTracks(subjectStats ?? []) : [];
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
@@ -253,7 +289,10 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
 
         {/* Exam timeline milestones */}
         {isP6 && !compact && upcomingMilestones.length > 0 && (
-          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div
+            id="exam-timeline-checklist"
+            className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
+          >
             <button
               type="button"
               onClick={() => setShowTimeline((v) => !v)}
@@ -460,6 +499,73 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
           </div>
         )}
       </div>
+      {pretestPopupItems.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="เตือนสมัครพรีเทส"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                <Megaphone className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900">
+                  บอกผู้ปกครองสมัครพรีเทสด้วยนะ
+                </h2>
+                <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                  พรีเทสสองสนามนี้ใกล้ปิดรับสมัครแล้ว ผู้ปกครองเป็นคนสมัครให้
+                  สมัครแล้วอย่าลืมมาติ๊ก &quot;สมัครแล้ว&quot; ในเช็กลิสต์ จะได้ไม่เตือนอีก
+                </p>
+              </div>
+            </div>
+            <ul className="mt-4 space-y-2">
+              {pretestPopupItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm"
+                >
+                  <p className="font-bold text-slate-900">{item.labelTh}</p>
+                  <p className="mt-0.5 text-slate-700">
+                    สมัครก่อน {formatThaiDateShort(item.applyEndDate)}
+                    {item.daysLeft === 0
+                      ? ' (วันนี้วันสุดท้าย!)'
+                      : ` (อีก ${item.daysLeft} วัน)`}{' '}
+                    · สอบ {formatThaiDateShort(item.examDate)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => {
+                  ackPretestPopupToday();
+                  setShowTimeline(true);
+                  window.setTimeout(() => {
+                    document
+                      .getElementById('exam-timeline-checklist')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 50);
+                }}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-sm font-bold text-white hover:bg-[#0B3A63]"
+              >
+                <Calendar className="h-4 w-4 shrink-0" />
+                ดูปฏิทินและเช็กลิสต์
+              </button>
+              <button
+                type="button"
+                onClick={ackPretestPopupToday}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                รับทราบ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

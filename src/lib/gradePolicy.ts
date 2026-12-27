@@ -973,6 +973,65 @@ export function computeVenueReminders(
   return reminders;
 }
 
+export interface P6PretestApplyPopupItem {
+  id: string;
+  labelTh: string;
+  applyEndDate: string;
+  examDate: string;
+  daysLeft: number;
+}
+
+/**
+ * รายการเด้งเตือนสมัครพรีเทสสำหรับเด็ก ป.6 ทุกบัญชี (สั่ง 28 ธ.ค. 2569)
+ * เตือนเฉพาะสองสนามที่ใกล้ปิดรับสมัคร: เตรียมน้อมเกล้า (NTUN EP/Gifted)
+ * ปิดรับ 22 ม.ค. 2570 สอบ 24 ม.ค. และสตรีวิทยา ๒ ปิดรับ 27 ม.ค. 2570 สอบ 31 ม.ค.
+ * สนามที่ติ๊กสมัครแล้วในเช็กลิสต์ หรือพ้นวันปิดรับสมัครแล้ว ไม่เตือนสนามนั้นอีก
+ * NTUN EP กับ Gifted เป็นสนามเดียวกันคนละโครงการ ติ๊กสมัครโครงการใดโครงการหนึ่ง
+ * ถือว่าสมัครสนามเตรียมน้อมเกล้าแล้ว ไม่เตือนซ้ำ
+ * ป.4/ป.5 ไม่เตือนเลยตามกฎเดิม (ปฏิทินสนามสอบเป็นของ ป.6 เท่านั้น)
+ */
+export function computeP6PretestApplyPopupItems(
+  gradeLevelRaw: unknown,
+  venues: PretestVenue[],
+  checklist: VenueChecklistState[],
+  todayYmd: string
+): P6PretestApplyPopupItem[] {
+  if (gradeLevelRaw !== 'P6') return [];
+  const byId = new Map(checklist.map((c) => [c.venueId, c]));
+  const normalized = normalizePretestVenues(venues);
+  const groups: Array<{ id: string; labelTh: string; venueIds: string[] }> = [
+    {
+      id: 'ntun-pretest',
+      labelTh: 'เตรียมน้อมเกล้า (NTUN) ห้องเรียนพิเศษ EP / Gifted',
+      venueIds: ['ntun-ep', 'ntun-gifted'],
+    },
+    {
+      id: 'nmrsw2-pre-entrance',
+      labelTh: 'สตรีวิทยา ๒ Pre-Entrance',
+      venueIds: ['nmrsw2-pre-entrance'],
+    },
+  ];
+  const items: P6PretestApplyPopupItem[] = [];
+  for (const group of groups) {
+    const groupVenues = normalized.filter((v) => group.venueIds.includes(v.id));
+    if (groupVenues.length === 0) continue;
+    if (groupVenues.some((v) => byId.get(v.id)?.applied)) continue;
+    const venue = groupVenues[0];
+    const applyEndDate = venue.applyEndDate ?? venue.applyStartDate;
+    if (!applyEndDate) continue;
+    const daysLeft = daysBetweenYmd(todayYmd, applyEndDate);
+    if (daysLeft < 0) continue;
+    items.push({
+      id: group.id,
+      labelTh: group.labelTh,
+      applyEndDate,
+      examDate: venue.examDate,
+      daysLeft,
+    });
+  }
+  return items.sort((a, b) => a.applyEndDate.localeCompare(b.applyEndDate));
+}
+
 export interface SubjectAccuracyStat {
   subject: string;
   accuracy: number;
