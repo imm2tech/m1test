@@ -79,6 +79,7 @@ import {
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import { MathText } from './MathText';
 import { MathScratchpad, ScratchpadToggleButton } from './MathScratchpad';
 import { playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
 import {
@@ -3517,7 +3518,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   <span className="mr-2 font-mono text-[#0F4C81] tabular-nums">
                     {session.currentIndex + 1}.
                   </span>
-                  {currentQuestion.question}
+                  <MathText text={currentQuestion.question} />
                 </p>
 
                 {currentQuestion.subject === 'english' && (
@@ -3608,7 +3609,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     {threeStepHints.slice(0, revealedHintStep).map((hintText, idx) => (
                       <div key={idx} className="border-t border-amber-200/70 pt-2">
                         <span className="font-semibold">ขั้นที่ {idx + 1}: </span>
-                        {hintText}
+                        <MathText text={hintText} />
                       </div>
                     ))}
                   </div>
@@ -3762,7 +3763,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           >
                             {CHOICE_LABELS[idx]}
                           </span>
-                          <span className="leading-snug">{choice}</span>
+                          <span className="leading-snug"><MathText text={choice} /></span>
                         </div>
                         {isFirstWrongGuidedChoice && (
                           <span className="shrink-0 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 no-underline">

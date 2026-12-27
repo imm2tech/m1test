@@ -46,6 +46,7 @@ import {
 } from '../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../components/MathScratchpad';
+import { MathText } from '../components/MathText';
 import {
   DEFAULT_FUN_LAB_QUESTION_COUNT,
   FUN_LAB_QUESTION_COUNT_OPTIONS,
@@ -816,7 +817,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                 {/* Question Prompt & Visual Cue */}
                 <div className="space-y-3">
                   <h2 className="text-lg sm:text-xl font-bold leading-snug text-slate-900">
-                    {q.promptTh}
+                    <MathText text={q.promptTh} />
                   </h2>
                   <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs font-medium text-sky-950">
                     <Lightbulb className="h-4 w-4 shrink-0 text-[#0F4C81] mt-0.5" />
@@ -905,7 +906,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                         >
                           {CHOICE_LETTERS[idx]}
                         </span>
-                        <span className="font-mono tabular-nums">{choiceText}</span>
+                        <span className="font-mono tabular-nums"><MathText text={choiceText} /></span>
                       </button>
                     );
                   })}

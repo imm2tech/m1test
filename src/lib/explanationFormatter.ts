@@ -188,7 +188,7 @@ function splitExplanationIntoClauses(raw: string): string[] {
     // Split on explicit step arrows, semicolons, or strong Thai logical connectors when line is long
     const subParts = line
       .split(
-        /(?:\s*(?:→|=>|;)\s*|\s+(?=(?:ขั้นที่\s*\d|สเต็ป\s*\d|\(\d\)|\d\)\s|ดังนั้น|เพราะฉะนั้น|จึงได้|สรุปได้ว่า|ต่อมา|จากนั้น|ส่วนข้ออื่น|ส่วนตัวเลือกอื่น)))/
+        /(?:\s*(?:→|=>|;|\|)\s*|\s+(?=(?:ขั้นที่\s*\d|สเต็ป\s*\d|\(\d\)|\d\)\s|ดังนั้น|เพราะฉะนั้น|จึงได้|สรุปได้ว่า|ต่อมา|จากนั้น|ส่วนข้ออื่น|ส่วนตัวเลือกอื่น)))/
       )
       .map((p) => p.replace(/^[\-•·]\s*/, '').trim())
       .filter((p) => p.length > 0);
@@ -218,6 +218,27 @@ function splitExplanationIntoClauses(raw: string): string[] {
   }
 
   return merged.length > 0 ? merged : [cleaned];
+}
+
+
+/**
+ * A stored hint often packs all three hint steps into one string, e.g.
+ * "ขั้นที่ 1: ... | ขั้นที่ 2: ... | ขั้นที่ 3: ...". Splitting it here keeps
+ * each step shown exactly once instead of repeating the whole block as
+ * step 1, again in its translation, and again as the core concept.
+ */
+export function splitHintSegments(hint: string): string[] {
+  return hint
+    .split(/\s*\|\s*/)
+    .map((part) => part.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim())
+    .filter(Boolean);
+}
+
+function oneLineCoreConcept(hint: string | undefined): string | null {
+  if (!hint || !hint.trim()) return null;
+  const first = splitHintSegments(hint)[0] ?? hint.trim();
+  const oneLine = first.replace(/\s+/g, ' ').trim();
+  return oneLine.length > 140 ? `${oneLine.slice(0, 140).trim()}…` : oneLine;
 }
 
 function resolveCorrectAnswerText(input: ExplanationFormatInput): string | null {
@@ -259,8 +280,9 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
   const clauses = splitExplanationIntoClauses(rawExplanation);
   const steps: FormattedStepItem[] = [];
 
-  if (input.hint && input.hint.trim().length > 0) {
-    const hintTrimmed = input.hint.trim();
+  const hintSegments = input.hint ? splitHintSegments(input.hint) : [];
+  if (hintSegments.length === 1) {
+    const hintTrimmed = hintSegments[0];
     // Only add hint as Step 1 if it isn't almost identical to the first clause
     if (!clauses[0] || !clauses[0].includes(hintTrimmed.slice(0, 20))) {
       steps.push({
@@ -277,7 +299,11 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
     }
   }
 
+  const seenClauses = new Set<string>();
   clauses.forEach((clause, idx) => {
+    const clauseKey = clause.replace(/\s+/g, ' ').trim();
+    if (seenClauses.has(clauseKey)) return;
+    seenClauses.add(clauseKey);
     const stepNo = steps.length + 1;
     const isFinalConclusion =
       idx === clauses.length - 1 &&
@@ -364,7 +390,7 @@ export function formatDetailedExplanation(input: ExplanationFormatInput): Format
 
   const coreConcept = input.keyVocab
     ? `คำศัพท์/ประเด็นสำคัญ: ${input.keyVocab}`
-    : input.hint?.trim() || null;
+    : oneLineCoreConcept(input.hint);
 
   const examCautionTip = input.subject
     ? SUBJECT_EXAM_CAUTION[input.subject]
@@ -476,14 +502,15 @@ export function formatGrade1Explanation(input: ExplanationFormatInput): Formatte
   const easyBullets: string[] = [];
   const easySteps: FormattedGrade1Step[] = [];
 
-  if (input.hint && input.hint.trim().length > 0) {
-    const hintText = `ดูตรงนี้ก่อนนะ: ${simplifyForGrade1(input.hint.trim())}`;
+  const grade1HintSegments = input.hint ? splitHintSegments(input.hint) : [];
+  if (grade1HintSegments.length > 0) {
+    const hintText = `ดูตรงนี้ก่อนนะ: ${simplifyForGrade1(grade1HintSegments[0])}`;
     easyBullets.push(hintText);
     easySteps.push({
       stepNumber: easySteps.length + 1,
       text: hintText,
       translation: translateStepToThai({
-        stepText: input.hint.trim(),
+        stepText: grade1HintSegments[0],
         stepIndex: 0,
         subject: input.subject,
         isFinalStep: false,
