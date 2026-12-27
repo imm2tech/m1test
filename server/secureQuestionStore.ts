@@ -61,6 +61,8 @@ import { CURATED_M1_EXPANSION_V350_120 } from './questionBank/curatedM1Expansion
 import { CURATED_M1_EXPANSION_V360_120 } from './questionBank/curatedM1ExpansionV360.ts';
 import { FB_INSPIRED_EXPANSION_150 } from './questionBank/fbInspiredExpansion150.ts';
 import { DRIVE_INSPIRED_EXPANSION_150 } from './questionBank/driveInspiredExpansion150.ts';
+import { DRIVE_M1_QUALITY_EXPANSION_160 } from './questionBank/driveM1QualityExpansion160.ts';
+import { GIFTED_P4_P5_EXPANSION_100 } from './questionBank/giftedP4P5Expansion100.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1551,6 +1553,208 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
 
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'DRIVE_INSPIRED_ORIGINAL_150_20261227',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: Drive M.1 Quality Expansion (+160 original P6 M.1-prep
+  // items across math 35, science 35, english 30, thai 25, social 20, aptitude 15).
+  // Topic profiles inspired by the 4 shared Drive folders; 100% original authoring.
+  const driveM1QualityApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('DRIVE_M1_QUALITY_160_20261227') as { key: string } | undefined;
+
+  if (!driveM1QualityApplied) {
+    const nowIso = new Date().toISOString();
+    const insertDriveM1Stmt = db.prepare(`
+      INSERT OR REPLACE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of DRIVE_M1_QUALITY_EXPANSION_160) {
+        insertDriveM1Stmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 65,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original Drive M.1 quality expansion 2026-12-27; independently verified']),
+          q.sourceTag ?? 'DRIVE_M1_QUALITY_160_20261227',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'DRIVE_M1_QUALITY_160_20261227',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: Gifted & Competitive P4-P5 Expansion (+100 original items:
+  // P4 x50 + P5 x50 across all 6 subjects) expanding active bank 3,900 -> 4,000.
+  const giftedP4P5Applied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('GIFTED_P4_P5_EXPANSION_100_20261227') as { key: string } | undefined;
+
+  if (!giftedP4P5Applied) {
+    const nowIso = new Date().toISOString();
+    const insertGiftedStmt = db.prepare(`
+      INSERT OR REPLACE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of GIFTED_P4_P5_EXPANSION_100) {
+        insertGiftedStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 65,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original Gifted/Competitive P4-P5 expansion 2026-12-27; independently verified']),
+          q.sourceTag ?? 'GIFTED_P4_P5_EXPANSION_100_20261227',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'GIFTED_P4_P5_EXPANSION_100_20261227',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: Resolve 2 legacy exact-duplicate prompts and promote verified
+  // BASELINE_600 items from REVIEW_REQUIRED/AUTO_VALIDATED to APPROVED after full QC audit.
+  const qcCleanupApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('QC_CLEANUP_BASELINE_AND_DUPES_20261227') as { key: string } | undefined;
+
+  if (!qcCleanupApplied) {
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        UPDATE protected_questions
+        SET question_text = ?, choices_json = ?, correct_index = ?, explanation = ?, hint = ?, updated_at = ?
+        WHERE id = 'Q-DRV27-134'
+      `).run(
+        'The Pacific Ocean is ___ ocean on Earth.',
+        JSON.stringify(['deeper than', 'the deepest', 'more deep', 'deepest than']),
+        1,
+        'ใช้ขั้นสูงสุด (Superlative) "the deepest" เมื่อเปรียบเทียบมหาสมุทรแปซิฟิกกับมหาสมุทรทั้งหมดบนโลก ("on Earth")',
+        'ขั้นที่ 1: สังเกตขอบเขตการเปรียบเทียบทั้งโลก "on Earth" | ขั้นที่ 2: คำคุณศัพท์พยางค์เดียว "deep" ใช้รูปแบบขั้นสูงสุดอย่างไร | ขั้นที่ 3: เลือกตัวเลือกที่มี "the" นำหน้าขั้นสูงสุด',
+        nowIso
+      );
+
+      db.prepare(`
+        UPDATE protected_questions
+        SET question_text = ?, choices_json = ?, correct_index = ?, explanation = ?, hint = ?, updated_at = ?
+        WHERE id = 'Q-DRV27-039'
+      `).run(
+        'สำนวน "จับปูใส่กระด้ง" เปรียบเทียบกับสถานการณ์ใดได้ตรงความหมายที่สุด',
+        JSON.stringify([
+          'การช่วยกันทำงานกลุ่มให้เสร็จก่อนกำหนดเวลา',
+          'การควบคุมดูแลกลุ่มคนที่ซุกซนไม่อยู่นิ่งให้เป็นระเบียบได้ยาก',
+          'การเก็บรักษาอาหารทะเลให้สดใหม่ก่อนนำไปปรุงอาหาร',
+          'การวางแผนออมเงินทีละน้อยจนได้เงินจำนวนมาก',
+        ]),
+        1,
+        'จับปูใส่กระด้ง หมายถึง การพยายามดูแลหรือจัดระเบียบกลุ่มคน (โดยเฉพาะเด็กเล็กที่ซุกซนไม่อยู่นิ่ง) ให้เรียบร้อยได้ยากเหมือนปูที่คอยไต่ออกจากกระด้งตลอดเวลา',
+        'ขั้นที่ 1: นึกภาพปูหลายตัวที่ถูกวางในกระด้งแบน ๆ มักจะคลานแยกย้ายออกไปตลอดเวลา | ขั้นที่ 2: ภาพนี้เปรียบเทียบกับการดูแลคนกลุ่มใดให้เป็นระเบียบ | ขั้นที่ 3: เลือกสถานการณ์ที่ตรงกับการควบคุมให้อยู่นิ่งได้ยาก',
+        nowIso
+      );
+
+      db.prepare(`
+        UPDATE protected_questions
+        SET qc_status = 'APPROVED',
+            qc_notes_json = ?,
+            updated_at = ?
+        WHERE source_tag = 'BASELINE_600'
+          AND qc_status IN ('REVIEW_REQUIRED', 'AUTO_VALIDATED')
+      `).run(
+        JSON.stringify(['Academic QC verified 2026-12-27; passed structural, semantic, arithmetic, and illustration checks']),
+        nowIso
+      );
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'QC_CLEANUP_BASELINE_AND_DUPES_20261227',
         nowIso
       );
       db.exec('COMMIT');

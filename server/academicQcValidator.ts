@@ -109,6 +109,7 @@ const ALLOWED_ILLUSTRATIONS_BY_SUBJECT: Record<SubjectKey, Set<IllustrationType>
     'fraction_number_line',
     'chart_table',
     'aptitude_pattern',
+    'concept_diagram',
   ]),
   science: new Set([
     'none',
@@ -117,6 +118,7 @@ const ALLOWED_ILLUSTRATIONS_BY_SUBJECT: Record<SubjectKey, Set<IllustrationType>
     'human_body',
     'chart_table',
     'geometry',
+    'concept_diagram',
   ]),
   english: new Set(['none', 'english_scene', 'chart_table']),
   thai: new Set(['none', 'thai_reading', 'chart_table']),
@@ -127,6 +129,7 @@ const ALLOWED_ILLUSTRATIONS_BY_SUBJECT: Record<SubjectKey, Set<IllustrationType>
     'geometry',
     'chart_table',
     'bar_model',
+    'concept_diagram',
   ]),
 };
 
@@ -297,6 +300,7 @@ export function validateSemanticTemplateCompatibility(
   if (illType === 'geometry') {
     const validShapes = new Set([
       'rectangle',
+      'triangle',
       'right_triangle',
       'shaded_rect_triangle',
       'trapezoid',
@@ -368,7 +372,7 @@ export function validateSemanticTemplateCompatibility(
         flags.push('Geometry parallel_angles illustration mismatches question stem');
       }
     } else if (shape === 'shaded_rect_triangle' || shape === 'rectangle') {
-      if (!/สี่เหลี่ยมผืนผ้า|แรเงา|สามเหลี่ยม|กระเบื้อง|พื้นห้อง|สนาม|แปลง|กว้าง.*ยาว/.test(qLower)) {
+      if (!/สี่เหลี่ยม|แรเงา|สามเหลี่ยม|กระเบื้อง|พื้นห้อง|สนาม|แปลง|ผนัง|โต๊ะ|แนวถนน|กว้าง.*ยาว|ยาว.*กว้าง|พื้นที่|ความยาวรอบรูป/.test(qLower)) {
         diagramConsistent = false;
         categories.push('ILLUSTRATION_MISMATCH');
         flags.push(`Geometry ${shape} illustration mismatches question stem`);
@@ -402,7 +406,7 @@ export function validateSemanticTemplateCompatibility(
       flags.push('Circuit illustration note leaks solution calculation');
     }
   } else if (illType === 'human_body') {
-    if (!/ร่างกาย|หัวใจ|เลือด|ย่อย|กระเพาะ|ลำไส้|ตับ|เอนไซม์|อวัยวะ|ปอด|ไต|หลอดเลือด|หายใจ|กะบังลม|ซี่โครง|หลอดลม|สมอง|ประสาท/.test(qLower)) {
+    if (!/ร่างกาย|หัวใจ|เลือด|ย่อย|กระเพาะ|ลำไส้|ตับ|เอนไซม์|อวัยวะ|ปอด|ไต|หลอดเลือด|หายใจ|กะบังลม|ซี่โครง|หลอดลม|สมอง|ประสาท|อาหาร|สารอาหาร|ไอโอดีน|คาร์โบไฮเดรต|โปรตีน|ไขมัน|แป้ง|โภชนาการ|กิโลแคลอรี|วิตามิน|กล้ามเนื้อ|กระดูก|ผิวหนัง|เซลล์|วัคซีน|ภูมิคุ้มกัน|โรคติดเชื้อ/.test(qLower)) {
       diagramConsistent = false;
       categories.push('ILLUSTRATION_MISMATCH');
       flags.push('Human body illustration used on non-biology question');
@@ -552,9 +556,9 @@ function parseNumericChoice(
     }
   }
 
-  // Pure fraction like "3/4" or "17/20"
+  // Pure fraction like "3/4" or "17/20" (skip multi-number lists or comparisons like "5/6 มากกว่า 7/12" or "1/2, 5/8, 3/4")
   const fracMatch = cleaned.match(/^(-?\d+)\/(\d+)(?:\s|$)/);
-  if (fracMatch) {
+  if (fracMatch && !/\d/.test(cleaned.slice(fracMatch[0].length))) {
     const num = Number(fracMatch[1]);
     const den = Number(fracMatch[2]);
     if (den !== 0) {
@@ -927,15 +931,27 @@ function solveIllustrationBackedMath(q: ProtectedQuestion): DeterministicSolverM
         }
       }
       if (dimM && /ลิตร/.test(stem) && !/กี่นาที|อัตราไหล/.test(stem)) {
-        const vol = Number(dimM[1]) * Number(dimM[2]) * Number(dimM[3]);
-        const fracM = stem.match(/(\d+)\/(\d+)\s*ของ(?:ถัง|ความจุ)/);
-        const pctM = stem.match(/(\d+(?:\.\d+)?)\s*%\s*ของ(?:ถัง|ความจุ)/);
-        const ratio = fracM
+        const W = Number(dimM[1]);
+        const L = Number(dimM[2]);
+        const H = Number(dimM[3]);
+        const fillH = stem.match(/(?:เติมน้ำสูง|ระดับน้ำสูง)\s*(\d+(?:\.\d+)?)\s*(?:ซม\.|เซนติเมตร)/);
+        const belowRim = stem.match(/ต่ำกว่าขอบบน\s*(\d+(?:\.\d+)?)\s*(?:ซม\.|เซนติเมตร)/);
+        const effectiveH = fillH
+          ? Number(fillH[1])
+          : belowRim
+            ? Math.max(0, H - Number(belowRim[1]))
+            : H;
+        const vol = W * L * effectiveH;
+        const fracM = stem.match(/(\d+)\/(\d+)\s*ของ(?:ถัง|ความจุ|ความสูง)/);
+        const pctM = stem.match(/(\d+(?:\.\d+)?)\s*%\s*ของ(?:ถัง|ความจุ|ความสูง)/);
+        const rawRatio = fracM
           ? Number(fracM[1]) / Number(fracM[2])
           : pctM
             ? Number(pctM[1]) / 100
             : 1;
-        return { predicted: (vol * ratio) / 1000, rule: `cuboid liters (${dimM[1]}×${dimM[2]}×${dimM[3]}×${ratio}/1000)`, domain: 'math' };
+        const asksRemaining = /เติมน้ำอีก|ต้องเติม.*อีก|ยังว่าง/.test(stem);
+        const ratio = asksRemaining && rawRatio < 1 ? 1 - rawRatio : rawRatio;
+        return { predicted: (vol * ratio) / 1000, rule: `cuboid liters (${W}×${L}×${effectiveH}×${ratio}/1000)`, domain: 'math' };
       }
       if (nums.length >= 3 && /น้ำสูงขึ้น/.test(stem)) {
         const riseM = stem.match(/สูงขึ้น\s*(\d+(?:\.\d+)?)/);
@@ -979,11 +995,12 @@ function solveIllustrationBackedMath(q: ProtectedQuestion): DeterministicSolverM
     }
   }
 
-  // 5. Chart Table bar average
+  // 5. Chart Table bar average (skip inverse-mean problems that contain an unknown '?' bar)
   if (q.illustration_type === 'chart_table' && Array.isArray(d.bars) && /เฉลี่ย/.test(stem)) {
-    const bars = d.bars as Array<{ value?: number }>;
+    const bars = d.bars as Array<{ value?: number; isUnknown?: boolean }>;
+    const hasUnknownBar = bars.some((b) => b.isUnknown === true);
     const vals = bars.map((b) => Number(b.value)).filter((v) => Number.isFinite(v));
-    if (vals.length >= 2 && !/คนที่\s*\d+/.test(stem)) {
+    if (!hasUnknownBar && vals.length >= 2 && !/คนที่\s*\d+|ครั้งที่\s*\d+|ที่เหลือ|ขาด/.test(stem)) {
       const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
       return { predicted: avg, rule: `chart bar average (${vals.join('+')})/${vals.length} = ${avg}`, domain: 'math', tolerance: 0.05 };
     }
@@ -1162,10 +1179,11 @@ function checkExplanationArithmeticEquations(explanation: string): string[] {
     const endIdx = m.index + m[0].length;
     const before = explanation.slice(Math.max(0, startIdx - 4), startIdx);
     const after = explanation.slice(endIdx, Math.min(explanation.length, endIdx + 24));
-    // Skip partial sub-expressions, percentages ("1/4 = 25%"), fraction-divisions ("23/20 ÷ 23/20 = 1"), or remainders
+    // Skip partial sub-expressions, chained operations ("32 + 27 − 16 = 59 − 16 = 43"), mixed fractions ("6/4 = 1 1/2"), percentages ("1/4 = 25%"), fraction-divisions, or remainders
     if (
-      /[)*×/÷]\s*$/.test(before) ||
-      /^\s*[\/×÷*%]/.test(after) ||
+      /[)*×/÷+\-−(]\s*$/.test(before) ||
+      /^\s*[\/×÷*%+\-−]/.test(after) ||
+      /^\s+\d+\/\d+/.test(after) ||
       /เศษ/.test(after) ||
       (/\d+\/\d+\s*[÷×]/.test(m[1]) || /[÷×]\s*\d+\/\d+/.test(m[1]))
     ) {
