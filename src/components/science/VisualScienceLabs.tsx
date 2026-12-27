@@ -340,6 +340,7 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{CIRCUIT_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{CIRCUIT_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">
@@ -763,6 +764,7 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{DENSITY_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{DENSITY_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">
@@ -1097,6 +1099,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{ASTRO_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{ASTRO_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">

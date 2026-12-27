@@ -197,7 +197,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ผ่านแล้ว {alreadyPassed ? BALANCE_LEVELS.length : clearedLevels.length} / {BALANCE_LEVELS.length} ภารกิจ
+            ข้อที่ {levelIdx + 1}/{BALANCE_LEVELS.length} · ผ่านแล้ว {clearedLevels.length}/{BALANCE_LEVELS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
           </div>
         </div>
 
@@ -622,7 +622,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ส่งแล้ว {alreadyPassed ? PIZZA_ORDERS.length : clearedOrders.length} / {PIZZA_ORDERS.length} ออเดอร์
+            ออเดอร์ที่ {orderIdx + 1}/{PIZZA_ORDERS.length} · ส่งแล้ว {clearedOrders.length}/{PIZZA_ORDERS.length} ออเดอร์{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
           </div>
         </div>
 
@@ -1115,7 +1115,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ผ่านแล้ว {alreadyPassed ? GEOMETRY_MISSIONS.length : clearedMissions.length} / {GEOMETRY_MISSIONS.length} แบบแปลน
+            แบบแปลนที่ {missionIdx + 1}/{GEOMETRY_MISSIONS.length} · ผ่านแล้ว {clearedMissions.length}/{GEOMETRY_MISSIONS.length} แบบแปลน{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
           </div>
         </div>
 

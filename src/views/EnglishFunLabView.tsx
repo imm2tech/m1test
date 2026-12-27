@@ -163,6 +163,21 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
   // กันทุจริต Fun Lab: เกณฑ์เดียวกับข้อสอบหลัก (เตือนก่อน เกินเกณฑ์ยกเลิกชุด/ภารกิจ
   // ไม่ให้คะแนน ไม่บันทึกผ่าน เด้งทำใหม่) บันทึกเหตุการณ์ลง Turso ให้แอดมินเห็น
   const [labResetNonce, setLabResetNonce] = useState(0);
+  // เปลี่ยนจำนวนข้อห้องทดลองภาพ: ยืนยันก่อนเพราะชุดภารกิจสร้างใหม่ตั้งแต่ข้อ 1
+  // (ห้องที่เคยผ่านแล้วยังผ่านอยู่ ความคืบหน้าที่บันทึกแล้วไม่หาย)
+  const handleLabQuestionCountChange = (cnt: FunLabQuestionCount) => {
+    if (cnt === selectedQuestionCount) return;
+    const ok = window.confirm(
+      `เปลี่ยนเป็นชุดภารกิจภาพ ${cnt} ข้อต่อห้อง?\nชุดปัจจุบันจะเริ่มใหม่ตั้งแต่ข้อที่ 1/${cnt} ห้องที่เคยผ่านแล้วยังผ่านอยู่`
+    );
+    if (!ok) return;
+    setSelectedQuestionCount(cnt);
+    setLabResetNonce((prev) => prev + 1);
+    setBannerMsg({
+      kind: 'success',
+      text: `เปลี่ยนเป็นชุดภารกิจภาพ ${cnt} ข้อต่อห้องแล้ว เริ่มภารกิจที่ 1/${cnt} ในห้องปัจจุบัน`,
+    });
+  };
   const [stageAttemptNonce, setStageAttemptNonce] = useState(0);
   const integrityContext =
     sectionTab === 'visual_labs'
@@ -550,7 +565,8 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
                 <button
                   key={cnt}
                   type="button"
-                  onClick={() => setSelectedQuestionCount(cnt)}
+                  aria-pressed={selectedQuestionCount === cnt}
+                  onClick={() => handleLabQuestionCountChange(cnt)}
                   className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
                     selectedQuestionCount === cnt
                       ? 'bg-[#0F4C81] text-white shadow-sm'
@@ -593,6 +609,7 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">{lab.subtitleTh}</p>
+                  <p className="mt-1 text-xs font-bold text-[#0F4C81] tabular-nums">ชุดนี้ {selectedQuestionCount} ภารกิจ · ผ่านครบ {selectedQuestionCount}/{selectedQuestionCount} จึงบันทึกผ่าน</p>
                 </button>
               );
             })}

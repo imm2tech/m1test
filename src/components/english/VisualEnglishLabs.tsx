@@ -542,7 +542,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
             <div className="text-xs text-slate-600 tabular-nums">
               ความคืบหน้าห้องนี้:{' '}
               <strong className="text-slate-900">
-                {clearedSet.size} / {SENTENCE_CHALLENGES.length} ภารกิจ
+                ข้อที่ {challengeIdx + 1}/{SENTENCE_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{SENTENCE_CHALLENGES.length} ภารกิจ
               </strong>
               {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
             </div>
@@ -924,7 +924,7 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
             <div className="text-xs text-slate-600 tabular-nums">
               ความคืบหน้าห้องนี้:{' '}
               <strong className="text-slate-900">
-                {clearedSet.size} / {TENSE_CHALLENGES.length} ภารกิจ
+                ข้อที่ {challengeIdx + 1}/{TENSE_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{TENSE_CHALLENGES.length} ภารกิจ
               </strong>
               {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
             </div>
@@ -1202,7 +1202,7 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
             <div className="text-xs text-slate-600 tabular-nums">
               ความคืบหน้าห้องนี้:{' '}
               <strong className="text-slate-900">
-                {clearedSet.size} / {CONTEXT_CHALLENGES.length} ภารกิจ
+                ข้อที่ {challengeIdx + 1}/{CONTEXT_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{CONTEXT_CHALLENGES.length} ภารกิจ
               </strong>
               {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
             </div>
