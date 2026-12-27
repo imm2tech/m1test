@@ -14,6 +14,7 @@ import {
   Award,
   Activity,
   Compass,
+  Printer,
 } from 'lucide-react';
 import {
   AppDatabase,
@@ -41,6 +42,7 @@ import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
 import { FullMockPretestArena } from '../components/FullMockPretestArena';
+import { PrintableExamModal } from '../components/PrintableExamModal';
 import { NTUN_SIMULATOR_STRUCTURES } from '../lib/gradePolicy';
 
 interface ExamCenterViewProps {
@@ -119,6 +121,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const [speedSec, setSpeedSec] = useState<number>(30);
   const [examMinutes, setExamMinutes] = useState<number>(initialMode === 'full_mock' ? 120 : 30);
   const [sessionToDelete, setSessionToDelete] = useState<ExamSession | null>(null);
+  const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
 
   const gradeCounts = useMemo(() => {
     const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
@@ -319,17 +322,34 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           </p>
         </div>
 
-        {onStartOfflinePractice && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onStartOfflinePractice}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            onClick={() => setPrintModalOpen(true)}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-sky-300 bg-sky-50 px-4 py-2 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
           >
-            <WifiOff className="h-4 w-4 text-slate-500" />
-            ชุดฝึกออฟไลน์แยกคลัง ({OFFLINE_PRACTICE_POOL.length} ข้อ)
+            <Printer className="h-4 w-4" />
+            พิมพ์ข้อสอบ A4 + OMR
           </button>
-        )}
+          {onStartOfflinePractice && (
+            <button
+              type="button"
+              onClick={onStartOfflinePractice}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <WifiOff className="h-4 w-4 text-slate-500" />
+              ชุดฝึกออฟไลน์แยกคลัง ({OFFLINE_PRACTICE_POOL.length} ข้อ)
+            </button>
+          )}
+        </div>
       </div>
+
+      <PrintableExamModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        db={db}
+        defaultGradeLevel={gradeLevel}
+      />
 
       {/* Grade-Level Primary Foundation Sets (ป.4 & ป.5) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">

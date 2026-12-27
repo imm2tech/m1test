@@ -261,11 +261,19 @@ function runClientEngineTests(): void {
     targetSchool: 'รร.ทดสอบ',
     includeOmrSheet: true,
     includeAnswerKey: true,
+    renderedIllustrations: {
+      q1: '<svg viewBox="0 0 100 50" onload="alert(1)"><script>steal()</script><foreignObject><div>bad</div></foreignObject><a href="javascript:alert(2)"><rect width="40" height="20" fill="#1d4ed8"/></a></svg>',
+    },
   });
-  assert.ok(!html.includes('<script>'), 'Raw <script> tag must be escaped in printable HTML');
+  assert.ok(!html.includes('<script>'), 'Raw <script> tag must be escaped or stripped in printable HTML');
   assert.ok(!html.includes('<img src=x'), 'Raw <img> tag must be escaped in printable HTML');
+  assert.ok(!html.includes('<foreignObject'), '<foreignObject> must be stripped from embedded inline SVG');
+  assert.ok(!/onload\s*=/i.test(html), 'Inline event handlers must be stripped from embedded inline SVG');
+  assert.ok(!/javascript:/i.test(html), 'javascript: URLs must be stripped from embedded inline SVG');
+  assert.ok(html.includes('class="q-illus"'), 'Valid embedded SVG container must be rendered');
+  assert.ok(html.includes('<rect width="40" height="20" fill="#1d4ed8"/>'), 'Safe SVG primitives must be preserved');
   assert.ok(html.includes('&lt;script&gt;'), 'Escaped script text should remain safely visible');
-  console.log('  PASS  buildPrintableExamHtml escapes all untrusted HTML/XSS vectors');
+  console.log('  PASS  buildPrintableExamHtml escapes untrusted HTML and sanitizes embedded inline SVG diagrams');
 
   // 5. Daily Autopilot 3-step mission queue (weekday vs weekend + step progression)
   const weekdayDate = new Date('2026-12-23T09:00:00+07:00'); // Wednesday

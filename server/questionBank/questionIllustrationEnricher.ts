@@ -69,6 +69,14 @@ type ConceptVariant =
   | 'triangle_count_scene'
   | 'dice_scene'
   | 'budget_scene'
+  | 'venn_scene'
+  | 'order_line_scene'
+  | 'calendar_cycle_scene'
+  | 'pairing_network_scene'
+  | 'thai_era_timeline'
+  | 'gov_branches_scene'
+  | 'thai_region_map'
+  | 'thai_poem_meter'
   | 'food_chain'
   | 'water_cycle'
   | 'length_scene'
@@ -1819,6 +1827,57 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 6) Venn diagram (2 overlapping sets)
+  if (has(t, 'เวนน์', 'ชอบทั้ง', 'อย่างน้อยหนึ่ง', 'ไม่ชอบทั้ง')) {
+    const totalM = q.question.match(/(\d+)\s*คน/);
+    return concept('แผนภาพเวนน์ 2 กลุ่มจากโจทย์', 'venn_scene', {
+      setA: 'กลุ่มที่ 1',
+      setB: 'กลุ่มที่ 2',
+      totalLabel: totalM ? `ทั้งหมด ${totalM[1]} คน` : 'ทั้งหมดในโจทย์',
+      centerLabel: '?',
+      note: 'แยกส่วนที่ซ้อนทับตรงกลางและส่วนที่ไม่ทับกัน → ค่าที่ถาม = ?',
+    });
+  }
+
+  // 7) Ordering / Ranking / Queue lineup
+  if (has(q.question, 'เรียงลำดับ', 'สูงกว่า', 'เตี้ยกว่า', 'เข้าแถว', 'อันดับที่', 'นั่งเรียง', 'โต๊ะกลม', 'โต๊ะวงกลม')) {
+    const isQueue = has(q.question, 'เข้าแถว', 'หัวแถว', 'ท้ายแถว', 'นับจากด้านหน้า', 'นับจากด้านหลัง');
+    return concept(
+      isQueue ? 'แผนภาพตำแหน่งในแถว' : 'แผนภาพเรียงลำดับเงื่อนไขจากโจทย์',
+      'order_line_scene',
+      {
+        mode: isQueue ? 'queue' : 'rank',
+        slots: 4,
+        leftCue: isQueue ? 'ด้านหน้า (คนที่ 1)' : 'อันดับ 1 (มากสุด)',
+        rightCue: isQueue ? 'ด้านหลัง (ทั้งหมด = ?)' : 'อันดับสุดท้าย (น้อยสุด)',
+        note: isQueue
+          ? 'ระวังการนับซ้ำตัวคนเดียวกันจากหัวแถวและท้ายแถว'
+          : 'วางเงื่อนไขแต่ละประโยคลงบนเส้นลำดับแล้วตรวจซ้ำทุกข้อ',
+      }
+    );
+  }
+
+  // 8) Calendar 7-day cycle
+  if (has(q.question, 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัส', 'วันศุกร์', 'วันเสาร์', 'วันอาทิตย์', 'ปฏิทิน')) {
+    const dayM = q.question.match(/วัน(?:จันทร์|อังคาร|พุธ|พฤหัสบดี|พฤหัส|ศุกร์|เสาร์|อาทิตย์)/);
+    const offsetM = q.question.match(/อีก\s*(\d+)\s*วัน/);
+    return concept('วงรอบปฏิทิน 7 วันต่อสัปดาห์', 'calendar_cycle_scene', {
+      startDay: dayM ? dayM[0] : 'วันเริ่มต้น',
+      offsetLabel: offsetM ? `+${offsetM[1]} วัน` : 'ตามจำนวนวันในโจทย์',
+      note: 'ทุก 7 วันจะวนกลับมาตรงวันเดิม ให้นำจำนวนวันหารด้วย 7 แล้วนับเศษต่อ',
+    });
+  }
+
+  // 9) Handshakes / Round-robin pairing
+  if (has(t, 'จับมือ', 'พบกันหมด', 'การแข่งขันและหลักการจับคู่')) {
+    const nM = q.question.match(/(\d+)\s*(?:คน|ทีม)/);
+    return concept('แผนภาพการจับคู่พบกันหมด', 'pairing_network_scene', {
+      nLabel: nM ? `${nM[1]} คน/ทีม` : 'N คน/ทีม',
+      nodes: Math.max(4, Math.min(6, nM ? Number(nM[1]) : 5)),
+      note: 'นับจำนวนคู่ไม่ซ้ำกันจากทุกคนที่จับคู่กันคนละ 1 ครั้ง = ?',
+    });
+  }
+
   return null;
 }
 
@@ -1890,6 +1949,34 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 7) 3 Branches of Sovereignty (Civic / Government)
+  if (has(q.question, 'อำนาจอธิปไตย', 'นิติบัญญัติ', 'ฝ่ายบริหาร', 'ฝ่ายตุลาการ')) {
+    const asksBranch = has(q.question, 'ฝ่ายใด', 'องค์กรใด', 'อำนาจใด');
+    return concept('โครงสร้างอำนาจอธิปไตย 3 ฝ่าย', 'gov_branches_scene', {
+      maskNames: asksBranch,
+      note: 'เทียบหน้าที่หลักของทั้ง 3 ฝ่ายให้ตรงกับเงื่อนไขโจทย์ = ?',
+    });
+  }
+
+  // 8) Thailand 4 Geographic Regions & Seas
+  if (has(q.question, 'ภาคเหนือ', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคอีสาน', 'ภาคกลาง', 'ภาคใต้', 'แม่น้ำเจ้าพระยา', 'อ่าวไทย', 'อันดามัน')) {
+    const asksRegion = has(q.question, 'ภาคใด', 'ทะเลใด', 'จังหวัดใด');
+    return concept('แผนผังภูมิภาคและชายฝั่งของประเทศไทย', 'thai_region_map', {
+      maskRegions: asksRegion,
+      note: 'เชื่อมโยงภูมิภาค ลักษณะภูมิประเทศ แม่น้ำ และทะเลให้ตรงโจทย์ = ?',
+    });
+  }
+
+  // 9) Thai Historical Era Timeline (Sukhothai -> Ayutthaya -> Thonburi -> Rattanakosin)
+  if (has(q.question, 'สุโขทัย', 'อยุธยา', 'ธนบุรี', 'รัตนโกสินทร์', 'ราชธานี')) {
+    const asksEra = has(q.question, 'สมัยใด', 'ยุคใด', 'ราชธานีใด', 'อาณาจักรใด');
+    return concept('เส้นเวลาประวัติศาสตร์ไทย 4 สมัย', 'thai_era_timeline', {
+      maskEras: asksEra,
+      focusLabel: 'วิเคราะห์เหตุการณ์หรือพัฒนาการตามโจทย์ = ?',
+      note: 'เรียงลำดับเหตุการณ์สำคัญตามเส้นเวลาประวัติศาสตร์ไทย',
+    });
+  }
+
   return null;
 }
 
@@ -1925,6 +2012,28 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
 
 function enrichThai(q: Q): EnrichedIllustration | null {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
+
+  // 1) Thai Poetry Meter & Rhyme diagram (Klon Suphap / Kap Yani 11)
+  if (has(t, 'กาพย์ยานี', 'กลอนสุภาพ', 'กลอนแปด', 'ฉันทลักษณ์')) {
+    const isKlon = has(t, 'กลอนสุภาพ', 'กลอนแปด');
+    const maskCounts = has(q.question, 'กี่คำ', 'กี่พยางค์', 'กี่วรรค', 'กี่บาท');
+    return {
+      type: 'thai_reading',
+      data: {
+        meterKind: isKlon ? 'klon8' : 'kapyani11',
+        maskCounts,
+        title: isKlon ? 'แผนผังฉันทลักษณ์ กลอนสุภาพ' : 'แผนผังฉันทลักษณ์ กาพย์ยานี 11',
+        passage: maskCounts
+          ? 'สังเกตแผนผังวงกลมแทนคำและเส้นโยงสัมผัสระหว่างวรรค'
+          : isKlon
+            ? 'วรรคสดับ — วรรครับ  |  วรรครอง — วรรคส่ง (สังเกตเส้นโยงสัมผัส)'
+            : 'วรรคหน้า — วรรคหลัง (1 บท มี 2 บาท · สังเกตเส้นโยงสัมผัส)',
+        note: 'สังเกตตำแหน่งส่ง–รับสัมผัสและเสียงวรรณยุกต์ท้ายวรรค = ?',
+        caption: 'แผนผังฉันทลักษณ์คำประพันธ์ไทย (แตะเพื่อขยาย)',
+      },
+    };
+  }
+
   if (!has(t, 'อ่านประกาศ', 'อ่านป้าย', 'ป้ายประกาศ', 'ป้ายโฆษณา', 'ข้อความต่อไปนี้', 'บทความ:', 'ข้อความ:')) {
     return null;
   }

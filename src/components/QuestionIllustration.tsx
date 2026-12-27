@@ -1660,6 +1660,9 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
 }
 
 function renderThaiReadingCard(data: Record<string, unknown>): React.ReactNode {
+  if (data.meterKind === 'klon8' || data.meterKind === 'kapyani11') {
+    return renderConceptDiagramSvg({ ...data, variant: 'thai_poem_meter' });
+  }
   const title = str(data.title, 'บทอ่าน / ผังฉันทลักษณ์');
   const passage = str(data.passage, '');
   const subnote = str(data.note, '');
@@ -2675,6 +2678,294 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
         <WrappedText x={32 + spentW + remainW / 2} y={102} maxWidth={Math.max(70, remainW - 10)} fontSize={11.5} fill="#92400E" fontWeight="800" text={remainLabel} />
         <text x="220" y="148" textAnchor="middle" fill="#475569" fontSize="11.5" fontWeight="600">
           รายรับรวม = รายจ่าย + เงินออม/คงเหลือ → คำนวณส่วนที่ถาม = ?
+        </text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'venn_scene') {
+    const setA = str(data.setA, 'กลุ่ม A');
+    const setB = str(data.setB, 'กลุ่ม B');
+    const totalLabel = str(data.totalLabel, 'ทั้งหมดในโจทย์');
+    const centerLabel = str(data.centerLabel, '?');
+    const contentBottom = 186;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <rect x="24" y="42" width="392" height="134" rx="10" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.5" />
+        <text x="404" y="60" textAnchor="end" fill="#475569" fontSize="11" fontWeight="700">{totalLabel}</text>
+        <circle cx="172" cy="112" r="52" fill="#0284C7" fillOpacity="0.16" stroke="#0284C7" strokeWidth="2.2" />
+        <circle cx="262" cy="112" r="52" fill="#D97706" fillOpacity="0.16" stroke="#D97706" strokeWidth="2.2" />
+        <WrappedText x={144} y={108} maxWidth={74} fontSize={11.5} fill="#0F4C81" fontWeight="700" text={setA} />
+        <WrappedText x={290} y={108} maxWidth={74} fontSize={11.5} fill="#92400E" fontWeight="700" text={setB} />
+        <circle cx="217" cy="112" r="18" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="4,2" />
+        <text x="217" y="117" textAnchor="middle" fill="#0F172A" fontSize="14" fontWeight="800">{centerLabel}</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'order_line_scene') {
+    const mode = str(data.mode, 'rank'); // 'rank' | 'queue'
+    const count = Math.max(3, Math.min(5, Math.round(num(data.slots, 4))));
+    const leftCue = str(data.leftCue, mode === 'queue' ? 'หัวแถว (คนที่ 1)' : 'อันดับ 1 (มากสุด)');
+    const rightCue = str(data.rightCue, mode === 'queue' ? 'ท้ายแถว = ?' : `อันดับ ${count} (น้อยสุด)`);
+    const contentBottom = 166;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <line x1="36" y1="106" x2="404" y2="106" stroke="#0F4C81" strokeWidth="2.4" />
+        <polygon points="404,106 392,100 392,112" fill="#0F4C81" />
+        {Array.from({ length: count }).map((_, idx) => {
+          const cx = 66 + (idx * 308) / Math.max(1, count - 1);
+          const isMid = mode === 'queue' && idx === Math.floor(count / 2);
+          return (
+            <g key={idx}>
+              <circle
+                cx={cx}
+                cy="106"
+                r="20"
+                fill={isMid ? '#FEF3C7' : '#FFFFFF'}
+                stroke={isMid ? '#D97706' : '#0284C7'}
+                strokeWidth="2"
+                strokeDasharray={isMid ? '4,2' : undefined}
+              />
+              <text x={cx} y="111" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">
+                {mode === 'queue' ? (isMid ? '★' : '?') : `${idx + 1}`}
+              </text>
+              <text x={cx} y="74" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">
+                {mode === 'queue' ? (isMid ? 'ตำแหน่งโจทย์' : '...') : 'ใคร?'}
+              </text>
+            </g>
+          );
+        })}
+        <text x="36" y="148" textAnchor="start" fill="#0F4C81" fontSize="11.5" fontWeight="700">{leftCue}</text>
+        <text x="404" y="148" textAnchor="end" fill="#B45309" fontSize="11.5" fontWeight="700">{rightCue}</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'calendar_cycle_scene') {
+    const startDay = str(data.startDay, 'วันเริ่มต้น');
+    const offsetLabel = str(data.offsetLabel, '+N วัน');
+    const days = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+    const cx = 136;
+    const cy = 112;
+    const r = 52;
+    const contentBottom = 186;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="#CBD5E1" strokeWidth="2" strokeDasharray="4,3" />
+        {days.map((d, i) => {
+          const rad = ((i * (360 / 7) - 90) * Math.PI) / 180;
+          const dx = cx + Math.cos(rad) * r;
+          const dy = cy + Math.sin(rad) * r;
+          return (
+            <g key={d}>
+              <circle cx={dx} cy={dy} r="14" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.6" />
+              <text x={dx} y={dy + 4} textAnchor="middle" fill="#0F172A" fontSize="10.5" fontWeight="700">{d}</text>
+            </g>
+          );
+        })}
+        <text x={cx} y={cy + 4} textAnchor="middle" fill="#0F4C81" fontSize="11.5" fontWeight="800">รอบ 7 วัน</text>
+        <rect x="228" y="60" width="192" height="102" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="324" y="88" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">เริ่มต้น: {startDay}</text>
+        <text x="324" y="114" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="700">เลื่อน {offsetLabel} (หาร 7 หาเศษ)</text>
+        <text x="324" y="142" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">วันปลายทาง = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'pairing_network_scene') {
+    const nLabel = str(data.nLabel, 'N คน');
+    const nodes = Math.max(4, Math.min(6, Math.round(num(data.nodes, 5))));
+    const cx = 132;
+    const cy = 112;
+    const r = 48;
+    const pts = Array.from({ length: nodes }).map((_, i) => {
+      const rad = ((i * (360 / nodes) - 90) * Math.PI) / 180;
+      return { x: cx + Math.cos(rad) * r, y: cy + Math.sin(rad) * r };
+    });
+    const contentBottom = 184;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {pts.map((p1, i) =>
+          pts.slice(i + 1).map((p2, j) => (
+            <line key={`${i}-${j}`} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#94A3B8" strokeWidth="1.4" strokeDasharray="3,2" />
+          ))
+        )}
+        {pts.map((p, i) => (
+          <g key={i}>
+            <circle cx={p.x} cy={p.y} r="12" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="1.8" />
+            <text x={p.x} y={p.y + 4} textAnchor="middle" fill="#0F4C81" fontSize="10.5" fontWeight="800">{i + 1}</text>
+          </g>
+        ))}
+        <rect x="220" y="60" width="200" height="96" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
+        <text x="320" y="88" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">ทั้งหมด {nLabel}</text>
+        <text x="320" y="114" textAnchor="middle" fill="#334155" fontSize="11.5" fontWeight="600">ทุกคนจับคู่พบกันคนละ 1 ครั้ง</text>
+        <text x="320" y="140" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">จำนวนคู่ทั้งหมด = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'thai_era_timeline') {
+    const maskEras = Boolean(data.maskEras);
+    const focusLabel = str(data.focusLabel, 'เหตุการณ์ในโจทย์ = ?');
+    const eras = maskEras
+      ? ['ยุคที่ 1 (?)', 'ยุคที่ 2 (?)', 'ยุคที่ 3 (?)', 'ยุคที่ 4 (?)']
+      : ['สุโขทัย', 'อยุธยา', 'ธนบุรี', 'รัตนโกสินทร์'];
+    const contentBottom = 166;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <line x1="34" y1="88" x2="406" y2="88" stroke="#0F4C81" strokeWidth="2.4" />
+        <polygon points="406,88 394,82 394,94" fill="#0F4C81" />
+        {eras.map((era, i) => {
+          const cx = 66 + i * 102;
+          return (
+            <g key={i}>
+              <circle cx={cx} cy="88" r="10" fill={maskEras ? '#FEF3C7' : '#E0F2FE'} stroke={maskEras ? '#D97706' : '#0F4C81'} strokeWidth="2" />
+              <text x={cx} y="92" textAnchor="middle" fill="#0F172A" fontSize="10" fontWeight="800">{i + 1}</text>
+              <rect x={cx - 44} y="46" width="88" height="28" rx="6" fill="#FFFFFF" stroke="#CBD5E1" />
+              <text x={cx} y="64" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">{era}</text>
+            </g>
+          );
+        })}
+        <rect x="34" y="114" width="372" height="38" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.5" strokeDasharray="5,3" />
+        <WrappedText x={220} y={137} maxWidth={352} fontSize={12} fill="#0F172A" fontWeight="700" text={focusLabel} />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'gov_branches_scene') {
+    const maskNames = Boolean(data.maskNames);
+    const branches = maskNames
+      ? [
+          { name: 'ฝ่ายที่ 1 (?)', role: 'ออกกฎหมาย' },
+          { name: 'ฝ่ายที่ 2 (?)', role: 'บริหารประเทศ' },
+          { name: 'ฝ่ายที่ 3 (?)', role: 'ตัดสินคดีความ' },
+        ]
+      : [
+          { name: 'นิติบัญญัติ', role: 'ออกกฎหมาย' },
+          { name: 'บริหาร', role: 'บริหารประเทศ' },
+          { name: 'ตุลาการ', role: 'ตัดสินคดีความ' },
+        ];
+    const contentBottom = 176;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <rect x="130" y="42" width="180" height="34" rx="8" fill="#0F4C81" />
+        <text x="220" y="63" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="700">อำนาจอธิปไตย (3 ฝ่าย)</text>
+        <line x1="220" y1="76" x2="78" y2="104" stroke="#94A3B8" strokeWidth="1.8" />
+        <line x1="220" y1="76" x2="220" y2="104" stroke="#94A3B8" strokeWidth="1.8" />
+        <line x1="220" y1="76" x2="362" y2="104" stroke="#94A3B8" strokeWidth="1.8" />
+        {branches.map((b, i) => {
+          const x = 18 + i * 140;
+          return (
+            <g key={i}>
+              <rect x={x} y="104" width="124" height="60" rx="8" fill={maskNames ? '#FEF3C7' : '#FFFFFF'} stroke={maskNames ? '#D97706' : '#0284C7'} strokeWidth="1.6" />
+              <text x={x + 62} y="128" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">{b.name}</text>
+              <text x={x + 62} y="148" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="600">{b.role}</text>
+            </g>
+          );
+        })}
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'thai_region_map') {
+    const maskRegions = Boolean(data.maskRegions);
+    const contentBottom = 188;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Stylized schematic map of Thailand's 4 main geographic regions */}
+        <rect x="44" y="42" width="100" height="36" rx="8" fill="#DCFCE7" stroke="#15803D" strokeWidth="1.6" />
+        <text x="94" y="64" textAnchor="middle" fill="#14532D" fontSize="11" fontWeight="700">{maskRegions ? 'ภาคบน (?)' : 'ภาคเหนือ'}</text>
+        <rect x="148" y="62" width="110" height="44" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" />
+        <text x="203" y="88" textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="700">{maskRegions ? 'ภาคขวา (?)' : 'ภาคอีสาน'}</text>
+        <rect x="64" y="82" width="80" height="44" rx="8" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.6" />
+        <text x="104" y="108" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">{maskRegions ? 'ภาคกลาง (?)' : 'ภาคกลาง'}</text>
+        <rect x="86" y="130" width="52" height="48" rx="8" fill="#CCFBF1" stroke="#0D9488" strokeWidth="1.6" />
+        <text x="112" y="158" textAnchor="middle" fill="#115E59" fontSize="11" fontWeight="700">{maskRegions ? 'ล่าง (?)' : 'ภาคใต้'}</text>
+        <text x="58" y="162" textAnchor="middle" fill="#0284C7" fontSize="9.5" fontWeight="700">อันดามัน</text>
+        <text x="174" y="152" textAnchor="middle" fill="#0284C7" fontSize="9.5" fontWeight="700">อ่าวไทย</text>
+        <rect x="274" y="54" width="148" height="106" rx="10" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.6" />
+        <text x="348" y="84" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="700">ภูมิศาสตร์ประเทศไทย</text>
+        <WrappedText x={348} y={114} maxWidth={132} fontSize={11.5} fill="#334155" text="พิจารณาตำแหน่งภูมิภาค ลุ่มน้ำ หรือชายฝั่งตามโจทย์ = ?" />
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'thai_poem_meter') {
+    const isKlon = str(data.meterKind, 'klon8') === 'klon8';
+    const maskCounts = Boolean(data.maskCounts);
+    const contentBottom = 178;
+    const H = contentBottom + noteBlockH(note);
+    const drawLineSlots = (x0: number, y0: number, count: number, label: string) => (
+      <g>
+        <text x={x0} y={y0 - 8} fill="#64748B" fontSize="10" fontWeight="700">{label}</text>
+        {Array.from({ length: count }).map((_, i) => (
+          <circle
+            key={i}
+            cx={x0 + 8 + i * 19}
+            cy={y0 + 4}
+            r="6.5"
+            fill={i === count - 1 ? '#FEF3C7' : '#FFFFFF'}
+            stroke={i === count - 1 ? '#D97706' : '#0F4C81'}
+            strokeWidth="1.6"
+          />
+        ))}
+      </g>
+    );
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {isKlon ? (
+          <>
+            {drawLineSlots(26, 62, 8, maskCounts ? 'วรรคสดับ (? คำ)' : 'วรรคสดับ (8 คำ)')}
+            {drawLineSlots(232, 62, 8, maskCounts ? 'วรรครับ (? คำ)' : 'วรรครับ (8 คำ)')}
+            {drawLineSlots(26, 126, 8, maskCounts ? 'วรรครอง (? คำ)' : 'วรรครอง (8 คำ)')}
+            {drawLineSlots(232, 126, 8, maskCounts ? 'วรรคส่ง (? คำ)' : 'วรรคส่ง (8 คำ)')}
+            <path d="M 167 74 Q 214 96 278 74" fill="none" stroke="#D97706" strokeWidth="1.8" strokeDasharray="4,2" />
+            <text x="218" y="102" textAnchor="middle" fill="#B45309" fontSize="10.5" fontWeight="800">สัมผัส = ?</text>
+          </>
+        ) : (
+          <>
+            {drawLineSlots(44, 62, 5, maskCounts ? 'วรรคหน้า (? คำ)' : 'วรรคหน้า (5 คำ)')}
+            {drawLineSlots(206, 62, 6, maskCounts ? 'วรรคหลัง (? คำ)' : 'วรรคหลัง (6 คำ)')}
+            {drawLineSlots(44, 126, 5, maskCounts ? 'วรรคหน้า (? คำ)' : 'วรรคหน้า (5 คำ)')}
+            {drawLineSlots(206, 126, 6, maskCounts ? 'วรรคหลัง (? คำ)' : 'วรรคหลัง (6 คำ)')}
+            <path d="M 128 74 Q 178 96 252 74" fill="none" stroke="#D97706" strokeWidth="1.8" strokeDasharray="4,2" />
+            <text x="190" y="102" textAnchor="middle" fill="#B45309" fontSize="10.5" fontWeight="800">สัมผัส = ?</text>
+          </>
+        )}
+        <text x="220" y="162" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="600">
+          แผนผังฉันทลักษณ์ (วงกลมแทนคำต่อวรรค · ตำแหน่งสัมผัส/เสียงวรรณยุกต์ = ?)
         </text>
         {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
       </svg>

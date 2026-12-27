@@ -92,6 +92,7 @@ import {
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { INTEGRITY_LIMITS, evaluateIntegrity, minReadingSec } from '../lib/integrityPolicy';
 import { heartbeatSecureExamSession } from '../lib/secureExamClient';
+import { diagnoseExamSession } from '../lib/progressDiagnosisEngine';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -2493,6 +2494,63 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
           )}
         </div>
+
+        {(() => {
+          const postDiag = diagnoseExamSession(session, questionMap, {});
+          if (postDiag.wrongOrMissedCount <= 0) return null;
+          const weakSubjects = postDiag.subjectBreakdowns
+            .filter((sb) => sb.accuracy < 80)
+            .sort((a, b) => a.accuracy - b.accuracy)
+            .slice(0, 2);
+          return (
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    วิเคราะห์สาเหตุข้อที่พลาดในชุดนี้ ({postDiag.wrongOrMissedCount} ข้อ) · {postDiag.primaryCauseTh}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-600">{postDiag.recommendationTh}</p>
+                </div>
+                {weakSubjects.length > 0 && (
+                  <div className="text-xs text-slate-500">
+                    วิชาที่ควรเร่งเสริม:{' '}
+                    <span className="font-semibold text-[#0F4C81]">
+                      {weakSubjects
+                        .map((w) => `${w.nameTh} (${w.accuracy}%)`)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">แนวคิด / คำนวณพลาด</div>
+                  <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                    {postDiag.causes.conceptOrCalculation} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
+                  <div className="text-[11px] text-amber-800">กดเร็วประมาท (≤8 วิ)</div>
+                  <div className="mt-0.5 font-mono text-base font-bold text-amber-900 tabular-nums">
+                    {postDiag.causes.rapidCareless} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2">
+                  <div className="text-[11px] text-sky-900">ใช้เวลานานเกินเป้า</div>
+                  <div className="mt-0.5 font-mono text-base font-bold text-[#0F4C81] tabular-nums">
+                    {postDiag.causes.timePressure} ข้อ
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">ข้าม / ไม่ได้ตอบ</div>
+                  <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                    {postDiag.causes.notLearnedOrSkipped} ข้อ
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <FiveColumnResultTable session={session} questionMap={questionMap} />
 

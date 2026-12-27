@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -59,6 +59,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
   const [error, setError] = useState<string>('');
   const [sheet, setSheet] = useState<PrintableExamSheetResponse | null>(null);
   const [activeTab, setActiveTab] = useState<PreviewTab>('questions');
+  const questionsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const revisionPlan = useMemo(() => buildSmartRevisionPlan(db, 20), [db]);
 
@@ -90,11 +91,23 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
 
   const handleDownloadHtml = () => {
     if (!sheet) return;
+    const renderedIllustrations: Record<string, string> = {};
+    if (questionsContainerRef.current) {
+      const nodes = questionsContainerRef.current.querySelectorAll<HTMLElement>('[data-print-q-id]');
+      nodes.forEach((el) => {
+        const qId = el.getAttribute('data-print-q-id');
+        const svg = el.querySelector('svg');
+        if (qId && svg) {
+          renderedIllustrations[qId] = svg.outerHTML;
+        }
+      });
+    }
     downloadPrintableExamHtml(sheet, {
       studentName: db.profile.name,
       targetSchool: db.profile.targetSchool,
       includeOmrSheet,
       includeAnswerKey,
+      renderedIllustrations,
     });
   };
 
@@ -331,7 +344,10 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
               </div>
 
               {/* Printable Questions View */}
-              <div className={activeTab === 'questions' ? 'space-y-4' : 'hidden print:block space-y-4'}>
+              <div
+                ref={questionsContainerRef}
+                className={activeTab === 'questions' ? 'space-y-4' : 'hidden print:block space-y-4'}
+              >
                 <div className="hidden print:block border-b-2 border-[#0F4C81] pb-2 mb-3">
                   <div className="text-lg font-bold text-slate-900">{sheet.title}</div>
                   <div className="text-xs text-slate-600">
@@ -351,7 +367,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                       {q.question}
                     </p>
                     {q.illustration_type && q.illustration_type !== 'none' && q.illustration_data && (
-                      <div className="my-2 max-w-md">
+                      <div className="my-2 max-w-md" data-print-q-id={q.id}>
                         <QuestionIllustration
                           type={q.illustration_type}
                           data={q.illustration_data}

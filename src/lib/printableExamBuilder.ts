@@ -89,11 +89,22 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeInlineSvg(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^<svg[\s>]/i.test(trimmed) || !/<\/svg>\s*$/i.test(trimmed)) return '';
+  return trimmed
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '');
+}
+
 export interface PrintableHtmlExportOptions {
   studentName?: string;
   targetSchool?: string;
   includeOmrSheet: boolean;
   includeAnswerKey: boolean;
+  renderedIllustrations?: Record<string, string>;
 }
 
 /**
@@ -124,10 +135,14 @@ export function buildPrintableExamHtml(
             `<div class="choice"><span class="choice-label">${CHOICE_LABELS[idx]}.</span><span>${escapeHtml(choice)}</span></div>`
         )
         .join('');
+      const rawSvg = options.renderedIllustrations?.[q.id] ?? '';
+      const safeSvg = rawSvg ? sanitizeInlineSvg(rawSvg) : '';
+      const illusHtml = safeSvg ? `<div class="q-illus">${safeSvg}</div>` : '';
       return `
       <article class="q-item">
         <div class="q-meta">ข้อที่ ${q.number} · ${subjectLabel} · ${topicLabel} <span class="q-code">[${escapeHtml(q.code)}]</span></div>
         <div class="q-stem">${qText}</div>
+        ${illusHtml}
         <div class="choices">${choicesHtml}</div>
       </article>`;
     })
@@ -266,6 +281,23 @@ export function buildPrintableExamHtml(
     .q-meta { font-size: 11.5px; font-weight: 700; color: #0f4c81; margin-bottom: 4px; }
     .q-code { color: #64748b; font-weight: 500; font-family: monospace; }
     .q-stem { font-size: 13.5px; color: #0f172a; margin-bottom: 7px; }
+    .q-illus {
+      margin: 6px 0 9px;
+      padding: 6px 8px;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      background: #ffffff;
+      break-inside: avoid;
+      display: flex;
+      justify-content: center;
+    }
+    .q-illus svg {
+      max-width: 100%;
+      max-height: 190px;
+      width: auto;
+      height: auto;
+      display: block;
+    }
     .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
     .choice { display: flex; gap: 6px; font-size: 13px; }
     .choice-label { font-weight: 700; color: #1e293b; min-width: 18px; }
