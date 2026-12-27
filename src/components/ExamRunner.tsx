@@ -2012,6 +2012,38 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       } else if (key === 's') {
         e.preventDefault();
         handleSkipAction();
+      } else if (key === 'f') {
+        e.preventDefault();
+        if (!idleLockedTriggeredRef.current) {
+          resetIdleTimer();
+          const cur = sessionRef.current;
+          const qId = cur.questionIds[cur.currentIndex];
+          if (qId) {
+            const prevAtt = cur.attempts[qId] ?? {
+              questionId: qId,
+              selectedIndex: null,
+              isCorrect: false,
+              timeSpentSec: 0,
+              flagged: false,
+              answeredAt: null,
+            };
+            const nextFlagged = !prevAtt.flagged;
+            const updated: ExamSession = {
+              ...cur,
+              attempts: {
+                ...cur.attempts,
+                [qId]: { ...prevAtt, flagged: nextFlagged },
+              },
+            };
+            triggerAutoSave(updated);
+            if (updated.serverManaged && onSyncProgress) {
+              onSyncProgress(updated, { questionId: qId, flagged: nextFlagged });
+            }
+          }
+        }
+      } else if (key === 'm') {
+        e.preventDefault();
+        setScratchpadOpen((prev) => !prev);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleGoTo(sessionRef.current.currentIndex - 1);
@@ -2030,6 +2062,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     secureMode,
     questionMap,
     recordIntegrityEvent,
+    resetIdleTimer,
+    triggerAutoSave,
+    onSyncProgress,
     handleSelectChoice,
     handleMarkUnknownAction,
     handleMarkNotYetLearnedAction,
@@ -4137,6 +4172,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             <div className="mt-2 text-[11px] text-slate-500">
               ตัวเลขบรรทัดล่างในแต่ละข้อแสดงเวลาที่ใช้จริง (สีส้ม = เกินเวลาแนะนำ)
+            </div>
+            <div className="mt-1.5 hidden text-[11px] text-slate-400 md:block">
+              คีย์ลัด: 1–4 หรือ A–D เลือกคำตอบ · ←/→ เปลี่ยนข้อ · F ปักธง · M กระดาษทด · S ข้าม
             </div>
 
             <div className="mt-4 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">

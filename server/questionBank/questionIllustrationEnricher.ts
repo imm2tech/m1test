@@ -95,7 +95,11 @@ type ConceptVariant =
   | 'map_scale_scene'
   | 'contour_scene'
   | 'globe_grid_scene'
-  | 'econ_curve_scene';
+  | 'econ_curve_scene'
+  | 'function_machine_scene'
+  | 'pigeonhole_bag_scene'
+  | 'asean_map_scene'
+  | 'economics_factors_scene';
 
 const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
   motion: ['สถานีเริ่มต้น', 'เคลื่อนที่เข้าหากัน', 'จุดสวนกัน ?', 'สิ่งที่โจทย์ถาม = ?'],
@@ -1682,18 +1686,69 @@ function extractQuotedNoticeLines(text: string): string[] {
 function enrichAptitude(q: Q): EnrichedIllustration | null {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
 
-  // 1) Explicit number sequence (e.g. "7, 13, 19, 25, 31, ?")
-  const seqMatch = q.question.match(/(\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){2,6})/);
-  if (seqMatch && has(t, 'แบบรูป', 'อนุกรม', 'ลำดับ', '?', 'จำนวนถัดไป', 'แทนเครื่องหมาย')) {
-    const items = seqMatch[1]
+  // 1) Explicit number, fraction, or letter sequence (e.g. "7, 13, 19, 25, ?", "1/2, 2/3, 3/4, 4/5", "A, C, E, G, ___")
+  const seqMatch = q.question.match(/(\d+(?:[./]\d+)?(?:\s*,\s*\d+(?:[./]\d+)?){2,6})/);
+  const letterSeqMatch = !seqMatch
+    ? q.question.match(/\b([A-Z](?:\s*,\s*[A-Z]){2,6})\b/)
+    : null;
+  const matchedSeq = seqMatch?.[1] || letterSeqMatch?.[1] || null;
+  if (matchedSeq && has(t, 'แบบรูป', 'อนุกรม', 'ลำดับ', '?', 'จำนวนถัดไป', 'ตัวอักษรถัดไป', 'แทนเครื่องหมาย', '___')) {
+    const items = matchedSeq
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 5);
     if (items.length >= 3) {
-      return concept('แบบรูปอนุกรมจำนวนจากโจทย์', 'sequence', {
-        items,
-        note: 'หาความสัมพันธ์ระหว่างพจน์ที่ติดกัน (ผลต่าง/ตัวคูณ) → ค่า ?',
+      return concept(
+        letterSeqMatch ? 'แบบรูปตัวอักษรจากโจทย์' : 'แบบรูปอนุกรมจำนวนจากโจทย์',
+        'sequence',
+        {
+          items,
+          note: letterSeqMatch
+            ? 'สังเกตระยะห่างลำดับตัวอักษร A–Z ระหว่างพจน์ที่ติดกัน → ตัวถัดไป = ?'
+            : 'หาความสัมพันธ์ระหว่างพจน์ที่ติดกัน (ผลต่าง/ตัวคูณ/เศษส่วน) → ค่า ?',
+        }
+      );
+    }
+  }
+
+  // 1b) Number Function Machine ("เครื่องจักรแปลงตัวเลข... ใส่ 3 ได้ 10, ใส่ 5 ได้ 16... ถ้าใส่ 10")
+  if (has(q.question, 'เครื่องจักรแปลงตัวเลข', 'เครื่องแปลงตัวเลข') || (has(q.question, 'ใส่') && has(q.question, 'ได้'))) {
+    const pairMatches = [...q.question.matchAll(/ใส่\s*(\d+(?:\.\d+)?)\s*ได้\s*(\d+(?:\.\d+)?)/g)];
+    if (pairMatches.length >= 2) {
+      const targetM = q.question.match(/ถ้าใส่\s*(\d+(?:\.\d+)?)/);
+      return concept('เครื่องจักรแปลงตัวเลขตามกฎจากโจทย์', 'function_machine_scene', {
+        pairs: pairMatches.slice(0, 3).map((m) => ({ inp: m[1], out: m[2] })),
+        targetInput: targetM ? targetM[1] : '?',
+        note: 'ค้นหากฎการแปลงจากคู่ตัวอย่างทุกคู่ แล้วนำไปใช้กับตัวเลขเป้าหมาย = ?',
+      });
+    }
+  }
+
+  // 1c) Pigeonhole / Opaque Bag Colored Balls ("ในถุงทึบแสงมีลูกบอลสีแดง 6 ลูก...")
+  if (has(q.question, 'ถุงทึบแสง', 'หยิบอย่างน้อยที่สุดกี่ลูก', 'โดยไม่มอง')) {
+    const colorPalette: Array<{ name: string; color: string }> = [
+      { name: 'แดง', color: '#EF4444' },
+      { name: 'ฟ้า', color: '#38BDF8' },
+      { name: 'น้ำเงิน', color: '#2563EB' },
+      { name: 'เขียว', color: '#10B981' },
+      { name: 'เหลือง', color: '#EAB308' },
+      { name: 'ขาว', color: '#94A3B8' },
+      { name: 'ดำ', color: '#1E293B' },
+      { name: 'ส้ม', color: '#F97316' },
+      { name: 'ม่วง', color: '#8B5CF6' },
+    ];
+    const groups: Array<{ label: string; count: number; color: string }> = [];
+    for (const c of colorPalette) {
+      const cm = q.question.match(new RegExp(`สี${c.name}\\s*(\\d+)\\s*(?:ลูก|ใบ|อัน|เม็ด)`));
+      if (cm) {
+        groups.push({ label: `สี${c.name}`, count: Number(cm[1]), color: c.color });
+      }
+    }
+    if (groups.length >= 2) {
+      return concept('ปัญหาการหยิบในกรณีเลวร้ายที่สุด (หลักรังนกพิราบ)', 'pigeonhole_bag_scene', {
+        groups: groups.slice(0, 4),
+        note: 'คิดกรณีที่โชคร้ายที่สุดก่อน แล้วบวกเพิ่มอีก 1 ลูกเพื่อให้มั่นใจ 100% = ?',
       });
     }
   }
@@ -1839,8 +1894,8 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
-  // 7) Ordering / Ranking / Queue lineup
-  if (has(q.question, 'เรียงลำดับ', 'สูงกว่า', 'เตี้ยกว่า', 'เข้าแถว', 'อันดับที่', 'นั่งเรียง', 'โต๊ะกลม', 'โต๊ะวงกลม')) {
+  // 7) Ordering / Ranking / Queue lineup / Race finishing order
+  if (has(q.question, 'เรียงลำดับ', 'สูงกว่า', 'เตี้ยกว่า', 'เข้าแถว', 'อันดับที่', 'นั่งเรียง', 'โต๊ะกลม', 'โต๊ะวงกลม', 'เข้าก่อน', 'เข้าหลัง', 'เส้นชัย', 'เร็วกว่า', 'ช้ากว่า')) {
     const isQueue = has(q.question, 'เข้าแถว', 'หัวแถว', 'ท้ายแถว', 'นับจากด้านหน้า', 'นับจากด้านหลัง');
     return concept(
       isQueue ? 'แผนภาพตำแหน่งในแถว' : 'แผนภาพเรียงลำดับเงื่อนไขจากโจทย์',
@@ -1977,11 +2032,75 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 10) ASEAN Mainland vs Archipelago Map
+  if (has(q.question, 'อาเซียน', 'เอเชียตะวันออกเฉียงใต้', 'ไม่มีทางออกสู่ทะเล', 'Landlocked', 'ประเทศหมู่เกาะ', 'Archipelago')) {
+    const asksCountry = has(q.question, 'ประเทศใด', 'ประเทศคู่ใด', 'ข้อใด');
+    return concept('แผนผังภูมิภาคเอเชียตะวันออกเฉียงใต้ (อาเซียน)', 'asean_map_scene', {
+      maskNames: asksCountry,
+      note: 'เปรียบเทียบลักษณะภูมิประเทศภาคพื้นทวีปกับภาคพื้นสมุทร/หมู่เกาะ = ?',
+    });
+  }
+
+  // 11) Economics: Sufficiency Economy 3 Rings, 4 Factors of Production, Goods vs Services
+  if (has(q.question, 'เศรษฐกิจพอเพียง', '3 ห่วง', '2 เงื่อนไข')) {
+    const asksParts = has(q.question, 'คือข้อใด', 'ได้แก่', 'ประกอบด้วยข้อใด', 'ห่วงใด', 'เงื่อนไขใด');
+    return concept('หลักปรัชญาของเศรษฐกิจพอเพียง (3 ห่วง 2 เงื่อนไข)', 'economics_factors_scene', {
+      mode: 'sufficiency',
+      maskLabels: asksParts,
+      note: 'พิจารณาองค์ประกอบ 3 ห่วง และฐาน 2 เงื่อนไขให้ตรงกับโจทย์ = ?',
+    });
+  }
+  if (has(q.question, 'ปัจจัยการผลิต')) {
+    const asksFactors = has(q.question, 'ได้แก่', 'คือข้อใด', 'ข้อใด', 'ประการใด');
+    return concept('ปัจจัยการผลิตสินค้าและบริการทางเศรษฐศาสตร์', 'economics_factors_scene', {
+      mode: 'factors',
+      maskLabels: asksFactors,
+      note: 'ทบทวนปัจจัยการผลิตหลักทั้ง 4 ประการและผลตอบแทนของแต่ละปัจจัย = ?',
+    });
+  }
+  if (has(q.question, '"บริการ"', '"สินค้า"', 'สินค้าและบริการ') && has(q.question, 'จับต้องไม่ได้', 'จับต้องได้', 'จัดเป็น')) {
+    return concept('การจำแนกสินค้า (Goods) และบริการ (Services)', 'economics_factors_scene', {
+      mode: 'goods_services',
+      maskLabels: false,
+      note: 'สังเกตความแตกต่างระหว่างสิ่งของจับต้องได้กับกิจกรรมที่ให้ความสะดวกสบาย = ?',
+    });
+  }
+
+  // 12) Broader Thailand region/monsoon triggers
+  if (has(q.question, 'ที่ราบสูงโคราช', 'ลมมรสุม', 'บุญบั้งไฟ', 'ภูมิภาคใดของประเทศไทย')) {
+    return concept('แผนผังภูมิภาคและชายฝั่งของประเทศไทย', 'thai_region_map', {
+      maskRegions: true,
+      note: 'เชื่อมโยงภูมิประเทศ ภูมิอากาศ และวัฒนธรรมประจำภูมิภาคให้ตรงโจทย์ = ?',
+    });
+  }
+
   return null;
 }
 
 function enrichEnglish(q: Q): EnrichedIllustration | null {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
+
+  // 1) Two-speaker English Dialogue Speech-Bubble SVG
+  const dialogueMatches = [
+    ...q.question.matchAll(/(?:^|\n|\s)([A-Z][a-zA-Z0-9]{0,14})\s*:\s*[“"]([^”"\n]{2,150})[”"]/g),
+  ];
+  if (dialogueMatches.length >= 2) {
+    const turns = dialogueMatches.slice(0, 3).map((m) => ({
+      speaker: m[1].trim(),
+      text: clip(m[2].trim(), 74),
+    }));
+    return {
+      type: 'english_scene',
+      data: {
+        mode: 'dialogue',
+        title: /dialogue|conversation/i.test(t) ? 'Everyday Dialogue' : 'Short Conversation',
+        turns,
+        caption: 'บทสนทนาภาษาอังกฤษจากโจทย์ (แตะเพื่อขยาย)',
+      },
+    };
+  }
+
+  // 2) Visual Sign / Notice / Schedule / Poster / Weather Board
   const isVisualNotice =
     /(sign|notice|poster|weather forecast|schedule|timetable|book fair|club notice|trip notice|medicine label|library is open|menu|ticket)/i.test(
       t

@@ -33,7 +33,7 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts';
-import { AppDatabase, SUBJECT_MAP, StudentProfile, TOPIC_MASTERY_LABELS } from '../types/exam';
+import { AppDatabase, SUBJECT_MAP, StudentProfile, SubjectKey, TOPIC_MASTERY_LABELS } from '../types/exam';
 import { AuthUser, LinkedChildSummary } from '../types/auth';
 import {
   computePerformanceAnalytics,
@@ -102,6 +102,8 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [printExamModalOpen, setPrintExamModalOpen] = useState<boolean>(false);
+  const [printModalPreset, setPrintModalPreset] = useState<'general_5subj' | 'custom' | 'wrong_book'>('general_5subj');
+  const [printModalSubject, setPrintModalSubject] = useState<SubjectKey>('math');
   const [copiedLineSummary, setCopiedLineSummary] = useState<boolean>(false);
   const [expandedEvidenceSessionId, setExpandedEvidenceSessionId] = useState<string | null>(null);
   const [parentHasPin, setParentHasPin] = useState<boolean>(false);
@@ -251,6 +253,13 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   );
 
   const childAutopilot = useMemo(() => buildDailyAutopilotPlan(viewDb), [viewDb]);
+
+  const weakestChildSubject = useMemo(() => {
+    const attempted = analytics.subjectStats
+      .filter((s) => s.attempted >= 1)
+      .sort((a, b) => a.accuracy - b.accuracy);
+    return attempted[0] ?? null;
+  }, [analytics.subjectStats]);
 
   const subjectChartData = analytics.subjectStats.map((s) => ({
     วิชา: s.nameTh,
@@ -755,14 +764,43 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     : `ด่านถัดไป: ${childAutopilot.nextStep?.titleTh ?? 'เริ่มภารกิจวันนี้'} (เหลืออีก ~${childAutopilot.totalRemainingMinutes} นาที)`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPrintExamModalOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 print:hidden"
-              >
-                <Printer className="h-3.5 w-3.5 text-[#0F4C81]" />
-                พิมพ์ใบงานเสริม A4
-              </button>
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                {(weakestChildSubject || unmasteredWrong > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (unmasteredWrong >= 5) {
+                        setPrintModalPreset('wrong_book');
+                        setPrintModalSubject(weakestChildSubject?.subject ?? 'math');
+                      } else if (weakestChildSubject) {
+                        setPrintModalPreset('custom');
+                        setPrintModalSubject(weakestChildSubject.subject);
+                      }
+                      setPrintExamModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    {unmasteredWrong >= 5
+                      ? `พิมพ์ใบงานแก้ข้อผิด (${unmasteredWrong} ข้อ)`
+                      : weakestChildSubject
+                        ? `พิมพ์ใบงานเสริม${weakestChildSubject.nameTh} (${weakestChildSubject.accuracy}%)`
+                        : 'พิมพ์ใบงานแก้จุดอ่อน'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintModalPreset('general_5subj');
+                    setPrintModalSubject('math');
+                    setPrintExamModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <Printer className="h-3.5 w-3.5 text-[#0F4C81]" />
+                  พิมพ์ใบงานเสริม A4
+                </button>
+              </div>
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1916,7 +1954,8 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         open={printExamModalOpen}
         onClose={() => setPrintExamModalOpen(false)}
         db={viewDb}
-        defaultPreset="general_5subj"
+        defaultPreset={printModalPreset}
+        defaultSubject={printModalSubject}
       />
 
       <ConfirmDialog

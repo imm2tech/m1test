@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -33,6 +33,7 @@ interface PrintableExamModalProps {
   onClose: () => void;
   db: AppDatabase;
   defaultPreset?: PrintablePreset;
+  defaultSubject?: SubjectKey;
   defaultGradeLevel?: GradeLevel | 'all';
 }
 
@@ -43,10 +44,11 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
   onClose,
   db,
   defaultPreset = 'general_5subj',
+  defaultSubject = 'math',
   defaultGradeLevel,
 }) => {
   const [preset, setPreset] = useState<PrintablePreset>(defaultPreset);
-  const [subject, setSubject] = useState<SubjectKey | 'all'>('math');
+  const [subject, setSubject] = useState<SubjectKey | 'all'>(defaultSubject);
   const [gradeLevel, setGradeLevel] = useState<GradeLevel>(() =>
     defaultGradeLevel && defaultGradeLevel !== 'all'
       ? defaultGradeLevel
@@ -60,6 +62,15 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
   const [sheet, setSheet] = useState<PrintableExamSheetResponse | null>(null);
   const [activeTab, setActiveTab] = useState<PreviewTab>('questions');
   const questionsContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setPreset(defaultPreset);
+      setSubject(defaultSubject);
+      setSheet(null);
+      setError('');
+    }
+  }, [open, defaultPreset, defaultSubject]);
 
   const revisionPlan = useMemo(() => buildSmartRevisionPlan(db, 20), [db]);
 

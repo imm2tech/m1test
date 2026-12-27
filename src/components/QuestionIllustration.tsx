@@ -1638,6 +1638,56 @@ function renderMapTimelineSvg(data: Record<string, unknown>): React.ReactNode {
 
 function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode {
   const title = str(data.title, 'NOTICE');
+  if (data.mode === 'dialogue' && Array.isArray(data.turns)) {
+    const turns = (data.turns as Array<{ speaker: string; text: string }>).slice(0, 3);
+    const bubbleY = (idx: number) => 42 + idx * 54;
+    const H = 48 + turns.length * 54 + 14;
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <text x="18" y="25" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        {turns.map((turn, idx) => {
+          const isLeft = idx % 2 === 0;
+          const y = bubbleY(idx);
+          const hasBlank = /_{2,}|\?/.test(turn.text);
+          const bx = isLeft ? 62 : 98;
+          const bw = 280;
+          const avatarX = isLeft ? 34 : 406;
+          return (
+            <g key={idx}>
+              <circle cx={avatarX} cy={y + 20} r="16" fill={isLeft ? '#DBEAFE' : '#FEF3C7'} stroke={isLeft ? '#0F4C81' : '#D97706'} strokeWidth="1.6" />
+              <text x={avatarX} y={y + 24} textAnchor="middle" fill={isLeft ? '#0F4C81' : '#92400E'} fontSize="10" fontWeight="800">
+                {turn.speaker.slice(0, 3).toUpperCase()}
+              </text>
+              <rect
+                x={bx}
+                y={y}
+                width={bw}
+                height="42"
+                rx="9"
+                fill={hasBlank ? '#FEF3C7' : '#FFFFFF'}
+                stroke={hasBlank ? '#D97706' : isLeft ? '#0F4C81' : '#64748B'}
+                strokeWidth={hasBlank ? 1.8 : 1.3}
+              />
+              <text x={bx + 10} y={y + 13} fill={isLeft ? '#0F4C81' : '#475569'} fontSize="9.5" fontWeight="700">
+                {turn.speaker}
+              </text>
+              <WrappedText
+                x={bx + 10}
+                y={y + 27}
+                maxWidth={bw - 20}
+                fontSize={10.5}
+                fill="#0F172A"
+                fontWeight={hasBlank ? '700' : '500'}
+                anchor="start"
+                text={turn.text}
+              />
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
   const lines = Array.isArray(data.lines) ? (data.lines as string[]) : [];
   const footer = str(data.footer, '');
   return (
@@ -2967,6 +3017,173 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
         <text x="220" y="162" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="600">
           แผนผังฉันทลักษณ์ (วงกลมแทนคำต่อวรรค · ตำแหน่งสัมผัส/เสียงวรรณยุกต์ = ?)
         </text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'function_machine_scene') {
+    const pairs = Array.isArray(data.pairs)
+      ? (data.pairs as Array<{ inp: string; out: string }>).slice(0, 3)
+      : [
+          { inp: 'x₁', out: 'y₁' },
+          { inp: 'x₂', out: 'y₂' },
+        ];
+    const targetInput = str(data.targetInput, '?');
+    const contentBottom = 184;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Machine central box */}
+        <rect x="164" y="42" width="112" height="128" rx="12" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.2" />
+        <text x="220" y="96" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="800">เครื่องแปลง</text>
+        <text x="220" y="116" textAnchor="middle" fill="#B45309" fontSize="13" fontWeight="800">กฎ = ?</text>
+        {pairs.map((p, idx) => {
+          const y = 54 + idx * 30;
+          return (
+            <g key={idx}>
+              <rect x="34" y={y} width="92" height="22" rx="6" fill="#FFFFFF" stroke="#64748B" strokeWidth="1.3" />
+              <text x="80" y={y + 15} textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="700">ใส่ {p.inp}</text>
+              <line x1="126" y1={y + 11} x2="162" y2={y + 11} stroke="#0F4C81" strokeWidth="1.6" />
+              <polygon points={`162,${y + 11} 155,${y + 7} 155,${y + 15}`} fill="#0F4C81" />
+              <line x1="276" y1={y + 11} x2="312" y2={y + 11} stroke="#0F4C81" strokeWidth="1.6" />
+              <polygon points={`312,${y + 11} 305,${y + 7} 305,${y + 15}`} fill="#0F4C81" />
+              <rect x="314" y={y} width="92" height="22" rx="6" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.4" />
+              <text x="360" y={y + 15} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="800">ได้ {p.out}</text>
+            </g>
+          );
+        })}
+        {/* Target row */}
+        <rect x="34" y="144" width="92" height="24" rx="6" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" />
+        <text x="80" y="160" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">ใส่ {targetInput}</text>
+        <line x1="126" y1="156" x2="162" y2="156" stroke="#D97706" strokeWidth="1.8" strokeDasharray="4,2" />
+        <line x1="276" y1="156" x2="312" y2="156" stroke="#D97706" strokeWidth="1.8" strokeDasharray="4,2" />
+        <rect x="314" y="144" width="92" height="24" rx="6" fill="#FEF3C7" stroke="#D97706" strokeWidth="2" strokeDasharray="4,2" />
+        <text x="360" y="160" textAnchor="middle" fill="#B45309" fontSize="12" fontWeight="800">ได้ = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'pigeonhole_bag_scene') {
+    const groups = Array.isArray(data.groups)
+      ? (data.groups as Array<{ label: string; count: number; color: string }>).slice(0, 4)
+      : [
+          { label: 'สีที่ 1', count: 5, color: '#EF4444' },
+          { label: 'สีที่ 2', count: 4, color: '#2563EB' },
+          { label: 'สีที่ 3', count: 3, color: '#10B981' },
+        ];
+    const contentBottom = 178;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Opaque bag silhouette */}
+        <path d="M 86 58 L 154 58 L 146 72 C 176 82 184 128 174 156 C 166 168 74 168 66 156 C 56 128 64 82 94 72 Z" fill="#E2E8F0" stroke="#475569" strokeWidth="2" />
+        <line x1="88" y1="72" x2="152" y2="72" stroke="#92400E" strokeWidth="2.5" />
+        <text x="120" y="102" textAnchor="middle" fill="#334155" fontSize="10.5" fontWeight="700">ถุงทึบแสง</text>
+        <text x="120" y="118" textAnchor="middle" fill="#64748B" fontSize="9.5">(หยิบโดยไม่มอง)</text>
+        {groups.map((g, gi) => (
+          <g key={gi}>
+            <circle cx={96 + gi * 22} cy={140} r="7" fill={g.color} stroke="#FFFFFF" strokeWidth="1.2" />
+            <rect x="206" y={52 + gi * 29} width="206" height="23" rx="6" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
+            <circle cx="222" cy={63.5 + gi * 29} r="6" fill={g.color} />
+            <text x="236" y={67.5 + gi * 29} fill="#0F172A" fontSize="11" fontWeight="700">{g.label}: {g.count} ลูก</text>
+          </g>
+        ))}
+        <rect x="206" y="144" width="206" height="24" rx="6" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" />
+        <text x="309" y="160" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">หยิบอย่างน้อยที่สุด = ? ลูก</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'asean_map_scene') {
+    const maskNames = Boolean(data.maskNames);
+    const contentBottom = 184;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F0F9FF" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Mainland Southeast Asia */}
+        <path d="M 60 48 L 192 48 L 208 86 L 178 118 L 154 114 L 136 164 L 112 162 L 106 112 L 62 94 Z" fill="#DCFCE7" stroke="#15803D" strokeWidth="1.8" />
+        <text x="128" y="84" textAnchor="middle" fill="#166534" fontSize="11" fontWeight="800">ภาคพื้นทวีป</text>
+        <text x="128" y="100" textAnchor="middle" fill="#15803D" fontSize="9.5" fontWeight="600">{maskNames ? '(มีพื้นที่ตอนในไม่ติดทะเล = ?)' : 'ไทย · ลาว · กัมพูชา · เวียดนาม · เมียนมา'}</text>
+        {/* Maritime Archipelago */}
+        <g fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6">
+          <ellipse cx="288" cy="78" rx="22" ry="11" />
+          <ellipse cx="332" cy="96" rx="18" ry="9" />
+          <ellipse cx="268" cy="136" rx="34" ry="12" />
+          <ellipse cx="348" cy="144" rx="44" ry="13" />
+          <ellipse cx="394" cy="106" rx="16" ry="9" />
+        </g>
+        <text x="328" y="60" textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="800">ภาคพื้นสมุทร / หมู่เกาะ</text>
+        <text x="328" y="172" textAnchor="middle" fill="#B45309" fontSize="9.5" fontWeight="700">{maskNames ? 'ประเทศหมู่เกาะ / เกาะ = ?' : 'อินโดนีเซีย · ฟิลิปปินส์ · สิงคโปร์ · บรูไน'}</text>
+        <text x="64" y="152" fill="#0369A1" fontSize="9.5" fontWeight="600">มหาสมุทรอินเดีย</text>
+        <text x="236" y="114" fill="#0369A1" fontSize="9.5" fontWeight="600">ทะเลจีนใต้</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'economics_factors_scene') {
+    const mode = str(data.mode, 'factors');
+    const maskLabels = Boolean(data.maskLabels);
+    const contentBottom = 182;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {mode === 'sufficiency' ? (
+          <>
+            <circle cx="148" cy="86" r="36" fill="#DBEAFE" fillOpacity="0.65" stroke="#0F4C81" strokeWidth="2" />
+            <circle cx="220" cy="86" r="36" fill="#FEF3C7" fillOpacity="0.65" stroke="#D97706" strokeWidth="2" />
+            <circle cx="292" cy="86" r="36" fill="#DCFCE7" fillOpacity="0.65" stroke="#15803D" strokeWidth="2" />
+            <text x="148" y="90" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="800">{maskLabels ? 'ห่วง 1 = ?' : 'พอประมาณ'}</text>
+            <text x="220" y="90" textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="800">{maskLabels ? 'ห่วง 2 = ?' : 'มีเหตุผล'}</text>
+            <text x="292" y="90" textAnchor="middle" fill="#166534" fontSize="11" fontWeight="800">{maskLabels ? 'ห่วง 3 = ?' : 'มีภูมิคุ้มกัน'}</text>
+            <rect x="86" y="136" width="124" height="32" rx="7" fill="#FFFFFF" stroke="#64748B" strokeWidth="1.5" />
+            <rect x="230" y="136" width="124" height="32" rx="7" fill="#FFFFFF" stroke="#64748B" strokeWidth="1.5" />
+            <text x="148" y="156" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">{maskLabels ? 'เงื่อนไขที่ 1 = ?' : 'เงื่อนไขความรู้'}</text>
+            <text x="292" y="156" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">{maskLabels ? 'เงื่อนไขที่ 2 = ?' : 'เงื่อนไขคุณธรรม'}</text>
+          </>
+        ) : mode === 'goods_services' ? (
+          <>
+            <rect x="30" y="48" width="176" height="118" rx="10" fill="#EFF6FF" stroke="#0F4C81" strokeWidth="1.8" />
+            <text x="118" y="72" textAnchor="middle" fill="#0F4C81" fontSize="12.5" fontWeight="800">สินค้า (Goods)</text>
+            <text x="118" y="98" textAnchor="middle" fill="#334155" fontSize="11">มีรูปร่าง จับต้องได้</text>
+            <text x="118" y="118" textAnchor="middle" fill="#64748B" fontSize="10.5">เก็บไว้ใช้ภายหลังได้</text>
+            <text x="118" y="148" textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">จำแนกตามโจทย์ = ?</text>
+
+            <rect x="234" y="48" width="176" height="118" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" />
+            <text x="322" y="72" textAnchor="middle" fill="#92400E" fontSize="12.5" fontWeight="800">บริการ (Services)</text>
+            <text x="322" y="98" textAnchor="middle" fill="#334155" fontSize="11">ไม่มีรูปร่าง จับต้องไม่ได้</text>
+            <text x="322" y="118" textAnchor="middle" fill="#64748B" fontSize="10.5">อำนวยความสะดวก/ประโยชน์</text>
+            <text x="322" y="148" textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="700">จำแนกตามโจทย์ = ?</text>
+          </>
+        ) : (
+          <>
+            {[
+              { x: 26, y: 48, lbl: maskLabels ? 'ปัจจัยที่ 1 = ?' : 'ที่ดิน (ทรัพยากร)' },
+              { x: 26, y: 112, lbl: maskLabels ? 'ปัจจัยที่ 2 = ?' : 'แรงงาน' },
+              { x: 288, y: 48, lbl: maskLabels ? 'ปัจจัยที่ 3 = ?' : 'ทุน (เครื่องจักร)' },
+              { x: 288, y: 112, lbl: maskLabels ? 'ปัจจัยที่ 4 = ?' : 'ผู้ประกอบการ' },
+            ].map((b, i) => (
+              <g key={i}>
+                <rect x={b.x} y={b.y} width="126" height="44" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.6" />
+                <text x={b.x + 63} y={b.y + 26} textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="700">{b.lbl}</text>
+              </g>
+            ))}
+            <rect x="172" y="74" width="96" height="56" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="2" />
+            <text x="220" y="98" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">การผลิต</text>
+            <text x="220" y="116" textAnchor="middle" fill="#B45309" fontSize="10.5" fontWeight="700">4 ปัจจัย = ?</text>
+          </>
+        )}
         {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
       </svg>
     );

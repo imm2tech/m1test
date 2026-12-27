@@ -114,6 +114,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [subjectFilter, setSubjectFilter] = useState<SubjectKey | 'all'>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<Difficulty | 'all'>('all');
   const [qcFilter, setQcFilter] = useState<AcademicQcStatus | 'all'>('all');
+  const [illustrationFilter, setIllustrationFilter] = useState<'all' | 'with_illus' | 'text_only'>('all');
   const [page, setPage] = useState(1);
   const [pageSize] = useState(25);
 
@@ -622,6 +623,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 ))}
               </select>
 
+              <select
+                value={illustrationFilter}
+                onChange={(e) =>
+                  setIllustrationFilter(e.target.value as 'all' | 'with_illus' | 'text_only')
+                }
+                aria-label="กรองตามภาพประกอบ"
+                className="min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-[#0F4C81]"
+              >
+                <option value="all">ทุกประเภทภาพประกอบ</option>
+                <option value="with_illus">เฉพาะข้อที่มีแผนภาพ / รูปประกอบ</option>
+                <option value="text_only">เฉพาะข้อข้อความล้วน</option>
+              </select>
+
               {canManageQuestions && (
                 <select
                   value={qcFilter}
@@ -649,12 +663,17 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 <strong className="font-mono text-slate-900 tabular-nums">
                   {stats?.total ?? db.questions.length}
                 </strong>{' '}
-                ข้อ (หน้า {page}/{totalPages})
+                ข้อ (หน้า {page}/{totalPages} · มีแผนภาพในหน้านี้{' '}
+                <strong className="font-mono text-[#0F4C81] tabular-nums">
+                  {items.filter((q) => Boolean(q.illustration_type && q.illustration_type !== 'none')).length}
+                </strong>
+                /{items.length} ข้อ)
               </span>
               {(gradeFilter !== 'all' ||
                 subjectFilter !== 'all' ||
                 difficultyFilter !== 'all' ||
                 qcFilter !== 'all' ||
+                illustrationFilter !== 'all' ||
                 search.trim().length > 0) && (
                 <button
                   type="button"
@@ -664,6 +683,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                     setSubjectFilter('all');
                     setDifficultyFilter('all');
                     setQcFilter('all');
+                    setIllustrationFilter('all');
                     setPage(1);
                   }}
                   className="text-xs font-medium text-[#0F4C81] hover:underline"
@@ -698,14 +718,26 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                       กำลังโหลดคลังข้อสอบหน้า {page}...
                     </td>
                   </tr>
-                ) : items.length === 0 ? (
+                ) : items.filter((q) => {
+                    const hasIllus = Boolean(q.illustration_type && q.illustration_type !== 'none');
+                    if (illustrationFilter === 'with_illus') return hasIllus;
+                    if (illustrationFilter === 'text_only') return !hasIllus;
+                    return true;
+                  }).length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
-                      ไม่พบข้อสอบที่ตรงกับเงื่อนไข
+                      ไม่พบข้อสอบที่ตรงกับเงื่อนไขในหน้านี้
                     </td>
                   </tr>
                 ) : (
-                  items.map((q) => {
+                  items
+                    .filter((q) => {
+                      const hasIllus = Boolean(q.illustration_type && q.illustration_type !== 'none');
+                      if (illustrationFilter === 'with_illus') return hasIllus;
+                      if (illustrationFilter === 'text_only') return !hasIllus;
+                      return true;
+                    })
+                    .map((q) => {
                     const isExpanded = expandedId === q.id;
                     const revState = reviewCache[q.id];
                     const qcStatus: AcademicQcStatus = q.qcStatus ?? 'REVIEW_REQUIRED';
