@@ -59,14 +59,38 @@ const fmt = (n: number): string =>
 /** Shorten a label so SVG text never overflows its box. */
 const clip = (s: string, max = 26): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
+type ConceptVariant = 'flow' | 'compare' | 'scale' | 'force' | 'particles' | 'sequence' | 'motion' | 'percent_scene' | 'photosynthesis' | 'food_chain' | 'water_cycle' | 'length_scene' | 'astronomy';
+
+/* Fallback steps for pictorial scenes: a client bundle cached before the
+   scene variants existed renders unknown variants as a step flow, so every
+   scene also carries short steps — it can never appear as an empty box
+   with only a title and a note (reported 27 Dec 2026, food chain). */
+const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
+  motion: ['สถานีเริ่มต้น', 'เคลื่อนที่เข้าหากัน', 'จุดสวนกัน ?', 'สิ่งที่โจทย์ถาม = ?'],
+  percent_scene: ['ฐานเดิม 100%', 'ร้อยละที่โจทย์ให้', 'เทียบกับ 100 ช่อง', 'สิ่งที่โจทย์ถาม = ?'],
+  photosynthesis: ['แสงแดดและน้ำ', 'แก๊สเข้าทางใบ = ?', 'ใบสร้างอาหาร', 'แก๊สที่ปล่อยออก = ?'],
+  food_chain: ['ผู้ผลิต (พืช)', 'ผู้บริโภคพืช', 'ผู้บริโภคสัตว์', 'ผู้ย่อยสลาย'],
+  water_cycle: ['น้ำระเหย', 'ควบแน่นเป็นเมฆ', 'ฝนตก', 'ไหลรวมลงแหล่งน้ำ'],
+  length_scene: ['ช่วงแรกในโจทย์', 'ช่วงที่สองในโจทย์', 'ตัดออกตามโจทย์', 'ที่เหลือ = ?'],
+  astronomy: ['ดวงอาทิตย์ให้แสง', 'โลกโคจร/หมุน', 'ดวงจันทร์โคจร', 'ตำแหน่ง = ?'],
+};
+
 function concept(
   title: string,
-  variant: 'flow' | 'compare' | 'scale' | 'force' | 'particles' | 'sequence' | 'motion' | 'percent_scene' | 'photosynthesis' | 'food_chain' | 'water_cycle',
+  variant: ConceptVariant,
   extra: Record<string, unknown>
 ): EnrichedIllustration {
+  const steps = Array.isArray(extra.steps) && extra.steps.length > 0
+    ? extra.steps
+    : SCENE_FALLBACK_STEPS[variant];
   return {
     type: 'concept_diagram',
-    data: { title: clip(title, 44), variant, caption: 'แผนภาพช่วยคิดจากเงื่อนไขในโจทย์ (แตะเพื่อขยาย)', ...extra },
+    data: {
+      title: clip(title, 44), variant,
+      caption: 'แผนภาพช่วยคิดจากเงื่อนไขในโจทย์ (แตะเพื่อขยาย)',
+      ...extra,
+      ...(steps ? { steps } : {}),
+    },
   };
 }
 
@@ -82,7 +106,7 @@ function compare(
   return concept(title, 'compare', {
     columns: columns.slice(0, 3).map((c) => ({
       heading: clip(c.heading, 30),
-      lines: c.lines.slice(0, 3).map((l) => clip(l, 40)),
+      lines: c.lines.slice(0, 6).map((l) => clip(l, 40)),
     })),
     note,
   });
@@ -166,51 +190,363 @@ function motionDiagram(q: Q): EnrichedIllustration {
 }
 
 function percentAskLabel(q: Q): string {
-  const tail = q.question.slice(-100);
-  if (/ส่วนลด|ลดราคา|ลดไป|ลดลงกี่บาท|ลดกี่บาท/.test(tail)) return 'ส่วนลด = ? บาท';
-  if (/ราคาขาย|ขายราคา|ต้องจ่าย|จ่ายเงิน|ราคาเท่า/.test(tail)) return 'ราคาที่จ่าย = ? บาท';
-  if (/ต้นทุน|ทุนเท่า|ซื้อมาเท่า/.test(tail)) return 'ต้นทุน = ? บาท';
-  if (/กำไร/.test(tail)) return 'กำไร = ? บาท';
-  if (/ขาดทุน/.test(tail)) return 'ขาดทุน = ? บาท';
+  const tail = q.question.slice(-110);
+  if (/ร้อยละเท่า|กี่เปอร์เซ็นต์|กี่ร้อยละ|คิดเป็นร้อยละ|กำไรกี่เปอร์เซ็นต์|ขาดทุนกี่เปอร์เซ็นต์|เข้มข้น.*กี่เปอร์เซ็นต์/.test(tail)) return 'ร้อยละ = ? %';
+  if (/ต้นทุนกี่|ราคาทุนกี่|ทุนกี่บาท|ซื้อมาราคาทุนกี่|มีต้นทุน|ราคาทุนของ/.test(tail)) return 'ต้นทุน = ? บาท';
+  if (/ราคาป้ายไว้เดิมกี่|ติดราคาป้ายไว้เดิม|ราคาป้ายเดิมกี่/.test(tail)) return 'ราคาป้ายเดิม = ? บาท';
+  if (/ตั้งราคาขาย|ต้องขาย.*กี่บาท|ขายไปในราคากี่บาท|ขาย.*ราคากี่บาท/.test(tail)) return 'ราคาขาย = ? บาท';
+  if (/ต้องจ่าย|จ่ายเงิน|จ่ายจริงกี่|เงินสุทธิกี่/.test(tail)) return 'ราคาที่จ่าย = ? บาท';
+  if (/ลดราคาให้กี่บาท|ส่วนลดกี่บาท|ลดลงกี่บาท|ลดกี่บาท/.test(tail)) return 'ส่วนลด = ? บาท';
+  if (/เงินรวมดอกเบี้ย|เงินรวมพร|จะมีเงินรวม/.test(tail)) return 'เงินรวมดอกเบี้ย = ? บาท';
   if (/ดอกเบี้ย/.test(tail)) return 'ดอกเบี้ย = ? บาท';
-  if (/ร้อยละเท่า|กี่เปอร์เซ็นต์|กี่ร้อยละ|คิดเป็นร้อยละ/.test(tail)) return 'ร้อยละ = ? %';
+  if (/กำไร.*กี่บาท|กำไรใบละกี่|กำไรหรือขาดทุนกี่บาท/.test(tail)) return 'กำไร/ขาดทุน = ? บาท';
+  if (/ขาดทุน.*กี่บาท/.test(tail)) return 'ขาดทุน = ? บาท';
   if (/กี่กรัม|กี่มิลลิลิตร|กี่ลิตร|ปริมาณเท่า/.test(tail)) return 'ปริมาณที่ถาม = ?';
+  if (/กี่คน|กี่ตัว|ทั้งหมดกี่/.test(tail)) return 'จำนวนที่ถาม = ?';
   return 'สิ่งที่โจทย์ถาม = ?';
 }
 
-/** All fractions in the question, incl. mixed numbers like 1 3/4. */
-function fractionsIn(text: string): Array<{ num: number; den: number }> {
-  const out: Array<{ num: number; den: number }> = [];
+/** All fractions in the question, incl. mixed numbers like 1 3/4.
+ *  A preceding count is a mixed whole part only when the fraction part is
+ *  proper (3 1/4); "นักเรียน 40 คน ... 18/40" must not become 40 18/40,
+ *  and large mixed numbers (14 2/5, 18 3/4) are kept, not dropped. */
+function fractionsIn(text: string): Array<{ num: number; den: number; label: string; index: number }> {
+  const out: Array<{ num: number; den: number; label: string; index: number }> = [];
   const re = /(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    const whole = m[1] ? Number(m[1]) : 0;
-    const num = whole * Number(m[3]) + Number(m[2]);
+    const wholeRaw = m[1] ? Number(m[1]) : 0;
+    const part = Number(m[2]);
     const den = Number(m[3]);
-    if (den >= 2 && den <= 24 && num > 0 && num <= den * 4) out.push({ num, den });
-    if (out.length >= 3) break;
+    if (den < 2 || den > 100 || part <= 0) continue;
+    const isMixed = wholeRaw > 0 && wholeRaw <= 30 && part < den;
+    const num = isMixed ? wholeRaw * den + part : part;
+    if (num > den * 30) continue;
+    out.push({
+      num, den,
+      label: isMixed ? `${wholeRaw} ${part}/${den}` : `${part}/${den}`,
+      index: m.index,
+    });
+    if (out.length >= 4) break;
   }
   return out;
 }
 
-
 function fractionDiagram(q: Q): EnrichedIllustration {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
   const list = fractionsIn(q.question);
-  const fracs = list.length > 0 ? list : [{ num: 1, den: 2 }];
-  const op = has(q.question, 'มากกว่า', 'น้อยกว่า', 'เปรียบเทียบ', 'เรียงลำดับ') ? 'เทียบกับ'
-    : q.question.includes('+') || has(t, 'บวกเศษส่วน', 'ผลบวก') ? '+'
-    : q.question.includes('-') || q.question.includes('−') || has(t, 'ลบเศษส่วน', 'ผลต่าง') ? '−' : '';
+  const thaiMixed = q.question.match(/(?:จำนวนคละ\s*)?(\d+)\s*เศษ\s*(\d+)\s*ส่วน\s*(\d+)/)
+    || q.question.match(/เศษ\s*(\d+)\s*ส่วน\s*(\d+)/);
+  if (list.length === 0 && thaiMixed) {
+    const hasWhole = thaiMixed.length > 3 && thaiMixed[3] !== undefined && /จำนวนคละ/.test(q.question);
+    const whole = hasWhole ? Number(thaiMixed[1]) : 0;
+    const part = Number(hasWhole ? thaiMixed[2] : thaiMixed[1]);
+    const den = Number(hasWhole ? thaiMixed[3] : thaiMixed[2]);
+    if (den >= 2 && part > 0) {
+      list.push({ num: whole * den + part, den, label: whole ? `${whole} ${part}/${den}` : `${part}/${den}`, index: thaiMixed.index ?? 0 });
+    }
+  }
+  if (list.length === 0) {
+    // Never invent a 1/2 picture for a question with no fraction in it.
+    return flow('จัดข้อมูลก่อนคิด', ['อ่านเงื่อนไขในโจทย์', 'แยกปริมาณที่ให้', 'เขียนความสัมพันธ์', 'สิ่งที่โจทย์ถาม = ?'],
+      'โจทย์ข้อนี้ไม่มีเศษส่วนให้วาดรูป ระวังอย่าเดาตัวเลขจากหัวข้อ');
+  }
+  const compare = has(q.question, 'มากกว่า', 'น้อยกว่า', 'เปรียบเทียบ', 'เรียงลำดับ')
+    || /ใคร.*(มากที่สุด|น้อยที่สุด|ไกลที่สุด|ใกล้ที่สุด)/.test(q.question);
+  // Operators actually printed between the fractions, in order.
+  const printedOps: string[] = [];
+  for (let i = 0; i + 1 < list.length; i++) {
+    const between = q.question.slice(list[i].index, list[i + 1].index);
+    const opMatch = between.match(/[+×÷]|−|(?<=\s)-(?=\s)/);
+    if (opMatch) printedOps.push(opMatch[0] === '-' ? '−' : opMatch[0]);
+  }
+  let ops: string[] = [];
+  if (compare) ops = list.slice(1).map(() => 'เทียบกับ');
+  else if (printedOps.length === list.length - 1 && list.length > 1) ops = printedOps;
+  else if (list.length > 1) {
+    const wordOp = /ชั่วโมงละ|ต่อชั่วโมง/.test(q.question) && /เวลา|ชั่วโมง/.test(q.question) ? '×'
+      : has(t, 'ผลคูณ', 'คูณเศษส่วน', 'ของความยาว', 'ของทั้งหมด') && has(q.question, 'ตัดใช้ไป', 'ของความยาว')
+      ? '×'
+      : has(t, 'ผลหาร', 'หารเศษส่วน', 'แบ่งใส่ขวด', 'แบ่งเป็นขวด') ? '÷'
+      : has(q.question, 'ของที่เหลือ', 'ของส้มที่เหลือ', 'ของเงาะที่เหลือ', 'ช่วงบ่ายขายไปอีก', 'ตอนบ่ายขายไปอีก') ? '→'
+      : has(q.question, 'ต่อกัน', 'รวมกัน', 'เทเพิ่ม', 'ยาวรวม', 'กินเค้กรวม') || has(t, 'บวกเศษส่วน', 'บวกจำนวนคละ', 'ผลบวก') ? '+'
+      : has(q.question, 'ตักออก', 'ตัดไป', 'ตัดใช้', 'เหลือ', 'สั้นกว่า', 'แบ่งให้น้อง') || has(t, 'ลบเศษส่วน', 'ลบจำนวนคละ', 'ผลต่าง', 'บวกลบ') ? '−'
+      : has(t, 'คูณ') ? '×'
+      : has(t, 'หาร') ? '÷'
+      : 'เทียบกับ';
+    ops = list.slice(1).map(() => wordOp);
+  }
+  const askLabel = compare ? 'เทียบค่าให้ถูก = ?'
+    : ops.includes('→') ? 'ที่เหลือ = ?'
+    : list.length > 1 ? 'ผลลัพธ์ = ?' : '';
+  const expr = list.map((f, i) => (i === 0 ? f.label : `${ops[i - 1] || 'เทียบกับ'} ${f.label}`)).join(' ');
   return {
     type: 'fraction_number_line',
     data: {
-      title: fracs.length > 1 ? 'รูปเศษส่วนจากโจทย์' : `รูปเศษส่วน ${fracs[0].num}/${fracs[0].den} จากโจทย์`,
-      fractions: fracs,
-      op,
-      askLabel: fracs.length > 1 && op ? 'ผลลัพธ์ = ?' : '',
+      title: clip(`รูปเศษส่วน ${expr} จากโจทย์`, 52),
+      fractions: list.map(({ num, den, label }) => ({ num, den, label })),
+      op: ops[0] || '',
+      ops,
+      askLabel,
       caption: 'แถบและวงกลมระบายส่วนตามเศษส่วนในโจทย์ (แตะเพื่อขยาย)',
     },
   };
+}
+
+/* ------------------------------------------------------- FOOD CHAIN */
+/** Organisms named in the prompt, in energy-flow order. Handles
+ *  "สาหร่ายถูกกินโดยลูกน้ำ ลูกน้ำถูกกินโดยปลาเล็ก ..." and
+ *  "หญ้า → ตั๊กแตน → กบ → งู". Returns [] when the prompt names no chain. */
+function foodChainLabels(q: Q): string[] {
+  const text = q.question;
+  const clean = (raw: string): string => raw
+    .replace(/^.*[:：]/, '')
+    .replace(/^(ใน|และ|ส่วน|จากนั้น|ต่อมา|แล้ว)\s*/, '')
+    .replace(/(แห่งหนึ่ง|ในบึง|ในแหล่งน้ำ|ในระบบนิเวศนี้|ในโซ่อาหาร|ในสายใยอาหาร).*$/, '')
+    .replace(/\s*(หาก|ถ้า|เมื่อ|สิ่งใด|ข้อใด).*$/, '')
+    .trim();
+  const valid = (label: string): boolean =>
+    label.length >= 2 && label.length <= 18 && !/\d|หาก|ถ้า|สิ่งใด|ข้อใด|เกิดขึ้น|ลดลง|เพิ่มขึ้น/.test(label);
+
+  if (text.includes('→')) {
+    const seg = text.split(/หาก|ถ้า|เมื่อ|สิ่งใด|ข้อใด/)[0];
+    const labels = seg.split('→').map(clean).filter(valid);
+    // first label may carry a lead-in phrase; keep only its last chunk
+    if (labels.length >= 3 && !labels.some((l) => /และ|หรือ/.test(l))) {
+      labels[0] = labels[0].replace(/^(โซ่อาหาร|สายใยอาหาร|ห่วงโซ่อาหาร)\s*/, '').split(/\s+/).slice(-1)[0];
+      return labels.slice(0, 5);
+    }
+  }
+  const eaten = [...text.matchAll(/([ก-๙]{2,18}?)ถูกกินโดย([ก-๙]{2,18})/g)];
+  if (eaten.length >= 2) {
+    const labels: string[] = [];
+    for (const m of eaten) {
+      const prey = clean(m[1].split(/\s+/).slice(-1)[0]);
+      const predator = clean(m[2].split(/\s+/)[0].replace(/(และ|ส่วน)$/, ''));
+      if (valid(prey) && labels[labels.length - 1] !== prey) labels.push(prey);
+      if (valid(predator) && labels[labels.length - 1] !== predator) labels.push(predator);
+    }
+    if (labels.length >= 3 && !labels.some((l) => /และ|หรือ/.test(l))) return labels.slice(0, 5);
+  }
+  return [];
+}
+
+function foodChainDiagram(q: Q): EnrichedIllustration {
+  const labels = foodChainLabels(q);
+  const chain = labels.length >= 3 ? labels : ['ผู้ผลิต (พืช)', 'ผู้บริโภคพืช', 'ผู้บริโภคสัตว์', 'ผู้ย่อยสลาย'];
+  return concept('โซ่อาหารและการถ่ายทอดพลังงาน', 'food_chain', {
+    chain,
+    steps: chain.slice(0, 4),
+    note: 'ลูกศรชี้ไปทางผู้ที่ได้รับพลังงาน',
+  });
+}
+
+/* ------------------------------------------------------ LENGTH SCENE */
+/** Rope/ribbon/wood joined then cut: real segments with the given numbers,
+ *  the cut part marked, the remainder as ?. Never the computed result. */
+function lengthSceneDiagram(q: Q): EnrichedIllustration | null {
+  const object = ['เชือก', 'ริบบิ้น', 'ลวด', 'สายยาง', 'ไม้ท่อน', 'ท่อนไม้', 'ผ้า', 'แถบกระดาษ']
+    .find((w) => q.question.includes(w)) || 'เส้น';
+  const unit = ['เซนติเมตร', 'เมตร', 'กิโลกรัม', 'กรัม', 'ลิตร', 'มิลลิลิตร']
+    .find((u) => q.question.includes(u)) || '';
+  const amounts = [...q.question.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(เซนติเมตร|เมตร|กิโลกรัม|กรัม|ลิตร|มิลลิลิตร)/g)]
+    .map((m) => ({ value: Number(m[1].replace(/,/g, '')), label: `${m[1]} ${m[2]}` }));
+  if (amounts.length < 2) return null;
+  const cutIdx = q.question.search(/ตัดออก|ตัดไป|ตัดทิ้ง|ใช้ไป|หักออก/);
+  const segments = amounts.slice(0, 4).map((a, i) => {
+    const pos = q.question.indexOf(a.label.split(' ')[0]);
+    return { label: a.label, value: a.value, kind: cutIdx >= 0 && pos > cutIdx ? 'cut' : 'add' };
+  });
+  if (!segments.some((sg) => sg.kind === 'cut') && segments.length >= 3) {
+    segments[segments.length - 1].kind = 'cut';
+  }
+  return concept(`รูป${object}แบ่งช่วงตามโจทย์`, 'length_scene', {
+    object, unit, segments,
+    askLabel: 'ที่เหลือ = ?',
+    steps: [...segments.slice(0, 3).map((sg) => sg.kind === 'cut' ? `ตัดออก ${sg.label}` : sg.label), 'ที่เหลือ = ?'],
+    note: 'รวมช่วงที่ต่อกันก่อน แล้วจึงหักช่วงที่ตัดออก',
+  });
+}
+
+/** True only when the prompt really converts between two different units
+ *  of one dimension (เมตร→เซนติเมตร, กิโลกรัม→กรัม ...). Same-unit
+ *  addition/subtraction (2.45 ม. + 1.8 ม. − 0.75 ม.) is NOT conversion. */
+function isUnitConversion(q: Q): boolean {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  if (has(t, 'แปลงหน่วย', 'เปลี่ยนหน่วย')) return true;
+  const dims: string[][] = [
+    ['กิโลเมตร', 'เมตร', 'เซนติเมตร', 'มิลลิเมตร'],
+    ['กิโลกรัม', 'กรัม', 'มิลลิกรัม', 'ตัน', 'ขีด'],
+    ['ลิตร', 'มิลลิลิตร', 'ลูกบาศก์เซนติเมตร'],
+    ['ตารางกิโลเมตร', 'ตารางเมตร', 'ตารางวา', 'ไร่', 'งาน'],
+    ['ชั่วโมง', 'นาที', 'วินาที'],
+  ];
+  // กรัม inside กิโลกรัม / เมตร inside เซนติเมตร must not count as a
+  // second unit: a unit counts only when not preceded by a metric prefix.
+  const unitPresent = (u: string): boolean =>
+    new RegExp(`(?<!กิโล|เซนติ|มิลลิ|ตาราง)${u}`).test(q.question);
+  return dims.some((units) => units.filter(unitPresent).length >= 2)
+    && /เท่ากับ|เป็นกี่|กี่(เซนติเมตร|เมตร|กรัม|กิโลกรัม|มิลลิลิตร|ลิตร|นาที|วินาที|ตารางวา|ไร่)/.test(q.question);
+}
+
+
+/* ------------------------------------------------------------ STATISTICS */
+
+/**
+ * Bar-chart data must come from the data list / labelled items in the
+ * prompt only. A leading count ("5 วัน วันละ 24, 30, ...", "นักเรียน
+ * 4 คน คือ 72, 85, ...") is the NUMBER of items, never a data bar
+ * (reported 27 Dec 2026: 5 days became a first bar of value 5).
+ * Group-average problems (counts + averages, no raw list) get a summary
+ * table instead of fake bars built from counts and averages.
+ */
+type StatBar = { label: string; value: number; isUnknown?: boolean };
+
+function chartBars(title: string, bars: StatBar[], note?: string): EnrichedIllustration {
+  if (bars.length > 8) {
+    return table(title, ['รายการ', 'ค่า'], bars.map((b) => [b.label, b.isUnknown ? '?' : fmt(b.value)]));
+  }
+  return {
+    type: 'chart_table',
+    data: {
+      title: clip(title, 48), bars, note,
+      caption: 'แผนภูมิข้อมูลในโจทย์ (แตะเพื่อขยาย)',
+    },
+  };
+}
+
+function labelledStatPairs(q: Q): StatBar[] {
+  const text = q.question;
+  const pairs: StatBar[] = [];
+  const push = (label: string, raw: string) => {
+    const value = Number(raw.replace(/,/g, ''));
+    if (Number.isFinite(value) && !pairs.some((b) => b.label === label)) pairs.push({ label, value });
+  };
+  for (const m of text.matchAll(/(?:วัน)?(จันทร์|อังคาร|พุธ|พฤหัสบดี|พฤหัสฯ|ศุกร์|เสาร์|อาทิตย์)\s*(?:ได้|ขายได้)?\s*(\d[\d,]*)/g)) push(m[1], m[2]);
+  if (pairs.length >= 3) return pairs;
+  pairs.length = 0;
+  for (const m of text.matchAll(/(ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.)\s*(\d[\d,]*)/g)) push(m[1], m[2]);
+  if (pairs.length >= 3) return pairs;
+  pairs.length = 0;
+  for (const m of text.matchAll(/เดือน(แรก|สอง|สาม|สี่|ห้า|หก|ที่\s*\d+)\s*(?:ขาย)?\s*(\d[\d,]*)/g)) push(`เดือน${m[1].replace(/\s+/g, '')}`, m[2]);
+  if (pairs.length >= 3) {
+    const askMonth = text.match(/เดือนที่(สี่|ห้า|หก|เจ็ด|แปด)\s*(?:ขายได้|ได้)?\s*กี่/);
+    if (askMonth && !pairs.some((b) => b.label === `เดือนที่${askMonth[1]}`)) {
+      pairs.push({ label: `เดือนที่${askMonth[1]}`, value: 0, isUnknown: true });
+    }
+    return pairs;
+  }
+  pairs.length = 0;
+  // Category items only when the prompt presents a table/chart/record,
+  // so "นักเรียนชาย 6 คน" in a group-average problem is never a bar.
+  if (/ตาราง|แผนภูมิ|บันทึกจำนวน|บันทึกยอด|แสดง/.test(text)) {
+    const afterColon = text.includes(':') ? text.slice(text.indexOf(':') + 1) : text;
+    for (const seg of afterColon.split(',')) {
+      const m = seg.trim().match(/^([ก-๙][ก-๙ ]{0,20}?)\s+(\d[\d,]*)\s*(?:เล่ม|คน|แก้ว|ต้น|บาท|คะแนน|หน้า|กิโลกรัม|กก\.)?(?:\s|$)/);
+      if (m && !/นักเรียน|จำนวน|รวม|ทั้งหมด|เฉลี่ย|สัปดาห์|วัน|เดือน|เท่ากับ|บันทึก/.test(m[1])) push(m[1].trim(), m[2]);
+    }
+    if (pairs.length >= 3) return pairs;
+    pairs.length = 0;
+    for (const m of afterColon.matchAll(/([ก-๙]{2,14})\s+(\d[\d,]*)\s+(?:คน|เล่ม|แก้ว|ต้น|บาท|คะแนน|หน้า)/g)) {
+      if (!/นักเรียน|จำนวน|รวม|ทั้งหมด|เฉลี่ย/.test(m[1])) push(m[1], m[2]);
+    }
+    if (pairs.length >= 3) return pairs;
+  }
+  return [];
+}
+
+function commaDataList(q: Q): { values: number[]; labelPrefix: string } | null {
+  // Number token must not swallow the list commas: thousands separators
+  // only in groups of three, otherwise "24, 30, 28" splits into pieces.
+  const NUM = String.raw`-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+  const re = new RegExp(`${NUM}(?:\\s*,\\s*${NUM})+(?:\\s*,?\\s*และ\\s*${NUM})?`, 'g');
+  let best: { values: number[]; index: number } | null = null;
+  for (const m of q.question.matchAll(re)) {
+    const values = (m[0].match(new RegExp(NUM, 'g')) || []).map((x) => Number(x.replace(/,/g, '')));
+    if (values.length >= 3 && (!best || values.length > best.values.length)) {
+      best = { values, index: m.index ?? 0 };
+    }
+  }
+  if (!best) return null;
+  const before = q.question.slice(Math.max(0, best.index - 48), best.index);
+  const labelPrefix = /วันละ|วัน/.test(before) ? 'วันที่'
+    : /ครั้ง/.test(before) ? 'ครั้งที่'
+    : /คน/.test(before) ? 'คนที่'
+    : /เดือน/.test(before) ? 'เดือนที่'
+    : /สัปดาห์/.test(before) ? 'สัปดาห์ที่'
+    : /วิชา/.test(before) ? 'วิชาที่'
+    : 'ข้อมูล';
+  return { values: best.values, labelPrefix };
+}
+
+function statsDiagram(q: Q): EnrichedIllustration {
+  const text = q.question;
+  const pairs = labelledStatPairs(q);
+  if (pairs.length >= 3) {
+    return chartBars('แผนภูมิแท่งจากข้อมูลในโจทย์', pairs,
+      /เฉลี่ย/.test(text) ? 'รวมค่าทุกแท่งแล้วหารด้วยจำนวนแท่ง = ?' : undefined);
+  }
+  const list = commaDataList(q);
+  if (list) {
+    const bars: StatBar[] = list.values.map((v, i) => ({ label: `${list.labelPrefix} ${i + 1}`, value: v }));
+    // Missing-item average: known list + one unknown next item.
+    const totalMatch = text.match(/ทั้ง\s*(\d+)\s*(ครั้ง|คน|วัน|เดือน)/);
+    const askItem = text.match(/(ครั้งที่|คนที่|วันที่|เดือนที่)\s*(\d+)[^0-9]{0,44}(?:กี่|เท่าใด|ต้องสอบ|สอบได้)/);
+    if (totalMatch && Number(totalMatch[1]) === bars.length + 1) {
+      const unit = totalMatch[2] === 'ครั้ง' ? 'ครั้งที่' : totalMatch[2] === 'คน' ? 'คนที่' : totalMatch[2] === 'วัน' ? 'วันที่' : 'เดือนที่';
+      bars.push({ label: `${unit} ${totalMatch[1]}`, value: 0, isUnknown: true });
+    } else if (askItem && Number(askItem[2]) === bars.length + 1) {
+      bars.push({ label: `${askItem[1]} ${askItem[2]}`, value: 0, isUnknown: true });
+    }
+    const givenAvg = text.match(/เฉลี่ย(?:เท่ากับ|เป็น)\s*(\d[\d,]*)/);
+    const note = /มัธยฐาน/.test(text)
+      ? 'เรียงข้อมูลจากน้อยไปมากก่อนหาค่ากลาง = ?'
+      : bars.some((b) => b.isUnknown) && givenAvg
+        ? `ค่าเฉลี่ยที่โจทย์กำหนด ${givenAvg[1]} ค่าที่ขาด = ?`
+        : /เฉลี่ย/.test(text)
+          ? 'รวมข้อมูลทุกแท่งแล้วหารด้วยจำนวนแท่ง = ?'
+          : undefined;
+    return chartBars('แผนภูมิแท่งจากข้อมูลในโจทย์', bars, note);
+  }
+  // No raw data list: counts and group averages only -> summary table.
+  const groups = [...text.matchAll(/นักเรียน(ชาย|หญิง)\s*(\d+)\s*คนมี[^0-9]*เฉลี่ย\s*(\d[\d,]*)/g)];
+  if (groups.length >= 2) {
+    return table('จัดข้อมูลค่าเฉลี่ยรวมสองกลุ่ม', ['กลุ่ม', 'จำนวน', 'ค่าเฉลี่ย'], [
+      ...groups.map((g) => [`นักเรียน${g[1]}`, `${g[2]} คน`, g[3]]),
+      ['รวมทุกกลุ่ม', 'รวมจำนวนก่อน', 'ค่าเฉลี่ยรวม = ?'],
+    ]);
+  }
+  const correction = text.match(/บันทึกจาก\s*(\d[\d,]*)\s*เป็น\s*(\d[\d,]*)\s*และจาก\s*(\d[\d,]*)\s*เป็น\s*(\d[\d,]*)/);
+  const countAvg: Array<[string, string]> = [];
+  const addPair = (count: string, unit: string, avg: string) => {
+    const key = `${count} ${unit}`;
+    if (!countAvg.some(([k]) => k === key)) countAvg.push([key, avg]);
+  };
+  for (const m of text.matchAll(/เฉลี่ยของ(?:นักเรียน|ทั้ง)?\s*(\d+)\s*(คน|ครั้ง)[^0-9]{0,24}?(?:เท่ากับ|เป็น|เพิ่มขึ้นเป็น|กลายเป็น)\s*(\d[\d,]*)/g)) addPair(m[1], m[2], m[3]);
+  for (const m of text.matchAll(/(\d+)\s*(คน|ครั้ง)[^0-9]{0,36}?เฉลี่ย(?:เท่ากับ|เป็น)?\s*(\d[\d,]*)/g)) addPair(m[1], m[2], m[3]);
+  for (const m of text.matchAll(/ทั้ง\s*(\d+)\s*(คน|ครั้ง)[^0-9]{0,24}?(?:เพิ่มขึ้นเป็น|กลายเป็น|เท่ากับ|เป็น)\s*(\d[\d,]*)/g)) addPair(m[1], m[2], m[3]);
+  if (countAvg.length > 0 || correction) {
+    const rows: string[][] = countAvg.map(([k, avg]) => [k, `ค่าเฉลี่ย ${avg}`]);
+    if (correction) {
+      rows.push(['บันทึกผิดจุดที่ 1', `ที่ถูก ${correction[1]} บันทึกเป็น ${correction[2]}`]);
+      rows.push(['บันทึกผิดจุดที่ 2', `ที่ถูก ${correction[3]} บันทึกเป็น ${correction[4]}`]);
+    }
+    const newPerson = text.match(/คนหนึ่งได้\s*(\d[\d,]*)\s*คะแนน/);
+    if (newPerson) rows.push(['สมาชิกใหม่คนหนึ่ง', `${newPerson[1]} คะแนน`]);
+    rows.push(['สิ่งที่ต้องหา', 'ใช้ผลรวม = ค่าเฉลี่ย × จำนวน = ?']);
+    return table('จัดข้อมูลค่าเฉลี่ยจากโจทย์', ['กลุ่มข้อมูล', 'ค่าที่โจทย์ให้'], rows);
+  }
+  if (has(`${q.topic} ${q.subtopic}`, 'นำเสนอข้อมูล') || /แผนภูมิ|ตาราง|กราฟ/.test(text)) {
+    return table('อ่านข้อมูลจากแผนภูมิ/ตาราง', ['สิ่งที่ต้องดู', 'วิธีคิด'], [
+      ['แกนและหน่วย', 'อ่านชื่อแกนและสเกลก่อน'],
+      ['ค่าที่โจทย์ถาม', 'เทียบแท่ง/จุด/ช่องให้ตรงแถว'],
+      ['สรุป', 'ตอบจากข้อมูลที่อ่านได้ = ?'],
+    ]);
+  }
+  return table('จัดข้อมูลสถิติ', ['รายการ', 'ค่า'], [
+    ['ข้อมูลที่โจทย์ให้', 'อ่านรายการข้อมูลจากโจทย์ให้ครบ'],
+    ['สิ่งที่ต้องหา', 'ใช้สูตรตามที่โจทย์ถาม = ?'],
+  ]);
 }
 
 /* ------------------------------------------------------------------ MATH */
@@ -243,6 +579,14 @@ function enrichMath(q: Q): EnrichedIllustration {
       ['จำนวนจริง', 'ร้อยละ × จำนวนทั้งหมด ÷ 100'],
     ]);
   }
+  // Statistics before sequence/probability/fraction traps: a topic label
+  // like "สถิติและความน่าจะเป็น" or wording "ตามลำดับ" must not steal an
+  // average/median/table question (reported 27 Dec 2026).
+  if (/ค่าเฉลี่ย|มัธยฐาน|ฐานนิยม|พิสัย/.test(`${q.subtopic} ${q.question}`)
+    || has(head2, 'นำเสนอข้อมูล')
+    || (/ตาราง|แผนภูมิแท่ง|กราฟเส้น/.test(q.question) && /แสดง|บันทึก|ยอด|จำนวน/.test(q.question))) {
+    return statsDiagram(q);
+  }
   // Work-rate and motion word problems before generic geometry keywords
   // (ทาสีบ้าน / รถสวนทาง must not become a rectangle diagram).
   if (has(t, 'ทำงานร่วมกัน', 'งานเสร็จ', 'ทาสีบ้าน', 'ท่อน้ำ', 'สูบน้ำ') && has(t, 'วัน', 'ชั่วโมง', 'ช่วยกัน', 'ร่วมกัน')) {
@@ -254,6 +598,14 @@ function enrichMath(q: Q): EnrichedIllustration {
   }
   if (has(t, 'อัตราเร็ว', 'สวนทาง', 'ไล่ทัน') && has(t, 'กม.', 'กิโลเมตร', 'เมตร', 'ชั่วโมง', 'ระยะทาง')) {
     return motionDiagram(q);
+  }
+  // Rope/ribbon/wood joined then cut (same unit throughout): draw the real
+  // segments. This is decimal addition/subtraction, NOT unit conversion
+  // (reported 27 Dec 2026: 2.45 ม. + 1.8 ม. − 0.75 ม. got a unit ladder).
+  if (has(t, 'เชือก', 'ริบบิ้น', 'ลวด', 'สายยาง', 'ท่อนไม้', 'ไม้ท่อน')
+    && has(t, 'ตัดออก', 'ตัดไป', 'ต่อกัน', 'เหลือ')) {
+    const scene = lengthSceneDiagram(q);
+    if (scene) return scene;
   }
   // Number theory before place-value ('จำนวนนับ' in ห.ร.ม. questions).
   if (has(t, 'ห.ร.ม.', 'ค.ร.น.', 'ตัวประกอบ', 'จำนวนเฉพาะ', 'ตัวหารร่วม', 'ตัวคูณร่วม', 'พหุคูณ')) {
@@ -353,11 +705,7 @@ function enrichMath(q: Q): EnrichedIllustration {
   }
 
   if (has(head2, 'นำเสนอข้อมูล', 'กราฟเส้น', 'แผนภูมิแท่ง', 'ตารางสองทาง')) {
-    return table('อ่านข้อมูลจากแผนภูมิ/ตาราง', ['สิ่งที่ต้องดู', 'วิธีคิด'], [
-      ['แกนและหน่วย', 'อ่านชื่อแกนและสเกลก่อน'],
-      ['ค่าที่โจทย์ถาม', 'เทียบแท่ง/จุด/ช่องให้ตรงแถว'],
-      ['สรุป', 'ตอบจากข้อมูลที่อ่านได้ = ?'],
-    ]);
+    return statsDiagram(q);
   }
   if (has(t, 'บัญญัติไตรยางศ์')) {
     return barModel('บาร์โมเดลเทียบบัญญัติไตรยางศ์', [
@@ -387,17 +735,50 @@ function enrichMath(q: Q): EnrichedIllustration {
       ['ระวัง', 'หลักที่ไม่มีเลขต้องเติม 0'],
     ]);
   }
-  if (has(t, 'ร้อยละ', 'เปอร์เซ็นต์', '%', 'กำไร', 'ขาดทุน', 'ส่วนลด', 'ดอกเบี้ย', 'ภาษี', 'ความเข้มข้น')) {
+  // Percent scene only when the prompt itself gives/asks a percent.
+  // Topic labels alone ("ร้อยละและอัตราส่วน" on a scale/ratio question,
+  // a baht-profit question with no %) must not become a 100-grid.
+  if (/%|ร้อยละ|เปอร์เซ็นต์/.test(q.question)) {
     const askLabel = percentAskLabel(q);
-    const pctGiven = askLabel.startsWith('ร้อยละ')
-      ? undefined
-      : numberAfter(t, 'ร้อยละ') ?? nums.find((n) => n > 0 && n <= 100);
-    const baseAmt = nums.find((n) => n >= 100);
+    const pcts = [
+      ...[...q.question.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1])),
+      ...[...q.question.matchAll(/ร้อยละ\s*(\d+(?:\.\d+)?)/g)].map((m) => Number(m[1])),
+      ...[...q.question.matchAll(/(\d+(?:\.\d+)?)\s*เปอร์เซ็นต์/g)].map((m) => Number(m[1])),
+    ].filter((n) => n > 0 && n <= 100);
+    // When the question asks for the percent, do not shade the answer.
+    const pctGiven = askLabel.startsWith('ร้อยละ') ? undefined : pcts[0];
+    const money = q.question.match(/(\d[\d,]*)\s*บาท/);
+    const baseAmt = money ? Number(money[1].replace(/,/g, '')) : nums.find((n) => n >= 100 && n !== pctGiven);
+    const beforeAmt = money ? q.question.slice(Math.max(0, (money.index ?? 0) - 42), money.index) : '';
+    const baseKind = /ติดราคา|ราคาป้าย|ป้ายราคา|ติดป้าย/.test(beforeAmt) ? 'ราคาป้าย'
+      : /ฝากเงิน|เงินต้น|ฝาก/.test(beforeAmt) ? 'เงินต้น'
+      : /ซื้อ|ทุน|ต้นทุน|รับมา|ราคาทุน/.test(beforeAmt) ? 'ต้นทุน'
+      : /ขาย|ราคา/.test(beforeAmt) ? 'ราคาขาย'
+      : 'ฐานเดิม';
+    const baseLabel = baseAmt !== undefined
+      ? `${baseKind} ${fmt(baseAmt)}${money ? ' บาท' : ''}`
+      : 'ฐานเดิม = 100%';
+    const pctWord = has(q.question, 'กำไร') ? 'กำไร'
+      : has(q.question, 'ขาดทุน') ? 'ขาดทุน'
+      : has(q.question, 'ส่วนลด', 'ลดราคา') ? 'ส่วนลด'
+      : has(q.question, 'ดอกเบี้ย') ? 'ดอกเบี้ย'
+      : has(q.question, 'ความเข้มข้น', 'เข้มข้น') ? 'ความเข้มข้น'
+      : 'ร้อยละ';
     return concept('ร้อยละจากฐาน 100 ส่วน', 'percent_scene', {
-      pct: pctGiven !== undefined ? Math.round(pctGiven) : null,
-      baseLabel: baseAmt !== undefined ? `ฐานเดิม ${fmt(baseAmt)}` : 'ฐานเดิม = 100%',
+      pct: pctGiven !== undefined ? pctGiven : null,
+      baseLabel,
       askLabel,
-      note: 'ระบายช่องตามร้อยละที่โจทย์ให้ เทียบกับฐานเดิม 100 ช่อง',
+      steps: [
+        `${baseLabel} = 100%`,
+        pctGiven !== undefined ? `${pctWord} ${pctGiven}%` : 'ร้อยละที่โจทย์ถาม = ?',
+        pcts.length > 1 && pctGiven !== undefined ? `ขั้นต่อไป ${pcts[1]}% จากฐานใหม่` : 'เทียบกับ 100 ช่อง',
+        askLabel,
+      ],
+      note: pctGiven === undefined
+        ? 'โจทย์ถามร้อยละ จึงยังไม่ระบายช่อง เทียบส่วนที่ให้กับทั้งหมด 100 ส่วน'
+        : pcts.length > 1
+          ? 'มีร้อยละสองขั้น ระบายขั้นแรกเทียบฐานเดิม ขั้นต่อไปคิดจากฐานใหม่'
+          : 'ระบายช่องตามร้อยละที่โจทย์ให้ เทียบกับฐานเดิม 100 ช่อง',
     });
   }
   const ratio = q.question.match(/(\d+)\s*:\s*(\d+)/);
@@ -433,21 +814,7 @@ function enrichMath(q: Q): EnrichedIllustration {
     ]);
   }
   if (has(t, 'ค่าเฉลี่ย', 'สถิติ', 'แผนภูมิ', 'ตารางข้อมูล', 'มัธยฐาน', 'ฐานนิยม', 'พิสัย')) {
-    const data = nums.filter((n) => n > 0 && n < 100000).slice(0, 6);
-    if (data.length >= 3) {
-      return {
-        type: 'chart_table',
-        data: {
-          title: 'แผนภูมิแท่งจากข้อมูลในโจทย์',
-          bars: data.map((v, i) => ({ label: `ข้อมูล ${i + 1}`, value: v })),
-          caption: 'แผนภูมิข้อมูลในโจทย์ (แตะเพื่อขยาย)',
-        },
-      };
-    }
-    return table('จัดข้อมูลสถิติ', ['รายการ', 'ค่า'], [
-      ['ข้อมูลที่โจทย์ให้', data.map(fmt).join(' , ') || '?'],
-      ['สิ่งที่ต้องหา', 'ใช้สูตรตามที่โจทย์ถาม = ?'],
-    ]);
+    return statsDiagram(q);
   }
 
   // --- Motion / work / age / equation word problems ---
@@ -472,20 +839,76 @@ function enrichMath(q: Q): EnrichedIllustration {
     return flow('เส้นเวลา', ['เวลาเริ่มต้นในโจทย์', 'บวก/ลบช่วงเวลา', 'แปลงหน่วยให้ตรงกัน', 'เวลาที่ถาม = ?'], 'ระวัง 1 ชั่วโมง = 60 นาที ไม่ใช่ 100 นาที');
   }
   if (has(t, 'เงินทอน', 'ราคา', 'ทอน', 'ธนบัตร', 'เหรียญบาท', 'แลกเงิน', 'อัตราแลกเปลี่ยน', 'บาท')) {
+    const amounts = [...q.question.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*บาท/g)]
+      .map((m) => m[1]).slice(0, 3);
+    const change = has(t, 'เงินทอน', 'ทอน');
     return barModel('บาร์โมเดลเงินและราคา', [
-      { label: 'ราคาต่อหน่วย', units: 3, note: 'จากโจทย์' },
-      { label: 'จำนวนหน่วย', units: 6, note: 'จากโจทย์' },
-      { label: has(t, 'เงินทอน', 'ทอน') ? 'เงินทอน' : 'ยอดรวม', units: 9, note: has(t, 'เงินทอน', 'ทอน') ? 'เงินทอน = ?' : 'ยอดรวม = ?' },
+      { label: 'จำนวนเงินในโจทย์', units: 4, note: amounts[0] ? `${amounts[0]} บาท` : 'จากโจทย์' },
+      { label: amounts[1] ? 'จำนวนเงินอีกก้อน' : 'จำนวนหน่วย', units: 6, note: amounts[1] ? `${amounts[1]} บาท` : 'จากโจทย์' },
+      { label: change ? 'เงินทอน' : 'ยอดรวม', units: 9, note: change ? 'เงินทอน = ?' : 'ยอดรวม = ?' },
     ]);
   }
   if (has(t, 'หน่วย', 'กิโลกรัม', 'กรัม', 'ลิตร', 'มิลลิลิตร', 'เมตร', 'เซนติเมตร', 'กิโลเมตร', 'ตารางวา', 'ไร่', 'แปลงหน่วย')) {
-    return flow('บันไดแปลงหน่วย', ['หน่วยที่โจทย์ให้', 'คูณ/หารตามขั้นหน่วย', 'หน่วยที่โจทย์ถาม', 'ตรวจความสมเหตุสมผล'], 'เขียนหน่วยกำกับทุกขั้น อย่าแปลงข้ามขั้นโดยไม่คิด');
+    if (isUnitConversion(q)) {
+      return flow('บันไดแปลงหน่วย', ['หน่วยที่โจทย์ให้', 'คูณ/หารตามขั้นหน่วย', 'หน่วยที่โจทย์ถาม', 'ตรวจความสมเหตุสมผล'], 'เขียนหน่วยกำกับทุกขั้น อย่าแปลงข้ามขั้นโดยไม่คิด');
+    }
+    // Same unit throughout: plain addition/subtraction with real numbers.
+    const givens = [...q.question.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(เซนติเมตร|เมตร|กิโลกรัม|กรัม|ลิตร|มิลลิลิตร|กิโลเมตร)/g)]
+      .map((m) => `${m[1]} ${m[2]}`).slice(0, 3);
+    return barModel('บาร์โมเดลตัวเลขในโจทย์', [
+      { label: 'ปริมาณที่ให้', units: 4, note: givens[0] || 'จากโจทย์' },
+      { label: givens[1] ? 'ปริมาณอีกก้อน' : 'บวก/ลบตามโจทย์', units: 6, note: givens[1] || 'หน่วยเดียวกัน' },
+      { label: 'สิ่งที่โจทย์ถาม', units: 9, note: givens[2] ? `หัก ${givens[2]} แล้วเหลือ = ?` : 'ผลลัพธ์ = ?' },
+    ], 'หน่วยเดียวกันตลอด ไม่ต้องแปลงหน่วย');
   }
   if (has(t, 'บวก', 'ลบ', 'คูณ', 'หาร', 'ระคน', 'วงเล็บ', 'ประมาณ', 'จำนวนเต็ม', 'ติดลบ')) {
     return flow('ลำดับการคำนวณ', ['วงเล็บก่อน', 'คูณและหาร', 'บวกและลบ', 'ตรวจคำตอบ = ?'], 'ทำทีละขั้นจากซ้ายไปขวาในระดับเดียวกัน');
   }
 
   return givenDataTable(q, 'จัดข้อมูลโจทย์คณิตก่อนคิด');
+}
+
+
+/* ------------------------------------------------------------ ASTRONOMY */
+
+/** Real Sun-Earth-Moon scene. Positions follow the phenomenon named in
+ *  the prompt, but the reason/answer is never drawn: an annular-eclipse
+ *  question shows the three bodies aligned with distance = ?, no ring. */
+function astronomyDiagram(q: Q): EnrichedIllustration {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  const mode = /มุมเงย|มุมทิศ|ดาวเหนือ/.test(t) && /ละติจูด|ขอบฟ้า|ทิศ/.test(t) ? 'horizon_angle'
+    : /ดาวเทียม/.test(t) ? 'satellite'
+    : /จันทรุปราคา/.test(t) || /โลกโคจรมาอยู่ระหว่าง|ดวงอาทิตย์\s*[—-]\s*โลก\s*[—-]\s*ดวงจันทร์/.test(q.question) ? 'eclipse_lunar'
+    : /สุริยุปราคา|อุปราคา/.test(t) ? 'eclipse_solar'
+    : /ฤดูกาล|แกนโลกเอียง|แกนเอียง/.test(t) ? 'seasons'
+    : /ข้างขึ้น|ข้างแรม|วันเพ็ญ|ขึ้น 15 ค่ำ|แรม 15 ค่ำ|ขึ้น 8 ค่ำ|แรม 8 ค่ำ|น้ำเกิด|น้ำตาย|ดิถี|รูปร่างของดวงจันทร์|ส่วนสว่างของดวงจันทร์|ขึ้นและตกของดวงจันทร์|ขึ้นตกของดวงจันทร์/.test(t) ? 'moon_phase'
+    : /กลางวัน|กลางคืน|หมุนรอบตัวเอง|ขึ้นทางทิศตะวันออก|ตกทางทิศตะวันตก/.test(t) ? 'day_night'
+    : 'solar_system';
+  const titles: Record<string, string> = {
+    eclipse_solar: 'ตำแหน่งดวงอาทิตย์–ดวงจันทร์–โลก',
+    eclipse_lunar: 'ตำแหน่งดวงอาทิตย์–โลก–ดวงจันทร์',
+    moon_phase: 'ดวงจันทร์โคจรรอบโลก',
+    seasons: 'โลกโคจรรอบดวงอาทิตย์ แกนเอียงคงทิศ',
+    day_night: 'โลกหมุนรอบตัวเองรับแสงอาทิตย์',
+    solar_system: 'วงโคจรรอบดวงอาทิตย์',
+    satellite: 'ดาวเทียมโคจรรอบโลก',
+    horizon_angle: 'มุมเงยจากขอบฟ้า',
+  };
+  const notes: Record<string, string> = {
+    eclipse_solar: 'สามดวงอยู่แนวเดียวกัน ระยะห่างระหว่างดวงเป็น ?',
+    eclipse_lunar: 'เงาของโลกทอดไปทางดวงจันทร์ ตำแหน่งที่เกิด = ?',
+    moon_phase: 'ส่วนสว่างของดวงจันทร์หันเข้าหาดวงอาทิตย์เสมอ',
+    seasons: 'แกนโลกเอียงและชี้ทิศเดิมตลอดรอบโคจร 1 ปี',
+    day_night: 'ด้านรับแสงกับด้านไม่รับแสงสลับกันเมื่อโลกหมุน',
+    solar_system: 'ดาวเคราะห์แต่ละดวงโคจรรอบดวงอาทิตย์เป็นวงของตัวเอง',
+    satellite: 'คาบการโคจรเทียบกับการหมุนของโลก = ?',
+    horizon_angle: 'วัดมุมจากเส้นขอบฟ้าขึ้นไปถึงดาว = ?',
+  };
+  return concept(titles[mode], 'astronomy', {
+    mode,
+    note: notes[mode],
+    steps: ['ดวงอาทิตย์ให้แสง', 'โลกโคจร/หมุน', 'ดวงจันทร์โคจร', 'ตำแหน่ง = ?'],
+  });
 }
 
 /* --------------------------------------------------------------- SCIENCE */
@@ -528,8 +951,8 @@ function enrichScience(q: Q): EnrichedIllustration {
   // 3) Genetics.
   if (has(t, 'พันธุกรรม', 'เมนเดล', 'ลักษณะเด่น', 'ลักษณะด้อย', 'ถ่ายทอดลักษณะ', 'การถ่ายทอดลักษณะ')) {
     return compare('ลักษณะที่ถ่ายทอดทางพันธุกรรม', [
-      { heading: 'จากพ่อแม่สู่ลูก', lines: ['สีตา สีผม ลักยิ้ม', 'หมู่เลือด'] },
-      { heading: 'เกิดภายหลัง', lines: ['แผลเป็น ทักษะที่ฝึก', 'ไม่ถ่ายทอดสู่ลูก'] },
+      { heading: 'จากพ่อแม่สู่ลูก', lines: ['สีตา สีผม', 'ลักยิ้ม หมู่เลือด'] },
+      { heading: 'เกิดภายหลัง', lines: ['แผลเป็น', 'ทักษะที่ฝึก', 'ไม่ถ่ายทอดสู่ลูก'] },
       { heading: 'ลักษณะเด่น–ด้อย', lines: ['เด่นแสดงออกก่อน', 'ด้อยอาจซ่อนอยู่'] },
     ], 'แยกให้ออกว่าลักษณะในโจทย์ติดตัวมาแต่เกิดหรือเกิดภายหลัง');
   }
@@ -537,23 +960,14 @@ function enrichScience(q: Q): EnrichedIllustration {
   // 4) Astronomy before plant/light/force substrings. Weight-on-the-Moon
   //    calculation stays with the force diagram.
   const moonWeightCalc = has(head, 'แรงโน้มถ่วง', 'มวลและน้ำหนัก') && has(t, 'นิวตัน', 'กิโลกรัม', 'น้ำหนัก');
-  if (!moonWeightCalc && has(head, 'ดวงจันทร์') || has(t, 'สุริยุปราคา', 'จันทรุปราคา', 'ข้างขึ้น', 'ข้างแรม', 'น้ำเกิด', 'น้ำตาย', 'ดิถี', 'วันเพ็ญ', 'ขึ้น 15 ค่ำ', 'แรม 15 ค่ำ')) {
-    return flow('ตำแหน่งดวงอาทิตย์–โลก–ดวงจันทร์', ['ดวงอาทิตย์ให้แสง', 'โลกโคจรและหมุนรอบตัวเอง', 'ดวงจันทร์โคจรรอบโลก', 'เห็นรูปร่าง/เงาตามตำแหน่ง']);
+  if (!moonWeightCalc && (has(head, 'ดวงจันทร์', 'ดาราศาสตร์', 'ระบบสุริยะ', 'โลกและอวกาศ', 'อวกาศ', 'หมุนรอบตัวเองของโลก', 'มุมเงย', 'ดวงดาว', 'ปรากฏการณ์ทางดาราศาสตร์')
+    || has(t, 'สุริยุปราคา', 'จันทรุปราคา', 'ข้างขึ้น', 'ข้างแรม', 'น้ำเกิด', 'น้ำตาย', 'ดิถี', 'วันเพ็ญ', 'ขึ้น 15 ค่ำ', 'แรม 15 ค่ำ',
+      'ดาวเคราะห์', 'ดาวฤกษ์', 'กลุ่มดาว', 'ปีแสง', 'ฤดูกาล', 'แกนโลกเอียง', 'ดาวเทียม'))) {
+    return astronomyDiagram(q);
   }
-  if (has(head, 'ดาราศาสตร์', 'ระบบสุริยะ', 'โลกและอวกาศ', 'อวกาศ', 'หมุนรอบตัวเองของโลก', 'มุมเงย', 'ดวงดาว')
-    || has(t, 'ดาวเคราะห์', 'ดาวฤกษ์', 'กลุ่มดาว', 'ปีแสง', 'ฤดูกาล', 'แกนโลกเอียง')) {
-    return compare('แยกการเคลื่อนที่ของโลก', [
-      { heading: 'หมุนรอบตัวเอง', lines: ['ครบรอบ 1 วัน', 'เกิดกลางวัน–กลางคืน'] },
-      { heading: 'โคจรรอบดาวศูนย์กลาง', lines: ['ครบรอบ 1 ปี', 'ร่วมกับแกนเอียงเกิดฤดูกาล'] },
-      { heading: 'ดวงจันทร์โคจรรอบโลก', lines: ['ครบรอบประมาณ 1 เดือน', 'เกิดข้างขึ้น–ข้างแรม'] },
-    ]);
-  }
-  if (has(t, 'กลางวัน', 'กลางคืน') && has(t, 'โลก', 'ดวงอาทิตย์', 'หมุนรอบตัวเอง')) {
-    return compare('แยกการเคลื่อนที่ของโลก', [
-      { heading: 'หมุนรอบตัวเอง', lines: ['ครบรอบ 1 วัน', 'เกิดกลางวัน–กลางคืน'] },
-      { heading: 'โคจรรอบดาวศูนย์กลาง', lines: ['ครบรอบ 1 ปี', 'ร่วมกับแกนเอียงเกิดฤดูกาล'] },
-      { heading: 'ดวงจันทร์โคจรรอบโลก', lines: ['ครบรอบประมาณ 1 เดือน', 'เกิดข้างขึ้น–ข้างแรม'] },
-    ]);
+  if (has(t, 'กลางวัน', 'กลางคืน') && has(t, 'โลก', 'ดวงอาทิตย์', 'หมุนรอบตัวเอง')
+    && !has(t, 'ลมบก', 'ลมทะเล', 'ปากใบ', 'สังเคราะห์ด้วยแสง')) {
+    return astronomyDiagram(q);
   }
 
   // 5) Sound before light (เสียงสะท้อน is not light reflection).
@@ -629,7 +1043,7 @@ function enrichScience(q: Q): EnrichedIllustration {
     if (has(t, 'เรือนกระจก', 'โลกร้อน')) {
       return flow('การใช้พลังงานและผลกระทบ', ['แหล่งพลังงาน', 'เปลี่ยนรูปเป็นพลังงานที่ใช้', 'งานที่ได้', 'ของเสีย/ผลกระทบ']);
     }
-    return concept('โซ่อาหารและการถ่ายทอดพลังงาน', 'food_chain', { note: 'ลูกศรชี้ไปทางผู้ที่ได้รับพลังงาน' });
+    return foodChainDiagram(q);
   }
 
   // 12) Animals before body systems, heat and plant substrings
@@ -640,9 +1054,9 @@ function enrichScience(q: Q): EnrichedIllustration {
       return flow('วงจรชีวิตสัตว์', ['ไข่', 'ตัวอ่อน', 'ดักแด้ / วัยเด็ก', 'ตัวเต็มวัย']);
     }
     return compare('จัดกลุ่มสัตว์ตามลักษณะ', [
-      { heading: 'มีกระดูกสันหลัง', lines: ['ปลา ครึ่งบกครึ่งน้ำ', 'เลื้อยคลาน นก เลี้ยงลูกด้วยนม'] },
-      { heading: 'ไม่มีกระดูกสันหลัง', lines: ['แมลง แมง', 'หอย ไส้เดือน'] },
-      { heading: 'เกณฑ์ในโจทย์', lines: ['ดูขน เกล็ด วิธีออกลูก', 'และการหายใจ'] },
+      { heading: 'มีกระดูกสันหลัง', lines: ['ปลา', 'ครึ่งบกครึ่งน้ำ', 'เลื้อยคลาน', 'นก', 'เลี้ยงลูกด้วยนม'] },
+      { heading: 'ไม่มีกระดูกสันหลัง', lines: ['แมลง', 'แมง', 'หอย', 'ไส้เดือน'] },
+      { heading: 'เกณฑ์ในโจทย์', lines: ['ดูขาและเปลือก', 'ดูขนและเกล็ด', 'วิธีออกลูก', 'การหายใจ'] },
     ]);
   }
 
@@ -679,7 +1093,7 @@ function enrichScience(q: Q): EnrichedIllustration {
     || has(t, 'สนิม', 'เผาไหม้', 'ปฏิกิริยาเคมี', 'การเปลี่ยนแปลงทางเคมี', 'เกิดสารใหม่', 'เปลี่ยนแปลงทางกายภาพ')) {
     return compare('แยกการเปลี่ยนแปลงของสาร', [
       { heading: 'ทางกายภาพ', lines: ['เปลี่ยนรูปร่าง/สถานะ', 'ยังเป็นสารเดิม'] },
-      { heading: 'ทางเคมี', lines: ['เกิดสารใหม่', 'สังเกตสี กลิ่น แก๊ส ตะกอน'] },
+      { heading: 'ทางเคมี', lines: ['เกิดสารใหม่', 'สังเกตสี กลิ่น', 'แก๊ส ตะกอน'] },
     ]);
   }
 
@@ -696,8 +1110,8 @@ function enrichScience(q: Q): EnrichedIllustration {
     || has(t, 'ถ่ายโอนความร้อน', 'นำความร้อน', 'พาความร้อน', 'แผ่รังสีความร้อน', 'ฉนวนความร้อน', 'ฉนวนกันความร้อน', 'เทอร์มอมิเตอร์', 'กระติกสุญญากาศ', 'ขยายตัวเมื่อได้รับความร้อน')) {
     return compare('การถ่ายโอนความร้อน 3 แบบ', [
       { heading: 'การนำ', lines: ['ผ่านของแข็ง', 'อนุภาคสั่นส่งต่อ'] },
-      { heading: 'การพา', lines: ['ของเหลว/แก๊สไหลพาไป'] },
-      { heading: 'การแผ่รังสี', lines: ['ไม่ต้องอาศัยตัวกลาง', 'เช่น ความร้อนจากดวงอาทิตย์'] },
+      { heading: 'การพา', lines: ['ของเหลวไหลพาไป', 'แก๊สไหลพาไป'] },
+      { heading: 'การแผ่รังสี', lines: ['ไม่ต้องอาศัยตัวกลาง', 'เช่น แสงอาทิตย์'] },
     ], 'ความร้อนไหลจากที่ร้อนกว่าไปเย็นกว่าเสมอ');
   }
 
@@ -736,7 +1150,7 @@ function enrichScience(q: Q): EnrichedIllustration {
     return compare('หินสามประเภท', [
       { heading: 'หินอัคนี', lines: ['แมกมา/ลาวาเย็นตัว'] },
       { heading: 'หินตะกอน', lines: ['ตะกอนทับถม อัดแน่น', 'พบซากดึกดำบรรพ์ได้'] },
-      { heading: 'หินแปร', lines: ['หินเดิมถูกความร้อน/แรงกด'] },
+      { heading: 'หินแปร', lines: ['หินเดิมถูกความร้อน', 'หรือแรงกดทับ'] },
     ]);
   }
 
@@ -744,7 +1158,7 @@ function enrichScience(q: Q): EnrichedIllustration {
   if (has(head, 'วัสดุ', 'สมบัติของสาร', 'สมบัติของสสาร', 'ตัวนำ', 'ฉนวนไฟฟ้า', 'ความหนาแน่น')
     || has(t, 'สมบัติของวัสดุ', 'นำไฟฟ้า', 'ฉนวนไฟฟ้า', 'ยืดหยุ่น', 'ดูดซับน้ำ', 'ความหนาแน่น', 'ทินดอลล์', 'คอลลอยด์')) {
     return compare('เทียบสมบัติวัสดุในโจทย์', [
-      { heading: 'สมบัติที่ทดสอบ', lines: ['แข็ง / ยืดหยุ่น / นำไฟฟ้า', 'ดูดซับน้ำ / ลอย–จม'] },
+      { heading: 'สมบัติที่ทดสอบ', lines: ['แข็ง / ยืดหยุ่น', 'นำไฟฟ้า', 'ดูดซับน้ำ / ลอย–จม'] },
       { heading: 'ผลที่สังเกต', lines: ['เทียบวัสดุแต่ละชนิด', 'ภายใต้เงื่อนไขเดียวกัน'] },
       { heading: 'เลือกใช้', lines: ['สมบัติต้องตรงงานที่ใช้'] },
     ]);
