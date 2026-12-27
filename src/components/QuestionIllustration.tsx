@@ -15,6 +15,292 @@ const num = (v: unknown, fallback = 0): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+/* ---- Label wrapping: Thai text has no spaces, so break long words by
+   grapheme clusters (never before a combining mark) to fit the box. ---- */
+const COMBINING = /[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]/;
+function graphemes(s: string): string[] {
+  const out: string[] = [];
+  for (const ch of s) {
+    if (COMBINING.test(ch) && out.length > 0) out[out.length - 1] += ch;
+    else out.push(ch);
+  }
+  return out;
+}
+export function wrapLabel(text: string, maxWidth: number, fontSize: number): string[] {
+  const maxChars = Math.max(4, Math.floor(maxWidth / (fontSize * 0.58)));
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let cur = '';
+  const pushLong = (word: string) => {
+    let rest = graphemes(word);
+    while (rest.length > maxChars) {
+      lines.push(rest.slice(0, maxChars).join(''));
+      rest = rest.slice(maxChars);
+    }
+    return rest.join('');
+  };
+  for (const word of words) {
+    const cand = cur ? `${cur} ${word}` : word;
+    if (graphemes(cand).length <= maxChars) { cur = cand; continue; }
+    if (cur) lines.push(cur);
+    cur = graphemes(word).length > maxChars ? pushLong(word) : word;
+  }
+  if (cur) lines.push(cur);
+  return lines.length > 0 ? lines : [''];
+}
+function WrappedText(props: {
+  x: number; y: number; maxWidth: number; fontSize: number; fill: string;
+  fontWeight?: string; anchor?: 'start' | 'middle' | 'end'; lineHeight?: number; text: string;
+}): React.ReactNode {
+  const lines = wrapLabel(props.text, props.maxWidth, props.fontSize);
+  const lh = props.lineHeight ?? props.fontSize * 1.35;
+  return (
+    <text x={props.x} y={props.y} textAnchor={props.anchor ?? 'middle'} fill={props.fill}
+      fontSize={props.fontSize} fontWeight={props.fontWeight ?? '600'}>
+      {lines.map((line, i) => (
+        <tspan key={i} x={props.x} dy={i === 0 ? 0 : lh}>{line}</tspan>
+      ))}
+    </text>
+  );
+}
+const noteLines = (note: string, width = 404, fontSize = 11.5): number =>
+  note ? wrapLabel(note, width, fontSize).length : 0;
+
+/* ---- Pictorial scenes (real pictures, not text boxes) ---- */
+function TrainShape({ x, y, flip, color }: { x: number; y: number; flip?: boolean; color: string }): React.ReactNode {
+  return (
+    <g transform={`translate(${x} ${y}) ${flip ? 'scale(-1 1)' : ''}`}>
+      <rect x="-34" y="-26" width="52" height="30" rx="6" fill={color} stroke="#0F172A" strokeWidth="1.8" />
+      <polygon points="18,-26 38,-10 38,4 18,4" fill={color} stroke="#0F172A" strokeWidth="1.8" />
+      <rect x="-28" y="-20" width="12" height="11" rx="2" fill="#E0F2FE" stroke="#0F172A" />
+      <rect x="-11" y="-20" width="12" height="11" rx="2" fill="#E0F2FE" stroke="#0F172A" />
+      <rect x="6" y="-20" width="10" height="11" rx="2" fill="#E0F2FE" stroke="#0F172A" />
+      <circle cx="-20" cy="10" r="7" fill="#334155" stroke="#0F172A" />
+      <circle cx="8" cy="10" r="7" fill="#334155" stroke="#0F172A" />
+      <circle cx="28" cy="10" r="6" fill="#334155" stroke="#0F172A" />
+    </g>
+  );
+}
+function StationShape({ x, y, label }: { x: number; y: number; label: string }): React.ReactNode {
+  return (
+    <g>
+      <polygon points={`${x - 26},${y - 52} ${x},${y - 72} ${x + 26},${y - 52}`} fill="#B45309" stroke="#92400E" strokeWidth="1.6" />
+      <rect x={x - 20} y={y - 52} width="40" height="36" fill="#FEF3C7" stroke="#92400E" strokeWidth="1.6" />
+      <rect x={x - 7} y={y - 34} width="14" height="18" fill="#92400E" />
+      <text x={x} y={y + 30} textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">{label}</text>
+    </g>
+  );
+}
+function renderMotionScene(data: Record<string, unknown>): React.ReactNode {
+  const title = str(data.title, 'แผนภาพการเดินทาง');
+  const mode = str(data.mode, 'toward');
+  const distance = str(data.distanceLabel, '');
+  const speedA = str(data.speedALabel, '');
+  const speedB = str(data.speedBLabel, '');
+  const ask = str(data.askLabel, 'สิ่งที่โจทย์ถาม = ?');
+  const note = str(data.note, '');
+  const H = 215 + noteLines(note) * 16;
+  const chase = mode === 'chase';
+  const round = mode === 'roundtrip';
+  return (
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F0F9FF" rx="8" />
+      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="700">{title}</text>
+      <circle cx="398" cy="34" r="15" fill="#FDE047" stroke="#EAB308" strokeWidth="2" />
+      <StationShape x={52} y={132} label={round ? 'เมือง A' : 'สถานี ก'} />
+      <StationShape x={388} y={132} label={round ? 'เมือง B' : 'สถานี ข'} />
+      {/* track */}
+      <line x1="24" y1="150" x2="416" y2="150" stroke="#475569" strokeWidth="3" />
+      <line x1="24" y1="158" x2="416" y2="158" stroke="#94A3B8" strokeWidth="2" />
+      {Array.from({ length: 14 }).map((_, i) => (
+        <line key={i} x1={36 + i * 28} y1="146" x2={36 + i * 28} y2="162" stroke="#78716C" strokeWidth="3" />
+      ))}
+      {chase ? (
+        <>
+          <TrainShape x={118} y={128} color="#38BDF8" />
+          <TrainShape x={268} y={128} color="#FCA5A5" />
+          <path d="M70 96 L150 96" stroke="#0284C7" strokeWidth="3" markerEnd="url(#arrBlue)" />
+          <path d="M222 96 L302 96" stroke="#DC2626" strokeWidth="3" markerEnd="url(#arrRed)" />
+        </>
+      ) : round ? (
+        <>
+          <TrainShape x={150} y={128} color="#38BDF8" />
+          <path d="M104 92 L196 92" stroke="#0284C7" strokeWidth="3" markerEnd="url(#arrBlue)" />
+          <path d="M336 74 L244 74" stroke="#DC2626" strokeWidth="3" markerEnd="url(#arrRed)" />
+          <text x="290" y="64" textAnchor="middle" fill="#DC2626" fontSize="11" fontWeight="700">ขากลับ</text>
+        </>
+      ) : (
+        <>
+          <TrainShape x={132} y={128} color="#38BDF8" />
+          <TrainShape x={308} y={128} flip color="#FCA5A5" />
+          <path d="M92 94 L176 94" stroke="#0284C7" strokeWidth="3" markerEnd="url(#arrBlue)" />
+          <path d="M348 94 L264 94" stroke="#DC2626" strokeWidth="3" markerEnd="url(#arrRed)" />
+          <circle cx="220" cy="128" r="13" fill="#FEF3C7" stroke="#D97706" strokeWidth="2" strokeDasharray="4,3" />
+          <text x="220" y="134" textAnchor="middle" fill="#B45309" fontSize="14" fontWeight="800">?</text>
+          <text x="220" y="172" textAnchor="middle" fill="#B45309" fontSize="11" fontWeight="700">จุดสวนกัน</text>
+        </>
+      )}
+      <defs>
+        <marker id="arrBlue" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0284C7" /></marker>
+        <marker id="arrRed" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#DC2626" /></marker>
+        <marker id="arrGreen" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#059669" /></marker>
+      </defs>
+      {speedA && <WrappedText x={chase ? 110 : 134} y={82} maxWidth={120} fontSize={11.5} fill="#0369A1" fontWeight="800" text={speedA} />}
+      {speedB && <WrappedText x={chase ? 262 : 306} y={82} maxWidth={120} fontSize={11.5} fill="#B91C1C" fontWeight="800" text={speedB} />}
+      {distance && (
+        <g>
+          <line x1="52" y1="188" x2="388" y2="188" stroke="#0F172A" strokeWidth="1.8" />
+          <line x1="52" y1="182" x2="52" y2="194" stroke="#0F172A" strokeWidth="1.8" />
+          <line x1="388" y1="182" x2="388" y2="194" stroke="#0F172A" strokeWidth="1.8" />
+          <rect x="168" y="178" width="104" height="20" rx="6" fill="#FFFFFF" stroke="#CBD5E1" />
+          <text x="220" y="192" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">{distance}</text>
+        </g>
+      )}
+      <rect x="150" y={H - 34 - noteLines(note) * 16} width="140" height="24" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" />
+      <WrappedText x={220} y={H - 18 - noteLines(note) * 16} maxWidth={132} fontSize={12} fill="#92400E" fontWeight="800" text={ask} />
+      {note && <WrappedText x={220} y={H - 6} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />}
+    </svg>
+  );
+}
+function renderPercentScene(data: Record<string, unknown>): React.ReactNode {
+  const title = str(data.title, 'ร้อยละจากฐาน 100 ส่วน');
+  const pct = data.pct === undefined || data.pct === null ? null : Math.max(0, Math.min(100, Math.round(num(data.pct, 0))));
+  const ask = str(data.askLabel, 'สิ่งที่โจทย์ถาม = ?');
+  const base = str(data.baseLabel, 'ฐานเดิม = 100%');
+  const note = str(data.note, '');
+  const H = 205 + noteLines(note) * 16;
+  return (
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="700">{title}</text>
+      {/* price tag */}
+      <g transform="translate(28 52)">
+        <polygon points="0,14 34,0 104,0 104,64 0,64" fill="#FEF3C7" stroke="#D97706" strokeWidth="2" />
+        <circle cx="16" cy="32" r="6" fill="#FFFFFF" stroke="#D97706" strokeWidth="2" />
+        <WrappedText x={62} y={28} maxWidth={76} fontSize={11.5} fill="#92400E" fontWeight="800" text={base} />
+        <text x="62" y="52" textAnchor="middle" fill="#B45309" fontSize="13" fontWeight="800">{pct === null ? '? %' : `${pct}%`}</text>
+      </g>
+      {/* 10x10 hundred grid */}
+      <g transform="translate(168 44)">
+        {Array.from({ length: 100 }).map((_, i) => {
+          const col = i % 10; const row = Math.floor(i / 10);
+          const filled = pct !== null && i < pct;
+          return <rect key={i} x={col * 13} y={row * 13} width="12" height="12" rx="2"
+            fill={filled ? '#F59E0B' : '#FFFFFF'} stroke="#CBD5E1" strokeWidth="0.8" />;
+        })}
+        <text x="65" y="148" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="700">ทั้งหมด 100 ช่อง = 100%</text>
+      </g>
+      <rect x="322" y="76" width="100" height="52" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="2" strokeDasharray="5,3" />
+      <WrappedText x={372} y={98} maxWidth={92} fontSize={12} fill="#92400E" fontWeight="800" text={ask} />
+      {note && <WrappedText x={220} y={H - 8} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />}
+    </svg>
+  );
+}
+function SunShape({ x, y, r = 18 }: { x: number; y: number; r?: number }): React.ReactNode {
+  return (
+    <g>
+      {Array.from({ length: 8 }).map((_, i) => {
+        const a = (Math.PI / 4) * i;
+        return <line key={i} x1={x + Math.cos(a) * (r + 3)} y1={y + Math.sin(a) * (r + 3)}
+          x2={x + Math.cos(a) * (r + 10)} y2={y + Math.sin(a) * (r + 10)} stroke="#EAB308" strokeWidth="3" strokeLinecap="round" />;
+      })}
+      <circle cx={x} cy={y} r={r} fill="#FDE047" stroke="#EAB308" strokeWidth="2" />
+    </g>
+  );
+}
+function PlantShape({ x, y, s = 1 }: { x: number; y: number; s?: number }): React.ReactNode {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`}>
+      <path d="M0 0 C -2 -26 -2 -44 0 -62" stroke="#15803D" strokeWidth="5" fill="none" strokeLinecap="round" />
+      <ellipse cx="-20" cy="-44" rx="20" ry="10" fill="#22C55E" stroke="#15803D" transform="rotate(-28 -20 -44)" />
+      <ellipse cx="20" cy="-56" rx="20" ry="10" fill="#4ADE80" stroke="#15803D" transform="rotate(24 20 -56)" />
+      <ellipse cx="0" cy="-72" rx="12" ry="18" fill="#16A34A" stroke="#15803D" />
+      <path d="M0 0 C -12 10 -20 16 -28 26 M0 0 C 0 12 -2 20 -6 30 M0 0 C 12 10 20 16 28 26" stroke="#92400E" strokeWidth="3" fill="none" strokeLinecap="round" />
+    </g>
+  );
+}
+function AnimalShape({ x, y, color, flip }: { x: number; y: number; color: string; flip?: boolean }): React.ReactNode {
+  return (
+    <g transform={`translate(${x} ${y}) ${flip ? 'scale(-1 1)' : ''}`}>
+      <ellipse cx="0" cy="-16" rx="26" ry="15" fill={color} stroke="#334155" strokeWidth="1.6" />
+      <circle cx="28" cy="-28" r="11" fill={color} stroke="#334155" strokeWidth="1.6" />
+      <polygon points="22,-38 28,-50 34,-38" fill={color} stroke="#334155" strokeWidth="1.4" />
+      <circle cx="31" cy="-30" r="2" fill="#0F172A" />
+      <path d="M-24 -22 C -38 -30 -42 -40 -40 -50" stroke="#334155" strokeWidth="4" fill="none" strokeLinecap="round" />
+      <line x1="-14" y1="-4" x2="-14" y2="10" stroke="#334155" strokeWidth="5" strokeLinecap="round" />
+      <line x1="14" y1="-4" x2="14" y2="10" stroke="#334155" strokeWidth="5" strokeLinecap="round" />
+    </g>
+  );
+}
+function renderNatureScene(data: Record<string, unknown>, variant: string): React.ReactNode {
+  const title = str(data.title, 'แผนภาพธรรมชาติ');
+  const note = str(data.note, '');
+  const H = 215 + noteLines(note) * 16;
+  return (
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F0FDF4" rx="8" />
+      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="700">{title}</text>
+      <defs>
+        <marker id="arrGreen" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#059669" /></marker>
+        <marker id="arrBlue" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0284C7" /></marker>
+      </defs>
+      {variant === 'photosynthesis' && (
+        <>
+          <SunShape x={70} y={66} />
+          <path d="M96 84 L168 116" stroke="#EAB308" strokeWidth="3" markerEnd="url(#arrGreen)" />
+          <rect x="0" y="168" width="440" height="34" fill="#D6A05A" />
+          <PlantShape x={220} y={168} s={1.15} />
+          <path d="M128 128 C 160 112 182 108 202 116" stroke="#0284C7" strokeWidth="3" fill="none" markerEnd="url(#arrBlue)" />
+          <rect x="52" y="112" width="86" height="30" rx="8" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.8" />
+          <WrappedText x={95} y={131} maxWidth={80} fontSize={11.5} fill="#075985" fontWeight="800" text="แก๊สเข้าทางใบ = ?" />
+          <path d="M246 104 C 282 88 306 84 334 92" stroke="#059669" strokeWidth="3" fill="none" markerEnd="url(#arrGreen)" />
+          <rect x="316" y="96" width="104" height="30" rx="8" fill="#DCFCE7" stroke="#059669" strokeWidth="1.8" />
+          <WrappedText x={368} y={115} maxWidth={98} fontSize={11.5} fill="#065F46" fontWeight="800" text="แก๊สที่พืชปล่อยออก = ?" />
+          <text x="220" y="196" textAnchor="middle" fill="#713F12" fontSize="11.5" fontWeight="700">รากดูดน้ำจากดิน ใบสร้างอาหาร</text>
+        </>
+      )}
+      {variant === 'food_chain' && (
+        <>
+          <SunShape x={52} y={58} r={14} />
+          <rect x="0" y="168" width="440" height="34" fill="#BBF7D0" />
+          <PlantShape x={86} y={168} s={0.95} />
+          <AnimalShape x={196} y={156} color="#FDE68A" />
+          <AnimalShape x={316} y={156} color="#FCA5A5" />
+          <path d="M118 128 L158 128" stroke="#059669" strokeWidth="3" markerEnd="url(#arrGreen)" />
+          <path d="M238 128 L278 128" stroke="#059669" strokeWidth="3" markerEnd="url(#arrGreen)" />
+          <text x="86" y="196" textAnchor="middle" fill="#166534" fontSize="11.5" fontWeight="800">ผู้ผลิต (พืช)</text>
+          <text x="196" y="196" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">ผู้บริโภคพืช</text>
+          <text x="316" y="196" textAnchor="middle" fill="#991B1B" fontSize="11.5" fontWeight="800">ผู้บริโภคสัตว์</text>
+          <text x="398" y="196" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="800">ผู้ย่อยสลาย</text>
+          <circle cx="398" cy="150" r="7" fill="#A8A29E" /><circle cx="384" cy="160" r="5" fill="#D6D3D1" /><circle cx="410" cy="162" r="5" fill="#E7E5E4" />
+        </>
+      )}
+      {variant === 'water_cycle' && (
+        <>
+          <SunShape x={58} y={60} r={15} />
+          <ellipse cx="238" cy="58" rx="58" ry="24" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="1.8" />
+          <ellipse cx="282" cy="48" rx="40" ry="20" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="1.8" />
+          <text x="252" y="62" textAnchor="middle" fill="#475569" fontSize="11.5" fontWeight="800">เมฆ</text>
+          <path d="M120 150 C 140 112 176 88 204 76" stroke="#0284C7" strokeWidth="3" fill="none" markerEnd="url(#arrBlue)" />
+          <text x="112" y="104" fill="#0369A1" fontSize="11.5" fontWeight="800">น้ำระเหย</text>
+          {[216, 244, 272].map((x) => (
+            <g key={x} stroke="#0284C7" strokeWidth="2.6" strokeLinecap="round">
+              <line x1={x} y1="92" x2={x - 8} y2="116" /><line x1={x + 4} y1="126" x2={x - 4} y2="148" />
+            </g>
+          ))}
+          <text x="300" y="122" fill="#0369A1" fontSize="11.5" fontWeight="800">ฝนตก</text>
+          <polygon points="318,168 378,96 438,168" fill="#A7F3D0" stroke="#059669" strokeWidth="1.8" />
+          <path d="M0 168 L440 168 L440 202 L0 202 Z" fill="#BAE6FD" />
+          <path d="M20 184 q18 -10 36 0 t36 0 t36 0 t36 0 t36 0 t36 0 t36 0 t36 0 t36 0 t36 0" stroke="#0284C7" strokeWidth="2.4" fill="none" />
+          <text x="110" y="196" textAnchor="middle" fill="#075985" fontSize="11.5" fontWeight="800">แหล่งน้ำ</text>
+        </>
+      )}
+      {note && <WrappedText x={220} y={H - 6} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />}
+    </svg>
+  );
+}
+
+
 function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
   const shape = str(data.shape, 'rectangle');
   const title = str(data.title, 'แผนภาพเรขาคณิต');
@@ -46,7 +332,7 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
         <circle cx="210" cy="100" r="3.5" fill="#0F4C81" />
         <line x1="210" y1="100" x2="278" y2="100" stroke="#DC2626" strokeWidth="2.2" />
         <text x="244" y="92" textAnchor="middle" fill="#DC2626" fontSize="13" fontWeight="600">{label}</text>
-        {note && <text x="210" y="188" textAnchor="middle" fill="#334155" fontSize="12">{note}</text>}
+        {note && <WrappedText x={210} y={182} maxWidth={396} fontSize={12} fill="#334155" text={note} />}
       </svg>
     );
   }
@@ -62,7 +348,7 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
         <line x1="210" y1="142" x2="310" y2="142" stroke="#DC2626" strokeWidth="2.4" />
         <text x="260" y="132" textAnchor="middle" fill="#DC2626" fontSize="13" fontWeight="700">{label}</text>
         <text x="210" y="162" textAnchor="middle" fill="#475569" fontSize="11.5">เส้นผ่านศูนย์กลาง = 2r</text>
-        {note && <text x="210" y="186" textAnchor="middle" fill="#334155" fontSize="12">{note}</text>}
+        {note && <WrappedText x={210} y={180} maxWidth={396} fontSize={12} fill="#334155" text={note} />}
       </svg>
     );
   }
@@ -81,7 +367,7 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
         <text x="258" y="92" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="700">{outerLabel}</text>
         <line x1="210" y1="100" x2="210" y2="54" stroke="#0284C7" strokeWidth="2.2" />
         <text x="196" y="78" textAnchor="end" fill="#0284C7" fontSize="12" fontWeight="700">{innerLabel}</text>
-        {note && <text x="210" y="196" textAnchor="middle" fill="#334155" fontSize="12">{note}</text>}
+        {note && <WrappedText x={210} y={190} maxWidth={396} fontSize={12} fill="#334155" text={note} />}
       </svg>
     );
   }
@@ -106,7 +392,7 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
         <polygon points={pts} fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.4" />
         <circle cx={cx} cy={cy} r="2.8" fill="#64748B" />
         <text x={cx} y={cy + 6} textAnchor="middle" fill="#0F4C81" fontSize="12.5" fontWeight="700">n = {sides}</text>
-        {note && <text x="210" y="188" textAnchor="middle" fill="#DC2626" fontSize="12.5" fontWeight="600">{note}</text>}
+        {note && <WrappedText x={210} y={182} maxWidth={396} fontSize={12.5} fill="#DC2626" fontWeight="700" text={note} />}
       </svg>
     );
   }
@@ -216,7 +502,7 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
         { label: 'ส่วนที่ 2', units: 5, note: '?' },
       ];
   const totalLabel = str(data.totalLabel, '');
-  const svgHeight = Math.max(150, 56 + bars.length * 46);
+  const svgHeight = Math.max(162, 62 + bars.length * 52);
 
   if (proportionalMode) {
     const maxPct = Math.max(100, ...bars.map((b) => num(b.valuePercent ?? b.units, 100)));
@@ -226,7 +512,7 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
         <rect width="440" height={svgHeight} fill="#F8FAFC" rx="8" />
         <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
         {bars.map((b, idx) => {
-          const y = 46 + idx * 44;
+          const y = 46 + idx * 50;
           const pct = Math.max(10, num(b.valuePercent ?? b.units, 100));
           const barW = Math.round((pct / maxPct) * maxBarPx);
           const isUnknown = Boolean(b.isUnknown);
@@ -234,9 +520,7 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
           const stroke = isUnknown ? '#D97706' : idx === 0 ? '#0284C7' : '#059669';
           return (
             <g key={idx}>
-              <text x="18" y={y + 19} fill="#334155" fontSize="12" fontWeight="600">
-                {b.label}
-              </text>
+              <WrappedText x={18} y={y + 13} maxWidth={68} fontSize={12} fill="#334155" fontWeight="700" anchor="start" text={b.label} />
               <rect
                 x={92}
                 y={y}
@@ -254,17 +538,15 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
                 </text>
               )}
               {b.note && (
-                <text x={92 + (isUnknown ? 120 : barW) + 8} y={y + 19} fill="#0F172A" fontSize="11.5" fontWeight="600">
-                  {b.note}
-                </text>
+                <WrappedText x={92 + (isUnknown ? 120 : barW) + 8} y={y + 13}
+                  maxWidth={Math.max(52, 432 - (92 + (isUnknown ? 120 : barW) + 8))}
+                  fontSize={11.5} fill="#0F172A" fontWeight="700" anchor="start" text={b.note} />
               )}
             </g>
           );
         })}
         {totalLabel && (
-          <text x="422" y={svgHeight - 14} textAnchor="end" fill="#0F4C81" fontSize="12" fontWeight="600">
-            {totalLabel}
-          </text>
+          <WrappedText x={422} y={svgHeight - 22} maxWidth={396} fontSize={12} fill="#0F4C81" fontWeight="700" anchor="end" text={totalLabel} />
         )}
       </svg>
     );
@@ -278,15 +560,13 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
       <rect width="440" height={svgHeight} fill="#F8FAFC" rx="8" />
       <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
       {bars.map((b, idx) => {
-        const y = 46 + idx * 44;
+        const y = 46 + idx * 50;
         const uCount = Math.max(1, Math.min(10, Math.round(num(b.units, 1))));
         const fill = b.color || (idx % 2 === 0 ? '#E0F2FE' : '#DCFCE7');
         const stroke = idx % 2 === 0 ? '#0284C7' : '#059669';
         return (
           <g key={idx}>
-            <text x="18" y={y + 19} fill="#334155" fontSize="12" fontWeight="600">
-              {b.label}
-            </text>
+            <WrappedText x={18} y={y + 13} maxWidth={84} fontSize={12} fill="#334155" fontWeight="700" anchor="start" text={b.label} />
             {Array.from({ length: uCount }).map((_, u) => (
               <rect
                 key={u}
@@ -300,64 +580,89 @@ function renderBarModelSvg(data: Record<string, unknown>): React.ReactNode {
               />
             ))}
             {b.note && (
-              <text x={116 + uCount * unitWidth} y={y + 19} fill="#0F172A" fontSize="12" fontWeight="600">
-                {b.note}
-              </text>
+              <WrappedText x={116 + uCount * unitWidth} y={y + 13}
+                maxWidth={Math.max(52, 432 - (116 + uCount * unitWidth))}
+                fontSize={12} fill="#0F172A" fontWeight="700" anchor="start" text={b.note} />
             )}
           </g>
         );
       })}
       {totalLabel && (
-        <text x="422" y={svgHeight - 14} textAnchor="end" fill="#0F4C81" fontSize="12" fontWeight="600">
-          {totalLabel}
-        </text>
+        <WrappedText x={422} y={svgHeight - 22} maxWidth={396} fontSize={12} fill="#0F4C81" fontWeight="700" anchor="end" text={totalLabel} />
       )}
     </svg>
   );
 }
 
-function renderFractionNumberLineSvg(data: Record<string, unknown>): React.ReactNode {
-  const title = str(data.title, 'เส้นจำนวนและเศษส่วน');
-  const start = str(data.start, '0');
-  const end = str(data.end, '1');
-  const divisions = Math.max(2, Math.min(12, Math.round(num(data.divisions, 8))));
-  const highlightStep = num(data.highlightStep, Math.floor(divisions / 2));
-  const markerLabel = str(data.markerLabel, 'P = ?');
-
-  const x0 = 46;
-  const x1 = 374;
-  const stepPx = (x1 - x0) / divisions;
-  const mx = x0 + stepPx * Math.max(0, Math.min(divisions, highlightStep));
-
+function FractionPicture({ num: n, den, x, y, w }: { num: number; den: number; x: number; y: number; w: number }): React.ReactNode {
+  const wholes = Math.max(1, Math.ceil(n / den));
+  const barW = w / wholes;
+  const cellW = barW / den;
+  const r = 26;
+  const cx = x + w / 2;
+  const cy = y + 62;
+  const pieParts = Array.from({ length: den }).map((_, i) => {
+    const a0 = -Math.PI / 2 + (2 * Math.PI * i) / den;
+    const a1 = -Math.PI / 2 + (2 * Math.PI * (i + 1)) / den;
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const filled = i < (n % den === 0 && n > 0 ? den : n % den) || wholes > 1 && false;
+    return (
+      <path key={i}
+        d={den === 1 ? '' : `M ${cx} ${cy} L ${cx + r * Math.cos(a0)} ${cy + r * Math.sin(a0)} A ${r} ${r} 0 ${large} 1 ${cx + r * Math.cos(a1)} ${cy + r * Math.sin(a1)} Z`}
+        fill={filled ? '#38BDF8' : '#FFFFFF'} stroke="#0F4C81" strokeWidth="1.4" />
+    );
+  });
   return (
-    <svg viewBox="0 0 420 155" className="h-auto w-full" role="img" aria-label={title}>
-      <rect width="420" height="155" fill="#F8FAFC" rx="8" />
-      <text x="20" y="28" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
-      {/* Fraction bar */}
-      {Array.from({ length: divisions }).map((_, i) => (
-        <rect
-          key={i}
-          x={x0 + i * stepPx}
-          y="46"
-          width={stepPx}
-          height="22"
-          fill={i < highlightStep ? '#BAE6FD' : '#FFFFFF'}
-          stroke="#0F4C81"
-          strokeWidth="1.4"
-        />
+    <g>
+      {Array.from({ length: wholes }).map((_, wi) => (
+        <g key={wi}>
+          {Array.from({ length: den }).map((_, i) => {
+            const idx = wi * den + i;
+            return <rect key={i} x={x + wi * barW + i * cellW} y={y} width={cellW} height="24"
+              fill={idx < n ? '#38BDF8' : '#FFFFFF'} stroke="#0F4C81" strokeWidth="1.3" />;
+          })}
+        </g>
       ))}
-      {/* Number line */}
-      <line x1={x0} y1="108" x2={x1} y2="108" stroke="#0F172A" strokeWidth="2.2" />
-      {Array.from({ length: divisions + 1 }).map((_, i) => {
-        const tx = x0 + i * stepPx;
-        return (
-          <line key={i} x1={tx} y1="101" x2={tx} y2="115" stroke="#0F172A" strokeWidth={i === 0 || i === divisions ? '2.2' : '1.4'} />
-        );
-      })}
-      <circle cx={mx} cy="108" r="5" fill="#DC2626" />
-      <text x={mx} y="92" textAnchor="middle" fill="#DC2626" fontSize="12" fontWeight="700">{markerLabel}</text>
-      <text x={x0} y="135" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="600">{start}</text>
-      <text x={x1} y="135" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="600">{end}</text>
+      {den > 1 ? pieParts : <circle cx={cx} cy={cy} r={r} fill="#38BDF8" stroke="#0F4C81" strokeWidth="1.6" />}
+      <text x={cx} y={cy + r + 20} textAnchor="middle" fill="#0F172A" fontSize="14" fontWeight="800">
+        {wholes > 1 || n >= den ? `${n}/${den}` : `${n}/${den}`}
+      </text>
+      <text x={cx} y={y - 8} textAnchor="middle" fill="#475569" fontSize="11" fontWeight="700">
+        แบ่ง {den} ส่วนเท่า ๆ กัน ระบาย {Math.min(n, wholes * den)} ส่วน
+      </text>
+    </g>
+  );
+}
+function renderFractionNumberLineSvg(data: Record<string, unknown>): React.ReactNode {
+  const title = str(data.title, 'รูปเศษส่วน');
+  const list = Array.isArray(data.fractions) && data.fractions.length > 0
+    ? (data.fractions as Array<{ num: number; den: number }>).slice(0, 3)
+    : [{ num: Math.round(num(data.highlightStep, 1)), den: Math.max(2, Math.min(24, Math.round(num(data.divisions, 8)))) }];
+  const op = str(data.op, '');
+  const ask = str(data.askLabel, '');
+  const colW = Math.floor(404 / list.length);
+  const H = ask ? 218 : 192;
+  return (
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+      <WrappedText x={18} y={26} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="700" anchor="start" text={title} />
+      {list.map((f, i) => (
+        <g key={i}>
+          <FractionPicture num={Math.max(0, Math.round(f.num))} den={Math.max(1, Math.min(24, Math.round(f.den)))}
+            x={18 + i * colW + 8} y={58} w={colW - 16} />
+          {i < list.length - 1 && (
+            <text x={18 + (i + 1) * colW} y={104} textAnchor="middle" fill="#B45309" fontSize="20" fontWeight="800">
+              {op || 'เทียบกับ'}
+            </text>
+          )}
+        </g>
+      ))}
+      {ask && (
+        <g>
+          <rect x="140" y={H - 36} width="160" height="26" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" />
+          <WrappedText x={220} y={H - 18} maxWidth={152} fontSize={12} fill="#92400E" fontWeight="800" text={ask} />
+        </g>
+      )}
     </svg>
   );
 }
@@ -441,56 +746,44 @@ function renderScienceExperimentSvg(data: Record<string, unknown>): React.ReactN
       {/* Beaker A */}
       <rect x="65" y="54" width="110" height="82" rx="6" fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2" />
       <text x="120" y="88" textAnchor="middle" fill="#0F172A" fontSize="13" fontWeight="700">{leftLabel}</text>
-      <text x="120" y="110" textAnchor="middle" fill="#334155" fontSize="11">{leftDetail}</text>
+      <WrappedText x={120} y={104} maxWidth={100} fontSize={11} fill="#334155" text={leftDetail} />
       {/* Arrow */}
       <text x="210" y="100" textAnchor="middle" fill="#64748B" fontSize="16" fontWeight="700">vs</text>
       {/* Beaker B */}
       <rect x="245" y="54" width="110" height="82" rx="6" fill="#DCFCE7" stroke="#059669" strokeWidth="2" />
       <text x="300" y="88" textAnchor="middle" fill="#0F172A" fontSize="13" fontWeight="700">{rightLabel}</text>
-      <text x="300" y="110" textAnchor="middle" fill="#334155" fontSize="11">{rightDetail}</text>
-      {note && <text x="210" y="168" textAnchor="middle" fill="#475569" fontSize="12">{note}</text>}
+      <WrappedText x={300} y={104} maxWidth={100} fontSize={11} fill="#334155" text={rightDetail} />
+      {note && <WrappedText x={210} y={162} maxWidth={396} fontSize={12} fill="#475569" text={note} />}
     </svg>
   );
 }
 
 function renderHumanBodySvg(data: Record<string, unknown>): React.ReactNode {
   const title = str(data.title, 'แผนภาพระบบร่างกาย / ชีววิทยา');
-  const steps = Array.isArray(data.steps)
-    ? (data.steps as string[])
-    : ['อวัยวะที่ 1', 'อวัยวะที่ 2', 'อวัยวะที่ 3', 'อวัยวะที่ 4'];
+  const steps = (Array.isArray(data.steps) ? (data.steps as string[]) : ['อวัยวะที่ 1', 'อวัยวะที่ 2', 'อวัยวะที่ 3', 'อวัยวะที่ 4']).slice(0, 4);
   const highlightIndex = num(data.highlightIndex, -1);
-
+  const note = str(data.note, 'พิจารณาลำดับและหน้าที่ของโครงสร้างที่ระบุในแผนภาพ');
+  const stepLines = steps.map((st) => wrapLabel(st, 78, 11.5));
+  const boxH = Math.max(52, 22 + Math.max(...stepLines.map((l) => l.length)) * 16);
+  const H = 56 + boxH + 14 + noteLines(note) * 16 + 8;
   return (
-    <svg viewBox="0 0 440 165" className="h-auto w-full" role="img" aria-label={title}>
-      <rect width="440" height="165" fill="#F8FAFC" rx="8" />
-      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
-      {steps.slice(0, 4).map((step, i) => {
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+      <WrappedText x={18} y={26} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="700" anchor="start" text={title} />
+      {steps.map((step, i) => {
         const x = 18 + i * 104;
         const isHi = i === highlightIndex;
         return (
           <g key={i}>
-            <rect
-              x={x}
-              y="56"
-              width="86"
-              height="60"
-              rx="8"
-              fill={isHi ? '#FEE2E2' : '#FFFFFF'}
-              stroke={isHi ? '#DC2626' : '#0F4C81'}
-              strokeWidth={isHi ? '2.2' : '1.6'}
-            />
-            <text x={x + 43} y="90" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="600">
-              {step}
-            </text>
-            {i < steps.slice(0, 4).length - 1 && (
-              <line x1={x + 88} y1="86" x2={x + 101} y2="86" stroke="#64748B" strokeWidth="2" />
-            )}
+            <rect x={x} y="44" width="86" height={boxH} rx="8" fill={isHi ? '#FEE2E2' : '#FFFFFF'}
+              stroke={isHi ? '#DC2626' : '#0F4C81'} strokeWidth={isHi ? '2.2' : '1.6'} />
+            <WrappedText x={x + 43} y={44 + boxH / 2 - ((stepLines[i].length - 1) * 16) / 2 + 4}
+              maxWidth={78} fontSize={11.5} fill="#0F172A" fontWeight="700" text={step} />
+            {i < steps.length - 1 && <line x1={x + 88} y1={44 + boxH / 2} x2={x + 101} y2={44 + boxH / 2} stroke="#64748B" strokeWidth="2" />}
           </g>
         );
       })}
-      <text x="220" y="144" textAnchor="middle" fill="#475569" fontSize="11.5">
-        {str(data.note, 'พิจารณาลำดับและหน้าที่ของโครงสร้างที่ระบุในแผนภาพ')}
-      </text>
+      <WrappedText x={220} y={56 + boxH + 14} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />
     </svg>
   );
 }
@@ -860,6 +1153,11 @@ function renderAptitudePatternSvg(data: Record<string, unknown>): React.ReactNod
 
 function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode {
   const variant = str(data.variant, 'flow');
+  if (variant === 'motion') return renderMotionScene(data);
+  if (variant === 'percent_scene') return renderPercentScene(data);
+  if (variant === 'photosynthesis' || variant === 'food_chain' || variant === 'water_cycle') {
+    return renderNatureScene(data, variant);
+  }
   const title = str(data.title, 'แผนภาพช่วยคิด');
   const note = str(data.note, '');
 
@@ -869,23 +1167,30 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
       : [];
     const cols = columns.slice(0, 3);
     const colW = cols.length > 0 ? Math.floor(404 / cols.length) : 404;
+    const innerW = colW - 22;
+    const headLines = cols.map((c) => wrapLabel(c.heading, innerW, 12).length);
+    const bodyLines = cols.map((c) => (c.lines || []).slice(0, 3).reduce((a, l) => a + wrapLabel(l, innerW, 11).length, 0));
+    const boxH = 34 + Math.max(...headLines, 1) * 16 + Math.max(...bodyLines, 1) * 16 + 14;
+    const H = 42 + boxH + 12 + noteLines(note) * 16 + 6;
     return (
-      <svg viewBox="0 0 440 190" className="h-auto w-full" role="img" aria-label={title}>
-        <rect width="440" height="190" fill="#F8FAFC" rx="8" />
-        <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={26} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="700" anchor="start" text={title} />
         {cols.map((col, i) => {
           const x = 18 + i * colW;
+          let ly = 42 + 22 + headLines[i] * 16 + 12;
           return (
             <g key={i}>
-              <rect x={x} y="42" width={colW - 10} height="104" rx="8" fill={i % 2 === 0 ? '#E0F2FE' : '#DCFCE7'} stroke={i % 2 === 0 ? '#0284C7' : '#059669'} strokeWidth="1.8" />
-              <text x={x + (colW - 10) / 2} y="66" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="700">{col.heading}</text>
-              {(col.lines || []).slice(0, 3).map((line, li) => (
-                <text key={li} x={x + (colW - 10) / 2} y={90 + li * 20} textAnchor="middle" fill="#334155" fontSize="11">{line}</text>
-              ))}
+              <rect x={x} y="42" width={colW - 10} height={boxH} rx="8" fill={i % 2 === 0 ? '#E0F2FE' : '#DCFCE7'} stroke={i % 2 === 0 ? '#0284C7' : '#059669'} strokeWidth="1.8" />
+              <WrappedText x={x + (colW - 10) / 2} y={64} maxWidth={innerW} fontSize={12} fill="#0F172A" fontWeight="800" text={col.heading} />
+              {(col.lines || []).slice(0, 3).map((line, li) => {
+                const y = ly; ly += wrapLabel(line, innerW, 11).length * 16;
+                return <WrappedText key={li} x={x + (colW - 10) / 2} y={y} maxWidth={innerW} fontSize={11} fill="#334155" text={line} />;
+              })}
             </g>
           );
         })}
-        {note && <text x="220" y="172" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+        {note && <WrappedText x={220} y={42 + boxH + 20} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />}
       </svg>
     );
   }
@@ -986,26 +1291,30 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
     );
   }
 
-  // flow (default): up to 4 step boxes with arrows, wraps 2x2 on narrow data
+  // flow (default): step boxes, labels wrap inside the box, box grows
   const steps = Array.isArray(data.steps) ? (data.steps as string[]).slice(0, 4) : [];
   const stepW = steps.length > 0 ? Math.floor(404 / steps.length) : 404;
+  const innerW = stepW - 24;
+  const linesPer = steps.map((st) => wrapLabel(st, innerW, 11.5).length);
+  const boxH = Math.max(64, 36 + Math.max(...linesPer, 1) * 16 + 10);
+  const H = 50 + boxH + 16 + noteLines(note) * 16 + 8;
   return (
-    <svg viewBox="0 0 440 175" className="h-auto w-full" role="img" aria-label={title}>
-      <rect width="440" height="175" fill="#F8FAFC" rx="8" />
-      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+    <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+      <WrappedText x={18} y={26} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="700" anchor="start" text={title} />
       {steps.map((step, i) => {
         const x = 18 + i * stepW;
         const isLast = i === steps.length - 1;
         return (
           <g key={i}>
-            <rect x={x} y="50" width={stepW - 14} height="64" rx="8" fill={isLast ? '#FEF3C7' : '#E0F2FE'} stroke={isLast ? '#D97706' : '#0284C7'} strokeWidth="1.8" />
-            <text x={x + (stepW - 14) / 2} y="78" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">ขั้นที่ {i + 1}</text>
-            <text x={x + (stepW - 14) / 2} y="98" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="700">{step}</text>
-            {!isLast && <text x={x + stepW - 7} y="88" textAnchor="middle" fill="#64748B" fontSize="16" fontWeight="700">›</text>}
+            <rect x={x} y="44" width={stepW - 14} height={boxH} rx="8" fill={isLast ? '#FEF3C7' : '#E0F2FE'} stroke={isLast ? '#D97706' : '#0284C7'} strokeWidth="1.8" />
+            <text x={x + (stepW - 14) / 2} y="66" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">ขั้นที่ {i + 1}</text>
+            <WrappedText x={x + (stepW - 14) / 2} y={86} maxWidth={innerW} fontSize={11.5} fill="#0F172A" fontWeight="800" text={step} />
+            {!isLast && <text x={x + stepW - 7} y={44 + boxH / 2 + 5} textAnchor="middle" fill="#64748B" fontSize="16" fontWeight="700">›</text>}
           </g>
         );
       })}
-      {note && <text x="220" y="144" textAnchor="middle" fill="#475569" fontSize="11.5">{note}</text>}
+      {note && <WrappedText x={220} y={50 + boxH + 22} maxWidth={404} fontSize={11.5} fill="#475569" text={note} />}
     </svg>
   );
 }

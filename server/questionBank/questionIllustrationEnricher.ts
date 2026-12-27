@@ -61,7 +61,7 @@ const clip = (s: string, max = 26): string => (s.length > max ? `${s.slice(0, ma
 
 function concept(
   title: string,
-  variant: 'flow' | 'compare' | 'scale' | 'force' | 'particles' | 'sequence',
+  variant: 'flow' | 'compare' | 'scale' | 'force' | 'particles' | 'sequence' | 'motion' | 'percent_scene' | 'photosynthesis' | 'food_chain' | 'water_cycle',
   extra: Record<string, unknown>
 ): EnrichedIllustration {
   return {
@@ -71,7 +71,7 @@ function concept(
 }
 
 function flow(title: string, steps: string[], note?: string): EnrichedIllustration {
-  return concept(title, 'flow', { steps: steps.slice(0, 4).map((s) => clip(s, 22)), note });
+  return concept(title, 'flow', { steps: steps.slice(0, 4).map((s) => clip(s, 42)), note });
 }
 
 function compare(
@@ -81,8 +81,8 @@ function compare(
 ): EnrichedIllustration {
   return concept(title, 'compare', {
     columns: columns.slice(0, 3).map((c) => ({
-      heading: clip(c.heading, 20),
-      lines: c.lines.slice(0, 3).map((l) => clip(l, 24)),
+      heading: clip(c.heading, 30),
+      lines: c.lines.slice(0, 3).map((l) => clip(l, 40)),
     })),
     note,
   });
@@ -108,7 +108,7 @@ function barModel(
     type: 'bar_model',
     data: {
       title: clip(title, 48),
-      bars: bars.map((b) => ({ ...b, label: clip(b.label, 14), units: Math.max(1, Math.min(10, Math.round(b.units))) })),
+      bars: bars.map((b) => ({ ...b, label: clip(b.label, 24), units: Math.max(1, Math.min(10, Math.round(b.units))) })),
       totalLabel,
       caption: 'บาร์โมเดลช่วยคิด (แตะเพื่อขยาย)',
     },
@@ -118,11 +118,99 @@ function barModel(
 /** Question-specific scaffold table used only when no semantic diagram matches. */
 function givenDataTable(q: Q, title: string): EnrichedIllustration {
   const nums = numbersIn(q.question).slice(0, 6);
-  const rows: string[][] = [['หัวข้อ', clip(q.subtopic || q.topic, 34)]];
+  const rows: string[][] = [['หัวข้อ', clip(q.subtopic || q.topic, 64)]];
   if (nums.length > 0) rows.push(['ตัวเลขที่โจทย์ให้', nums.map(fmt).join(' , ')]);
   const ask = q.question.split(/จง|ข้อใด|เท่าใด|กี่|หรือไม่/).pop()?.trim();
-  rows.push(['สิ่งที่ต้องหา', ask ? clip(ask.replace(/[?.。]+$/, ''), 34) : '?']);
+  rows.push(['สิ่งที่ต้องหา', ask ? clip(ask.replace(/[?.。]+$/, ''), 64) : '?']);
   return table(title, ['จัดข้อมูลก่อนคิด', 'รายละเอียด'], rows);
+}
+
+
+/** What the question actually asks for, from its closing words. */
+function askKind(q: Q): 'time' | 'distance' | 'speed' | 'other' {
+  const tail = q.question.slice(-90);
+  if (/กี่ชั่วโมง|กี่นาที|กี่วินาที|ใช้เวลา|นานเท่า|เวลาเท่า|เมื่อใด|กี่โมง|พบกันเวลา|สวนกันเวลา|ทันกันเวลา/.test(tail)) return 'time';
+  if (/อัตราเร็ว|ความเร็ว/.test(tail) && /เท่าใด|กี่|เป็นเท่า/.test(tail)) return 'speed';
+  if (/ระยะทาง|กี่กิโลเมตร|กี่เมตร|ห่างกันเท่า|ไกลเท่า/.test(tail)) return 'distance';
+  if (/กี่ชั่วโมง|กี่นาที|ใช้เวลา/.test(q.question)) return 'time';
+  return 'other';
+}
+
+/** Real pictorial motion diagram: stations, track, trains, arrows,
+ *  given distance/speeds, and '?' on exactly what is asked. */
+function motionDiagram(q: Q): EnrichedIllustration {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  const speeds: number[] = [];
+  const speedRe = /(\d[\d,]*(?:\.\d+)?)\s*(?:กม\.|กิโลเมตร|เมตร)\s*(?:\/|ต่อ)\s*(?:ชม\.|ชั่วโมง|วินาที|นาที)/g;
+  let m: RegExpExecArray | null;
+  while ((m = speedRe.exec(q.question)) !== null) speeds.push(Number(m[1].replace(/,/g, '')));
+  const dist = numberAfter(q.question, 'ห่างกัน', 'ระยะทาง', 'ห่างจากกัน')
+    ?? (() => { const mm = q.question.match(/(\d[\d,]*)\s*(?:กม\.|กิโลเมตร)/); return mm ? Number(mm[1].replace(/,/g, '')) : undefined; })();
+  const mode = has(t, 'ไล่ทัน', 'ไล่ตาม', 'วิ่งตาม', 'ออกตาม') ? 'chase'
+    : has(t, 'วิ่งกลับ', 'ไปและกลับ', 'ไปกลับ', 'ขากลับ', 'เส้นทางเดิม') ? 'roundtrip' : 'toward';
+  const ask = askKind(q);
+  const askLabel = ask === 'time' ? 'เวลาที่ใช้ = ?'
+    : ask === 'speed' ? 'อัตราเร็ว = ?'
+    : ask === 'distance' ? 'ระยะทาง = ?' : 'สิ่งที่โจทย์ถาม = ?';
+  const unit = has(q.question, 'เมตรต่อวินาที', 'เมตร/วินาที') ? 'ม./วินาที' : 'กม./ชม.';
+  return concept('แผนภาพการเดินทาง', 'motion', {
+    mode,
+    distanceLabel: dist !== undefined && ask !== 'distance' ? `${fmt(dist)} กม.` : '',
+    speedALabel: speeds[0] !== undefined ? `${fmt(speeds[0])} ${unit}` : '',
+    speedBLabel: speeds[1] !== undefined ? `${fmt(speeds[1])} ${unit}` : '',
+    askLabel,
+    note: mode === 'toward' ? 'สวนทางกัน: รวมอัตราเร็วของทั้งสองขบวนก่อนคิดเวลา'
+      : mode === 'chase' ? 'ไล่ตามกัน: ใช้อัตราเร็วส่วนต่างของทั้งสองคัน'
+      : 'แยกคิดขาไปกับขากลับทีละช่วง',
+  });
+}
+
+function percentAskLabel(q: Q): string {
+  const tail = q.question.slice(-100);
+  if (/ส่วนลด|ลดราคา|ลดไป|ลดลงกี่บาท|ลดกี่บาท/.test(tail)) return 'ส่วนลด = ? บาท';
+  if (/ราคาขาย|ขายราคา|ต้องจ่าย|จ่ายเงิน|ราคาเท่า/.test(tail)) return 'ราคาที่จ่าย = ? บาท';
+  if (/ต้นทุน|ทุนเท่า|ซื้อมาเท่า/.test(tail)) return 'ต้นทุน = ? บาท';
+  if (/กำไร/.test(tail)) return 'กำไร = ? บาท';
+  if (/ขาดทุน/.test(tail)) return 'ขาดทุน = ? บาท';
+  if (/ดอกเบี้ย/.test(tail)) return 'ดอกเบี้ย = ? บาท';
+  if (/ร้อยละเท่า|กี่เปอร์เซ็นต์|กี่ร้อยละ|คิดเป็นร้อยละ/.test(tail)) return 'ร้อยละ = ? %';
+  if (/กี่กรัม|กี่มิลลิลิตร|กี่ลิตร|ปริมาณเท่า/.test(tail)) return 'ปริมาณที่ถาม = ?';
+  return 'สิ่งที่โจทย์ถาม = ?';
+}
+
+/** All fractions in the question, incl. mixed numbers like 1 3/4. */
+function fractionsIn(text: string): Array<{ num: number; den: number }> {
+  const out: Array<{ num: number; den: number }> = [];
+  const re = /(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const whole = m[1] ? Number(m[1]) : 0;
+    const num = whole * Number(m[3]) + Number(m[2]);
+    const den = Number(m[3]);
+    if (den >= 2 && den <= 24 && num > 0 && num <= den * 4) out.push({ num, den });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+
+function fractionDiagram(q: Q): EnrichedIllustration {
+  const t = `${q.topic} ${q.subtopic} ${q.question}`;
+  const list = fractionsIn(q.question);
+  const fracs = list.length > 0 ? list : [{ num: 1, den: 2 }];
+  const op = has(q.question, 'มากกว่า', 'น้อยกว่า', 'เปรียบเทียบ', 'เรียงลำดับ') ? 'เทียบกับ'
+    : q.question.includes('+') || has(t, 'บวกเศษส่วน', 'ผลบวก') ? '+'
+    : q.question.includes('-') || q.question.includes('−') || has(t, 'ลบเศษส่วน', 'ผลต่าง') ? '−' : '';
+  return {
+    type: 'fraction_number_line',
+    data: {
+      title: fracs.length > 1 ? 'รูปเศษส่วนจากโจทย์' : `รูปเศษส่วน ${fracs[0].num}/${fracs[0].den} จากโจทย์`,
+      fractions: fracs,
+      op,
+      askLabel: fracs.length > 1 && op ? 'ผลลัพธ์ = ?' : '',
+      caption: 'แถบและวงกลมระบายส่วนตามเศษส่วนในโจทย์ (แตะเพื่อขยาย)',
+    },
+  };
 }
 
 /* ------------------------------------------------------------------ MATH */
@@ -139,6 +227,12 @@ function enrichMath(q: Q): EnrichedIllustration {
       { heading: 'ด้านขนาน 2 คู่', lines: ['ด้านตรงข้ามขนานและเท่ากัน'] },
       { heading: 'มุมและด้าน', lines: ['มุมฉากทุกมุมหรือไม่', 'ด้านเท่ากันทุกด้านหรือไม่'] },
     ], 'จับคู่สมบัติในโจทย์กับกลุ่มรูป แล้วจึงเลือกชื่อรูป');
+  }
+
+  // Fraction-topic questions always get a real shaded fraction picture,
+  // even when wording contains พหุคูณ / กล่อง / ที่ดิน traps.
+  if (has(head2, 'เศษส่วน') && fractionsIn(q.question).length > 0) {
+    return fractionDiagram(q);
   }
 
   // Pie charts are statistics, not circle geometry.
@@ -159,7 +253,7 @@ function enrichMath(q: Q): EnrichedIllustration {
     ]);
   }
   if (has(t, 'อัตราเร็ว', 'สวนทาง', 'ไล่ทัน') && has(t, 'กม.', 'กิโลเมตร', 'เมตร', 'ชั่วโมง', 'ระยะทาง')) {
-    return flow('แผนภาพการเดินทาง', ['จุดเริ่ม', 'เคลื่อนที่ตามเงื่อนไขโจทย์', 'จุดที่พบกัน / ถึงปลายทาง', 'ระยะทางรวม = ?'], 'ระยะทาง = อัตราเร็ว × เวลา แยกคิดทีละช่วง');
+    return motionDiagram(q);
   }
   // Number theory before place-value ('จำนวนนับ' in ห.ร.ม. questions).
   if (has(t, 'ห.ร.ม.', 'ค.ร.น.', 'ตัวประกอบ', 'จำนวนเฉพาะ', 'ตัวหารร่วม', 'ตัวคูณร่วม', 'พหุคูณ')) {
@@ -192,7 +286,8 @@ function enrichMath(q: Q): EnrichedIllustration {
     };
   }
   if (has(t, 'คางหมู')) {
-    return { type: 'geometry', data: { shape: 'trapezoid', title: 'แผนภาพรูปสี่เหลี่ยมคางหมู', top: 'ด้านคู่ขนานด้านหนึ่ง', bottom: 'ด้านคู่ขนานอีกด้าน', height: 'สูง = ?' } };
+    const tw = numberAfter(t, 'ด้านคู่ขนานยาว', 'ฐานบน', 'ด้านบน'); const bw = numberAfter(t, 'ฐานล่าง', 'ด้านล่าง'); const th = numberAfter(t, 'สูง');
+    return { type: 'geometry', data: { shape: 'trapezoid', title: 'แผนภาพรูปสี่เหลี่ยมคางหมู', top: tw ? `ด้านขนาน ${fmt(tw)}` : 'ด้านขนาน 1', bottom: bw ? `ด้านขนาน ${fmt(bw)}` : 'ด้านขนาน 2', height: th ? `สูง ${fmt(th)}` : 'สูง = ?' } };
   }
   if (has(t, 'กล่อง', 'ทรงสี่เหลี่ยมมุมฉาก', 'ปริซึมสี่เหลี่ยม', 'ตู้ปลา', 'ถังน้ำทรงสี่เหลี่ยม', 'ลูกบาศก์')) {
     const w = numberAfter(t, 'กว้าง');
@@ -212,7 +307,7 @@ function enrichMath(q: Q): EnrichedIllustration {
     };
   }
   if (has(t, 'พีทาโกรัส', 'ด้านตรงข้ามมุมฉาก', 'สามเหลี่ยมมุมฉาก', 'บันไดพาด', 'เสาธง', 'ระยะห่างจากโคน')) {
-    return { type: 'geometry', data: { shape: 'right_triangle', title: 'แผนภาพสามเหลี่ยมมุมฉาก', base: 'ด้านประกอบมุมฉาก', height: 'ด้านประกอบมุมฉาก', hyp: 'ด้านตรงข้ามมุมฉาก = ?' } };
+    return { type: 'geometry', data: { shape: 'right_triangle', title: 'แผนภาพสามเหลี่ยมมุมฉาก', base: 'ด้านประกอบมุมฉาก', height: 'ด้านประกอบมุมฉาก', hyp: has(q.question, 'ด้านตรงข้ามมุมฉาก') && /เท่าใด|กี่/.test(q.question.slice(-60)) ? 'ด้านตรงข้ามมุมฉาก = ?' : 'ด้านตรงข้ามมุมฉาก' } };
   }
   const poly = t.match(/รูป\s*(\d+)\s*เหลี่ยม/);
   if (poly || has(t, 'มุมภายในของรูปหลายเหลี่ยม', 'เส้นทแยงมุมของรูป')) {
@@ -281,27 +376,8 @@ function enrichMath(q: Q): EnrichedIllustration {
 
   // --- Fractions / decimals / percent / ratio ---
   const frac = fractionIn(q.question);
-  if (frac || has(t, 'เศษส่วน')) {
-    const den = frac?.den ?? 8;
-    const num = frac ? Math.min(frac.num, den) : Math.floor(den / 2);
-    if (den <= 12) {
-      return {
-        type: 'fraction_number_line',
-        data: {
-          title: frac ? `แถบเศษส่วน ${frac.num}/${frac.den} จากโจทย์` : 'แถบเศษส่วนและเส้นจำนวน',
-          divisions: den,
-          highlightStep: num,
-          markerLabel: frac ? `${frac.num}/${frac.den}` : 'P = ?',
-          start: '0',
-          end: '1',
-          caption: 'แถบเศษส่วนช่วยคิด (แตะเพื่อขยาย)',
-        },
-      };
-    }
-    return barModel('บาร์โมเดลเศษส่วน', [
-      { label: 'ส่วนที่โจทย์ให้', units: Math.min(10, num), note: frac ? `${frac.num} ส่วน` : '' },
-      { label: 'ทั้งหมด', units: 10, note: frac ? `${frac.den} ส่วนเท่า ๆ กัน` : '' },
-    ]);
+  if (fractionsIn(q.question).length > 0 || frac || has(t, 'เศษส่วน')) {
+    return fractionDiagram(q);
   }
   if (has(t, 'ค่าประจำหลัก', 'รูปกระจาย', 'หลักหน่วย', 'หลักสิบ', 'หลักร้อย', 'หลักพัน', 'ปัดเศษ', 'จำนวนนับมากกว่า', 'ค่าของเลขโดด') || (has(t, 'ทศนิยม') && has(t, 'หลัก', 'เปรียบเทียบ', 'เรียงลำดับ', 'อ่าน'))) {
     const big = nums.find((n) => n >= 1000) ?? nums[0];
@@ -312,20 +388,17 @@ function enrichMath(q: Q): EnrichedIllustration {
     ]);
   }
   if (has(t, 'ร้อยละ', 'เปอร์เซ็นต์', '%', 'กำไร', 'ขาดทุน', 'ส่วนลด', 'ดอกเบี้ย', 'ภาษี', 'ความเข้มข้น')) {
-    const pct = numberAfter(t, 'ร้อยละ') ?? nums.find((n) => n > 0 && n <= 100);
-    return {
-      type: 'bar_model',
-      data: {
-        title: 'บาร์โมเดลร้อยละ (ฐาน = 100%)',
-        proportionalMode: true,
-        bars: [
-          { label: 'ฐานเดิม', units: 100, valuePercent: 100, note: '100%' },
-          { label: 'ส่วนที่เปลี่ยน', units: pct ?? 25, valuePercent: pct ?? 25, note: pct ? `${fmt(pct)}% ของฐาน` : '? %' },
-          { label: 'ผลลัพธ์', units: 100, isUnknown: true, note: 'หา = ?' },
-        ],
-        caption: 'บาร์โมเดลร้อยละ (แตะเพื่อขยาย)',
-      },
-    };
+    const askLabel = percentAskLabel(q);
+    const pctGiven = askLabel.startsWith('ร้อยละ')
+      ? undefined
+      : numberAfter(t, 'ร้อยละ') ?? nums.find((n) => n > 0 && n <= 100);
+    const baseAmt = nums.find((n) => n >= 100);
+    return concept('ร้อยละจากฐาน 100 ส่วน', 'percent_scene', {
+      pct: pctGiven !== undefined ? Math.round(pctGiven) : null,
+      baseLabel: baseAmt !== undefined ? `ฐานเดิม ${fmt(baseAmt)}` : 'ฐานเดิม = 100%',
+      askLabel,
+      note: 'ระบายช่องตามร้อยละที่โจทย์ให้ เทียบกับฐานเดิม 100 ช่อง',
+    });
   }
   const ratio = q.question.match(/(\d+)\s*:\s*(\d+)/);
   if (ratio || has(t, 'อัตราส่วน', 'มาตราส่วน', 'แบ่งตามส่วน', 'สัดส่วน')) {
@@ -379,7 +452,7 @@ function enrichMath(q: Q): EnrichedIllustration {
 
   // --- Motion / work / age / equation word problems ---
   if (has(t, 'อัตราเร็ว', 'ระยะทาง', 'สวนทาง', 'ไล่ทัน', 'รถไฟ', 'เรือ', 'กระแสน้ำ', 'เดินทาง')) {
-    return flow('แผนภาพการเดินทาง', ['จุดเริ่ม', 'เคลื่อนที่ตามเงื่อนไขโจทย์', 'จุดที่พบกัน / ถึงปลายทาง', 'ระยะทางรวม = ?'], 'ระยะทาง = อัตราเร็ว × เวลา แยกคิดทีละช่วง');
+    return motionDiagram(q);
   }
   if (has(t, 'ท่อน้ำ', 'ทำงานร่วมกัน', 'งานเสร็จ', 'คนงาน', 'สูบน้ำ')) {
     return barModel('บาร์โมเดลอัตราการทำงาน', [
@@ -402,7 +475,7 @@ function enrichMath(q: Q): EnrichedIllustration {
     return barModel('บาร์โมเดลเงินและราคา', [
       { label: 'ราคาต่อหน่วย', units: 3, note: 'จากโจทย์' },
       { label: 'จำนวนหน่วย', units: 6, note: 'จากโจทย์' },
-      { label: 'ยอดรวม', units: 9, note: 'หา = ?' },
+      { label: has(t, 'เงินทอน', 'ทอน') ? 'เงินทอน' : 'ยอดรวม', units: 9, note: has(t, 'เงินทอน', 'ทอน') ? 'เงินทอน = ?' : 'ยอดรวม = ?' },
     ]);
   }
   if (has(t, 'หน่วย', 'กิโลกรัม', 'กรัม', 'ลิตร', 'มิลลิลิตร', 'เมตร', 'เซนติเมตร', 'กิโลเมตร', 'ตารางวา', 'ไร่', 'แปลงหน่วย')) {
@@ -449,12 +522,7 @@ function enrichScience(q: Q): EnrichedIllustration {
   //    indicator and solution keywords. Gas names are NOT labelled: the
   //    question usually asks which gas goes in or out (anti-leak).
   if (has(t, 'สังเคราะห์ด้วยแสง', 'ปากใบ', 'คลอโรฟิลล์', 'เซลล์คุม', 'แลกเปลี่ยนแก๊สของพืช', 'หายใจของพืช')) {
-    return flow('การสังเคราะห์ด้วยแสงของพืช', [
-      'แสงแดด + น้ำจากราก',
-      'แก๊สเข้าทางใบ = ?',
-      'ใบสร้างอาหาร',
-      'แก๊สที่พืชปล่อยออก = ?',
-    ], 'ปัจจัยครบพืชจึงสร้างอาหารได้ แยกแก๊สที่เข้ากับแก๊สที่ออกให้ชัด');
+    return concept('การสังเคราะห์ด้วยแสงของพืช', 'photosynthesis', { note: 'ปัจจัยครบพืชจึงสร้างอาหารได้ แยกแก๊สที่เข้ากับแก๊สที่ออกให้ชัด' });
   }
 
   // 3) Genetics.
@@ -561,7 +629,7 @@ function enrichScience(q: Q): EnrichedIllustration {
     if (has(t, 'เรือนกระจก', 'โลกร้อน')) {
       return flow('การใช้พลังงานและผลกระทบ', ['แหล่งพลังงาน', 'เปลี่ยนรูปเป็นพลังงานที่ใช้', 'งานที่ได้', 'ของเสีย/ผลกระทบ']);
     }
-    return flow('โซ่อาหารและการถ่ายทอดพลังงาน', ['ผู้ผลิต (พืช)', 'ผู้บริโภคพืช', 'ผู้บริโภคสัตว์', 'ผู้ย่อยสลาย'], 'ลูกศรชี้ไปทางผู้ที่ได้รับพลังงาน');
+    return concept('โซ่อาหารและการถ่ายทอดพลังงาน', 'food_chain', { note: 'ลูกศรชี้ไปทางผู้ที่ได้รับพลังงาน' });
   }
 
   // 12) Animals before body systems, heat and plant substrings
@@ -652,7 +720,7 @@ function enrichScience(q: Q): EnrichedIllustration {
         { heading: 'ตะวันออกเฉียงเหนือ', lines: ['พ.ย.–ก.พ.', 'ลมเย็นจากจีน', 'ฤดูหนาว'] },
       ]);
     }
-    return flow('วัฏจักรน้ำ', ['น้ำระเหย', 'ไอน้ำควบแน่นเป็นเมฆ', 'ฝนตกลงมา', 'ไหลรวมลงแหล่งน้ำ']);
+    return concept('วัฏจักรน้ำ', 'water_cycle', { note: 'น้ำระเหย ควบแน่นเป็นเมฆ ตกลงมาเป็นฝน ไหลรวมลงแหล่งน้ำ' });
   }
 
   // 21) Rocks / soil / Earth structure.
