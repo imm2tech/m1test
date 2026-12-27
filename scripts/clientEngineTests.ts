@@ -12,6 +12,7 @@ import {
   buildPrintableExamHtml,
   type PrintableExamSheetResponse,
 } from '../src/lib/printableExamBuilder';
+import { buildDailyAutopilotPlan } from '../src/lib/dailyAutopilotEngine';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -264,6 +265,38 @@ function runClientEngineTests(): void {
   assert.ok(!html.includes('<img src=x'), 'Raw <img> tag must be escaped in printable HTML');
   assert.ok(html.includes('&lt;script&gt;'), 'Escaped script text should remain safely visible');
   console.log('  PASS  buildPrintableExamHtml escapes all untrusted HTML/XSS vectors');
+
+  // 5. Daily Autopilot 3-step mission queue (weekday vs weekend + step progression)
+  const weekdayDate = new Date('2026-12-23T09:00:00+07:00'); // Wednesday
+  const weekdayPlan = buildDailyAutopilotPlan(db, weekdayDate);
+  assert.equal(weekdayPlan.steps.length, 3, 'Autopilot must always produce 3 daily steps');
+  assert.equal(weekdayPlan.isWeekend, false);
+  assert.equal(weekdayPlan.nextStep?.id, 'daily_pretest');
+  assert.equal(weekdayPlan.steps[2].examConfig?.mode, 'practice');
+  assert.equal(weekdayPlan.steps[2].examConfig?.count, 15);
+
+  const weekendDate = new Date('2026-12-26T09:00:00+07:00'); // Saturday
+  const weekendPlan = buildDailyAutopilotPlan(db, weekendDate);
+  assert.equal(weekendPlan.isWeekend, true);
+  assert.equal(weekendPlan.steps[2].examConfig?.mode, 'full_mock');
+  assert.equal(weekendPlan.steps[2].examConfig?.count, 50);
+
+  // Mark Daily Pretest done for Wednesday and confirm nextStep advances to smart_revision
+  const midDayDb = makeMinimalDb(questions, [sessionWeek1], wrongBook);
+  midDayDb.dailyPretest.records = [
+    {
+      date: '2026-12-23',
+      sessionId: 'dp_today',
+      questionCount: 6,
+      score: 5,
+      accuracy: 83,
+      completedAt: '2026-12-23T08:00:00+07:00',
+    },
+  ];
+  const midDayPlan = buildDailyAutopilotPlan(midDayDb, weekdayDate);
+  assert.equal(midDayPlan.completedCount, 1);
+  assert.equal(midDayPlan.nextStep?.id, 'smart_revision');
+  console.log('  PASS  buildDailyAutopilotPlan queues 3 daily missions, switches weekend mock, and advances automatically');
 }
 
 runClientEngineTests();

@@ -271,6 +271,70 @@ async function main(): Promise<void> {
       const csv = await res.text();
       assert.ok(csv.length > 20 && csv.includes(','), 'Expected non-empty CSV output');
     });
+
+    await runTest('Autopilot Homework API blocks unauth/student & missing CSRF, allows SUPER_ADMIN update', async () => {
+      const unauthRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`);
+      assert.equal(unauthRes.status, 401, 'Unauthenticated request must return 401');
+
+      const studentRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`, {
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+      });
+      assert.equal(studentRes.status, 403, 'Student must not access admin autopilot config');
+
+      const noCsrfRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
+        body: JSON.stringify({ enabled: true, targetQuestions: 12 }),
+      });
+      assert.equal(noCsrfRes.status, 403, 'PUT without X-Requested-With CSRF header must be blocked');
+
+      const putRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
+        body: JSON.stringify({
+          enabled: true,
+          targetQuestions: 12,
+          targetMinAccuracyPct: 75,
+          rewardCoins: 60,
+        }),
+      });
+      assert.equal(putRes.status, 200);
+      const updated = (await putRes.json()) as {
+        ok: boolean;
+        config: {
+          enabled: boolean;
+          targetQuestions: number;
+          targetMinAccuracyPct: number;
+          rewardCoins: number;
+        };
+      };
+      assert.equal(updated.ok, true);
+      assert.equal(updated.config.enabled, true);
+      assert.equal(updated.config.targetQuestions, 12);
+      assert.equal(updated.config.targetMinAccuracyPct, 75);
+      assert.equal(updated.config.rewardCoins, 60);
+
+      const getRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`, {
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
+      });
+      assert.equal(getRes.status, 200);
+      const fetched = (await getRes.json()) as {
+        config: { targetQuestions: number; rewardCoins: number };
+      };
+      assert.equal(fetched.config.targetQuestions, 12);
+      assert.equal(fetched.config.rewardCoins, 60);
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSingletonDbForTests();

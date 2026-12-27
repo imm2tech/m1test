@@ -68,6 +68,7 @@ import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
+import { DailyAutopilotCard } from '../components/DailyAutopilotCard';
 import {
   PET_IMAGE_SRC,
   getLevelInfo,
@@ -811,6 +812,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Zero-Setup 3-Step Daily Autopilot Mission Queue */}
+      <DailyAutopilotCard
+        db={db}
+        onStartDailyPretest={onStartOfficialDailyPretest ?? (() => onNavigate('daily_pretest'))}
+        onStartTargetedDrill={onStartTargetedDrill}
+        onStartConfiguredExam={
+          onStartFilteredExam
+            ? (cfg) =>
+                onStartFilteredExam({
+                  ...cfg,
+                  difficulty: 'all',
+                })
+            : undefined
+        }
+      />
 
       {/* Automated Daily Smart Revision (Wrong + Slow + Weak Topics) */}
       <SmartRevisionCard db={db} onStartTargetedDrill={onStartTargetedDrill} />

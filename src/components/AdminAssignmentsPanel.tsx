@@ -4,15 +4,20 @@ import {
   CheckCircle2,
   ClipboardPlus,
   Coins,
+  Power,
   Radio,
   RefreshCw,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import {
   AdminAssignmentsOverviewResponse,
+  AutopilotHomeworkResponse,
   adminArchiveAssignment,
   adminCreateAssignment,
   adminFetchAssignments,
+  adminFetchAutopilotHomeworkConfig,
+  adminUpdateAutopilotHomeworkConfig,
 } from '../lib/learningSuiteClient';
 import { adminFetchAllUserControls } from '../lib/userControlClient';
 import type { LearningSubjectFilter } from '../lib/learningSuiteTypes';
@@ -114,17 +119,35 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [noteTh, setNoteTh] = useState('ตั้งใจทำทีละข้อ ไม่ต้องรีบ ถ้าผ่านเกณฑ์รับเหรียญทันที');
 
+  // Autopilot daily homework state
+  const [autopilot, setAutopilot] = useState<AutopilotHomeworkResponse | null>(null);
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoQuestions, setAutoQuestions] = useState('10');
+  const [autoMinAcc, setAutoMinAcc] = useState('70');
+  const [autoCoins, setAutoCoins] = useState('45');
+  const [autoSaving, setAutoSaving] = useState(false);
+
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [res, liveRes] = await Promise.all([
+      const [res, liveRes, autoRes] = await Promise.all([
         adminFetchAssignments(),
         adminFetchAllUserControls().catch(() => null),
+        adminFetchAutopilotHomeworkConfig().catch(() => null),
       ]);
       setData(res);
       if (liveRes?.onlineUserIds) {
         setSseOnlineIds(liveRes.onlineUserIds);
+      }
+      if (autoRes) {
+        setAutopilot(autoRes);
+        if (!silent) {
+          setAutoEnabled(autoRes.config.enabled);
+          setAutoQuestions(String(autoRes.config.targetQuestions));
+          setAutoMinAcc(String(autoRes.config.targetMinAccuracyPct));
+          setAutoCoins(String(autoRes.config.rewardCoins));
+        }
       }
     } catch (err) {
       if (!silent) {
@@ -309,8 +332,136 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     }
   };
 
+  const handleSaveAutopilot = async (nextEnabled = autoEnabled) => {
+    const tq = Math.max(5, Math.min(30, Math.round(Number(autoQuestions) || 10)));
+    const acc = Math.max(50, Math.min(95, Math.round(Number(autoMinAcc) || 70)));
+    const coins = Math.max(10, Math.min(200, Math.round(Number(autoCoins) || 45)));
+    setAutoSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await adminUpdateAutopilotHomeworkConfig({
+        enabled: nextEnabled,
+        targetQuestions: tq,
+        targetMinAccuracyPct: acc,
+        rewardCoins: coins,
+      });
+      setAutopilot(updated);
+      setAutoEnabled(updated.config.enabled);
+      setAutoQuestions(String(updated.config.targetQuestions));
+      setAutoMinAcc(String(updated.config.targetMinAccuracyPct));
+      setAutoCoins(String(updated.config.rewardCoins));
+      setMessage(
+        updated.config.enabled
+          ? `เปิดโหมดสั่งการบ้านอัตโนมัติแล้ว (${tq} ข้อ · เกณฑ์ผ่าน ${acc}% · +${coins} เหรียญ) ระบบจะสร้างการบ้านใหม่ให้เองทุกเช้า`
+          : 'พักโหมดสั่งการบ้านอัตโนมัติชั่วคราวแล้ว (ยังสั่งการบ้านเองด้านล่างได้ตามปกติ)'
+      );
+      await loadData(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'บันทึกตั้งค่าโหมดอัตโนมัติไม่สำเร็จ');
+    } finally {
+      setAutoSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Autopilot Daily Homework Mode */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F4C81]">
+                <Sparkles className="h-3.5 w-3.5" />
+                โหมด Autopilot สั่งการบ้านอัตโนมัติรายวัน
+              </span>
+              <span className="text-slate-300">·</span>
+              <span
+                className={`font-semibold ${
+                  autoEnabled ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                {autoEnabled ? 'เปิดทำงานอัตโนมัติ' : 'พักการทำงานชั่วคราว'}
+              </span>
+              {autopilot?.todayGenerated && (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-600">
+                    สร้างชุดวันนี้ ({autopilot.todaySchedule.dayLabel}) เรียบร้อยแล้ว
+                  </span>
+                </>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนทุกคนอัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา (กำหนดส่ง 21:00 น.)
+            </p>
+            <div className="mt-2 text-[11px] text-slate-500">
+              ตารางหมุนเวียน: จันทร์ คณิต · อังคาร วิทย์ · พุธ อังกฤษ · พฤหัส ไทย · ศุกร์ สังคม · เสาร์–อาทิตย์ รวม 5 วิชา
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={autoSaving}
+            onClick={() => void handleSaveAutopilot(!autoEnabled)}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+              autoEnabled
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Power className="h-3.5 w-3.5" />
+            {autoEnabled ? 'กำลังเปิด (คลิกเพื่อพัก)' : 'ปิดอยู่ (คลิกเพื่อเปิดอัตโนมัติ)'}
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600">จำนวนข้อต่อวัน (5–30)</label>
+            <input
+              type="number"
+              min={5}
+              max={30}
+              value={autoQuestions}
+              onChange={(e) => setAutoQuestions(e.target.value)}
+              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600">เกณฑ์ผ่านขั้นต่ำ (50–95%)</label>
+            <input
+              type="number"
+              min={50}
+              max={95}
+              value={autoMinAcc}
+              onChange={(e) => setAutoMinAcc(e.target.value)}
+              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600">โบนัสเหรียญ (10–200)</label>
+            <input
+              type="number"
+              min={10}
+              max={200}
+              value={autoCoins}
+              onChange={(e) => setAutoCoins(e.target.value)}
+              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="button"
+              disabled={autoSaving}
+              onClick={() => void handleSaveAutopilot(autoEnabled)}
+              className="inline-flex min-h-[38px] w-full items-center justify-center rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+            >
+              {autoSaving ? 'กำลังบันทึก...' : 'บันทึกค่า Autopilot'}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Create Assignment Form */}
       <div className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">

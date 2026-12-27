@@ -206,3 +206,44 @@ export async function adminArchiveAssignment(id: string): Promise<{ ok: boolean 
     method: 'DELETE',
   });
 }
+
+export interface AutopilotHomeworkConfig {
+  enabled: boolean;
+  targetQuestions: number;
+  targetMinAccuracyPct: number;
+  rewardCoins: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface AutopilotHomeworkResponse {
+  ok?: boolean;
+  config: AutopilotHomeworkConfig;
+  todayDateKey: string;
+  todayAssignmentId: string;
+  todayGenerated: boolean;
+  todaySchedule: {
+    dayLabel: string;
+    subject: LearningSubjectFilter;
+    titlePrefix: string;
+  };
+}
+
+export async function adminFetchAutopilotHomeworkConfig(): Promise<AutopilotHomeworkResponse> {
+  return suiteFetch<AutopilotHomeworkResponse>('/api/admin/assignments/autopilot', {
+    method: 'GET',
+  });
+}
+
+export async function adminUpdateAutopilotHomeworkConfig(payload: {
+  enabled: boolean;
+  targetQuestions: number;
+  targetMinAccuracyPct: number;
+  rewardCoins: number;
+}): Promise<AutopilotHomeworkResponse> {
+  return suiteFetch<AutopilotHomeworkResponse>('/api/admin/assignments/autopilot', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+

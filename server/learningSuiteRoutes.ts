@@ -257,6 +257,170 @@ async function turso() {
   return client;
 }
 
+export interface AutopilotHomeworkConfigRow {
+  enabled: boolean;
+  targetQuestions: number;
+  targetMinAccuracyPct: number;
+  rewardCoins: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+interface AutopilotDayPlan {
+  weekday: number;
+  dayLabel: string;
+  subject: LearningSubjectFilter;
+  topic: string;
+  titlePrefix: string;
+  noteTh: string;
+}
+
+const AUTOPILOT_WEEKLY_SCHEDULE: Record<number, AutopilotDayPlan> = {
+  1: {
+    weekday: 1,
+    dayLabel: 'วันจันทร์',
+    subject: 'math',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (จันทร์): คณิตศาสตร์ ม.1',
+    noteTh: 'ระบบจัดชุดคณิตศาสตร์ประจำวันให้โดยอัตโนมัติ ทำทีละข้อไม่ต้องรีบครับ',
+  },
+  2: {
+    weekday: 2,
+    dayLabel: 'วันอังคาร',
+    subject: 'science',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (อังคาร): วิทยาศาสตร์ ม.1',
+    noteTh: 'ระบบจัดชุดวิทยาศาสตร์ประจำวันให้โดยอัตโนมัติ อ่านโจทย์และภาพประกอบให้ละเอียดครับ',
+  },
+  3: {
+    weekday: 3,
+    dayLabel: 'วันพุธ',
+    subject: 'english',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (พุธ): ภาษาอังกฤษ ม.1',
+    noteTh: 'ระบบจัดชุดภาษาอังกฤษประจำวันให้โดยอัตโนมัติ ฝึก Grammar และคำศัพท์อย่างสม่ำเสมอ',
+  },
+  4: {
+    weekday: 4,
+    dayLabel: 'วันพฤหัสบดี',
+    subject: 'thai',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (พฤหัส): ภาษาไทย ม.1',
+    noteTh: 'ระบบจัดชุดภาษาไทยประจำวันให้โดยอัตโนมัติ ฝึกอ่านจับใจความและหลักภาษา',
+  },
+  5: {
+    weekday: 5,
+    dayLabel: 'วันศุกร์',
+    subject: 'social',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (ศุกร์): สังคมศึกษา ม.1',
+    noteTh: 'ระบบจัดชุดสังคมศึกษาประจำวันให้โดยอัตโนมัติ ทบทวนประวัติศาสตร์ ภูมิศาสตร์ และหน้าที่พลเมือง',
+  },
+  6: {
+    weekday: 6,
+    dayLabel: 'วันเสาร์',
+    subject: 'all',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (เสาร์): รวม 5 วิชาสุดสัปดาห์',
+    noteTh: 'ชุดทบทวนรวม 5 วิชาประจำวันเสาร์ ฝึกสลับวิชาเหมือนสนามสอบจริง',
+  },
+  0: {
+    weekday: 0,
+    dayLabel: 'วันอาทิตย์',
+    subject: 'all',
+    topic: '',
+    titlePrefix: 'การบ้านอัตโนมัติ (อาทิตย์): รวม 5 วิชาเตรียมสอบ ม.1',
+    noteTh: 'ชุดสรุปรวม 5 วิชาประจำวันอาทิตย์ เก็บโบนัสเหรียญปิดท้ายสัปดาห์',
+  },
+};
+
+function getBangkokWeekday(dateKey: string): number {
+  const ms = Date.parse(`${dateKey}T12:00:00+07:00`);
+  if (!Number.isFinite(ms)) return 1;
+  return new Date(ms).getUTCDay();
+}
+
+function getAutopilotConfig(db: DatabaseSync): AutopilotHomeworkConfigRow {
+  const row = db
+    .prepare(
+      `SELECT enabled, target_questions, target_min_accuracy_pct, reward_coins, updated_by, updated_at
+       FROM autopilot_homework_config WHERE id = 1`
+    )
+    .get() as
+    | {
+        enabled: number;
+        target_questions: number;
+        target_min_accuracy_pct: number;
+        reward_coins: number;
+        updated_by: string;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) {
+    return {
+      enabled: true,
+      targetQuestions: 10,
+      targetMinAccuracyPct: 70,
+      rewardCoins: 45,
+      updatedBy: 'system',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return {
+    enabled: Boolean(row.enabled),
+    targetQuestions: Math.max(5, Math.min(30, Math.round(Number(row.target_questions) || 10))),
+    targetMinAccuracyPct: Math.max(
+      50,
+      Math.min(95, Math.round(Number(row.target_min_accuracy_pct) || 70))
+    ),
+    rewardCoins: Math.max(10, Math.min(200, Math.round(Number(row.reward_coins) || 45))),
+    updatedBy: row.updated_by || 'system',
+    updatedAt: row.updated_at || new Date().toISOString(),
+  };
+}
+
+async function ensureTodayAutoHomework(
+  db: DatabaseSync,
+  tdb: Awaited<ReturnType<typeof turso>>
+): Promise<{ dateKey: string; assignmentId: string; generated: boolean }> {
+  const dateKey = getBangkokDateKey();
+  const assignmentId = `hw_auto_${dateKey}`;
+  const cfg = getAutopilotConfig(db);
+  if (!cfg.enabled) {
+    return { dateKey, assignmentId, generated: false };
+  }
+
+  const weekday = getBangkokWeekday(dateKey);
+  const plan = AUTOPILOT_WEEKLY_SCHEDULE[weekday] ?? AUTOPILOT_WEEKLY_SCHEDULE[1];
+  const nowIso = new Date().toISOString();
+  const title = `${plan.titlePrefix} (${cfg.targetQuestions} ข้อ)`;
+  const dueAt = `${dateKey}T21:00`;
+
+  try {
+    await tdb.execute({
+      sql: `INSERT OR IGNORE INTO daily_assignments
+        (id, title, subject, topic, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 1, 'system_autopilot', 'ระบบ Autopilot รายวัน', ?, ?)`,
+      args: [
+        assignmentId,
+        title,
+        plan.subject,
+        plan.topic,
+        cfg.targetQuestions,
+        cfg.targetMinAccuracyPct,
+        cfg.rewardCoins,
+        dueAt,
+        plan.noteTh,
+        nowIso,
+        nowIso,
+      ],
+    });
+    return { dateKey, assignmentId, generated: true };
+  } catch {
+    return { dateKey, assignmentId, generated: false };
+  }
+}
+
 export function createLearningSuiteRouter(
   db: DatabaseSync,
   options: LearningSuiteRouterOptions
@@ -264,6 +428,24 @@ export function createLearningSuiteRouter(
   const router = express.Router();
   const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
   const resolveFbPrincipal = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
+
+  // Ensure Autopilot Homework config table exists (enabled by default for zero-touch daily operation)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS autopilot_homework_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      target_questions INTEGER NOT NULL DEFAULT 10,
+      target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
+      reward_coins INTEGER NOT NULL DEFAULT 45,
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.prepare(
+    `INSERT OR IGNORE INTO autopilot_homework_config
+      (id, enabled, target_questions, target_min_accuracy_pct, reward_coins, updated_by, updated_at)
+     VALUES (1, 1, 10, 70, 45, 'system', ?)`
+  ).run(new Date().toISOString());
 
   const logAudit = (params: {
     actorUserId?: string | null;
@@ -373,6 +555,7 @@ export function createLearningSuiteRouter(
     const progress = getUserSuiteProgress(db, user.id);
 
     const tdb = await turso();
+    await ensureTodayAutoHomework(db, tdb);
     const assignmentRows = (
       await tdb.execute(
         'SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 50'
@@ -1077,6 +1260,7 @@ export function createLearningSuiteRouter(
    * ========================================================================== */
   router.get('/admin/assignments', requireVerifiedUser, requireAdmin, async (_req: SuiteReq, res: Response) => {
     const tdb = await turso();
+    await ensureTodayAutoHomework(db, tdb);
     const rows = (
       await tdb.execute(
         'SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60'
@@ -1236,6 +1420,141 @@ export function createLearningSuiteRouter(
       })),
     });
   });
+
+  /* ==========================================================================
+   * ADMIN: GET /api/admin/assignments/autopilot
+   * ========================================================================== */
+  router.get(
+    '/admin/assignments/autopilot',
+    requireVerifiedUser,
+    requireAdmin,
+    async (_req: SuiteReq, res: Response) => {
+      const config = getAutopilotConfig(db);
+      const todayDateKey = getBangkokDateKey();
+      const todayAssignmentId = `hw_auto_${todayDateKey}`;
+      const weekday = getBangkokWeekday(todayDateKey);
+      const todaySchedule = AUTOPILOT_WEEKLY_SCHEDULE[weekday] ?? AUTOPILOT_WEEKLY_SCHEDULE[1];
+
+      let todayGenerated = false;
+      try {
+        const tdb = await turso();
+        const existing = await tdb.execute({
+          sql: 'SELECT id FROM daily_assignments WHERE id = ? LIMIT 1',
+          args: [todayAssignmentId],
+        });
+        todayGenerated = existing.rows.length > 0;
+      } catch {
+        todayGenerated = false;
+      }
+
+      return res.json({
+        config,
+        todayDateKey,
+        todayAssignmentId,
+        todayGenerated,
+        todaySchedule: {
+          dayLabel: todaySchedule.dayLabel,
+          subject: todaySchedule.subject,
+          titlePrefix: todaySchedule.titlePrefix,
+        },
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * ADMIN: PUT /api/admin/assignments/autopilot
+   * ========================================================================== */
+  router.put(
+    '/admin/assignments/autopilot',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    requireAdmin,
+    async (req: SuiteReq, res: Response) => {
+      const admin = req.verifiedPrincipal!;
+      const hwPerm = checkAdminPermission(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
+
+      const body = (req.body ?? {}) as {
+        enabled?: unknown;
+        targetQuestions?: unknown;
+        targetMinAccuracyPct?: unknown;
+        rewardCoins?: unknown;
+      };
+      const current = getAutopilotConfig(db);
+      const enabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
+      const targetQuestions =
+        body.targetQuestions !== undefined
+          ? Math.max(5, Math.min(30, Math.round(Number(body.targetQuestions) || current.targetQuestions)))
+          : current.targetQuestions;
+      const targetMinAccuracyPct =
+        body.targetMinAccuracyPct !== undefined
+          ? Math.max(
+              50,
+              Math.min(95, Math.round(Number(body.targetMinAccuracyPct) || current.targetMinAccuracyPct))
+            )
+          : current.targetMinAccuracyPct;
+      const rewardCoins =
+        body.rewardCoins !== undefined
+          ? Math.max(10, Math.min(200, Math.round(Number(body.rewardCoins) || current.rewardCoins)))
+          : current.rewardCoins;
+      const nowIso = new Date().toISOString();
+
+      db.prepare(
+        `UPDATE autopilot_homework_config
+         SET enabled = ?, target_questions = ?, target_min_accuracy_pct = ?, reward_coins = ?, updated_by = ?, updated_at = ?
+         WHERE id = 1`
+      ).run(
+        enabled ? 1 : 0,
+        targetQuestions,
+        targetMinAccuracyPct,
+        rewardCoins,
+        admin.displayName || admin.id,
+        nowIso
+      );
+
+      let todayGenerated = false;
+      const todayDateKey = getBangkokDateKey();
+      const todayAssignmentId = `hw_auto_${todayDateKey}`;
+      if (enabled) {
+        try {
+          const tdb = await turso();
+          const gen = await ensureTodayAutoHomework(db, tdb);
+          todayGenerated = gen.generated;
+        } catch {
+          todayGenerated = false;
+        }
+      }
+
+      logAudit({
+        actorUserId: admin.id,
+        actorRole: admin.role,
+        eventType: 'ADMIN_UPDATE_AUTOPILOT_HOMEWORK',
+        targetId: 'autopilot_homework_config',
+        status: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        detail: `Autopilot homework ${enabled ? 'ENABLED' : 'PAUSED'} (${targetQuestions}Q, >=${targetMinAccuracyPct}%, +${rewardCoins} coins)`,
+      });
+
+      const updatedConfig = getAutopilotConfig(db);
+      const weekday = getBangkokWeekday(todayDateKey);
+      const todaySchedule = AUTOPILOT_WEEKLY_SCHEDULE[weekday] ?? AUTOPILOT_WEEKLY_SCHEDULE[1];
+
+      return res.json({
+        ok: true,
+        config: updatedConfig,
+        todayDateKey,
+        todayAssignmentId,
+        todayGenerated,
+        todaySchedule: {
+          dayLabel: todaySchedule.dayLabel,
+          subject: todaySchedule.subject,
+          titlePrefix: todaySchedule.titlePrefix,
+        },
+      });
+    }
+  );
 
   /* ==========================================================================
    * ADMIN: POST /api/admin/assignments
