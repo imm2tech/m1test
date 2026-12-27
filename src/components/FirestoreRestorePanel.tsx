@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { getSessionToken } from '../lib/sessionToken';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
 
 /**
  * One-time Firestore -> Turso restore (SUPER_ADMIN only, rendered by parent).
@@ -10,15 +11,57 @@ import { getSessionToken } from '../lib/sessionToken';
  * newer Turso data. Safe to run repeatedly. Never stores the Google token.
  */
 const FIREBASE_CONFIG = {
-  projectId: 'gen-lang-client-0866328386',
-  appId: '1:574123700467:web:91585a2c647729d481c786',
-  apiKey: '<redacted>',
-  authDomain: 'gen-lang-client-0866328386.firebaseapp.com',
-  storageBucket: 'gen-lang-client-0866328386.firebasestorage.app',
-  messagingSenderId: '574123700467',
+  projectId: firebaseAppletConfig.projectId,
+  appId: firebaseAppletConfig.appId,
+  apiKey: firebaseAppletConfig.apiKey,
+  authDomain: firebaseAppletConfig.authDomain,
+  storageBucket: firebaseAppletConfig.storageBucket,
+  messagingSenderId: firebaseAppletConfig.messagingSenderId,
 };
-const FIRESTORE_DATABASE_ID =
-  'ai-studio-smartm1exammaste-d6b1ae6e-abcb-4ffe-aeae-b74f7de561b8';
+const FIRESTORE_DATABASE_ID = firebaseAppletConfig.firestoreDatabaseId;
+
+type RestoreConfig = typeof FIREBASE_CONFIG & { firestoreDatabaseId?: string };
+
+/** Parse an admin-pasted apiKey or full Firebase web config (JSON or JS object text).
+ *  Kept only in component memory; never sent to the server or stored. */
+export function parsePastedConfig(text: string): RestoreConfig {
+  const t = text.trim();
+  if (!t) return { ...FIREBASE_CONFIG, firestoreDatabaseId: FIRESTORE_DATABASE_ID };
+  if (/^AIza[0-9A-Za-z_-]{20,}$/.test(t)) {
+    return { ...FIREBASE_CONFIG, apiKey: t, firestoreDatabaseId: FIRESTORE_DATABASE_ID };
+  }
+  const grab = (key: string) => {
+    const m = t.match(new RegExp(key + "[\"']?\\s*[:=]\\s*[\"']([^\"']+)[\"']"));
+    return m ? m[1] : '';
+  };
+  const cfg: RestoreConfig = {
+    projectId: grab('projectId') || FIREBASE_CONFIG.projectId,
+    appId: grab('appId') || FIREBASE_CONFIG.appId,
+    apiKey: grab('apiKey'),
+    authDomain: grab('authDomain') || FIREBASE_CONFIG.authDomain,
+    storageBucket: grab('storageBucket') || FIREBASE_CONFIG.storageBucket,
+    messagingSenderId: grab('messagingSenderId') || FIREBASE_CONFIG.messagingSenderId,
+    firestoreDatabaseId: grab('firestoreDatabaseId') || FIRESTORE_DATABASE_ID,
+  };
+  if (!/^AIza[0-9A-Za-z_-]{20,}$/.test(cfg.apiKey)) {
+    throw new Error('config ที่วางไม่มี apiKey รูปแบบถูกต้อง (ต้องขึ้นต้น AIza) คัดลอกทั้งก้อนจาก Firebase console > Project settings > Your apps > Web app แล้ววางใหม่');
+  }
+  return cfg;
+}
+
+export function friendlyRestoreError(message: string): string {
+  if (/api-key-not-valid|api key not valid/i.test(message)) {
+    return 'Firebase apiKey ใช้ไม่ได้ คีย์ในระบบอาจถูกยกเลิกหรือจำกัดสิทธิ์ ไปที่ Firebase console > Project settings > Your apps > Web app คัดลอก config ทั้งก้อน (หรือเฉพาะ apiKey) มาวางในช่องด้านล่าง แล้วกดกู้คืนอีกครั้ง ค่าที่วางเก็บเฉพาะในหน่วยความจำเบราว์เซอร์ ไม่ส่งขึ้นเซิร์ฟเวอร์';
+  }
+  if (/unauthorized-domain/i.test(message)) {
+    return 'โดเมนเว็บยังไม่ได้รับอนุญาตใน Firebase ไปที่ Firebase console > Authentication > Settings > Authorized domains เพิ่ม m1test.onrender.com แล้วกดกู้คืนอีกครั้ง';
+  }
+  if (/popup-closed|cancelled-popup/i.test(message)) {
+    return 'หน้าล็อกอิน Google ถูกปิดก่อนเสร็จ กดกู้คืนอีกครั้งและล็อกอินให้จบ';
+  }
+  return message;
+}
+
 
 type Phase = 'idle' | 'signin' | 'reading' | 'backup' | 'merging' | 'done' | 'error';
 
@@ -48,6 +91,8 @@ export default function FirestoreRestorePanel() {
   const [phase, setPhase] = useState<Phase>('idle');
   const [detail, setDetail] = useState('');
   const [result, setResult] = useState<Record<string, number> | null>(null);
+  const [pastedConfig, setPastedConfig] = useState('');
+  const [showPaste, setShowPaste] = useState(false);
   const busy = phase !== 'idle' && phase !== 'done' && phase !== 'error';
 
   async function runRestore() {
@@ -60,9 +105,11 @@ export default function FirestoreRestorePanel() {
         import('firebase/auth'),
         import('firebase/firestore'),
       ]);
+      const cfg = parsePastedConfig(pastedConfig);
+      const appName = `firestore-restore-${cfg.apiKey.slice(-6)}`;
       const app =
-        getApps().find((a) => a.name === 'firestore-restore') ||
-        initializeApp(FIREBASE_CONFIG, 'firestore-restore');
+        getApps().find((a) => a.name === appName) ||
+        initializeApp(cfg, appName);
       const auth = authMod.getAuth(app);
       const provider = new authMod.GoogleAuthProvider();
       const cred = await authMod.signInWithPopup(auth, provider);
@@ -70,7 +117,7 @@ export default function FirestoreRestorePanel() {
         throw new Error('บัญชี Google นี้ยังไม่ยืนยันอีเมล ใช้บัญชีแอดมินเดิมที่ยืนยันแล้วเท่านั้น');
       }
       setPhase('reading');
-      const db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
+      const db = fsMod.getFirestore(app, cfg.firestoreDatabaseId || FIRESTORE_DATABASE_ID);
       const readCol = async (name: string) => {
         try {
           const snap = await fsMod.getDocs(fsMod.collection(db, name));
@@ -138,8 +185,10 @@ export default function FirestoreRestorePanel() {
       setResult(data.counts || {});
       setPhase('done');
     } catch (e) {
+      const raw = e instanceof Error ? e.message : 'เกิดข้อผิดพลาดไม่ทราบสาเหตุ';
+      if (/api-key-not-valid|api key not valid/i.test(raw)) setShowPaste(true);
       setPhase('error');
-      setDetail(e instanceof Error ? e.message : 'เกิดข้อผิดพลาดไม่ทราบสาเหตุ');
+      setDetail(friendlyRestoreError(raw));
     }
   }
 
@@ -155,10 +204,34 @@ export default function FirestoreRestorePanel() {
         ระบบจะดาวน์โหลดไฟล์สำรองให้เก็บก่อน แล้วรวมเข้า Turso
         แบบไม่ทับข้อมูลใหม่ของเด็ก กดซ้ำได้ปลอดภัย ไม่ลบข้อมูลต้นฉบับ
       </p>
+      {showPaste ? (
+        <div className="space-y-1">
+          <label className="text-xs font-medium text-slate-700">
+            วาง Firebase config หรือ apiKey จาก Firebase console (Project settings &gt; Your apps &gt; Web app)
+          </label>
+          <textarea
+            value={pastedConfig}
+            onChange={(e) => setPastedConfig(e.target.value)}
+            rows={4}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="วาง config ทั้งก้อน หรือเฉพาะ apiKey ที่ขึ้นต้น AIza"
+            className="w-full rounded-lg border border-slate-300 p-2 text-xs"
+          />
+          <p className="text-[11px] text-slate-500">
+            เก็บเฉพาะในหน่วยความจำหน้านี้ ไม่ส่งขึ้นเซิร์ฟเวอร์ ไม่บันทึกฐานข้อมูล ปิดหน้าแล้วหาย
+          </p>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setShowPaste(true)} className="block text-xs text-amber-700 underline">
+          ถ้าขึ้น api-key-not-valid กดวาง Firebase config เองตรงนี้
+        </button>
+      )}
       <button
         type="button"
         disabled={busy}
         onClick={() => void runRestore()}
+
         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
       >
         {busy ? PHASE_TH[phase] : 'ล็อกอิน Google และกู้คืนข้อมูลเก่า'}
