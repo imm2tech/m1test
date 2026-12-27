@@ -19,6 +19,7 @@ import type { MathVisualLabId } from '../../lib/mathFunLabTypes';
 interface SingleLabProps {
   alreadyPassed: boolean;
   saving: boolean;
+  missionCount?: number;
   onCompleteLab: (labId: MathVisualLabId, challengesCleared: number) => Promise<void>;
 }
 
@@ -36,7 +37,7 @@ interface BalanceLevel {
   tipTh: string;
 }
 
-const BALANCE_LEVELS: BalanceLevel[] = [
+const BASE_BALANCE_LEVELS: BalanceLevel[] = [
   {
     id: 1,
     titleTh: 'ภารกิจที่ 1/3 · ลบน้ำหนักออกทั้งสองฝั่ง',
@@ -69,8 +70,10 @@ const BALANCE_LEVELS: BalanceLevel[] = [
 export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const BALANCE_LEVELS = useMemo(() => buildBalanceLevels(normalizeMissionCount(missionCount)), [missionCount]);
   const [levelIdx, setLevelIdx] = useState(0);
   const level = BALANCE_LEVELS[levelIdx];
   const [xCount, setXCount] = useState(level.initialXCount);
@@ -436,14 +439,14 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
               <span>
                 {saving
                   ? 'กำลังบันทึกผลผ่านห้องทดลองตาชั่งสมการ...'
-                  : 'ผ่านห้องทดลองตาชั่งสมการครบ 3 ภารกิจเรียบร้อยแล้ว!'}
+                  : 'ผ่านห้องทดลองตาชั่งสมการครบทุกภารกิจเรียบร้อยแล้ว!'}
               </span>
             </div>
           )}
         </div>
 
         {/* Mission Selector */}
-        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {BALANCE_LEVELS.map((lv, i) => {
             const done = alreadyPassed || clearedLevels.includes(lv.id);
             return (
@@ -480,7 +483,7 @@ interface PizzaOrder {
   tipTh: string;
 }
 
-const PIZZA_ORDERS: PizzaOrder[] = [
+const BASE_PIZZA_ORDERS: PizzaOrder[] = [
   {
     id: 1,
     customerTitleTh: 'ออเดอร์ที่ 1/3 · พิซซ่าครึ่งถาด',
@@ -521,8 +524,10 @@ function gcd(a: number, b: number): number {
 export const PizzaFractionLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const PIZZA_ORDERS = useMemo(() => buildPizzaOrders(normalizeMissionCount(missionCount)), [missionCount]);
   const [orderIdx, setOrderIdx] = useState(0);
   const order = PIZZA_ORDERS[orderIdx];
   const [selectedSlices, setSelectedSlices] = useState<number[]>([]);
@@ -789,7 +794,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {PIZZA_ORDERS.map((o, i) => {
             const done = alreadyPassed || clearedOrders.includes(o.id);
             return (
@@ -827,7 +832,7 @@ interface GeometryMission {
   tipTh: string;
 }
 
-const GEOMETRY_MISSIONS: GeometryMission[] = [
+const BASE_GEOMETRY_MISSIONS: GeometryMission[] = [
   {
     id: 1,
     titleTh: 'แบบแปลนที่ 1/3 · สี่เหลี่ยมผืนผ้า 12 ตร.ซม.',
@@ -855,14 +860,139 @@ const GEOMETRY_MISSIONS: GeometryMission[] = [
   },
 ];
 
+
+function normalizeMissionCount(raw?: number): number {
+  return [10, 20, 30, 40, 50].includes(Number(raw)) ? Number(raw) : 10;
+}
+function buildBalanceLevels(count: number): BalanceLevel[] {
+  const out: BalanceLevel[] = BASE_BALANCE_LEVELS.map((lv) => ({ ...lv }));
+  const seen = new Set(out.map((lv) => `${lv.initialXCount}|${lv.initialLeftConst}|${lv.targetX}`));
+  for (let i = 0; out.length < count && i < 500; i += 1) {
+    const a = 1 + ((i * 7) % 5);
+    const x = 2 + ((i * 11) % 13);
+    const b = 1 + ((i * 5) % 18);
+    const key = `${a}|${b}|${x}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: out.length + 1,
+      titleTh: '',
+      initialXCount: a,
+      initialLeftConst: b,
+      initialRightConst: a * x + b,
+      targetX: x,
+      tipTh: a === 1
+        ? 'เอาตุ้มน้ำหนักฝั่งซ้ายออกทั้งสองฝั่ง ให้เหลือ x เดียว'
+        : `เอาเลขบวกฝั่งซ้ายออกทั้งสองฝั่งก่อน แล้วแบ่งทั้งสองฝั่งเป็น ${a} ส่วนเท่า ๆ กัน`,
+    });
+  }
+  return out.slice(0, count).map((lv, idx) => ({
+    ...lv,
+    id: idx + 1,
+    titleTh: `ภารกิจที่ ${idx + 1}/${count} · ${lv.initialXCount === 1 ? 'ลบน้ำหนักออกทั้งสองฝั่ง' : `ลบก่อน แล้วแบ่ง ${lv.initialXCount} ส่วน`}`,
+  }));
+}
+function buildPizzaOrders(count: number): PizzaOrder[] {
+  const out: PizzaOrder[] = BASE_PIZZA_ORDERS.map((o) => ({ ...o }));
+  const seen = new Set(out.map((o) => `${o.totalSlices}|${o.targetSlices}`));
+  const totals = [4, 6, 8, 10, 12, 16, 20];
+  for (let i = 0; out.length < count && i < 500; i += 1) {
+    const total = totals[i % totals.length];
+    const target = 1 + ((i * 7 + Math.floor(i / totals.length) * 3) % (total - 1));
+    const key = `${total}|${target}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const g = gcd(target, total);
+    const pct = Math.round((target / total) * 100);
+    const asPercent = i % 3 === 2 && (target * 100) % total === 0;
+    out.push({
+      id: out.length + 1,
+      customerTitleTh: '',
+      orderPromptTh: asPercent
+        ? `ลูกค้าสั่งพิซซ่า "${pct}% ของถาด" จากถาดขนาด ${total} ชิ้น`
+        : `ลูกค้าสั่งพิซซ่า "${target / g}/${total / g} ถาด" จากถาด ${total} ชิ้น`,
+      totalSlices: total,
+      targetSlices: target,
+      tipTh: 'คิดหนึ่งส่วนของถาดก่อนว่าเป็นกี่ชิ้น แล้วรวมจำนวนส่วนที่ลูกค้าสั่งเข้าด้วยกัน',
+    });
+  }
+  return out.slice(0, count).map((o, idx) => ({
+    ...o,
+    id: idx + 1,
+    customerTitleTh: `ออเดอร์ที่ ${idx + 1}/${count} · พิซซ่า ${o.targetSlices}/${o.totalSlices} ถาด`,
+  }));
+}
+function buildGeometryMissions(count: number): GeometryMission[] {
+  const out: GeometryMission[] = BASE_GEOMETRY_MISSIONS.map((m) => ({ ...m }));
+  const seen = new Set(out.map((m) => `${m.targetArea}|${m.targetPerimeter}`));
+  for (let w = 2; w <= 8 && out.length < count; w += 1) {
+    for (let h = 2; h <= 6 && out.length < count; h += 1) {
+      const area = w * h;
+      const perimeter = 2 * (w + h);
+      const key = `${area}|${perimeter}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: out.length + 1,
+        titleTh: '',
+        promptTh: `ระบายช่องสร้างรูปสี่เหลี่ยม${w === h ? 'จัตุรัส' : 'ผืนผ้า'}ให้ได้ พื้นที่ ${area} ตร.ซม. และ เส้นรอบรูป ${perimeter} ซม.`,
+        targetArea: area,
+        targetPerimeter: perimeter,
+        requireSquare: w === h,
+        tipTh: 'ไล่คู่ตัวประกอบของพื้นที่เป้าหมาย แล้วตรวจเส้นรอบรูปของแต่ละคู่ว่าคู่ไหนตรงเป้า',
+      });
+    }
+  }
+  // กระดาน 6x8 มีคู่พื้นที่-เส้นรอบรูปไม่ซ้ำไม่ถึง 50 แบบ จึงเสริมภารกิจเป้าเดียว
+  for (let area = 4; area <= 48 && out.length < count; area += 1) {
+    const key = `${area}|0`;
+    if (seen.has(key)) continue;
+    // ต้องมีสี่เหลี่ยมบนกระดานที่พื้นที่เท่านี้จริง
+    let feasible = false;
+    for (let w = 1; w <= 8 && !feasible; w += 1) {
+      if (area % w === 0 && area / w >= 1 && area / w <= 6) feasible = true;
+    }
+    if (!feasible) continue;
+    seen.add(key);
+    out.push({
+      id: out.length + 1,
+      titleTh: '',
+      promptTh: `ระบายช่องสร้างรูปสี่เหลี่ยมให้ได้ พื้นที่ ${area} ตร.ซม. (เส้นรอบรูปเท่าใดก็ได้)`,
+      targetArea: area,
+      targetPerimeter: 0,
+      tipTh: 'พื้นที่คือกว้างคูณยาว ลองไล่คู่ตัวประกอบของพื้นที่เป้าหมายที่วางบนกระดานได้',
+    });
+  }
+  for (let perimeter = 8; perimeter <= 28 && out.length < count; perimeter += 2) {
+    const key = `0|${perimeter}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: out.length + 1,
+      titleTh: '',
+      promptTh: `ระบายช่องสร้างรูปสี่เหลี่ยมให้ได้ เส้นรอบรูป ${perimeter} ซม. (พื้นที่เท่าใดก็ได้)`,
+      targetArea: 0,
+      targetPerimeter: perimeter,
+      tipTh: 'เส้นรอบรูปคือด้านกว้างบวกด้านยาวแล้วคูณสอง ลองหาคู่ด้านที่รวมกันได้ครึ่งหนึ่งของเส้นรอบรูปเป้าหมาย',
+    });
+  }
+  return out.slice(0, count).map((m, idx) => ({
+    ...m,
+    id: idx + 1,
+    titleTh: `แบบแปลนที่ ${idx + 1}/${count} · ${m.targetArea ? `พื้นที่ ${m.targetArea} ตร.ซม.` : `เส้นรอบรูป ${m.targetPerimeter} ซม.`}`,
+  }));
+}
+
 const GRID_ROWS = 6;
 const GRID_COLS = 8;
 
 export const GeometryGridLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const GEOMETRY_MISSIONS = useMemo(() => buildGeometryMissions(normalizeMissionCount(missionCount)), [missionCount]);
   const [missionIdx, setMissionIdx] = useState(0);
   const mission = GEOMETRY_MISSIONS[missionIdx];
   const [filledSet, setFilledSet] = useState<Set<string>>(() => new Set());
@@ -945,7 +1075,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
       });
       return;
     }
-    if (metrics.area === mission.targetArea && metrics.perimeter === mission.targetPerimeter) {
+    if ((mission.targetArea === 0 || metrics.area === mission.targetArea) && (mission.targetPerimeter === 0 || metrics.perimeter === mission.targetPerimeter)) {
       playCorrectAnswer();
       setFeedback({
         kind: 'success',
@@ -964,7 +1094,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
     playWrongAnswer();
     setFeedback({
       kind: 'warn',
-      text: `ตอนนี้ได้พื้นที่ ${metrics.area} ตร.ซม. (เป้า ${mission.targetArea}) และเส้นรอบรูป ${metrics.perimeter} ซม. (เป้า ${mission.targetPerimeter}) ลองปรับความกว้าง-ความยาวอีกนิดนะครับ`,
+      text: `ตอนนี้ได้พื้นที่ ${metrics.area} ตร.ซม.${mission.targetArea ? ` (เป้า ${mission.targetArea})` : ''} และเส้นรอบรูป ${metrics.perimeter} ซม.${mission.targetPerimeter ? ` (เป้า ${mission.targetPerimeter})` : ''} ลองปรับความกว้าง-ความยาวอีกนิดนะครับ`,
     });
   };
 
@@ -1041,7 +1171,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
                   : 'border-slate-200 bg-slate-50'
               }`}
             >
-              <div className="text-[11px] text-slate-600">พื้นที่ (เป้า {mission.targetArea} ตร.ซม.)</div>
+              <div className="text-[11px] text-slate-600">พื้นที่ {mission.targetArea ? `(เป้า ${mission.targetArea} ตร.ซม.)` : '(ไม่กำหนดเป้า)'}</div>
               <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
                 {metrics.area} ตร.ซม.
               </div>
@@ -1053,7 +1183,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
                   : 'border-slate-200 bg-slate-50'
               }`}
             >
-              <div className="text-[11px] text-slate-600">เส้นรอบรูป (เป้า {mission.targetPerimeter} ซม.)</div>
+              <div className="text-[11px] text-slate-600">เส้นรอบรูป {mission.targetPerimeter ? `(เป้า ${mission.targetPerimeter} ซม.)` : '(ไม่กำหนดเป้า)'}</div>
               <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
                 {metrics.perimeter} ซม.
               </div>
@@ -1134,7 +1264,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {GEOMETRY_MISSIONS.map((m, i) => {
             const done = alreadyPassed || clearedMissions.includes(m.id);
             return (

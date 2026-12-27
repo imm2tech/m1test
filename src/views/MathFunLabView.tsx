@@ -225,7 +225,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           `ผ่านห้องทดลองคณิต: ${labMeta?.shortTitleTh ?? labId}`,
           res.completionBonusAwarded > 0
             ? `ผ่านครบทุกด่านปูพื้นฐานคณิต! รับโบนัสรวม +${res.coinsAwarded} เหรียญ`
-            : `ผ่านห้องทดลอง ${labMeta?.titleTh ?? labId} ครบ 3 ภารกิจ`
+            : `ผ่านห้องทดลอง ${labMeta?.titleTh ?? labId} ครบทุกภารกิจในชุดที่เลือก`
         );
       }
       setBannerMsg({
@@ -393,7 +393,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>3 ห้องทดลองภาพ</span>
               <span aria-hidden="true">·</span>
-              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40 ข้อ)</span>
+              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40/50 ข้อ)</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
@@ -546,6 +546,29 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
       {/* ==================== SECTION 1: 3 VISUAL MATH LABS ==================== */}
       {sectionTab === 'visual_labs' && (
         <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <div>
+              <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
+              <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {selectedQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+            </div>
+            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setSelectedQuestionCount(cnt)}
+                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                    selectedQuestionCount === cnt
+                      ? 'bg-[#0F4C81] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {cnt} ข้อ
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* 3 Lab Selector Cards */}
           <div className="grid gap-3 md:grid-cols-3">
             {MATH_VISUAL_LABS.map((lab) => {
@@ -593,23 +616,26 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           {/* Active Visual Lab Sandbox */}
           <div className={integrityGuard.cancelled ? 'pointer-events-none select-none opacity-60' : 'select-none'}>
           {activeLabId === 'balance_scale' && (
-            <EquationBalanceLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <EquationBalanceLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.balance_scale?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'pizza_fraction' && (
-            <PizzaFractionLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <PizzaFractionLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.pizza_fraction?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'geometry_grid' && (
-            <GeometryGridLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <GeometryGridLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.geometry_grid?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}

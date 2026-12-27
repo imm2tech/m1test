@@ -18,6 +18,7 @@ import {
 interface VisualEnglishLabProps {
   alreadyPassed: boolean;
   saving: boolean;
+  missionCount?: number;
   onCompleteLab: (labId: EnglishVisualLabId, challengesCleared: number) => Promise<void>;
 }
 
@@ -36,7 +37,7 @@ interface SentenceChallenge {
   explanationTh: string;
 }
 
-const SENTENCE_CHALLENGES: SentenceChallenge[] = [
+const BASE_SENTENCE_CHALLENGES: SentenceChallenge[] = [
   {
     id: 1,
     titleTh: 'ภารกิจ 1/3 · ประโยคบอกเล่ากิจวัตร (Present Simple)',
@@ -69,11 +70,300 @@ const SENTENCE_CHALLENGES: SentenceChallenge[] = [
   },
 ];
 
+
+function normalizeMissionCount(raw?: number): number {
+  return [10, 20, 30, 40, 50].includes(Number(raw)) ? Number(raw) : 10;
+}
+function rotateTokens(tokens: string[], seed: number): string[] {
+  const k = ((seed % tokens.length) + tokens.length) % tokens.length;
+  const rotated = [...tokens.slice(k), ...tokens.slice(0, k)];
+  return rotated.every((t, i) => t === tokens[i]) && tokens.length > 1
+    ? [...tokens.slice(1), tokens[0]]
+    : rotated;
+}
+const SENTENCE_SUBJECTS = [
+  { en: 'She', th: 'เธอ', third: true, be: 'is' },
+  { en: 'He', th: 'เขา', third: true, be: 'is' },
+  { en: 'They', th: 'พวกเขา', third: false, be: 'are' },
+  { en: 'We', th: 'พวกเรา', third: false, be: 'are' },
+  { en: 'My sister', th: 'พี่สาวของฉัน', third: true, be: 'is' },
+  { en: 'The boys', th: 'เด็กผู้ชายเหล่านั้น', third: false, be: 'are' },
+  { en: 'My brother', th: 'น้องชายของฉัน', third: true, be: 'is' },
+  { en: 'The girls', th: 'เด็กผู้หญิงเหล่านั้น', third: false, be: 'are' },
+  { en: 'Namo', th: 'นะโม', third: true, be: 'is' },
+  { en: 'My friends', th: 'เพื่อน ๆ ของฉัน', third: false, be: 'are' },
+];
+const SENTENCE_VERBS = [
+  { base: 'play', third: 'plays', ing: 'playing', past: 'played', th: 'เล่น', object: 'football', objectTh: 'ฟุตบอล' },
+  { base: 'read', third: 'reads', ing: 'reading', past: 'read', th: 'อ่าน', object: 'a story book', objectTh: 'หนังสือเรื่องเล่า' },
+  { base: 'study', third: 'studies', ing: 'studying', past: 'studied', th: 'เรียน', object: 'English', objectTh: 'ภาษาอังกฤษ' },
+  { base: 'watch', third: 'watches', ing: 'watching', past: 'watched', th: 'ดู', object: 'a cartoon', objectTh: 'การ์ตูน' },
+  { base: 'draw', third: 'draws', ing: 'drawing', past: 'drew', th: 'วาด', object: 'a picture', objectTh: 'รูปภาพ' },
+  { base: 'visit', third: 'visits', ing: 'visiting', past: 'visited', th: 'ไปเที่ยว', object: 'the zoo', objectTh: 'สวนสัตว์' },
+  { base: 'cook', third: 'cooks', ing: 'cooking', past: 'cooked', th: 'ทำอาหาร', object: 'fried rice', objectTh: 'ข้าวผัด' },
+  { base: 'practice', third: 'practices', ing: 'practicing', past: 'practiced', th: 'ฝึก', object: 'the piano', objectTh: 'เปียโน' },
+  { base: 'clean', third: 'cleans', ing: 'cleaning', past: 'cleaned', th: 'ทำความสะอาด', object: 'the classroom', objectTh: 'ห้องเรียน' },
+  { base: 'help', third: 'helps', ing: 'helping', past: 'helped', th: 'ช่วย', object: 'the teacher', objectTh: 'คุณครู' },
+  { base: 'water', third: 'waters', ing: 'watering', past: 'watered', th: 'รดน้ำ', object: 'the flowers', objectTh: 'ดอกไม้' },
+  { base: 'build', third: 'builds', ing: 'building', past: 'built', th: 'สร้าง', object: 'a sand castle', objectTh: 'ปราสาททราย' },
+];
+const SENTENCE_TIMES = [
+  { en: 'every day', th: 'ทุกวัน' },
+  { en: 'every Sunday', th: 'ทุกวันอาทิตย์' },
+  { en: 'after school', th: 'หลังเลิกเรียน' },
+  { en: 'every morning', th: 'ทุกเช้า' },
+];
+function buildSentenceChallenges(count: number): SentenceChallenge[] {
+  const out: SentenceChallenge[] = BASE_SENTENCE_CHALLENGES.map((c) => ({ ...c }));
+  const seen = new Set(out.map((c) => c.correctTokens.join(' ')));
+  for (let i = 0; out.length < count && i < 600; i += 1) {
+    const subj = SENTENCE_SUBJECTS[i % SENTENCE_SUBJECTS.length];
+    const verb = SENTENCE_VERBS[(i * 3 + Math.floor(i / SENTENCE_SUBJECTS.length)) % SENTENCE_VERBS.length];
+    const time = SENTENCE_TIMES[(i * 5) % SENTENCE_TIMES.length];
+    const pattern = i % 4;
+    let tokens: string[];
+    let thaiMeaning: string;
+    let patternHint: string;
+    let slotLabels: string[];
+    let explanationTh: string;
+    if (pattern === 0) {
+      tokens = [subj.en, subj.third ? verb.third : verb.base, verb.object, time.en];
+      thaiMeaning = `${subj.th}${verb.th}${verb.objectTh}${time.th}`;
+      patternHint = 'โครงสร้างกิจวัตร: ประธาน + กริยา (ประธานเอกพจน์บุรุษที่สามต้องเติมตัวลงท้าย) + กรรม + คำบอกเวลา';
+      slotLabels = ['ประธาน (S)', 'กริยา (V)', 'กรรม (O)', 'คำบอกเวลา (Time)'];
+      explanationTh = `กิจวัตรใช้ Present Simple ประธาน${subj.third ? 'เอกพจน์บุรุษที่สาม กริยาต้องเติม s/es' : 'พหูพจน์ กริยาใช้รูปเดิม'}`;
+    } else if (pattern === 1) {
+      tokens = [subj.en, subj.be, verb.ing, verb.object, 'now'];
+      thaiMeaning = `${subj.th}กำลัง${verb.th}${verb.objectTh}อยู่ในตอนนี้`;
+      patternHint = 'โครงสร้างเหตุการณ์กำลังเกิด: ประธาน + กริยา be ให้ตรงจำนวนประธาน + กริยาเติม ing + กรรม + คำบอกเวลา';
+      slotLabels = ['ประธาน (S)', 'Verb to be', 'กริยา V-ing', 'กรรม (O)', 'เวลา (Time)'];
+      explanationTh = `เหตุการณ์กำลังเกิดใช้ Present Continuous คือ be + กริยาเติม ing`;
+    } else if (pattern === 2) {
+      tokens = ['Did', subj.en === 'They' || subj.en === 'We' ? subj.en.toLowerCase() : 'you', verb.base, verb.object, 'yesterday?'];
+      thaiMeaning = `${tokens[1] === 'you' ? 'คุณ' : subj.th}ได้${verb.th}${verb.objectTh}เมื่อวานนี้ไหม?`;
+      patternHint = 'โครงสร้างคำถามอดีต: กริยาช่วยอดีต + ประธาน + กริยาช่อง 1 รูปเดิม + กรรม + คำบอกเวลา';
+      slotLabels = ['กริยาช่วยอดีต', 'ประธาน (S)', 'กริยาช่อง 1 (V1)', 'กรรม (O)', 'เวลา (Time)'];
+      explanationTh = 'คำถามอดีตขึ้นต้นด้วย Did แล้วกริยาแท้ใช้ช่อง 1 รูปเดิม ไม่ผันซ้ำ';
+    } else {
+      tokens = [subj.en, 'will', verb.base, verb.object, 'tomorrow'];
+      thaiMeaning = `${subj.th}จะ${verb.th}${verb.objectTh}พรุ่งนี้`;
+      patternHint = 'โครงสร้างอนาคต: ประธาน + กริยาช่วยบอกอนาคต + กริยารูปเดิม + กรรม + คำบอกเวลา';
+      slotLabels = ['ประธาน (S)', 'กริยาช่วยอนาคต', 'กริยารูปเดิม (V1)', 'กรรม (O)', 'เวลา (Time)'];
+      explanationTh = 'อนาคตใช้ will + กริยารูปเดิมเสมอ ไม่ว่าประธานจะเป็นใคร';
+    }
+    const key = tokens.join(' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: out.length + 1,
+      titleTh: '',
+      thaiMeaning,
+      patternHint,
+      slotLabels,
+      correctTokens: tokens,
+      bankTokens: rotateTokens(tokens, i + 1),
+      explanationTh,
+    });
+  }
+  return out.slice(0, count).map((c, idx) => ({
+    ...c,
+    id: idx + 1,
+    titleTh: `ภารกิจ ${idx + 1}/${count} · ประกอบประโยคให้ตรงความหมาย`,
+  }));
+}
+const TENSE_VERBS = [
+  { base: 'drink', past: 'drank', ing: 'drinking', object: 'milk' },
+  { base: 'buy', past: 'bought', ing: 'buying', object: 'a cake' },
+  { base: 'start', past: 'started', ing: 'starting', object: 'a project' },
+  { base: 'read', past: 'read', ing: 'reading', object: 'a book' },
+  { base: 'play', past: 'played', ing: 'playing', object: 'football' },
+  { base: 'write', past: 'wrote', ing: 'writing', object: 'a letter' },
+  { base: 'visit', past: 'visited', ing: 'visiting', object: 'grandma' },
+  { base: 'draw', past: 'drew', ing: 'drawing', object: 'a picture' },
+  { base: 'cook', past: 'cooked', ing: 'cooking', object: 'dinner' },
+  { base: 'study', past: 'studied', ing: 'studying', object: 'science' },
+];
+const TENSE_SUBJECTS = [
+  { en: 'Ben', be: 'is', third: true },
+  { en: 'Mali', be: 'is', third: true },
+  { en: 'They', be: 'are', third: false },
+  { en: 'We', be: 'are', third: false },
+  { en: 'The cat', be: 'is', third: true },
+  { en: 'My friends', be: 'are', third: false },
+];
+function buildTenseChallenges(count: number): TenseChallenge[] {
+  const out: TenseChallenge[] = BASE_TENSE_CHALLENGES.map((c) => ({ ...c }));
+  const seen = new Set(out.map((c) => `${c.sentenceBefore}|${c.sentenceAfter}|${c.keyword}`));
+  const markers = [
+    { zone: 'past' as const, word: 'Yesterday', place: 'before' },
+    { zone: 'past' as const, word: 'last night', place: 'after' },
+    { zone: 'now' as const, word: 'right now', place: 'after' },
+    { zone: 'now' as const, word: 'Look!', place: 'before' },
+    { zone: 'future' as const, word: 'Tomorrow', place: 'before' },
+    { zone: 'future' as const, word: 'next week', place: 'after' },
+  ];
+  for (let i = 0; out.length < count && i < 600; i += 1) {
+    const subj = TENSE_SUBJECTS[i % TENSE_SUBJECTS.length];
+    const verb = TENSE_VERBS[(i * 3 + Math.floor(i / TENSE_SUBJECTS.length)) % TENSE_VERBS.length];
+    const marker = markers[(i * 5) % markers.length];
+    const correctForm = marker.zone === 'past' ? verb.past : marker.zone === 'now' ? `${subj.be} ${verb.ing}` : `will ${verb.base}`;
+    const forms = [verb.past, `${subj.be} ${verb.ing}`, `will ${verb.base}`];
+    const order = [0, 1, 2].map((k) => forms[(k + i) % 3]) as [string, string, string];
+    const sentenceBefore = marker.place === 'before' ? `${marker.word}, ${subj.en}` : subj.en;
+    const sentenceAfter = marker.place === 'after' ? `${verb.object} ${marker.word}.` : `${verb.object}.`;
+    const key = `${sentenceBefore}|${sentenceAfter}|${marker.word}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: out.length + 1,
+      titleTh: '',
+      sentenceBefore,
+      sentenceAfter,
+      keyword: marker.word,
+      correctZone: marker.zone,
+      verbOptions: order,
+      correctVerbIndex: order.indexOf(correctForm),
+      hintTh: 'สังเกตคำบอกเวลาในประโยคก่อนว่าเหตุการณ์จบแล้ว กำลังเกิด หรือยังไม่เกิด แล้วเลื่อนเข็มเวลาและเลือกรูปกริยาให้เข้าคู่กัน',
+      explanationTh: `คำบอกเวลา "${marker.word}" บอกช่วงเวลา${marker.zone === 'past' ? 'อดีต' : marker.zone === 'now' ? 'ปัจจุบันที่กำลังเกิด' : 'อนาคต'} จึงใช้รูปกริยา "${correctForm}"`,
+    });
+  }
+  return out.slice(0, count).map((c, idx) => ({
+    ...c,
+    id: idx + 1,
+    titleTh: `ภารกิจ ${idx + 1}/${count} · เลื่อนเข็มเวลาให้ตรงคำบอกเวลา`,
+  }));
+}
+function buildContextChallenges(count: number): ContextChallenge[] {
+  const out: ContextChallenge[] = BASE_CONTEXT_CHALLENGES.map((c) => ({ ...c }));
+  const seen = new Set(out.map((c) => c.dialogueLines.join('|')));
+  const times = ['7:00 a.m.', '8:30 a.m.', '12:00 p.m.', '3:45 p.m.', '6:15 p.m.', '9:00 a.m.', '10:20 a.m.', '1:30 p.m.', '4:00 p.m.', '5:50 p.m.'];
+  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const months = ['January', 'March', 'May', 'August', 'October', 'December', 'February', 'April', 'June', 'September'];
+  const nouns = [
+    { word: 'umbrella', vowel: true }, { word: 'apple', vowel: true }, { word: 'egg', vowel: true },
+    { word: 'book', vowel: false }, { word: 'pencil', vowel: false }, { word: 'dog', vowel: false },
+    { word: 'orange', vowel: true }, { word: 'elephant', vowel: true }, { word: 'cat', vowel: false }, { word: 'ruler', vowel: false },
+  ];
+  const push = (c: Omit<ContextChallenge, 'id' | 'titleTh'>) => {
+    const key = c.dialogueLines.join('|');
+    if (seen.has(key) || out.length >= count) return;
+    seen.add(key);
+    out.push({ ...c, id: out.length + 1, titleTh: '' });
+  };
+  for (let i = 0; out.length < count && i < 600; i += 1) {
+    const kind = i % 6;
+    const round = Math.floor(i / 6);
+    if (kind === 0) {
+      const t = times[round % times.length];
+      push({
+        sceneLabelTh: 'สถานที่: ป้ายประกาศโรงเรียน',
+        dialogueLines: [`NOTICE: The school gate opens ___ ${t} every day.`, 'Please arrive on time.'],
+        cluePhrase: `${t} (เวลาบอกนาฬิกาที่แน่นอน)`,
+        clueMeaningTh: 'ดูสิ่งที่อยู่หลังช่องว่าง: เป็นเวลาแบบนาฬิกาเป๊ะ ๆ ชื่อวัน หรือชื่อเดือน? บุพบทแต่ละคำใช้กับกลุ่มเวลาต่างกัน',
+        options: [
+          { word: 'at', glossTh: 'ใช้กับเวลาบอกนาฬิกา' }, { word: 'on', glossTh: 'ใช้กับวัน / วันที่' },
+          { word: 'in', glossTh: 'ใช้กับเดือน / ปี' }, { word: 'under', glossTh: 'ข้างใต้' },
+        ],
+        correctIdx: 0,
+        explanationTh: `${t} เป็นเวลาบอกนาฬิกาที่เจาะจง จึงใช้ "at ${t}"`,
+      });
+    } else if (kind === 1) {
+      const d = days[round % days.length];
+      push({
+        sceneLabelTh: 'สถานที่: ตารางเรียนหน้าห้อง',
+        dialogueLines: [`We have science class ___ ${d}.`, 'Bring your science book.'],
+        cluePhrase: `${d} (ชื่อวัน)`,
+        clueMeaningTh: 'ดูสิ่งที่อยู่หลังช่องว่างว่าเป็นชื่อวัน เวลานาฬิกา หรือชื่อเดือน แล้วเลือกบุพบทของกลุ่มนั้น',
+        options: [
+          { word: 'in', glossTh: 'ใช้กับเดือน / ปี' }, { word: 'on', glossTh: 'ใช้กับวัน / วันที่' },
+          { word: 'at', glossTh: 'ใช้กับเวลาบอกนาฬิกา' }, { word: 'behind', glossTh: 'ข้างหลัง' },
+        ],
+        correctIdx: 1,
+        explanationTh: `ชื่อวันใช้บุพบท "on ${d}"`,
+      });
+    } else if (kind === 2) {
+      const m = months[round % months.length];
+      push({
+        sceneLabelTh: 'สถานที่: ปฏิทินโรงเรียน',
+        dialogueLines: [`The school fair is ___ ${m}.`, 'Everyone is excited.'],
+        cluePhrase: `${m} (ชื่อเดือน)`,
+        clueMeaningTh: 'ดูสิ่งที่อยู่หลังช่องว่างว่าเป็นชื่อเดือน ชื่อวัน หรือเวลานาฬิกา แล้วเลือกบุพบทของกลุ่มนั้น',
+        options: [
+          { word: 'on', glossTh: 'ใช้กับวัน / วันที่' }, { word: 'at', glossTh: 'ใช้กับเวลาบอกนาฬิกา' },
+          { word: 'in', glossTh: 'ใช้กับเดือน / ปี' }, { word: 'above', glossTh: 'เหนือ' },
+        ],
+        correctIdx: 2,
+        explanationTh: `ชื่อเดือนใช้บุพบท "in ${m}"`,
+      });
+    } else if (kind === 3) {
+      const n = nouns[round % nouns.length];
+      push({
+        sceneLabelTh: 'สถานที่: ร้านค้าใกล้โรงเรียน',
+        dialogueLines: [`I bought ___ ${n.word} at the shop.`, 'It was not expensive.'],
+        cluePhrase: `${n.word} (คำนามเอกพจน์นับได้)`,
+        clueMeaningTh: 'ฟังเสียงแรกของคำนามหลังช่องว่างว่าเป็นเสียงสระหรือพยัญชนะ แล้วเลือกคำนำหน้านามให้เข้ากับเสียงนั้น',
+        options: [
+          { word: 'a', glossTh: 'ใช้นำหน้าคำนามเอกพจน์เสียงพยัญชนะ' },
+          { word: 'an', glossTh: 'ใช้นำหน้าคำนามเอกพจน์เสียงสระ' },
+          { word: 'many', glossTh: 'หลาย (ใช้กับพหูพจน์)' },
+          { word: 'some', glossTh: 'บ้าง (ใช้กับพหูพจน์/นับไม่ได้)' },
+        ],
+        correctIdx: n.vowel ? 1 : 0,
+        explanationTh: `${n.word} ขึ้นต้นด้วยเสียง${n.vowel ? 'สระ จึงใช้ "an"' : 'พยัญชนะ จึงใช้ "a"'}`,
+      });
+    } else if (kind === 4) {
+      const places = ['the library', 'the classroom', 'the hospital', 'the museum', 'the exam room', 'the temple', 'the cinema', 'the train', 'the meeting room', 'the nursery'];
+      const p = places[round % places.length];
+      push({
+        sceneLabelTh: `สถานที่: ${p}`,
+        dialogueLines: [`Please be quiet. You ___ make noise in ${p}.`, 'Other people are working.'],
+        cluePhrase: 'Please be quiet (กรุณาเงียบ)',
+        clueMeaningTh: 'ดูน้ำเสียงของประโยคแรกว่าเป็นคำขอร้องให้ทำ หรือห้ามทำ แล้วเลือกกริยาช่วยที่บอกข้อห้าม',
+        options: [
+          { word: 'must', glossTh: 'ต้อง (บังคับให้ทำ)' }, { word: 'can', glossTh: 'สามารถ' },
+          { word: "mustn't", glossTh: 'ห้าม (บังคับไม่ให้ทำ)' }, { word: 'will', glossTh: 'จะ (อนาคต)' },
+        ],
+        correctIdx: 2,
+        explanationTh: `ขอให้เงียบแปลว่าห้ามส่งเสียง จึงใช้ "mustn't"`,
+      });
+    } else {
+      const pairs = [
+        ['an elephant', 'a mouse', 'big'], ['a giraffe', 'a dog', 'tall'],
+        ['a plane', 'a bicycle', 'fast'], ['a whale', 'a fish', 'big'],
+        ['a mountain', 'a hill', 'high'], ['a truck', 'a car', 'heavy'],
+        ['a cheetah', 'a turtle', 'fast'], ['a bear', 'a rabbit', 'strong'], ['a river', 'a stream', 'long'], ['a building', 'a house', 'tall'],
+      ] as const;
+      const [a, b, adj] = pairs[round % pairs.length];
+      push({
+        sceneLabelTh: 'สถานที่: ห้องเรียนวิทยาศาสตร์',
+        dialogueLines: [`${a[0].toUpperCase()}${a.slice(1)} is ___ than ${b}.`, 'Look at the picture.'],
+        cluePhrase: `than (คำบอกการเปรียบเทียบ)`,
+        clueMeaningTh: 'เห็นคำว่า than หลังช่องว่าง แปลว่าเป็นการเปรียบเทียบสองสิ่ง รูปคำคุณศัพท์ต้องเปลี่ยนอย่างไร?',
+        options: [
+          { word: adj, glossTh: 'รูปปกติ ไม่เปรียบเทียบ' },
+          { word: `${adj}er`, glossTh: 'รูปเปรียบเทียบขั้นกว่า' },
+          { word: `${adj}est`, glossTh: 'รูปเปรียบเทียบขั้นสุด' },
+          { word: `most ${adj}`, glossTh: 'รูปขั้นสุดของคำยาว' },
+        ],
+        correctIdx: 1,
+        explanationTh: `เปรียบเทียบสองสิ่งและมี than ตามหลัง ใช้ขั้นกว่า "${adj}er than"`,
+      });
+    }
+  }
+  return out.slice(0, count).map((c, idx) => ({
+    ...c,
+    id: idx + 1,
+    titleTh: `ภารกิจ ${idx + 1}/${count} · เดาความหมายจากบริบท`,
+  }));
+}
+
 export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const SENTENCE_CHALLENGES = useMemo(() => buildSentenceChallenges(normalizeMissionCount(missionCount)), [missionCount]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [selectedBankIndices, setSelectedBankIndices] = useState<number[]>([]);
   const [clearedSet, setClearedSet] = useState<Set<number>>(() => new Set());
@@ -150,7 +440,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
           </div>
           <h3 className="mt-1 text-base sm:text-lg font-bold text-slate-900">{ch.titleTh}</h3>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-w-full max-h-32 overflow-y-auto">
           {SENTENCE_CHALLENGES.map((item, idx) => {
             const done = clearedSet.has(item.id);
             return (
@@ -350,7 +640,7 @@ interface TenseChallenge {
   explanationTh: string;
 }
 
-const TENSE_CHALLENGES: TenseChallenge[] = [
+const BASE_TENSE_CHALLENGES: TenseChallenge[] = [
   {
     id: 1,
     titleTh: 'ภารกิจ 1/3 · สังเกตคำบอกเวลาในประโยค',
@@ -398,8 +688,10 @@ const ZONE_META: Array<{ key: TimeZoneKey; labelEn: string; labelTh: string; cx:
 export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const TENSE_CHALLENGES = useMemo(() => buildTenseChallenges(normalizeMissionCount(missionCount)), [missionCount]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [selectedZone, setSelectedZone] = useState<TimeZoneKey>('now');
   const [selectedVerbIdx, setSelectedVerbIdx] = useState<number | null>(null);
@@ -468,7 +760,7 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
           </div>
           <h3 className="mt-1 text-base sm:text-lg font-bold text-slate-900">{ch.titleTh}</h3>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-w-full max-h-32 overflow-y-auto">
           {TENSE_CHALLENGES.map((item, idx) => {
             const done = clearedSet.has(item.id);
             return (
@@ -695,7 +987,7 @@ interface ContextChallenge {
   explanationTh: string;
 }
 
-const CONTEXT_CHALLENGES: ContextChallenge[] = [
+const BASE_CONTEXT_CHALLENGES: ContextChallenge[] = [
   {
     id: 1,
     titleTh: 'ภารกิจ 1/3 · ป้ายประกาศที่โรงเรียน',
@@ -758,8 +1050,10 @@ const CONTEXT_CHALLENGES: ContextChallenge[] = [
 export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
   saving,
+  missionCount,
   onCompleteLab,
 }) => {
+  const CONTEXT_CHALLENGES = useMemo(() => buildContextChallenges(normalizeMissionCount(missionCount)), [missionCount]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [clueInspected, setClueInspected] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
@@ -822,7 +1116,7 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
           </div>
           <h3 className="mt-1 text-base sm:text-lg font-bold text-slate-900">{ch.titleTh}</h3>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-w-full max-h-32 overflow-y-auto">
           {CONTEXT_CHALLENGES.map((item, idx) => {
             const done = clearedSet.has(item.id);
             return (

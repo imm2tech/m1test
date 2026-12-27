@@ -1,9 +1,9 @@
 /**
- * Deterministic 10 / 20 / 30 / 40 Question Generator for Math, Science, and English Fun Labs.
+ * Deterministic 10 / 20 / 30 / 40 / 50 Question Generator for Math, Science, and English Fun Labs.
  *
  * Pure TypeScript (zero DOM / Node imports) so BOTH Vite React client and Node 22 Express server
  * import this file to generate identical question sets from `(stageId, count, seed)` and perform
- * server-authoritative grading across 10, 20, 30, or 40 questions per stage.
+ * server-authoritative grading across 10, 20, 30, 40, or 50 questions per stage.
  */
 
 import {
@@ -22,7 +22,7 @@ import {
   type EnglishQuestStageId,
 } from './englishFunLabTypes.ts';
 
-export const FUN_LAB_QUESTION_COUNT_OPTIONS = [10, 20, 30, 40] as const;
+export const FUN_LAB_QUESTION_COUNT_OPTIONS = [10, 20, 30, 40, 50] as const;
 
 /** ด่านพิเศษ 6-10 ใช้ตัวสร้างโจทย์เสริมของด่านหลักหัวข้อเดียวกัน (6->1, 7->2, ..., 10->5) */
 function coreStageId<T extends string>(stageId: T): T {
@@ -34,7 +34,7 @@ export const DEFAULT_FUN_LAB_QUESTION_COUNT: FunLabQuestionCount = 10;
 
 export function normalizeFunLabQuestionCount(raw: unknown): FunLabQuestionCount {
   const n = Number(raw);
-  if (n === 10 || n === 20 || n === 30 || n === 40) return n;
+  if (n === 10 || n === 20 || n === 30 || n === 40 || n === 50) return n;
   return DEFAULT_FUN_LAB_QUESTION_COUNT;
 }
 
@@ -1455,11 +1455,11 @@ const P4_SCIENCE_SEEDS: Record<string, readonly P4Seed[]> = {
 
 /** [คำอังกฤษ, ความหมายไทย] — สร้างข้อถามความหมายทั้งสองทิศทาง */
 const P4_ENGLISH_WORDS: Record<string, readonly (readonly [string, string])[]> = {
-  stage_1: [['apple', 'แอปเปิล'], ['banana', 'กล้วย'], ['cat', 'แมว'], ['dog', 'สุนัข'], ['book', 'หนังสือ'], ['pencil', 'ดินสอ'], ['school', 'โรงเรียน'], ['house', 'บ้าน'], ['fish', 'ปลา'], ['bird', 'นก'], ['egg', 'ไข่'], ['milk', 'นม'], ['chair', 'เก้าอี้'], ['table', 'โต๊ะ'], ['bag', 'กระเป๋า'], ['shoe', 'รองเท้า'], ['hat', 'หมวก'], ['ball', 'ลูกบอล'], ['tree', 'ต้นไม้'], ['flower', 'ดอกไม้']],
-  stage_2: [['I', 'ฉัน'], ['you', 'คุณ'], ['he', 'เขา (ผู้ชาย)'], ['she', 'เธอ (ผู้หญิง)'], ['we', 'พวกเรา'], ['they', 'พวกเขา'], ['mother', 'แม่'], ['father', 'พ่อ'], ['sister', 'พี่สาว/น้องสาว'], ['brother', 'พี่ชาย/น้องชาย'], ['teacher', 'ครู'], ['friend', 'เพื่อน'], ['student', 'นักเรียน'], ['baby', 'ทารก'], ['grandmother', 'ยาย/ย่า'], ['grandfather', 'ตา/ปู่'], ['doctor', 'หมอ'], ['farmer', 'ชาวนา'], ['king', 'พระราชา'], ['queen', 'พระราชินี']],
-  stage_3: [['eat', 'กิน'], ['drink', 'ดื่ม'], ['sleep', 'นอนหลับ'], ['run', 'วิ่ง'], ['walk', 'เดิน'], ['swim', 'ว่ายน้ำ'], ['sing', 'ร้องเพลง'], ['dance', 'เต้นรำ'], ['read', 'อ่าน'], ['write', 'เขียน'], ['draw', 'วาดภาพ'], ['cook', 'ทำอาหาร'], ['play', 'เล่น'], ['jump', 'กระโดด'], ['sit', 'นั่ง'], ['stand', 'ยืน'], ['open', 'เปิด'], ['close', 'ปิด'], ['wash', 'ล้าง'], ['help', 'ช่วยเหลือ']],
-  stage_4: [['in', 'ใน'], ['on', 'บน'], ['under', 'ใต้'], ['behind', 'ข้างหลัง'], ['next to', 'ข้าง ๆ'], ['where', 'ที่ไหน'], ['what', 'อะไร'], ['who', 'ใคร'], ['how', 'อย่างไร'], ['when', 'เมื่อไร'], ['park', 'สวนสาธารณะ'], ['market', 'ตลาด'], ['hospital', 'โรงพยาบาล'], ['library', 'ห้องสมุด'], ['kitchen', 'ห้องครัว'], ['bedroom', 'ห้องนอน'], ['garden', 'สวน'], ['river', 'แม่น้ำ'], ['mountain', 'ภูเขา'], ['sea', 'ทะเล']],
-  stage_5: [['Good morning', 'สวัสดีตอนเช้า'], ['Good afternoon', 'สวัสดีตอนบ่าย'], ['Good night', 'ราตรีสวัสดิ์'], ['Thank you', 'ขอบคุณ'], ['Sorry', 'ขอโทษ'], ['Please', 'กรุณา'], ['Goodbye', 'ลาก่อน'], ['Welcome', 'ยินดีต้อนรับ'], ['Congratulations', 'ยินดีด้วย'], ['Good luck', 'โชคดี'], ['Excuse me', 'ขอโทษ/ขอทาง'], ['See you later', 'แล้วเจอกัน'], ['How are you', 'สบายดีไหม'], ['I am fine', 'ฉันสบายดี'], ['Sit down', 'นั่งลง'], ['Stand up', 'ลุกขึ้นยืน'], ['Open your book', 'เปิดหนังสือ'], ['Close your book', 'ปิดหนังสือ'], ['Be quiet', 'เงียบ ๆ'], ['Listen carefully', 'ฟังอย่างตั้งใจ']],
+  stage_1: [['apple', 'แอปเปิล'], ['banana', 'กล้วย'], ['cat', 'แมว'], ['dog', 'สุนัข'], ['book', 'หนังสือ'], ['pencil', 'ดินสอ'], ['school', 'โรงเรียน'], ['house', 'บ้าน'], ['fish', 'ปลา'], ['bird', 'นก'], ['egg', 'ไข่'], ['milk', 'นม'], ['chair', 'เก้าอี้'], ['table', 'โต๊ะ'], ['bag', 'กระเป๋า'], ['shoe', 'รองเท้า'], ['hat', 'หมวก'], ['ball', 'ลูกบอล'], ['tree', 'ต้นไม้'], ['flower', 'ดอกไม้'], ['sun', 'ดวงอาทิตย์'], ['moon', 'ดวงจันทร์'], ['star', 'ดาว'], ['rain', 'ฝน'], ['water', 'น้ำ']],
+  stage_2: [['I', 'ฉัน'], ['you', 'คุณ'], ['he', 'เขา (ผู้ชาย)'], ['she', 'เธอ (ผู้หญิง)'], ['we', 'พวกเรา'], ['they', 'พวกเขา'], ['mother', 'แม่'], ['father', 'พ่อ'], ['sister', 'พี่สาว/น้องสาว'], ['brother', 'พี่ชาย/น้องชาย'], ['teacher', 'ครู'], ['friend', 'เพื่อน'], ['student', 'นักเรียน'], ['baby', 'ทารก'], ['grandmother', 'ยาย/ย่า'], ['grandfather', 'ตา/ปู่'], ['doctor', 'หมอ'], ['farmer', 'ชาวนา'], ['king', 'พระราชา'], ['queen', 'พระราชินี'], ['nurse', 'พยาบาล'], ['policeman', 'ตำรวจ'], ['cook', 'พ่อครัว'], ['driver', 'คนขับรถ'], ['singer', 'นักร้อง']],
+  stage_3: [['eat', 'กิน'], ['drink', 'ดื่ม'], ['sleep', 'นอนหลับ'], ['run', 'วิ่ง'], ['walk', 'เดิน'], ['swim', 'ว่ายน้ำ'], ['sing', 'ร้องเพลง'], ['dance', 'เต้นรำ'], ['read', 'อ่าน'], ['write', 'เขียน'], ['draw', 'วาดภาพ'], ['cook', 'ทำอาหาร'], ['play', 'เล่น'], ['jump', 'กระโดด'], ['sit', 'นั่ง'], ['stand', 'ยืน'], ['open', 'เปิด'], ['close', 'ปิด'], ['wash', 'ล้าง'], ['help', 'ช่วยเหลือ'], ['climb', 'ปีน'], ['throw', 'ขว้าง'], ['catch', 'รับ/จับ'], ['kick', 'เตะ'], ['smile', 'ยิ้ม']],
+  stage_4: [['in', 'ใน'], ['on', 'บน'], ['under', 'ใต้'], ['behind', 'ข้างหลัง'], ['next to', 'ข้าง ๆ'], ['where', 'ที่ไหน'], ['what', 'อะไร'], ['who', 'ใคร'], ['how', 'อย่างไร'], ['when', 'เมื่อไร'], ['park', 'สวนสาธารณะ'], ['market', 'ตลาด'], ['hospital', 'โรงพยาบาล'], ['library', 'ห้องสมุด'], ['kitchen', 'ห้องครัว'], ['bedroom', 'ห้องนอน'], ['garden', 'สวน'], ['river', 'แม่น้ำ'], ['mountain', 'ภูเขา'], ['sea', 'ทะเล'], ['beach', 'ชายหาด'], ['forest', 'ป่า'], ['bridge', 'สะพาน'], ['road', 'ถนน'], ['village', 'หมู่บ้าน']],
+  stage_5: [['Good morning', 'สวัสดีตอนเช้า'], ['Good afternoon', 'สวัสดีตอนบ่าย'], ['Good night', 'ราตรีสวัสดิ์'], ['Thank you', 'ขอบคุณ'], ['Sorry', 'ขอโทษ'], ['Please', 'กรุณา'], ['Goodbye', 'ลาก่อน'], ['Welcome', 'ยินดีต้อนรับ'], ['Congratulations', 'ยินดีด้วย'], ['Good luck', 'โชคดี'], ['Excuse me', 'ขอโทษ/ขอทาง'], ['See you later', 'แล้วเจอกัน'], ['How are you', 'สบายดีไหม'], ['I am fine', 'ฉันสบายดี'], ['Sit down', 'นั่งลง'], ['Stand up', 'ลุกขึ้นยืน'], ['Open your book', 'เปิดหนังสือ'], ['Close your book', 'ปิดหนังสือ'], ['Be quiet', 'เงียบ ๆ'], ['Listen carefully', 'ฟังอย่างตั้งใจ'], ['Happy birthday', 'สุขสันต์วันเกิด'], ['Merry Christmas', 'สุขสันต์วันคริสต์มาส'], ['Happy New Year', 'สวัสดีปีใหม่'], ['Well done', 'ทำได้ดีมาก'], ['Try again', 'ลองอีกครั้ง']],
 };
 
 function generateP4EnglishExtra(coreStage: string, index: number, rng: () => number): P4RawQuestion {
@@ -2810,6 +2810,57 @@ export function buildScienceStageQuestions(
       result.push(candidate);
     }
   }
+
+  // ชุด 50 ข้อ: เติมข้อคำนวณวิทยาศาสตร์จากตัวเลขจริงเมื่อคลังเดิมหมด
+  let fIdx = 0;
+  while (result.length < count && fIdx < 400) {
+    const kind = fIdx % 3;
+    let promptTh = '';
+    let correct = '';
+    let wrongs: string[] = [];
+    let explanationTh = '';
+    if (kind === 0) {
+      const volume = 20 + (fIdx % 9) * 10;
+      const density = [0.5, 0.8, 1.0, 1.25, 1.5, 2.0][Math.floor(fIdx / 3) % 6]!;
+      const mass = Math.round(volume * density);
+      promptTh = `วัตถุมวล ${mass} กรัม ปริมาตร ${volume} ลูกบาศก์เซนติเมตร มีความหนาแน่นเท่าใด?`;
+      correct = `${density.toFixed(2)} กรัมต่อลูกบาศก์เซนติเมตร`;
+      wrongs = [`${(density + 0.5).toFixed(2)} กรัมต่อลูกบาศก์เซนติเมตร`, `${Math.max(0.1, density - 0.3).toFixed(2)} กรัมต่อลูกบาศก์เซนติเมตร`, `${(density * 2).toFixed(2)} กรัมต่อลูกบาศก์เซนติเมตร`];
+      explanationTh = `ความหนาแน่น = มวล ÷ ปริมาตร = ${mass} ÷ ${volume} = ${density.toFixed(2)} กรัมต่อลูกบาศก์เซนติเมตร`;
+    } else if (kind === 1) {
+      const time = 2 + (fIdx % 8);
+      const speed = 3 + (Math.floor(fIdx / 3) % 10);
+      const distance = time * speed;
+      promptTh = `รถของเล่นเคลื่อนที่ ${distance} เมตร ในเวลา ${time} วินาที มีอัตราเร็วเฉลี่ยเท่าใด?`;
+      correct = `${speed} เมตรต่อวินาที`;
+      wrongs = [`${speed + 2} เมตรต่อวินาที`, `${Math.max(1, speed - 1)} เมตรต่อวินาที`, `${speed * 2} เมตรต่อวินาที`];
+      explanationTh = `อัตราเร็ว = ระยะทาง ÷ เวลา = ${distance} ÷ ${time} = ${speed} เมตรต่อวินาที`;
+    } else {
+      const start = 20 + (fIdx % 15);
+      const rise = 5 + (Math.floor(fIdx / 3) % 20);
+      promptTh = `น้ำอุณหภูมิ ${start} องศาเซลเซียส ได้รับความร้อนจนอุณหภูมิเพิ่มขึ้น ${rise} องศาเซลเซียส อุณหภูมิสุดท้ายเป็นเท่าใด?`;
+      correct = `${start + rise} องศาเซลเซียส`;
+      wrongs = [`${start + rise + 5} องศาเซลเซียส`, `${Math.max(0, start - rise)} องศาเซลเซียส`, `${rise} องศาเซลเซียส`];
+      explanationTh = `อุณหภูมิสุดท้าย = ${start} + ${rise} = ${start + rise} องศาเซลเซียส`;
+    }
+    fIdx += 1;
+    if (seenPrompts.has(promptTh)) continue;
+    seenPrompts.add(promptTh);
+    const { choices, correctIndex } = buildUniqueChoices(rng, correct, wrongs);
+    result.push({
+      id: `sf_${stageId}_f_${fIdx}`,
+      promptTh,
+      visualCueTh: '🔬 โจทย์คำนวณวิทยาศาสตร์ ลองเขียนสูตรก่อนแทนตัวเลข',
+      choices,
+      correctIndex,
+      hints: [
+        'เขียนสูตรที่เกี่ยวข้องก่อน แล้วระบุว่าตัวเลขใดคือตัวตั้งและตัวหาร',
+        'แทนตัวเลขลงในสูตรโดยระวังหน่วยให้ตรงกัน',
+        'เหลือคำนวณขั้นสุดท้ายเอง แล้วเทียบตัวเลือกที่มีหน่วยถูกต้อง',
+      ],
+      explanationTh,
+    });
+  }
   return result;
 }
 
@@ -3853,6 +3904,51 @@ export function buildEnglishStageQuestions(
       seenPrompts.add(candidate.promptTh);
       result.push(candidate);
     }
+  }
+
+  // ชุด 50 ข้อ: เติมประโยคคำนำหน้านามจากชื่อและคำนามจริงเมื่อคลังเดิมหมด
+  const fallbackNames = ['Pim', 'Ton', 'Nok', 'Beam', 'Mali', 'Ken', 'Bow', 'Namo', 'Ploy', 'Suda', 'Arthit', 'Kanya'];
+  const fallbackNouns = [
+    { word: 'apple', article: 'an' }, { word: 'elephant', article: 'an' }, { word: 'umbrella', article: 'an' },
+    { word: 'egg', article: 'an' }, { word: 'island', article: 'an' }, { word: 'artist', article: 'an' },
+    { word: 'book', article: 'a' }, { word: 'bicycle', article: 'a' }, { word: 'hospital', article: 'a' },
+    { word: 'notebook', article: 'a' }, { word: 'pencil', article: 'a' }, { word: 'uniform', article: 'a' },
+  ];
+  let fIdx = 0;
+  while (result.length < count && fIdx < 400) {
+    const name = fallbackNames[fIdx % fallbackNames.length]!;
+    const noun = fallbackNouns[(fIdx * 5 + Math.floor(fIdx / fallbackNames.length)) % fallbackNouns.length]!;
+    const templates = [
+      `${name} saw ___ ${noun.word} yesterday.`,
+      `${name} bought ___ ${noun.word} at the market.`,
+      `${name} drew ___ ${noun.word} in art class.`,
+      `${name} found ___ ${noun.word} near the school.`,
+    ];
+    const sentence = templates[Math.floor(fIdx / (fallbackNames.length * 2)) % templates.length]!;
+    const promptTh = `เลือกคำนำหน้านามที่ถูกต้อง: "${sentence}"`;
+    fIdx += 1;
+    if (seenPrompts.has(promptTh)) continue;
+    seenPrompts.add(promptTh);
+    const { choices, correctIndex } = buildUniqueChoices(rng, noun.article, [
+      noun.article === 'a' ? 'an' : 'a',
+      'many',
+      'these',
+    ]);
+    result.push({
+      id: `ef_${stageId}_f_${fIdx}`,
+      stageId,
+      levelTag: 'ฝึกคล่อง',
+      promptTh,
+      visualCueTh: `ลองออกเสียง "${noun.word}" ช้า ๆ เสียงแรกเป็นเสียงสระหรือพยัญชนะ?`,
+      choices,
+      correctIndex: correctIndex as 0 | 1 | 2 | 3,
+      hints: [
+        `คำหลังช่องว่างคือ "${noun.word}" เป็นนามนับได้เอกพจน์หนึ่งสิ่ง ลองอ่านออกเสียงจริงก่อนเลือก`,
+        'เทียบเสียงแรกของคำนั้นกับเสียงสระทั้งห้าเสียงว่าเป็นกลุ่มเดียวกันหรือไม่',
+        'ตัดตัวเลือกบอกปริมาณและพหูพจน์ออก แล้วเลือกคำนำหน้าเอกพจน์ที่ตรงกับกลุ่มเสียงแรก',
+      ],
+      explanationTh: `${noun.word} ต้องใช้คำนำหน้านาม "${noun.article} ${noun.word}" ตามเสียงแรกของคำ`,
+    });
   }
   return result;
 }

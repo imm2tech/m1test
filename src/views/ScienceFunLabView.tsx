@@ -383,7 +383,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>3 ห้องทดลองภาพจริง</span>
               <span aria-hidden="true">·</span>
-              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40 ข้อ)</span>
+              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40/50 ข้อ)</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
@@ -536,6 +536,29 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
       {/* ==================== SECTION 1: 3 VISUAL SCIENCE LABS ==================== */}
       {sectionTab === 'visual_labs' && (
         <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <div>
+              <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
+              <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {selectedQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+            </div>
+            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setSelectedQuestionCount(cnt)}
+                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                    selectedQuestionCount === cnt
+                      ? 'bg-[#0F4C81] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {cnt} ข้อ
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid gap-3 md:grid-cols-3">
             {SCIENCE_VISUAL_LABS.map((lab) => {
               const passed = Boolean(progress.labs[lab.id]?.passed);
@@ -587,23 +610,26 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           {/* Active Visual Lab Sandbox */}
           <div className={integrityGuard.cancelled ? 'pointer-events-none select-none opacity-60' : 'select-none'}>
           {activeLabId === 'circuit_lab' && (
-            <CircuitScienceLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <CircuitScienceLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.circuit_lab?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'density_lab' && (
-            <DensityScienceLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <DensityScienceLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.density_lab?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'astronomy_lab' && (
-            <AstronomyScienceLab key={`lab-${activeLabId}-${labResetNonce}`}
+            <AstronomyScienceLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.astronomy_lab?.passed)}
               saving={savingLab}
+              missionCount={selectedQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}

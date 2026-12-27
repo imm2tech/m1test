@@ -377,7 +377,7 @@ export function createScienceFoundationRouter(
       }
       const challengesCleared = Math.max(
         0,
-        Math.min(20, Math.floor(Number(body.challengesCleared) || 0))
+        Math.min(50, Math.floor(Number(body.challengesCleared) || 0))
       );
       if (challengesCleared < 3) {
         return res.status(400).json({

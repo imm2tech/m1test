@@ -346,7 +346,7 @@ export function createMathFoundationRouter(
     if (!MATH_VISUAL_LAB_IDS.includes(labId)) {
       return res.status(400).json({ error: 'Invalid visual math lab ID' });
     }
-    const challengesCleared = Math.max(0, Math.min(20, Math.floor(Number(body.challengesCleared) || 0)));
+    const challengesCleared = Math.max(0, Math.min(50, Math.floor(Number(body.challengesCleared) || 0)));
     if (challengesCleared < 3) {
       return res.status(400).json({ error: 'ต้องผ่านครบทั้ง 3 โจทย์ทดลองในห้องนี้ก่อนจึงจะบันทึกผ่านด่านได้' });
     }
