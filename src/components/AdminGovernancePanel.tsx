@@ -26,6 +26,8 @@ import {
   GAME_MODE_TOGGLE_CATALOG,
   GameGradeKey,
   GameModeToggleKey,
+  countEnabledGameModes,
+  gameModesEqual,
   getGradeThaiLabel,
   getRecommendedModesForGrade,
   normalizeEnabledGameModes,
@@ -123,6 +125,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [overrideGrade, setOverrideGrade] = useState<'P4' | 'P5' | 'P6'>('P6');
 
+  const [savedGameSettingsJson, setSavedGameSettingsJson] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [offlineCode, setOfflineCode] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -140,13 +143,20 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         adminGetSpeedAlertsApi(),
         adminGetCurfewUnlocksApi(),
       ]);
-      setSettings({
+      const loadedSettings: GovernanceSettingsDto = {
         ...statusRes.gate.settings,
         onetExamDateP6: statusRes.gate.settings.onetExamDateP6 ?? '2027-01-30',
         enabledGameModes: normalizeEnabledGameModes(statusRes.gate.settings.enabledGameModes),
         gradeGamePolicies: normalizeGradeGamePolicies(statusRes.gate.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(statusRes.gate.settings.antiGuessingPolicy),
-      });
+      };
+      setSettings(loadedSettings);
+      setSavedGameSettingsJson(
+        JSON.stringify({
+          enabledGameModes: loadedSettings.enabledGameModes,
+          gradeGamePolicies: loadedSettings.gradeGamePolicies,
+        })
+      );
       setAnnouncements(annRes.announcements);
       const sysSettings = await getSystemSettingsFirestore().catch(() => null);
       if (sysSettings) setPretestVenues(normalizePretestVenues(sysSettings.pretestVenues ?? []));
@@ -184,6 +194,10 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
             (item) => enabledGameModes[item.key] && activeGradePolicy!.modes[item.key]
           ).length
         : 0;
+  const gameSettingsDirty =
+    savedGameSettingsJson !== null &&
+    savedGameSettingsJson !==
+      JSON.stringify({ enabledGameModes, gradeGamePolicies });
   const antiGuessingPolicy = normalizeAntiGuessingPolicy(settings.antiGuessingPolicy);
   const activeAntiGuessPreset = detectAntiGuessingPreset(antiGuessingPolicy);
 
@@ -266,33 +280,81 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     });
   };
 
-  const handleSaveSettings = async (customNotice?: string) => {
+  const saveSettings = async (
+    nextSettings: GovernanceSettingsDto,
+    customNotice?: string
+  ): Promise<GovernanceSettingsDto | null> => {
     setBusy(true);
     setNotice(null);
     setErrorMsg(null);
     try {
       const res = await updateGovernanceSettingsApi({
-        ...settings,
-        enabledGameModes: normalizeEnabledGameModes(settings.enabledGameModes),
-        gradeGamePolicies: normalizeGradeGamePolicies(settings.gradeGamePolicies),
-        antiGuessingPolicy: normalizeAntiGuessingPolicy(settings.antiGuessingPolicy),
+        ...nextSettings,
+        enabledGameModes: normalizeEnabledGameModes(nextSettings.enabledGameModes),
+        gradeGamePolicies: normalizeGradeGamePolicies(nextSettings.gradeGamePolicies),
+        antiGuessingPolicy: normalizeAntiGuessingPolicy(nextSettings.antiGuessingPolicy),
       });
-      setSettings({
+      const savedSettings: GovernanceSettingsDto = {
         ...res.settings,
-        onetExamDateP6: res.settings.onetExamDateP6 ?? settings.onetExamDateP6,
+        onetExamDateP6: res.settings.onetExamDateP6 ?? nextSettings.onetExamDateP6,
         enabledGameModes: normalizeEnabledGameModes(res.settings.enabledGameModes),
         gradeGamePolicies: normalizeGradeGamePolicies(res.settings.gradeGamePolicies),
         antiGuessingPolicy: normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy),
-      });
+      };
+      // Always render counts/switches from the server-saved values so the
+      // header, grade tabs, switches and student view cannot drift apart.
+      setSettings(savedSettings);
+      setSavedGameSettingsJson(
+        JSON.stringify({
+          enabledGameModes: savedSettings.enabledGameModes,
+          gradeGamePolicies: savedSettings.gradeGamePolicies,
+        })
+      );
       setNotice(
         customNotice ??
           'บันทึกวันสอบ O-NET ป.6 วันสอบเข้า ม.1 นโยบาย Daily Pretest / เคอร์ฟิว ระบบป้องกันการเดาสุ่ม และโหมดเกมรายระดับชั้นเรียบร้อยแล้ว'
       );
+      return savedSettings;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'บันทึกตั้งค่าไม่สำเร็จ');
+      return null;
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSaveSettings = async (customNotice?: string) => {
+    await saveSettings(settings, customNotice);
+  };
+
+  // Recommended preset: apply AND save in one press. Previously it only
+  // changed local state, so tab counts looked applied while students still
+  // saw the old saved policy until the separate save button was pressed.
+  const handleApplyRecommendedForGrade = async (grade: GameGradeKey) => {
+    const recommendedModes = getRecommendedModesForGrade(grade);
+    const policies = normalizeGradeGamePolicies(settings.gradeGamePolicies);
+    const nextSettings: GovernanceSettingsDto = {
+      ...settings,
+      gradeGamePolicies: {
+        ...policies,
+        [grade]: { ...policies[grade], enabled: true, modes: recommendedModes },
+      },
+    };
+    setSettings(nextSettings);
+    const saved = await saveSettings(nextSettings);
+    if (!saved) return;
+    const savedGlobal = normalizeEnabledGameModes(saved.enabledGameModes);
+    const savedPolicy = normalizeGradeGamePolicies(saved.gradeGamePolicies)[grade];
+    const effectiveCount = savedPolicy.enabled
+      ? GAME_MODE_TOGGLE_CATALOG.filter((m) => savedGlobal[m.key] && savedPolicy.modes[m.key])
+          .length
+      : 0;
+    const recommendedCount = countEnabledGameModes(recommendedModes);
+    setNotice(
+      effectiveCount === recommendedCount
+        ? `ใช้ชุดแนะนำชั้น ${getGradeThaiLabel(grade)} และบันทึกแล้ว เปิดให้เล่นจริง ${effectiveCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด`
+        : `ใช้ชุดแนะนำชั้น ${getGradeThaiLabel(grade)} (${recommendedCount} โหมด) และบันทึกแล้ว แต่เปิดให้เล่นจริง ${effectiveCount}/${GAME_MODE_TOGGLE_CATALOG.length} โหมด เพราะบางโหมดถูกปิดไว้ในแท็บทั้งระบบ`
+    );
   };
 
   const handleSavePretestVenues = async (nextVenues: PretestVenue[]): Promise<boolean> => {
@@ -710,6 +772,11 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
                 ? `ภาพรวมทั้งระบบเปิดอยู่ ${enabledGameModeCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · หากปิดโหมดในแท็บทั้งระบบจะซ่อนจากทุกชั้นเรียน`
                 : `ระดับชั้น ${getGradeThaiLabel(gameControlScope)} เปิดให้เล่นได้จริง ${activeScopeEffectiveCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · ลำดับสิทธิ์: ปิดทั้งระบบ → กำหนดรายคน → นโยบายรายชั้น → ค่าทั้งระบบ`}
             </p>
+            {gameSettingsDirty && (
+              <p className="mt-1 text-xs font-bold text-amber-700">
+                มีการเปลี่ยนแปลงโหมดเกมที่ยังไม่บันทึก ตัวเลขด้านบนเป็นค่าที่กำลังแก้ เด็กยังเห็นค่าที่บันทึกไว้เดิมจนกว่าจะกดบันทึกด้านล่าง (ปุ่มชุดแนะนำบันทึกทันที)
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
             <button
@@ -812,13 +879,19 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={() => {
-                handlePatchActiveGradePolicy({ enabled: true });
-                handleSetScopeGameModes(getRecommendedModesForGrade(gameControlScope));
-              }}
+              onClick={() => void handleApplyRecommendedForGrade(gameControlScope)}
               className="inline-flex min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
             >
-              ใช้ชุดแนะนำสำหรับชั้น {getGradeThaiLabel(gameControlScope)}
+              ใช้ชุดแนะนำสำหรับชั้น {getGradeThaiLabel(gameControlScope)} (
+              {countEnabledGameModes(getRecommendedModesForGrade(gameControlScope))} โหมด)
+              {activeGradePolicy?.enabled &&
+              gameModesEqual(
+                activeGradePolicy.modes,
+                getRecommendedModesForGrade(gameControlScope)
+              )
+                ? ' · ใช้อยู่แล้ว'
+                : ''}
+              {' · กดแล้วบันทึกทันที'}
             </button>
           )}
           <button
@@ -922,7 +995,13 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
                           ) : (
                             <ToggleLeft className="h-4 w-4 text-slate-400" aria-hidden="true" />
                           )}
-                          {isOn ? 'เปิดใช้งาน' : 'ปิดซ่อน'}
+                          {isGloballyOff
+                            ? isOn
+                              ? 'เปิดรายชั้น · ปิดทั้งระบบ'
+                              : 'ปิดซ่อน'
+                            : isOn
+                              ? 'เปิดใช้งาน'
+                              : 'ปิดซ่อน'}
                         </button>
                       </div>
                     );

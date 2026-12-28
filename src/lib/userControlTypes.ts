@@ -23,6 +23,11 @@ import type {
   GradeGamePolicyMap,
 } from './gameModeToggles.ts';
 
+const ALL_OFF_FALLBACK: EnabledGameModesMap = GAME_MODE_TOGGLE_KEYS.reduce((acc, k) => {
+  acc[k] = false;
+  return acc;
+}, {} as EnabledGameModesMap);
+
 export type UserLockScope = 'NONE' | 'GAME_ONLY' | 'FULL_APP';
 export type UserAlertSeverity = 'info' | 'warning' | 'urgent';
 export type ForceRefreshMode = 'safe_after_exam' | 'immediate_all';
@@ -436,7 +441,17 @@ export function resolveEffectiveGameAccess(params: {
   }
 
   if (userControl?.useCustomGameAccess) {
-    const customModes = normalizeEnabledGameModes(userControl.allowedGameModes, globalModes);
+    // Priority: a mode switched off globally stays off for everyone,
+    // including per-user custom overrides.
+    const normalizedGlobalForCustom = normalizeEnabledGameModes(
+      globalModes,
+      DEFAULT_ENABLED_GAME_MODES
+    );
+    const customRaw = normalizeEnabledGameModes(userControl.allowedGameModes, ALL_OFF_FALLBACK);
+    const customModes = GAME_MODE_TOGGLE_KEYS.reduce((acc, k) => {
+      acc[k] = Boolean(normalizedGlobalForCustom[k] && customRaw[k]);
+      return acc;
+    }, {} as EnabledGameModesMap);
     const enabledCount = GAME_MODE_TOGGLE_KEYS.filter((k) => customModes[k]).length;
     return {
       gameArenaAllowed: enabledCount > 0,

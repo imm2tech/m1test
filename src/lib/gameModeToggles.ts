@@ -269,9 +269,22 @@ export const RECOMMENDED_P5_GAME_MODES: EnabledGameModesMap = {
   cloud: true,
 };
 
+/**
+ * Recommended P.6 preset near the entrance exam: core exam modes only (6),
+ * not all 16 arcade modes. Applied only when an admin presses the preset
+ * button; existing admin-chosen P.6 policies are never rewritten silently.
+ */
 export const RECOMMENDED_P6_GAME_MODES: EnabledGameModesMap = {
-  ...DEFAULT_ENABLED_GAME_MODES,
+  ...CORE_EXAM_ONLY_GAME_MODES,
 };
+
+export function countEnabledGameModes(modes: EnabledGameModesMap): number {
+  return GAME_MODE_TOGGLE_KEYS.filter((key) => modes[key]).length;
+}
+
+export function gameModesEqual(a: EnabledGameModesMap, b: EnabledGameModesMap): boolean {
+  return GAME_MODE_TOGGLE_KEYS.every((key) => Boolean(a[key]) === Boolean(b[key]));
+}
 
 export type GameGradeKey = 'P4' | 'P5' | 'P6';
 
