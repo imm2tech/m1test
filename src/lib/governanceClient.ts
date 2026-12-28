@@ -15,6 +15,7 @@ export interface GovernanceSettingsDto {
   curfewStartHour: number;
   enabledGameModes?: EnabledGameModesMap;
   gradeGamePolicies?: GradeGamePolicyMap;
+  gameArenaSystemCeilingMigrationVersion?: number;
   antiGuessingPolicy?: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;

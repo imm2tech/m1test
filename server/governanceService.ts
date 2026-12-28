@@ -25,7 +25,9 @@ import {
   DEFAULT_GRADE_GAME_POLICIES,
   type EnabledGameModesMap,
   type GradeGamePolicyMap,
+  GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION,
   getGradeThaiLabel,
+  migrateGameArenaSystemCeilingOnce,
   normalizeEnabledGameModes,
   normalizeGradeGamePolicies,
 } from '../src/lib/gameModeToggles.ts';
@@ -121,6 +123,7 @@ export interface SystemGovernanceSettings {
   curfewStartHour: number;
   enabledGameModes: EnabledGameModesMap;
   gradeGamePolicies: GradeGamePolicyMap;
+  gameArenaSystemCeilingMigrationVersion: number;
   antiGuessingPolicy: AntiGuessingPolicy;
   updatedBy?: string | null;
   updatedAt?: string | null;
@@ -137,8 +140,26 @@ export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   curfewStartHour: 20,
   enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
   gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
+  gameArenaSystemCeilingMigrationVersion: GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION,
   antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
 };
+
+function persistGovernanceSettings(
+  db: DatabaseSync,
+  settings: SystemGovernanceSettings,
+  updatedBy: string,
+  updatedAt: string
+): void {
+  const { updatedBy: _ignoredBy, updatedAt: _ignoredAt, ...stored } = settings;
+  db.prepare(`
+    INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+    VALUES ('governance', ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(JSON.stringify(stored), updatedBy, updatedAt);
+}
 
 export function getBangkokClockInfo(now: Date = new Date()): {
   bangkokDate: string;
@@ -166,12 +187,13 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
       ...DEFAULT_GOVERNANCE_SETTINGS,
       enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
       gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
+      gameArenaSystemCeilingMigrationVersion: GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION,
       antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     };
   }
   try {
     const parsed = JSON.parse(row.value_json) as Partial<SystemGovernanceSettings>;
-    return {
+    const parsedSettings: SystemGovernanceSettings = {
       m1ExamDateP6: normalizeCalendarDateYmd(
         // ค่าเดิม 2027-03-20 ไม่ตรงรอบจริง ถือเป็นค่าเริ่มต้นเก่า ใช้รอบทั่วไป 27 มี.ค. แทน
         parsed.m1ExamDateP6 === '2027-03-20' ? null : parsed.m1ExamDateP6,
@@ -207,6 +229,8 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
         parsed.gradeGamePolicies,
         DEFAULT_GRADE_GAME_POLICIES
       ),
+      gameArenaSystemCeilingMigrationVersion:
+        Number(parsed.gameArenaSystemCeilingMigrationVersion) || 0,
       antiGuessingPolicy: normalizeAntiGuessingPolicy(
         parsed.antiGuessingPolicy,
         DEFAULT_ANTI_GUESSING_POLICY
@@ -214,11 +238,32 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
       updatedBy: row.updated_by,
       updatedAt: row.updated_at,
     };
+    // Owner-approved one-time migration: open the system ceiling to 16/16
+    // so per-grade policies control play. Grade/user policies untouched.
+    // The persisted version marker prevents reopening after an admin
+    // deliberately lowers the ceiling again.
+    const { migrated, ...migratedSettings } =
+      migrateGameArenaSystemCeilingOnce(parsedSettings);
+    if (migrated) {
+      try {
+        persistGovernanceSettings(
+          db,
+          migratedSettings,
+          row.updated_by || 'system-migration',
+          new Date().toISOString()
+        );
+      } catch {
+        // Still serve the migrated ceiling for this request; the next
+        // successful settings write persists the marker.
+      }
+    }
+    return migratedSettings;
   } catch {
     return {
       ...DEFAULT_GOVERNANCE_SETTINGS,
       enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
       gradeGamePolicies: normalizeGradeGamePolicies(DEFAULT_GRADE_GAME_POLICIES),
+      gameArenaSystemCeilingMigrationVersion: GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION,
       antiGuessingPolicy: { ...DEFAULT_ANTI_GUESSING_POLICY },
     };
   }
@@ -267,6 +312,12 @@ export function updateSystemSettings(
       patch.gradeGamePolicies !== undefined
         ? normalizeGradeGamePolicies(patch.gradeGamePolicies, current.gradeGamePolicies)
         : current.gradeGamePolicies,
+    // Marker is server-owned: a client patch can never downgrade it, so a
+    // ceiling an admin lowers after the migration stays lowered.
+    gameArenaSystemCeilingMigrationVersion: Math.max(
+      current.gameArenaSystemCeilingMigrationVersion || 0,
+      GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION
+    ),
     antiGuessingPolicy:
       patch.antiGuessingPolicy !== undefined
         ? normalizeAntiGuessingPolicy(patch.antiGuessingPolicy, current.antiGuessingPolicy)
@@ -274,14 +325,7 @@ export function updateSystemSettings(
   };
 
   const nowIso = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO system_settings (key, value_json, updated_by, updated_at)
-    VALUES ('governance', ?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value_json = excluded.value_json,
-      updated_by = excluded.updated_by,
-      updated_at = excluded.updated_at
-  `).run(JSON.stringify(next), updatedBy, nowIso);
+  persistGovernanceSettings(db, next, updatedBy, nowIso);
 
   return { ...next, updatedBy, updatedAt: nowIso };
 }

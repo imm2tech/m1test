@@ -282,6 +282,43 @@ export function countEnabledGameModes(modes: EnabledGameModesMap): number {
   return GAME_MODE_TOGGLE_KEYS.filter((key) => modes[key]).length;
 }
 
+/** Modes a grade can actually play: grade policy intersected with the system ceiling. */
+export function countEffectiveGameModes(
+  systemCeilingModes: EnabledGameModesMap,
+  gradeModes: EnabledGameModesMap
+): number {
+  return GAME_MODE_TOGGLE_KEYS.filter((key) => systemCeilingModes[key] && gradeModes[key]).length;
+}
+
+/**
+ * One-time migration marker (28 Dec 2026, owner-approved): raise the
+ * system-wide Game Arena ceiling to all 16 modes so per-grade policies
+ * (P.4 8 / P.5 13 / P.6 6 recommended) decide what each grade plays.
+ * Runs exactly once; afterwards an admin may lower the ceiling again and
+ * it will never be reopened automatically.
+ */
+export const GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION = 1;
+
+export function migrateGameArenaSystemCeilingOnce<T extends {
+  enabledGameModes: EnabledGameModesMap;
+  gradeGamePolicies: GradeGamePolicyMap;
+  gameArenaSystemCeilingMigrationVersion?: number | null;
+}>(settings: T): T & { gameArenaSystemCeilingMigrationVersion: number; migrated: boolean } {
+  const marker = Number(settings.gameArenaSystemCeilingMigrationVersion) || 0;
+  if (marker >= GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION) {
+    return { ...settings, gameArenaSystemCeilingMigrationVersion: marker, migrated: false };
+  }
+  return {
+    ...settings,
+    // Only the system ceiling changes; grade policies (and per-user
+    // overrides, stored elsewhere) are returned untouched.
+    enabledGameModes: { ...DEFAULT_ENABLED_GAME_MODES },
+    gradeGamePolicies: settings.gradeGamePolicies,
+    gameArenaSystemCeilingMigrationVersion: GAME_ARENA_SYSTEM_CEILING_MIGRATION_VERSION,
+    migrated: true,
+  };
+}
+
 export function gameModesEqual(a: EnabledGameModesMap, b: EnabledGameModesMap): boolean {
   return GAME_MODE_TOGGLE_KEYS.every((key) => Boolean(a[key]) === Boolean(b[key]));
 }

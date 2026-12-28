@@ -26,6 +26,7 @@ import {
   GAME_MODE_TOGGLE_CATALOG,
   GameGradeKey,
   GameModeToggleKey,
+  countEffectiveGameModes,
   countEnabledGameModes,
   gameModesEqual,
   getGradeThaiLabel,
@@ -186,14 +187,20 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     gameControlScope === 'GLOBAL' ? null : gradeGamePolicies[gameControlScope];
   const activeScopeModes =
     gameControlScope === 'GLOBAL' ? enabledGameModes : activeGradePolicy!.modes;
+  const activeScopeConfiguredCount =
+    gameControlScope === 'GLOBAL'
+      ? enabledGameModeCount
+      : countEnabledGameModes(activeGradePolicy!.modes);
   const activeScopeEffectiveCount =
     gameControlScope === 'GLOBAL'
       ? enabledGameModeCount
       : activeGradePolicy!.enabled
-        ? GAME_MODE_TOGGLE_CATALOG.filter(
-            (item) => enabledGameModes[item.key] && activeGradePolicy!.modes[item.key]
-          ).length
+        ? countEffectiveGameModes(enabledGameModes, activeGradePolicy!.modes)
         : 0;
+  const activeScopeCeilingBlockedCount =
+    gameControlScope !== 'GLOBAL' && activeGradePolicy!.enabled
+      ? Math.max(0, activeScopeConfiguredCount - activeScopeEffectiveCount)
+      : 0;
   const gameSettingsDirty =
     savedGameSettingsJson !== null &&
     savedGameSettingsJson !==
@@ -769,9 +776,17 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
             </h4>
             <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
               {gameControlScope === 'GLOBAL'
-                ? `ภาพรวมทั้งระบบเปิดอยู่ ${enabledGameModeCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · หากปิดโหมดในแท็บทั้งระบบจะซ่อนจากทุกชั้นเรียน`
-                : `ระดับชั้น ${getGradeThaiLabel(gameControlScope)} เปิดให้เล่นได้จริง ${activeScopeEffectiveCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · ลำดับสิทธิ์: ปิดทั้งระบบ → กำหนดรายคน → นโยบายรายชั้น → ค่าทั้งระบบ`}
+                ? `เพดานทั้งระบบ ${enabledGameModeCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · รายชั้นคุมเองภายในเพดานนี้ หากปิดโหมดที่ทั้งระบบจะซ่อนจากทุกชั้นเรียน`
+                : `ระดับชั้น ${getGradeThaiLabel(gameControlScope)} ตั้งรายชั้น ${activeScopeConfiguredCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · เพดานทั้งระบบ ${enabledGameModeCount} / ${GAME_MODE_TOGGLE_CATALOG.length} · เล่นได้จริง ${activeScopeEffectiveCount} / ${GAME_MODE_TOGGLE_CATALOG.length} โหมด · ลำดับสิทธิ์: ปิดทั้งระบบ → กำหนดรายคน → นโยบายรายชั้น → ค่าทั้งระบบ`}
             </p>
+            {activeScopeCeilingBlockedCount > 0 && (
+              <p className="mt-1 text-xs font-bold text-amber-700">
+                ⚠️ เพดานทั้งระบบต่ำกว่าที่ตั้งรายชั้น {activeScopeCeilingBlockedCount} โหมด
+                ชั้นนี้จึงเล่นได้จริงเพียง {activeScopeEffectiveCount} /{' '}
+                {GAME_MODE_TOGGLE_CATALOG.length} โหมด (ตั้งรายชั้นไว้{' '}
+                {activeScopeConfiguredCount} โหมด) ต้องเปิดเพิ่มที่แท็บทั้งระบบก่อน
+              </p>
+            )}
             {gameSettingsDirty && (
               <p className="mt-1 text-xs font-bold text-amber-700">
                 มีการเปลี่ยนแปลงโหมดเกมที่ยังไม่บันทึก ตัวเลขด้านบนเป็นค่าที่กำลังแก้ เด็กยังเห็นค่าที่บันทึกไว้เดิมจนกว่าจะกดบันทึกด้านล่าง (ปุ่มชุดแนะนำบันทึกทันที)
@@ -793,8 +808,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
             {GAME_GRADE_KEYS.map((grade) => {
               const policy = gradeGamePolicies[grade];
               const effectiveCount = policy.enabled
-                ? GAME_MODE_TOGGLE_CATALOG.filter((m) => enabledGameModes[m.key] && policy.modes[m.key])
-                    .length
+                ? countEffectiveGameModes(enabledGameModes, policy.modes)
                 : 0;
               const isSelected = gameControlScope === grade;
               return (
@@ -889,7 +903,9 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
                 activeGradePolicy.modes,
                 getRecommendedModesForGrade(gameControlScope)
               )
-                ? ' · ใช้อยู่แล้ว'
+                ? activeScopeCeilingBlockedCount > 0
+                  ? ` · ตั้งชุดแนะนำแล้ว แต่เล่นจริง ${activeScopeEffectiveCount}/${GAME_MODE_TOGGLE_CATALOG.length} เพราะเพดานทั้งระบบ`
+                  : ' · ใช้อยู่แล้ว'
                 : ''}
               {' · กดแล้วบันทึกทันที'}
             </button>
