@@ -126,6 +126,7 @@ import {
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
+import { canUseCrossGradeInvite } from '../lib/crossGradeDuel';
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -551,6 +552,18 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     ]
   );
   const enabledGameModes = effectiveGameAccess.enabledModes;
+  const crossGradeInviteAllowed = canUseCrossGradeInvite({
+    role: userRole,
+    globalMultiplayerEnabled: Boolean(globalEnabledGameModes.multiplayer),
+    systemLocked: liveGlobalControl?.systemLocked,
+    globalGameKillSwitch: liveGlobalControl?.globalGameKillSwitch,
+    userLockScope: liveUserControl?.lockScope,
+    userGameArenaEnabled: liveUserControl?.gameArenaEnabled,
+    userCustomAccess: liveUserControl?.useCustomGameAccess,
+    userCustomMultiplayerEnabled: liveUserControl?.allowedGameModes.multiplayer,
+    gradeArenaEnabled: gradeGamePolicies[currentGrade]?.enabled !== false,
+  });
+  const multiplayerTabVisible = enabledGameModes.multiplayer || crossGradeInviteAllowed;
   const activeGameGoal = useMemo(
     () => normalizeUserGameGoalConfig(liveUserControl?.gameGoal ?? DEFAULT_USER_GAME_GOAL),
     [liveUserControl?.gameGoal]
@@ -4492,7 +4505,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             {(
               [
                 { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
-                { key: 'multiplayer', label: 'ดวลสด · 30 คน · บอส AI', icon: Users },
+                {
+                  key: 'multiplayer',
+                  label: enabledGameModes.multiplayer
+                    ? 'ดวลสด · 30 คน · บอส AI'
+                    : 'ดวลข้ามชั้น (ห้องเชิญ)',
+                  icon: Users,
+                },
                 { key: 'tower', label: 'หอคอยข้อสอบ', icon: Castle },
                 { key: 'match', label: 'จับคู่ศัพท์-สูตร', icon: Layers },
                 { key: 'bomb', label: 'เช็กข้อลวง ถูก-ผิด', icon: ShieldAlert },
@@ -4509,7 +4528,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 { key: 'cloud', label: 'เมืองเมฆาสายฟ้า', icon: Wind },
               ] as const
             )
-              .filter((tab) => enabledGameModes[tab.key])
+              .filter((tab) => tab.key === 'multiplayer' ? multiplayerTabVisible : enabledGameModes[tab.key])
               .map((tab) => {
                 const Icon = tab.icon;
                 const active = hubTab === tab.key;
@@ -5208,10 +5227,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB: REAL-TIME MULTIPLAYER ARENA (PvP 1v1, 30p Tournament, 2v2, 4-Tier AI Boss) */}
-      {hubTab === 'multiplayer' && enabledGameModes.multiplayer && (
+      {hubTab === 'multiplayer' && multiplayerTabVisible && (
         <MultiplayerArenaPanel
           currentUserId={userId}
           defaultGradeLevel={currentGrade}
+          crossGradeInviteOnly={!enabledGameModes.multiplayer}
         />
       )}
 

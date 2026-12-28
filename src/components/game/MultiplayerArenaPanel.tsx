@@ -28,13 +28,18 @@ import {
   getMultiplayerRoomApi,
   joinMultiplayerRoomApi,
   listMultiplayerRoomsApi,
+  readyMultiplayerRoomApi,
+  reportMultiplayerIntegrityApi,
   startMultiplayerRoomApi,
 } from '../../lib/governanceClient';
+import { crossGradeHandicapFor } from '../../lib/crossGradeDuel';
 import { playCorrectChime, playVictoryFanfare, playWrongBuzz } from '../../lib/gameSoundFx';
 
 interface MultiplayerArenaPanelProps {
   currentUserId: string;
   defaultGradeLevel?: GradeLevel;
+  /** True when grade policy hides regular live duel but invite rooms are allowed. */
+  crossGradeInviteOnly?: boolean;
 }
 
 const MODE_OPTIONS: Array<{
@@ -48,6 +53,12 @@ const MODE_OPTIONS: Array<{
     titleTh: 'ดวล 1v1 ด้วยรหัสห้อง 6 ตัว',
     descTh: 'สร้างห้องรับรหัส 6 ตัว ชวนเพื่อนเข้ามาแข่งตอบไว 20 วินาที/ข้อ (100 + โบนัสความเร็ว)',
     badgeTh: '2 คน',
+  },
+  {
+    id: 'cross_grade_duel',
+    titleTh: 'ดวลข้ามชั้นแบบปรับแต้มต่อ',
+    descTh: 'ห้องเชิญด้วยรหัส 6 ตัว โจทย์ตรงชั้นของแต่ละคน ชั้นเล็กได้เวลามากกว่า หัวใจเสริม และคะแนนต่อข้อสูงกว่า',
+    badgeTh: 'เชิญเท่านั้น · 2 คน',
   },
   {
     id: 'classroom_tournament',
@@ -78,10 +89,14 @@ const AI_TIERS: Array<{ id: AiBossTier; labelTh: string; hp: string }> = [
 
 export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
   currentUserId,
+  defaultGradeLevel = 'P6',
+  crossGradeInviteOnly = false,
 }) => {
-  const [selectedMode, setSelectedMode] = useState<MultiplayerMode>('pvp_1v1');
+  const [selectedMode, setSelectedMode] = useState<MultiplayerMode>(
+    crossGradeInviteOnly ? 'cross_grade_duel' : 'pvp_1v1'
+  );
   const [subject, setSubject] = useState<SubjectKey | 'all'>('all');
-  const gradeLevel = 'P6' as const;
+  const gradeLevel = defaultGradeLevel;
   const [questionCount, setQuestionCount] = useState<number>(8);
   const [aiTier, setAiTier] = useState<AiBossTier>('fighter');
   const [joinCode, setJoinCode] = useState('');
@@ -106,15 +121,19 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastFeedback, setLastFeedback] = useState<{
     isCorrect: boolean;
-    correctIndex: number;
+    revealed: boolean;
+    correctIndex: number | null;
     explanation: string;
     pointsDelta: number;
     speedFlagged: boolean;
   } | null>(null);
+  const [integrityWarning, setIntegrityWarning] = useState<string | null>(null);
   const [displayRemainingSec, setDisplayRemainingSec] = useState<number>(20);
 
   const wsRef = useRef<WebSocket | null>(null);
   const lastFinishedCodeRef = useRef<string>('');
+  const choiceClickTimesRef = useRef<number[]>([]);
+  const lastAwayReportRef = useRef<number>(0);
 
   const refreshLobbyLists = useCallback(async () => {
     try {
@@ -216,6 +235,51 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
     return () => window.clearInterval(t);
   }, [room?.code, room?.status, room?.currentIndex, room?.timeRemainingMs]);
 
+  // Cross-grade integrity: tab switches and rapid choice clicking are
+  // reported to the server, which warns first and cancels over the limit.
+  useEffect(() => {
+    if (!room || room.mode !== 'cross_grade_duel' || room.status !== 'playing') return;
+    const code = room.code;
+    const reportAway = () => {
+      const now = Date.now();
+      if (now - lastAwayReportRef.current < 2500) return;
+      lastAwayReportRef.current = now;
+      void reportMultiplayerIntegrityApi(code, 'tab_switch')
+        .then((res) => {
+          setRoom(res.room);
+          if (res.warningTh) setIntegrityWarning(res.warningTh);
+        })
+        .catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.hidden) reportAway();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', reportAway);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', reportAway);
+    };
+  }, [room?.code, room?.mode, room?.status]);
+
+  const recordChoiceClick = () => {
+    if (!room || room.mode !== 'cross_grade_duel' || room.status !== 'playing') return;
+    const now = Date.now();
+    choiceClickTimesRef.current = [
+      ...choiceClickTimesRef.current.filter((t) => now - t < 3000),
+      now,
+    ];
+    if (choiceClickTimesRef.current.length >= 6) {
+      choiceClickTimesRef.current = [];
+      void reportMultiplayerIntegrityApi(room.code, 'rapid_click')
+        .then((res) => {
+          setRoom(res.room);
+          if (res.warningTh) setIntegrityWarning(res.warningTh);
+        })
+        .catch(() => undefined);
+    }
+  };
+
   useEffect(() => {
     if (room?.status === 'finished' && lastFinishedCodeRef.current !== room.code) {
       lastFinishedCodeRef.current = room.code;
@@ -278,6 +342,20 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
     }
   };
 
+  const handleReady = async () => {
+    if (!room) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await readyMultiplayerRoomApi(room.code, true);
+      setRoom(res.room);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ยืนยันพร้อมไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAnswer = async (choiceIndex: number) => {
     if (!room || room.viewerAnsweredCurrent || busy) return;
     setBusy(true);
@@ -287,6 +365,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
       setRoom(res.room);
       setLastFeedback({
         isCorrect: res.isCorrect,
+        revealed: res.revealed !== false,
         correctIndex: res.correctIndex,
         explanation: res.explanation,
         pointsDelta: res.pointsDelta,
@@ -323,6 +402,14 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
 
   return (
     <div className="space-y-5">
+      {integrityWarning && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 flex items-center justify-between gap-2">
+          <span>{integrityWarning}</span>
+          <button type="button" onClick={() => setIntegrityWarning(null)} className="text-xs font-bold underline">
+            รับทราบ
+          </button>
+        </div>
+      )}
       {errorMsg && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
@@ -346,7 +433,9 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   รหัสห้อง: <span className="font-mono tracking-widest bg-indigo-50 px-2.5 py-0.5 rounded-lg">{room.code}</span>
                 </span>
                 <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-md">
-                  {room.mode === 'pvp_1v1'
+                  {room.mode === 'cross_grade_duel'
+                    ? 'ดวลข้ามชั้นแต้มต่อ'
+                    : room.mode === 'pvp_1v1'
                     ? 'ดวล 1v1'
                     : room.mode === 'classroom_tournament'
                     ? 'ห้องแข่งรวม 30 คน'
@@ -364,7 +453,9 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                ชั้น {room.gradeLevel} · ผู้เล่น {room.players.length}/{room.maxPlayers} คน · ทั้งหมด {room.totalQuestions} ข้อ
+                {room.mode === 'cross_grade_duel'
+                  ? `โจทย์ตรงชั้นของแต่ละคน · ผู้เล่น ${room.players.length}/${room.maxPlayers} คน · ทั้งหมด ${room.totalQuestions} ข้อ · ผลดวลแยกจากคะแนนความพร้อมสอบ`
+                  : `ชั้น ${room.gradeLevel} · ผู้เล่น ${room.players.length}/${room.maxPlayers} คน · ทั้งหมด ${room.totalQuestions} ข้อ`}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -372,11 +463,19 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 <button
                   type="button"
                   onClick={handleStartRoom}
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (room.mode === 'cross_grade_duel' &&
+                      (room.players.filter((pl) => !pl.isBot).length !== 2 ||
+                        room.players.some((pl) => !pl.isBot && pl.userId !== room.hostUserId && !pl.ready)))
+                  }
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-4 py-2"
                 >
                   <Play className="w-4 h-4" />
-                  เริ่มการแข่งขันเลย
+                  {room.mode === 'cross_grade_duel' &&
+                  room.players.some((pl) => !pl.isBot && pl.userId !== room.hostUserId && !pl.ready)
+                    ? 'รอผู้ถูกเชิญยอมรับแต้มต่อ'
+                    : 'เริ่มการแข่งขันเลย'}
                 </button>
               )}
               <button
@@ -434,6 +533,42 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
               <p className="font-bold text-slate-900 mb-2">
                 รอผู้เล่นเข้าร่วม — แชร์รหัส <span className="font-mono text-indigo-700">{room.code}</span> ให้เพื่อน
               </p>
+              {room.mode === 'cross_grade_duel' && (
+                <div className="mb-3 space-y-2">
+                  <p className="font-bold text-indigo-900">แต้มต่อก่อนเริ่ม เห็นตรงกันทั้งสองฝ่าย</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {room.players.filter((pl) => !pl.isBot).map((pl) => {
+                      const opponent = room.players.find((other) => !other.isBot && other.userId !== pl.userId);
+                      const profile = crossGradeHandicapFor(
+                        pl.gradeLevel ?? 'P6',
+                        opponent?.gradeLevel ?? pl.gradeLevel ?? 'P6'
+                      );
+                      return (
+                        <div key={pl.userId} className="rounded-xl border border-indigo-200 bg-white p-3">
+                          <div className="font-extrabold text-slate-900 break-words">
+                            {pl.displayName} · {profile.thaiLabel}
+                            {pl.ready ? ' · พร้อมแล้ว' : ' · รอยอมรับ'}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-1">{profile.summaryTh}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    ตอบผิดหรือหมดเวลาหัวใจลด 1 · รางวัลคู่เดิมวันนี้ นัดที่ 2 เหลือ 50% นัดที่ 3 เหลือ 25% นัดถัดไปเล่นเพื่อสนุกโดยไม่มีเหรียญและ XP
+                  </p>
+                  {!isHost && !room.players.find((pl) => pl.userId === currentUserId)?.ready && (
+                    <button
+                      type="button"
+                      onClick={handleReady}
+                      disabled={busy}
+                      className="w-full sm:w-auto rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-bold px-4 py-2"
+                    >
+                      ยอมรับแต้มต่อและพร้อมดวล
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {room.players.map((pl) => (
                   <span
@@ -474,7 +609,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   className={`h-full transition-all duration-500 ${
                     displayRemainingSec <= 5 ? 'bg-rose-500' : 'bg-indigo-600'
                   }`}
-                  style={{ width: `${Math.max(0, Math.min(100, (displayRemainingSec / 20) * 100))}%` }}
+                  style={{ width: `${Math.max(0, Math.min(100, (displayRemainingSec / Math.max(1, room.questionDurationMs / 1000)) * 100))}%` }}
                 />
               </div>
 
@@ -484,7 +619,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" onPointerDownCapture={recordChoiceClick}>
                 {room.currentQuestion.choices.map((choice, idx) => (
                   <button
                     key={idx}
@@ -516,11 +651,15 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                       <XCircle className="w-4 h-4 text-rose-600" />
                     )}
                     <span>
-                      {lastFeedback.isCorrect
+                      {!lastFeedback.revealed
+                        ? lastFeedback.isCorrect
+                          ? `ถูกต้อง! +${lastFeedback.pointsDelta} คะแนน · รออีกฝ่ายตอบก่อนเฉลย`
+                          : 'ตอบแล้ว · รออีกฝ่ายตอบก่อนเฉลย'
+                        : lastFeedback.isCorrect
                         ? `ถูกต้อง! +${lastFeedback.pointsDelta} คะแนน`
                         : lastFeedback.speedFlagged
                         ? 'ตอบเร็วเกินปกติ (<300ms) ระบบนับเป็นผิด'
-                        : `ยังไม่ถูก · เฉลยคือข้อ ${CHOICE_LABELS[lastFeedback.correctIndex] ?? lastFeedback.correctIndex + 1}`}
+                        : `ยังไม่ถูก · เฉลยคือข้อ ${CHOICE_LABELS[lastFeedback.correctIndex ?? -1] ?? (lastFeedback.correctIndex ?? 0) + 1}`}
                     </span>
                   </div>
                   {lastFeedback.explanation && (
@@ -549,7 +688,11 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
             <div className="rounded-2xl bg-gradient-to-br from-amber-50 to-indigo-50 border border-amber-200 p-5 space-y-4">
               <div className="flex items-center gap-2 text-lg font-extrabold text-amber-900">
                 <Trophy className="w-6 h-6 text-amber-600" />
-                สรุปผลโพเดียม Top 3 (จ่ายรางวัลเข้ากระเป๋าฝั่งเซิร์ฟเวอร์แล้ว)
+                {room.mode === 'cross_grade_duel'
+                  ? room.isDraw
+                    ? 'ผลดวลข้ามชั้น: เสมอ'
+                    : `ผลดวลข้ามชั้น: ${room.players.find((pl) => pl.userId === room.winnerUserId)?.displayName ?? 'ผู้ชนะ'} ชนะ`
+                  : 'สรุปผลโพเดียม Top 3 (จ่ายรางวัลเข้ากระเป๋าฝั่งเซิร์ฟเวอร์แล้ว)'}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {room.podiumTop3.map((pl, idx) => (
@@ -564,6 +707,8 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                     <div className="text-xl font-black text-indigo-700 mt-1">{pl.score} คะแนน</div>
                     <div className="text-xs text-slate-500">
                       ถูก {pl.correctCount}/{pl.answeredCount} ข้อ
+                      {room.mode === 'cross_grade_duel' &&
+                        ` · หัวใจเหลือ ${pl.hearts ?? 0}/${pl.maxHearts ?? 3} · รางวัล ${pl.rewardCoinsGranted ?? 0} เหรียญ ${pl.rewardXpGranted ?? 0} XP`}
                     </div>
                   </div>
                 ))}
@@ -585,7 +730,11 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="w-6 text-center font-bold text-slate-500">#{idx + 1}</span>
-                    <span className="font-semibold text-slate-900 truncate">{pl.displayName}</span>
+                    <span className="font-semibold text-slate-900 truncate">
+                      {pl.displayName}
+                      {room.mode === 'cross_grade_duel' &&
+                        ` · ${pl.gradeLevel === 'P4' ? 'ป.4' : pl.gradeLevel === 'P5' ? 'ป.5' : 'ป.6'} · หัวใจ ${pl.hearts ?? 0}/${pl.maxHearts ?? 3}`}
+                    </span>
                     {pl.team !== 'solo' && (
                       <span
                         className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
@@ -613,20 +762,22 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
         </div>
       ) : (
         /* Room Creation + Join + Leaderboard Lobby */
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className={`grid grid-cols-1 gap-5 ${crossGradeInviteOnly ? '' : 'lg:grid-cols-3'}`}>
           <div className="lg:col-span-2 space-y-4">
             {/* Mode Selector */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
                   <Swords className="w-5 h-5 text-indigo-600" />
-                  สร้างห้องแข่งมัลติเพลเยอร์เรียลไทม์
+                  {crossGradeInviteOnly ? 'ดวลข้ามชั้นแบบปรับแต้มต่อ (ห้องเชิญเท่านั้น)' : 'สร้างห้องแข่งมัลติเพลเยอร์เรียลไทม์'}
                 </h3>
-                <span className="text-xs font-semibold text-slate-500">20 วิ/ข้อ · ตรวจเฉลยฝั่งเซิร์ฟเวอร์</span>
+                <span className="text-xs font-semibold text-slate-500">
+                  {crossGradeInviteOnly ? 'โจทย์ตรงชั้นของแต่ละคน · ผลแยกจากความพร้อมสอบ' : 'ตรวจเฉลยฝั่งเซิร์ฟเวอร์'}
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {MODE_OPTIONS.map((m) => (
+                {MODE_OPTIONS.filter((m) => !crossGradeInviteOnly || m.id === 'cross_grade_duel').map((m) => (
                   <button
                     key={m.id}
                     type="button"
@@ -667,7 +818,9 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">ระดับข้อสอบ</label>
                   <div className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
-                    ป.6 (O-NET &amp; สอบเข้า ม.1)
+                    {selectedMode === 'cross_grade_duel'
+                      ? `โจทย์ตรงชั้นของคุณ (${gradeLevel === 'P4' ? 'ป.4' : gradeLevel === 'P5' ? 'ป.5' : 'ป.6'}) และตรงชั้นคู่แข่ง`
+                      : 'ตามชั้นเจ้าของห้อง'}
                   </div>
                 </div>
                 <div>
@@ -715,7 +868,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-sm px-5 py-2.5"
               >
                 <Flame className="w-4 h-4" />
-                สร้างห้องและรับรหัส 6 ตัว
+                {selectedMode === 'cross_grade_duel' ? 'สร้างห้องเชิญและรับรหัส 6 ตัว' : 'สร้างห้องและรับรหัส 6 ตัว'}
               </button>
             </div>
 
@@ -724,7 +877,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                   <Users className="w-4 h-4 text-emerald-600" />
-                  เข้าร่วมห้องด้วยรหัส 6 ตัว (หรือเข้าห้องแข่งรวมที่กำลังเปิด)
+                  {crossGradeInviteOnly ? 'รับคำเชิญด้วยรหัสห้อง 6 ตัว' : 'เข้าร่วมห้องด้วยรหัส 6 ตัว (หรือเข้าห้องแข่งรวมที่กำลังเปิด)'}
                 </h3>
                 <button
                   type="button"
@@ -743,6 +896,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   maxLength={8}
                   className="flex-1 min-w-[180px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono uppercase"
                 />
+                {!crossGradeInviteOnly && (
                 <select
                   value={joinTeam}
                   onChange={(e) => setJoinTeam(e.target.value as 'red' | 'blue')}
@@ -751,6 +905,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   <option value="red">ทีมแดง (2v2)</option>
                   <option value="blue">ทีมน้ำเงิน (2v2)</option>
                 </select>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleJoinRoom()}
@@ -761,7 +916,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 </button>
               </div>
 
-              {openRooms.length > 0 && (
+              {!crossGradeInviteOnly && openRooms.length > 0 && (
                 <div className="pt-2 space-y-1.5">
                   <div className="text-xs font-semibold text-slate-500">ห้องที่เปิดอยู่ตอนนี้:</div>
                   {openRooms.map((r) => (
@@ -791,6 +946,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
           </div>
 
           {/* PvP Top 20 Leaderboard */}
+          {!crossGradeInviteOnly && (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2 mb-3">
               <Trophy className="w-4 h-4 text-amber-500" />
@@ -837,6 +993,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
               <span>กันตอบซ้ำ · ตรวจ &lt;300ms · ไม่ส่งเฉลยก่อนตอบ</span>
             </div>
           </div>
+          )}
         </div>
       )}
     </div>

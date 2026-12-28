@@ -176,12 +176,23 @@ export interface GovernanceStatusResponse {
   parentHasPin: boolean;
 }
 
-export type MultiplayerMode = 'pvp_1v1' | 'classroom_tournament' | 'team_2v2' | 'ai_boss_coop';
+export type MultiplayerMode = 'pvp_1v1' | 'cross_grade_duel' | 'classroom_tournament' | 'team_2v2' | 'ai_boss_coop';
 export type AiBossTier = 'trainee' | 'fighter' | 'mage' | 'legend';
 
 export interface MultiplayerPlayerDto {
   userId: string;
   displayName: string;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
+  ready?: boolean;
+  hearts?: number;
+  maxHearts?: number;
+  basePoints?: number;
+  durationMs?: number;
+  integrityWarnings?: number;
+  integrityCancelled?: boolean;
+  rewardCoinsGranted?: number;
+  rewardXpGranted?: number;
+  rewardFactor?: number;
   team: 'red' | 'blue' | 'solo';
   score: number;
   correctCount: number;
@@ -216,6 +227,12 @@ export interface MultiplayerRoomDto {
   totalQuestions: number;
   timeRemainingMs: number;
   questionDurationMs: number;
+  viewerGradeLevel?: 'P4' | 'P5' | 'P6' | null;
+  isCrossGradeDuel?: boolean;
+  winnerUserId?: string | null;
+  isDraw?: boolean;
+  finishReason?: string | null;
+  handicapSummaryTh?: string[];
   currentQuestion: Question | null;
   players: MultiplayerPlayerDto[];
   podiumTop3: MultiplayerPlayerDto[];
@@ -480,11 +497,34 @@ export function getMultiplayerRoomApi(code: string) {
   return apiJson<{ room: MultiplayerRoomDto }>(`/api/multiplayer/rooms/${encodeURIComponent(code)}`);
 }
 
+export function readyMultiplayerRoomApi(code: string, ready = true) {
+  return apiJson<{ ok: boolean; room: MultiplayerRoomDto }>(
+    `/api/multiplayer/rooms/${encodeURIComponent(code)}/ready`,
+    { method: 'POST', body: JSON.stringify({ ready }) }
+  );
+}
+
+export function reportMultiplayerIntegrityApi(
+  code: string,
+  type: 'tab_switch' | 'rapid_click'
+) {
+  return apiJson<{
+    ok: boolean;
+    warningTh: string | null;
+    cancelled?: boolean;
+    room: MultiplayerRoomDto;
+  }>(`/api/multiplayer/rooms/${encodeURIComponent(code)}/integrity`, {
+    method: 'POST',
+    body: JSON.stringify({ type }),
+  });
+}
+
 export function answerMultiplayerQuestionApi(code: string, selectedIndex: number) {
   return apiJson<{
     ok: boolean;
     isCorrect: boolean;
-    correctIndex: number;
+    revealed?: boolean;
+    correctIndex: number | null;
     explanation: string;
     pointsDelta: number;
     speedFlagged: boolean;

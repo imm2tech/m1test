@@ -9,7 +9,18 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
-import { evaluateAccessGate, getStudentGradeRecord, recordAntiSpeedAlert } from './governanceService.ts';
+import { evaluateAccessGate, getBangkokClockInfo, getStudentGradeRecord, recordAntiSpeedAlert } from './governanceService.ts';
+import { getGlobalLiveControlFromDb, getUserControlFromDb } from './userControlRoutes.ts';
+import { resolveEffectiveGameAccess } from '../src/lib/userControlTypes.ts';
+import {
+  canUseCrossGradeInvite,
+  crossGradeHandicapFor,
+  crossGradePairRewardFactor,
+  normalizeDuelGrade,
+  resolveCrossGradeOutcome,
+  scoreCrossGradeAnswer,
+} from '../src/lib/crossGradeDuel.ts';
+import type { DuelGradeLevel } from '../src/lib/crossGradeDuel.ts';
 import { grantServerReward } from './economyService.ts';
 import {
   getProtectedQuestionsByIds,
@@ -20,7 +31,7 @@ import {
 } from './secureQuestionStore.ts';
 import type { ProtectedQuestion, Question, SubjectKey } from '../src/types/exam.ts';
 
-export type MultiplayerMode = 'pvp_1v1' | 'classroom_tournament' | 'team_2v2' | 'ai_boss_coop';
+export type MultiplayerMode = 'pvp_1v1' | 'cross_grade_duel' | 'classroom_tournament' | 'team_2v2' | 'ai_boss_coop';
 export type AiBossTier = 'trainee' | 'fighter' | 'mage' | 'legend';
 
 export const AI_BOSS_TIERS: Record<
@@ -38,6 +49,20 @@ const QUESTION_DURATION_MS = 20_000;
 interface RoomPlayer {
   userId: string;
   displayName: string;
+  role: string;
+  gradeLevel: DuelGradeLevel;
+  ready: boolean;
+  hearts: number;
+  maxHearts: number;
+  basePoints: number;
+  durationMs: number;
+  integrityWarnings: number;
+  tabSwitchWarnings: number;
+  rapidClickWarnings: number;
+  integrityCancelled: boolean;
+  rewardCoinsGranted?: number;
+  rewardXpGranted?: number;
+  rewardFactor?: number;
   team: 'red' | 'blue' | 'solo';
   score: number;
   correctCount: number;
@@ -62,6 +87,11 @@ interface ActiveMultiplayerRoom {
   maxPlayers: number;
   status: 'lobby' | 'playing' | 'finished';
   questionIds: string[];
+  questionIdsByPlayer: Map<string, string[]>;
+  requestedQuestionCount: number;
+  winnerUserId: string | null;
+  isDraw: boolean;
+  finishReason: string | null;
   currentIndex: number;
   questionStartedAtMs: number;
   questionDurationMs: number;
@@ -127,6 +157,7 @@ export function createMultiplayerHub(
   const router = express.Router();
   const rooms = new Map<string, ActiveMultiplayerRoom>();
   const wsSubscribersByRoom = new Map<string, Set<WebSocket>>();
+  const wsViewerBySocket = new Map<WebSocket, string>();
 
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ??
@@ -191,8 +222,130 @@ export function createMultiplayerHub(
     return next();
   };
 
-  const getQuestionForRoom = (room: ActiveMultiplayerRoom, index: number): ProtectedQuestion | undefined => {
-    const qId = room.questionIds[index];
+
+  const gradeOfUser = (userId: string): DuelGradeLevel =>
+    normalizeDuelGrade(getStudentGradeRecord(db, userId).effectiveGrade);
+
+  const makeRoomPlayer = (params: {
+    userId: string;
+    displayName: string;
+    role?: string;
+    team: RoomPlayer['team'];
+    gradeLevel: DuelGradeLevel;
+    ready?: boolean;
+    isBot?: boolean;
+  }): RoomPlayer => ({
+    userId: params.userId,
+    displayName: params.displayName,
+    role: params.role ?? 'STUDENT',
+    gradeLevel: params.gradeLevel,
+    ready: Boolean(params.ready),
+    hearts: 3,
+    maxHearts: 3,
+    basePoints: 100,
+    durationMs: QUESTION_DURATION_MS,
+    integrityWarnings: 0,
+    tabSwitchWarnings: 0,
+    rapidClickWarnings: 0,
+    integrityCancelled: false,
+    team: params.team,
+    score: 0,
+    correctCount: 0,
+    answeredCount: 0,
+    speedAlerts: 0,
+    isBot: params.isBot,
+    joinedAt: new Date().toISOString(),
+    answeredCurrentQuestion: false,
+  });
+
+  const refreshCrossGradeProfiles = (room: ActiveMultiplayerRoom) => {
+    if (room.mode !== 'cross_grade_duel') return;
+    const humans = Array.from(room.players.values()).filter((pl) => !pl.isBot);
+    for (const player of humans) {
+      const opponent = humans.find((pl) => pl.userId !== player.userId);
+      const profile = crossGradeHandicapFor(
+        player.gradeLevel,
+        opponent?.gradeLevel ?? player.gradeLevel
+      );
+      player.maxHearts = profile.hearts;
+      if (room.status === 'lobby') player.hearts = profile.hearts;
+      player.basePoints = profile.basePoints;
+      player.durationMs = profile.durationMs;
+    }
+    room.questionDurationMs = Math.max(
+      QUESTION_DURATION_MS,
+      ...humans.map((pl) => pl.durationMs)
+    );
+  };
+
+  const checkMultiplayerAccess = (
+    principal: VerifiedExamPrincipal,
+    mode: MultiplayerMode
+  ): { allowed: boolean; status: number; error: string; gradeLevel: DuelGradeLevel } => {
+    const gate = evaluateAccessGate(db, {
+      userId: principal.id,
+      role: principal.role,
+      targetAction: 'multiplayer',
+    });
+    const gradeLevel = normalizeDuelGrade(gate.grade.effectiveGrade);
+    if (!gate.allowed) {
+      return {
+        allowed: false,
+        status: 403,
+        error: gate.messageTh || 'ไม่สามารถเข้าห้องแข่งขันได้ในขณะนี้',
+        gradeLevel,
+      };
+    }
+    const userControl = getUserControlFromDb(db, principal.id);
+    const globalControl = getGlobalLiveControlFromDb(db);
+    const settings = gate.settings;
+    if (mode === 'cross_grade_duel') {
+      const allowed = canUseCrossGradeInvite({
+        role: principal.role,
+        globalMultiplayerEnabled: Boolean(settings.enabledGameModes.multiplayer),
+        systemLocked: globalControl.systemLocked,
+        globalGameKillSwitch: globalControl.globalGameKillSwitch,
+        userLockScope: userControl.lockScope,
+        userGameArenaEnabled: userControl.gameArenaEnabled,
+        userCustomAccess: userControl.useCustomGameAccess,
+        userCustomMultiplayerEnabled: userControl.allowedGameModes.multiplayer,
+        gradeArenaEnabled: settings.gradeGamePolicies[gradeLevel]?.enabled !== false,
+      });
+      return {
+        allowed,
+        status: 403,
+        error: allowed
+          ? ''
+          : 'ผู้ดูแลระบบปิดดวลสดทั้งระบบ ปิดลานเกม หรือปิดสิทธิ์บัญชีนี้ จึงเข้าห้องดวลข้ามชั้นไม่ได้',
+        gradeLevel,
+      };
+    }
+    const effective = resolveEffectiveGameAccess({
+      role: principal.role,
+      globalModes: settings.enabledGameModes,
+      userControl,
+      globalControl,
+      gradeLevel,
+      gradeGamePolicies: settings.gradeGamePolicies,
+    });
+    const allowed = Boolean(effective.gameArenaAllowed && effective.enabledModes.multiplayer);
+    return {
+      allowed,
+      status: 403,
+      error: allowed
+        ? ''
+        : effective.blockReasonTh || 'ผู้ดูแลระบบปิดโหมดดวลสดสำหรับชั้นหรือบัญชีนี้',
+      gradeLevel,
+    };
+  };
+
+  const getQuestionForRoom = (
+    room: ActiveMultiplayerRoom,
+    index: number,
+    viewerUserId?: string
+  ): ProtectedQuestion | undefined => {
+    const perPlayerIds = viewerUserId ? room.questionIdsByPlayer.get(viewerUserId) : undefined;
+    const qId = perPlayerIds?.[index] ?? (room.mode === 'cross_grade_duel' ? undefined : room.questionIds[index]);
     if (!qId) return undefined;
     return getProtectedQuestionsByIds(db, [qId]).get(qId);
   };
@@ -205,18 +358,21 @@ export function createMultiplayerHub(
       blue: playersArr.filter((p) => p.team === 'blue').reduce((s, p) => s + p.score, 0),
     };
 
+    const viewer = viewerUserId ? room.players.get(viewerUserId) : undefined;
     let currentQuestion: Question | null = null;
     let timeRemainingMs = 0;
     if (room.status === 'playing' && room.currentIndex < room.questionIds.length) {
-      const q = getQuestionForRoom(room, room.currentIndex);
+      const q = getQuestionForRoom(room, room.currentIndex, viewerUserId);
       if (q) {
-        // Strictly sanitized: ZERO correctIndex, ZERO explanation sent before answer!
+        // Strictly sanitized: ZERO correctIndex, ZERO explanation, ZERO hints before answer.
+        // Cross-grade rooms resolve the question for the authenticated viewer only,
+        // so each child receives own-grade questions and never the opponent's set.
         currentQuestion = toSanitizedPublicQuestion(q);
       }
-      timeRemainingMs = Math.max(0, room.questionDurationMs - (nowMs - room.questionStartedAtMs));
+      const viewerDurationMs = viewer?.durationMs ?? room.questionDurationMs;
+      timeRemainingMs = Math.max(0, viewerDurationMs - (nowMs - room.questionStartedAtMs));
     }
 
-    const viewer = viewerUserId ? room.players.get(viewerUserId) : undefined;
     return {
       code: room.code,
       mode: room.mode,
@@ -230,9 +386,26 @@ export function createMultiplayerHub(
       maxPlayers: room.maxPlayers,
       status: room.status,
       currentIndex: room.currentIndex,
-      totalQuestions: room.questionIds.length,
+      totalQuestions: room.mode === 'cross_grade_duel' && room.status === 'lobby'
+        ? room.requestedQuestionCount
+        : room.questionIds.length,
       timeRemainingMs,
-      questionDurationMs: room.questionDurationMs,
+      questionDurationMs: viewer?.durationMs ?? room.questionDurationMs,
+      viewerGradeLevel: viewer?.gradeLevel ?? null,
+      isCrossGradeDuel: room.mode === 'cross_grade_duel',
+      winnerUserId: room.winnerUserId,
+      isDraw: room.isDraw,
+      finishReason: room.finishReason,
+      handicapSummaryTh: room.mode === 'cross_grade_duel'
+        ? Array.from(room.players.values())
+            .filter((pl) => !pl.isBot)
+            .map((pl) => {
+              const opponent = Array.from(room.players.values()).find(
+                (other) => !other.isBot && other.userId !== pl.userId
+              );
+              return `${pl.displayName}: ${crossGradeHandicapFor(pl.gradeLevel, opponent?.gradeLevel ?? pl.gradeLevel).summaryTh}`;
+            })
+        : [],
       currentQuestion,
       players: playersArr,
       podiumTop3: room.status === 'finished' ? playersArr.slice(0, 3) : [],
@@ -246,14 +419,14 @@ export function createMultiplayerHub(
   const broadcastRoomState = (room: ActiveMultiplayerRoom) => {
     const subs = wsSubscribersByRoom.get(room.code);
     if (!subs || subs.size === 0) return;
-    const payload = JSON.stringify({
-      type: 'room:state',
-      room: serializeRoomForViewer(room),
-    });
     for (const ws of subs) {
       if (ws.readyState === WebSocket.OPEN) {
         try {
-          ws.send(payload);
+          // Personalized per authenticated viewer: cross-grade questions differ by child.
+          ws.send(JSON.stringify({
+            type: 'room:state',
+            room: serializeRoomForViewer(room, wsViewerBySocket.get(ws)),
+          }));
         } catch {
           // ignore broken socket
         }
@@ -267,9 +440,14 @@ export function createMultiplayerHub(
     room.rewardsDistributed = true;
     room.updatedAt = new Date().toISOString();
 
-    const ranked = Array.from(room.players.values())
-      .filter((p) => !p.isBot)
-      .sort((a, b) => b.score - a.score);
+    const humans = Array.from(room.players.values()).filter((p) => !p.isBot);
+    if (room.mode === 'cross_grade_duel') {
+      const outcome = resolveCrossGradeOutcome(humans);
+      room.winnerUserId = outcome.winnerUserId;
+      room.isDraw = outcome.isDraw;
+      room.finishReason = outcome.finishReason;
+    }
+    const ranked = [...humans].sort((a, b) => b.score - a.score);
 
     const redScore = Array.from(room.players.values())
       .filter((p) => p.team === 'red')
@@ -286,33 +464,67 @@ export function createMultiplayerHub(
 
     ranked.forEach((player, rankIdx) => {
       const isWinner =
-        room.mode === 'team_2v2'
+        room.mode === 'cross_grade_duel'
+          ? room.winnerUserId === player.userId
+          : room.mode === 'team_2v2'
           ? (player.team === 'red' && redScore >= blueScore) ||
             (player.team === 'blue' && blueScore > redScore)
           : room.mode === 'ai_boss_coop'
             ? room.bossHp <= 0 || player.correctCount >= Math.ceil(room.questionIds.length * 0.6)
             : rankIdx === 0;
 
-      const baseCoins =
-        room.mode === 'ai_boss_coop' && room.aiTier
-          ? Math.round(AI_BOSS_TIERS[room.aiTier].rewardCoins * (isWinner ? 1 : 0.45))
-          : Math.min(110, 20 + player.correctCount * 7 + (isWinner ? 25 : 5));
-      const baseXp = Math.round(baseCoins * 1.45);
+      const opponent = humans.find((pl) => pl.userId !== player.userId);
+      let pairRewardFactor = 1;
+      if (room.mode === 'cross_grade_duel' && opponent) {
+        const clock = getBangkokClockInfo();
+        const startIso = new Date(`${clock.bangkokDate}T00:00:00.000+07:00`).toISOString();
+        const endIso = new Date(Date.parse(startIso) + 24 * 60 * 60 * 1000).toISOString();
+        const pairMarker = `cross_pair:${[player.userId, opponent.userId].sort().join(':')}`;
+        const prior = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM user_coin_ledger
+             WHERE user_id = ? AND source_type = 'cross_grade_duel'
+               AND instr(detail, ?) > 0 AND created_at >= ? AND created_at < ?`
+          )
+          .get(player.userId, pairMarker, startIso, endIso) as { cnt: number } | undefined;
+        pairRewardFactor = crossGradePairRewardFactor(Number(prior?.cnt ?? 0));
+      }
+      player.rewardFactor = pairRewardFactor;
 
-      grantServerReward(db, {
+      const rawBaseCoins =
+        room.mode === 'cross_grade_duel'
+          ? player.integrityCancelled
+            ? 0
+            : Math.min(
+                70,
+                (isWinner ? 45 : room.isDraw ? 30 : 20) + player.correctCount * (isWinner ? 4 : 3)
+              )
+          : room.mode === 'ai_boss_coop' && room.aiTier
+            ? Math.round(AI_BOSS_TIERS[room.aiTier].rewardCoins * (isWinner ? 1 : 0.45))
+            : Math.min(110, 20 + player.correctCount * 7 + (isWinner ? 25 : 5));
+      const baseCoins = Math.floor(rawBaseCoins * pairRewardFactor);
+      const baseXp = Math.floor(Math.round(rawBaseCoins * 1.45) * pairRewardFactor);
+
+      const grant = grantServerReward(db, {
         userId: player.userId,
         displayName: player.displayName,
         idempotencyKey: `mp_finish:${room.code}:${player.userId}`,
         sourceType: room.mode,
-        sourceLabel: `จบการแข่งขัน ${room.mode} (ห้อง ${room.code})`,
+        sourceLabel: room.mode === 'cross_grade_duel'
+          ? `ดวลข้ามชั้นแต้มต่อ (ห้อง ${room.code})`
+          : `จบการแข่งขัน ${room.mode} (ห้อง ${room.code})`,
         requestedCoins: baseCoins,
         requestedXp: baseXp,
-        detail: `อันดับ #${rankIdx + 1} | คะแนน ${player.score} | ตอบถูก ${player.correctCount}/${room.questionIds.length}`,
+        detail: room.mode === 'cross_grade_duel' && opponent
+          ? `cross_pair:${[player.userId, opponent.userId].sort().join(':')} | ${room.isDraw ? 'เสมอ' : isWinner ? 'ชนะ' : 'แพ้'} | ${player.gradeLevel} พบ ${opponent.gradeLevel} | คะแนน ${player.score} | ตอบถูก ${player.correctCount}/${room.questionIds.length} | รางวัลคู่เดิมวันนี้ x${pairRewardFactor}`
+          : `อันดับ #${rankIdx + 1} | คะแนน ${player.score} | ตอบถูก ${player.correctCount}/${room.questionIds.length}`,
         relatedRunId: room.code,
         answeredCount: player.answeredCount,
         activeSec: totalRoomActiveSec,
         speedAlerts: player.speedAlerts,
       });
+      player.rewardCoinsGranted = grant.grantedCoins;
+      player.rewardXpGranted = grant.grantedXp;
 
       // Update multiplayer leaderboard
       db.prepare(`
@@ -330,8 +542,8 @@ export function createMultiplayerHub(
       `).run(
         player.userId,
         player.displayName,
-        room.mode === 'pvp_1v1' && isWinner ? 1 : 0,
-        room.mode === 'pvp_1v1' && !isWinner ? 1 : 0,
+        (room.mode === 'pvp_1v1' || room.mode === 'cross_grade_duel') && isWinner ? 1 : 0,
+        (room.mode === 'pvp_1v1' || (room.mode === 'cross_grade_duel' && !room.isDraw)) && !isWinner ? 1 : 0,
         player.score,
         room.mode === 'classroom_tournament' && rankIdx === 0 ? 1 : 0,
         room.mode === 'ai_boss_coop' && isWinner ? 1 : 0,
@@ -344,6 +556,36 @@ export function createMultiplayerHub(
 
   const advanceRoomQuestion = (room: ActiveMultiplayerRoom) => {
     if (room.status !== 'playing') return;
+    // Cross-grade timeout: an unanswered child loses one heart when the
+    // question closes. Hosts cannot force this early (see /next guard).
+    if (room.mode === 'cross_grade_duel') {
+      let qAnswers = room.answersByQuestion.get(room.currentIndex);
+      if (!qAnswers) {
+        qAnswers = new Map();
+        room.answersByQuestion.set(room.currentIndex, qAnswers);
+      }
+      for (const player of room.players.values()) {
+        if (!player.isBot && !player.answeredCurrentQuestion && !player.integrityCancelled) {
+          player.hearts = Math.max(0, player.hearts - 1);
+          player.answeredCurrentQuestion = true;
+          player.answeredCount += 1;
+          player.lastAnswerCorrect = false;
+          player.lastPointsDelta = 0;
+          qAnswers.set(player.userId, {
+            selectedIndex: -1,
+            isCorrect: false,
+            points: 0,
+            elapsedMs: player.durationMs,
+            speedFlagged: false,
+          });
+        }
+      }
+      const humans = Array.from(room.players.values()).filter((pl) => !pl.isBot);
+      if (humans.some((pl) => pl.hearts <= 0 || pl.integrityCancelled)) {
+        finalizeRoomAndDistributeRewards(room);
+        return;
+      }
+    }
     // Simulate bot/AI Boss score progression on current question before advancing
     for (const player of room.players.values()) {
       if (player.isBot && !player.answeredCurrentQuestion && room.aiTier) {
@@ -400,7 +642,7 @@ export function createMultiplayerHub(
 
   router.get('/multiplayer/rooms', requireVerifiedUser, (_req, res) => {
     const open = Array.from(rooms.values())
-      .filter((r) => r.status !== 'finished')
+      .filter((r) => r.status !== 'finished' && r.mode !== 'cross_grade_duel')
       .slice(0, 20)
       .map((r) => ({
         code: r.code,
@@ -418,19 +660,6 @@ export function createMultiplayerHub(
 
   router.post('/multiplayer/rooms', requireVerifiedUser, (req: MpRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const gate = evaluateAccessGate(db, {
-      userId: p.id,
-      role: p.role,
-      targetAction: 'multiplayer',
-    });
-    if (!gate.allowed) {
-      return res.status(403).json({
-        error: gate.messageTh || 'ไม่สามารถสร้างห้องแข่งขันได้ในขณะนี้',
-        blockReason: gate.blockReason,
-        gate,
-      });
-    }
-
     const body = (req.body ?? {}) as {
       mode?: MultiplayerMode;
       subject?: SubjectKey | 'all';
@@ -438,14 +667,19 @@ export function createMultiplayerHub(
       aiTier?: AiBossTier;
     };
     const mode: MultiplayerMode =
+      body.mode === 'cross_grade_duel' ||
       body.mode === 'classroom_tournament' ||
       body.mode === 'team_2v2' ||
       body.mode === 'ai_boss_coop'
         ? body.mode
         : 'pvp_1v1';
+    const access = checkMultiplayerAccess(p, mode);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
+    }
     const subject = (body.subject || 'all') as SubjectKey | 'all';
     const count = Math.min(20, Math.max(5, Number(body.questionCount ?? 10)));
-    const grade = getStudentGradeRecord(db, p.id);
+    const grade = { effectiveGrade: access.gradeLevel };
     const aiTier: AiBossTier | undefined =
       mode === 'ai_boss_coop'
         ? body.aiTier && body.aiTier in AI_BOSS_TIERS
@@ -453,19 +687,20 @@ export function createMultiplayerHub(
           : 'trainee'
         : undefined;
 
-    const hostExposure = getStudentQuestionExposureMap(db, p.id);
-    const hostSeenIds = new Set(hostExposure.keys());
-    const selection = selectQuestionsWithShortfallAnalysis(db, {
-      mode: 'practice',
-      subject,
-      gradeLevel: grade.effectiveGrade,
-      count,
-      seenQuestionIds: hostSeenIds,
-      exposureMap: hostExposure,
-      shortfallResolution: 'include_review_repeats',
-    });
-    const selected = selection.selected;
-    if (selected.length === 0) {
+    // Cross-grade questions are selected at start, once both grades are known,
+    // so each child gets an own-grade set. Other modes keep the shared set.
+    const selected: Array<{ id: string }> = mode === 'cross_grade_duel'
+      ? []
+      : selectQuestionsWithShortfallAnalysis(db, {
+          mode: 'practice',
+          subject,
+          gradeLevel: grade.effectiveGrade,
+          count,
+          seenQuestionIds: new Set(getStudentQuestionExposureMap(db, p.id).keys()),
+          exposureMap: getStudentQuestionExposureMap(db, p.id),
+          shortfallResolution: 'include_review_repeats',
+        }).selected;
+    if (mode !== 'cross_grade_duel' && selected.length === 0) {
       return res.status(404).json({ error: 'ไม่พบข้อสอบสำหรับสร้างห้องแข่งขัน' });
     }
 
@@ -476,31 +711,24 @@ export function createMultiplayerHub(
     const nowIso = new Date().toISOString();
 
     const players = new Map<string, RoomPlayer>();
-    players.set(p.id, {
+    players.set(p.id, makeRoomPlayer({
       userId: p.id,
       displayName: p.displayName,
+      role: p.role,
       team: mode === 'team_2v2' ? 'red' : 'solo',
-      score: 0,
-      correctCount: 0,
-      answeredCount: 0,
-      speedAlerts: 0,
-      joinedAt: nowIso,
-      answeredCurrentQuestion: false,
-    });
+      gradeLevel: grade.effectiveGrade,
+      ready: true,
+    }));
 
     if (mode === 'ai_boss_coop' && aiTier) {
-      players.set(`bot_${aiTier}`, {
+      players.set(`bot_${aiTier}`, makeRoomPlayer({
         userId: `bot_${aiTier}`,
         displayName: `บอส AI (${AI_BOSS_TIERS[aiTier].labelTh})`,
         team: 'blue',
-        score: 0,
-        correctCount: 0,
-        answeredCount: 0,
-        speedAlerts: 0,
+        gradeLevel: grade.effectiveGrade,
+        ready: true,
         isBot: true,
-        joinedAt: nowIso,
-        answeredCurrentQuestion: false,
-      });
+      }));
     }
 
     const room: ActiveMultiplayerRoom = {
@@ -515,6 +743,11 @@ export function createMultiplayerHub(
       maxPlayers,
       status: 'lobby',
       questionIds: selected.map((q) => q.id),
+      questionIdsByPlayer: new Map(),
+      requestedQuestionCount: count,
+      winnerUserId: null,
+      isDraw: false,
+      finishReason: null,
       currentIndex: 0,
       questionStartedAtMs: 0,
       questionDurationMs: QUESTION_DURATION_MS,
@@ -525,30 +758,26 @@ export function createMultiplayerHub(
       rewardsDistributed: false,
     };
 
+    refreshCrossGradeProfiles(room);
     rooms.set(code, room);
-    recordStudentSeenQuestions(db, p.id, room.questionIds);
+    if (mode !== 'cross_grade_duel') {
+      recordStudentSeenQuestions(db, p.id, room.questionIds);
+    }
     return res.status(201).json({ room: serializeRoomForViewer(room, p.id) });
   });
 
   router.post('/multiplayer/rooms/:code/join', requireVerifiedUser, (req: MpRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const gate = evaluateAccessGate(db, {
-      userId: p.id,
-      role: p.role,
-      targetAction: 'multiplayer',
-    });
-    if (!gate.allowed) {
-      return res.status(403).json({
-        error: gate.messageTh || 'ไม่สามารถเข้าร่วมห้องแข่งขันได้ในขณะนี้',
-        blockReason: gate.blockReason,
-        gate,
-      });
-    }
-
     const code = sanitizeText(req.params.code || '', 12).toUpperCase();
     const room = rooms.get(code);
     if (!room) {
       return res.status(404).json({ error: 'ไม่พบรหัสห้องแข่งขันนี้' });
+    }
+    // Entering the invite code is the explicit acceptance path for cross-grade
+    // rooms. Regular modes still require the effective multiplayer toggle.
+    const access = checkMultiplayerAccess(p, room.mode);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
     }
     if (room.status === 'finished') {
       return res.status(409).json({ error: 'การแข่งขันในห้องนี้จบลงแล้ว' });
@@ -568,19 +797,19 @@ export function createMultiplayerHub(
         const blueCount = humanPlayers.filter((pl) => pl.team === 'blue').length;
         team = redCount <= blueCount ? 'red' : 'blue';
       }
-      room.players.set(p.id, {
+      room.players.set(p.id, makeRoomPlayer({
         userId: p.id,
         displayName: p.displayName,
+        role: p.role,
         team,
-        score: 0,
-        correctCount: 0,
-        answeredCount: 0,
-        speedAlerts: 0,
-        joinedAt: new Date().toISOString(),
-        answeredCurrentQuestion: false,
-      });
+        gradeLevel: access.gradeLevel,
+        ready: room.mode !== 'cross_grade_duel',
+      }));
+      refreshCrossGradeProfiles(room);
       room.updatedAt = new Date().toISOString();
-      recordStudentSeenQuestions(db, p.id, room.questionIds);
+      if (room.mode !== 'cross_grade_duel') {
+        recordStudentSeenQuestions(db, p.id, room.questionIds);
+      }
       broadcastRoomState(room);
     }
 
@@ -598,6 +827,61 @@ export function createMultiplayerHub(
     if (room.status !== 'lobby') {
       return res.status(409).json({ error: 'ห้องนี้เริ่มแข่งขันไปแล้ว' });
     }
+    const hostAccess = checkMultiplayerAccess(p, room.mode);
+    if (!hostAccess.allowed) {
+      return res.status(hostAccess.status).json({ error: hostAccess.error });
+    }
+    if (room.mode === 'cross_grade_duel') {
+      const humans = Array.from(room.players.values()).filter((pl) => !pl.isBot);
+      if (humans.length !== 2) {
+        return res.status(409).json({ error: 'ดวลข้ามชั้นต้องมีผู้เล่น 2 คนก่อนเริ่ม' });
+      }
+      for (const player of humans) {
+        const playerAccess = checkMultiplayerAccess(
+          { id: player.userId, role: player.role } as VerifiedExamPrincipal,
+          room.mode
+        );
+        if (!playerAccess.allowed) {
+          return res.status(playerAccess.status).json({ error: playerAccess.error });
+        }
+      }
+      const guest = humans.find((pl) => pl.userId !== room.hostUserId);
+      if (!guest?.ready) {
+        return res.status(409).json({
+          error: 'รอผู้ถูกเชิญกดยอมรับแต้มต่อและพร้อมก่อนเริ่มดวล',
+          room: serializeRoomForViewer(room, p.id),
+        });
+      }
+      // Re-resolve grades from the server at start; client grade claims are ignored.
+      for (const player of humans) player.gradeLevel = gradeOfUser(player.userId);
+      refreshCrossGradeProfiles(room);
+      const sets = new Map<string, string[]>();
+      for (const player of humans) {
+        const exposure = getStudentQuestionExposureMap(db, player.userId);
+        const selection = selectQuestionsWithShortfallAnalysis(db, {
+          mode: 'practice',
+          subject: room.subject,
+          gradeLevel: player.gradeLevel,
+          count: room.requestedQuestionCount,
+          seenQuestionIds: new Set(exposure.keys()),
+          exposureMap: exposure,
+          shortfallResolution: 'include_review_repeats',
+        });
+        sets.set(player.userId, selection.selected.map((q) => q.id));
+      }
+      const playableCount = Math.min(...Array.from(sets.values()).map((ids) => ids.length));
+      if (playableCount < 3) {
+        return res.status(404).json({ error: 'โจทย์ตรงชั้นของฝ่ายใดฝ่ายหนึ่งไม่พอสำหรับเริ่มดวล' });
+      }
+      for (const [userId, ids] of sets) {
+        const trimmed = ids.slice(0, playableCount);
+        sets.set(userId, trimmed);
+        recordStudentSeenQuestions(db, userId, trimmed);
+      }
+      room.questionIdsByPlayer = sets;
+      room.questionIds = sets.get(room.hostUserId) ?? [];
+      room.requestedQuestionCount = playableCount;
+    }
 
     room.status = 'playing';
     room.currentIndex = 0;
@@ -607,15 +891,81 @@ export function createMultiplayerHub(
     return res.json({ room: serializeRoomForViewer(room, p.id) });
   });
 
+  router.post('/multiplayer/rooms/:code/ready', requireVerifiedUser, (req: MpRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const code = sanitizeText(req.params.code || '', 12).toUpperCase();
+    const room = rooms.get(code);
+    if (!room) return res.status(404).json({ error: 'ไม่พบห้องแข่งขัน' });
+    const player = room.players.get(p.id);
+    if (!player) return res.status(403).json({ error: 'คุณยังไม่ได้เข้าร่วมห้องแข่งขันนี้' });
+    if (room.status !== 'lobby') return res.status(409).json({ error: 'การแข่งขันเริ่มไปแล้ว' });
+    const access = checkMultiplayerAccess(p, room.mode);
+    if (!access.allowed) return res.status(access.status).json({ error: access.error });
+    player.gradeLevel = access.gradeLevel;
+    player.ready = (req.body as { ready?: unknown } | undefined)?.ready !== false;
+    refreshCrossGradeProfiles(room);
+    room.updatedAt = new Date().toISOString();
+    broadcastRoomState(room);
+    return res.json({ room: serializeRoomForViewer(room, p.id) });
+  });
+
+  router.post('/multiplayer/rooms/:code/integrity', requireVerifiedUser, (req: MpRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const code = sanitizeText(req.params.code || '', 12).toUpperCase();
+    const room = rooms.get(code);
+    if (!room) return res.status(404).json({ error: 'ไม่พบห้องแข่งขัน' });
+    const player = room.players.get(p.id);
+    if (!player) return res.status(403).json({ error: 'คุณยังไม่ได้เข้าร่วมห้องแข่งขันนี้' });
+    if (room.mode !== 'cross_grade_duel' || room.status !== 'playing') {
+      return res.json({ warningTh: null, room: serializeRoomForViewer(room, p.id) });
+    }
+    const type = (req.body as { type?: unknown } | undefined)?.type;
+    if (type === 'tab_switch') player.tabSwitchWarnings += 1;
+    else if (type === 'rapid_click') player.rapidClickWarnings += 1;
+    else return res.status(400).json({ error: 'ประเภทเหตุการณ์ไม่ถูกต้อง' });
+    player.integrityWarnings = player.tabSwitchWarnings + player.rapidClickWarnings;
+    const overLimit =
+      player.tabSwitchWarnings >= 3 ||
+      player.rapidClickWarnings >= 3 ||
+      player.integrityWarnings >= 4;
+    if (overLimit) {
+      player.integrityCancelled = true;
+      player.hearts = 0;
+      finalizeRoomAndDistributeRewards(room);
+      return res.json({
+        warningTh: 'สลับแท็บหรือกดรัวเกินเกณฑ์ ดวลนี้ถูกยกเลิกสำหรับคุณ ไม่ได้รับรางวัล',
+        cancelled: true,
+        room: serializeRoomForViewer(room, p.id),
+      });
+    }
+    broadcastRoomState(room);
+    return res.json({
+      warningTh: type === 'tab_switch'
+        ? `เตือนสลับแท็บครั้งที่ ${player.tabSwitchWarnings}/3 ครบเกณฑ์ดวลจะถูกยกเลิก`
+        : `เตือนกดรัวครั้งที่ ${player.rapidClickWarnings}/3 ครบเกณฑ์ดวลจะถูกยกเลิก`,
+      cancelled: false,
+      room: serializeRoomForViewer(room, p.id),
+    });
+  });
+
   router.get('/multiplayer/rooms/:code', requireVerifiedUser, (req: MpRequest, res) => {
     const p = req.verifiedPrincipal!;
     const code = sanitizeText(req.params.code || '', 12).toUpperCase();
     const room = rooms.get(code);
     if (!room) return res.status(404).json({ error: 'ไม่พบห้องแข่งขัน' });
 
-    // Server-side auto-advance if 20s question timer expired
-    if (room.status === 'playing' && Date.now() - room.questionStartedAtMs >= room.questionDurationMs) {
-      advanceRoomQuestion(room);
+    // Server-side auto-advance when the longest allowance expires, or when
+    // every cross-grade player has answered / passed their own deadline.
+    if (room.status === 'playing') {
+      const elapsedMs = Date.now() - room.questionStartedAtMs;
+      const crossAllSettled =
+        room.mode === 'cross_grade_duel' &&
+        Array.from(room.players.values())
+          .filter((pl) => !pl.isBot)
+          .every((pl) => pl.answeredCurrentQuestion || elapsedMs > pl.durationMs + 1500);
+      if (elapsedMs >= room.questionDurationMs || crossAllSettled) {
+        advanceRoomQuestion(room);
+      }
     }
     return res.json({ room: serializeRoomForViewer(room, p.id) });
   });
@@ -649,12 +999,13 @@ export function createMultiplayerHub(
 
     const nowMs = Date.now();
     const elapsedMs = Math.max(0, nowMs - room.questionStartedAtMs);
-    if (elapsedMs > room.questionDurationMs + 1500) {
-      advanceRoomQuestion(room);
+    const ownDurationMs = room.mode === 'cross_grade_duel' ? player.durationMs : room.questionDurationMs;
+    if (elapsedMs > ownDurationMs + 1500) {
+      if (elapsedMs > room.questionDurationMs + 1500) advanceRoomQuestion(room);
       return res.status(409).json({ error: 'หมดเวลาสำหรับข้อนี้แล้ว', room: serializeRoomForViewer(room, p.id) });
     }
 
-    const question = getQuestionForRoom(room, room.currentIndex);
+    const question = getQuestionForRoom(room, room.currentIndex, p.id);
     if (!question) {
       return res.status(404).json({ error: 'ไม่พบข้อมูลคำถามปัจจุบัน' });
     }
@@ -665,10 +1016,24 @@ export function createMultiplayerHub(
         ? body.selectedIndex
         : -1;
     const isCorrect = !speedFlagged && selectedIndex === question.correctIndex;
-    const speedBonus = isCorrect
-      ? Math.max(0, Math.round(((room.questionDurationMs - elapsedMs) / room.questionDurationMs) * 50))
-      : 0;
-    const points = isCorrect ? 100 + speedBonus : 0;
+    const opponent = Array.from(room.players.values()).find(
+      (pl) => !pl.isBot && pl.userId !== p.id
+    );
+    const crossScore = room.mode === 'cross_grade_duel'
+      ? scoreCrossGradeAnswer({
+          gradeLevel: player.gradeLevel,
+          opponentGradeLevel: opponent?.gradeLevel ?? player.gradeLevel,
+          isCorrect,
+          elapsedMs,
+          speedFlagged,
+        })
+      : null;
+    const speedBonus = crossScore
+      ? crossScore.speedBonus
+      : isCorrect
+        ? Math.max(0, Math.round(((room.questionDurationMs - elapsedMs) / room.questionDurationMs) * 50))
+        : 0;
+    const points = crossScore ? crossScore.points : isCorrect ? 100 + speedBonus : 0;
 
     if (speedFlagged) {
       player.speedAlerts += 1;
@@ -693,24 +1058,33 @@ export function createMultiplayerHub(
       if (room.mode === 'ai_boss_coop') {
         room.bossHp = Math.max(0, room.bossHp - (120 + speedBonus * 2));
       }
+    } else if (room.mode === 'cross_grade_duel') {
+      player.hearts = Math.max(0, player.hearts - 1);
     }
 
     // Check if all human players have answered this question
     const humanPlayers = Array.from(room.players.values()).filter((pl) => !pl.isBot);
     const allHumansAnswered = humanPlayers.every((pl) => pl.answeredCurrentQuestion);
-    if (allHumansAnswered) {
+    if (room.mode === 'cross_grade_duel' && (player.hearts <= 0 || player.integrityCancelled)) {
+      finalizeRoomAndDistributeRewards(room);
+    } else if (allHumansAnswered) {
       advanceRoomQuestion(room);
     } else {
       broadcastRoomState(room);
     }
 
+    // Cross-grade: never reveal the answer/explanation while the opponent is
+    // still answering, even though the two question sets are different.
+    const revealed = room.mode !== 'cross_grade_duel' || allHumansAnswered || room.status === 'finished';
     return res.json({
       isCorrect,
       speedFlagged,
       elapsedMs,
       pointsAwarded: points,
-      correctIndex: question.correctIndex,
-      explanation: question.explanation,
+      pointsDelta: points,
+      revealed,
+      correctIndex: revealed ? question.correctIndex : null,
+      explanation: revealed ? question.explanation : '',
       room: serializeRoomForViewer(room, p.id),
     });
   });
@@ -722,6 +1096,17 @@ export function createMultiplayerHub(
     if (!room) return res.status(404).json({ error: 'ไม่พบห้องแข่งขัน' });
     if (room.hostUserId !== p.id && p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
       return res.status(403).json({ error: 'เฉพาะหัวหน้าห้องเท่านั้นที่กดข้ามข้อได้' });
+    }
+    if (
+      room.mode === 'cross_grade_duel' &&
+      room.status === 'playing' &&
+      Date.now() - room.questionStartedAtMs < room.questionDurationMs &&
+      !Array.from(room.players.values()).filter((pl) => !pl.isBot).every((pl) => pl.answeredCurrentQuestion)
+    ) {
+      return res.status(409).json({
+        error: 'ดวลข้ามชั้นข้ามข้อก่อนหมดเวลาของฝ่ายที่ได้เวลามากกว่าไม่ได้',
+        room: serializeRoomForViewer(room, p.id),
+      });
     }
     advanceRoomQuestion(room);
     return res.json({ room: serializeRoomForViewer(room, p.id) });
@@ -757,12 +1142,39 @@ export function createMultiplayerHub(
       }
       subs.add(ws);
 
+      // Identify the viewer from the existing session cookie so cross-grade
+      // broadcasts carry only that child's own-grade question.
+      try {
+        const cookies = parseCookies(request.headers.cookie);
+        const rawToken = cookies[options.sessionCookieName] || '';
+        if (rawToken && rawToken.split('.').length !== 3) {
+          const sessionRow = db
+            .prepare('SELECT user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+            .get(sha256Hex(rawToken)) as
+            | { user_id: string; expires_at: string; revoked_at: string | null }
+            | undefined;
+          if (
+            sessionRow &&
+            !sessionRow.revoked_at &&
+            new Date(sessionRow.expires_at).getTime() > Date.now()
+          ) {
+            wsViewerBySocket.set(ws, sessionRow.user_id);
+          }
+        }
+      } catch {
+        // Polling fallback remains authenticated if WS identity is unavailable.
+      }
+
       const room = rooms.get(code);
       if (room) {
-        ws.send(JSON.stringify({ type: 'room:state', room: serializeRoomForViewer(room) }));
+        ws.send(JSON.stringify({
+          type: 'room:state',
+          room: serializeRoomForViewer(room, wsViewerBySocket.get(ws)),
+        }));
       }
 
       ws.on('close', () => {
+        wsViewerBySocket.delete(ws);
         subs?.delete(ws);
         if (subs && subs.size === 0) {
           wsSubscribersByRoom.delete(code);
