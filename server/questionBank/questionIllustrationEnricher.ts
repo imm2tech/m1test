@@ -2119,6 +2119,16 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 13) Explicit Buddhist / Christian Era year timeline pin
+  const yearM = q.question.match(/(พ\.ศ\.|ค\.ศ\.)\s*(\d{3,4})/);
+  if (yearM) {
+    return concept(`เส้นเวลาประวัติศาสตร์ (${yearM[1]} ${yearM[2]})`, 'thai_era_timeline', {
+      maskEras: true,
+      focusLabel: `เหตุการณ์สำคัญเมื่อ ${yearM[1]} ${yearM[2]} = ?`,
+      note: 'เทียบปีศักราชกับลำดับเหตุการณ์และยุคสมัยทางประวัติศาสตร์',
+    });
+  }
+
   return null;
 }
 
@@ -2168,6 +2178,37 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
           lines,
           footer: 'Read the visual notice carefully before choosing your answer',
           caption: 'ป้ายประกาศ / ตารางข้อมูลจากโจทย์ (แตะเพื่อขยาย)',
+        },
+      };
+    }
+  }
+
+  // 2b) English Reading Passage / Email / Letter / Message / Excerpt Card
+  const isReadingCard =
+    /read (?:the )?(?:passage|email|letter|message|note|story|text|article|excerpt|ad|announcement|review|paragraph)/i.test(
+      q.question
+    );
+  if (isReadingCard) {
+    const lines = extractQuotedNoticeLines(q.question);
+    if (lines.length > 0) {
+      const title = /email/i.test(q.question)
+        ? 'Email Excerpt'
+        : /letter/i.test(q.question)
+          ? 'Short Letter'
+          : /message|note/i.test(q.question)
+            ? 'Short Message / Note'
+            : /announcement|ad\b/i.test(q.question)
+              ? 'Announcement'
+              : /review/i.test(q.question)
+                ? 'Book / Product Review'
+                : 'Reading Passage';
+      return {
+        type: 'english_scene',
+        data: {
+          title,
+          lines: lines.slice(0, 5),
+          footer: 'Read carefully and find the key evidence in the text',
+          caption: 'กรอบบทอ่านภาษาอังกฤษจากโจทย์ (แตะเพื่อขยาย)',
         },
       };
     }
@@ -2232,17 +2273,54 @@ function enrichThai(q: Q): EnrichedIllustration | null {
     };
   }
 
-  if (!has(t, 'อ่านประกาศ', 'อ่านป้าย', 'ป้ายประกาศ', 'ป้ายโฆษณา', 'ข้อความต่อไปนี้', 'บทความ:', 'ข้อความ:')) {
-    return null;
+  // 2) Focus word in sentence (e.g. tone / word class questions: คำว่า "ค้า" ในประโยค "แม่ค้าขายผลไม้")
+  const focusPair = q.question.match(
+    /คำว่า\s*[“"']([^”"']{1,30})[”"']\s*ในประโยค\s*[“"']([^”"']{6,160})[”"']/
+  );
+  if (focusPair) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: `คำที่ต้องการวิเคราะห์: “${focusPair[1].trim()}”`,
+        passage: `ประโยคจากโจทย์:\n“${clip(focusPair[2].trim(), 160)}”`,
+        note: 'พิจารณาหน้าที่ รูปวรรณยุกต์ หรือความหมายของคำที่เน้นในบริบทประโยค',
+        caption: 'กรอบประโยคและคำเน้นจากโจทย์ (แตะเพื่อขยาย)',
+      },
+    };
   }
-  const quoteMatch = q.question.match(/[“"']([^”"']{26,360})[”"']/);
+
+  // 3) Thai Notice / Passage / Figure-of-speech quote card
+  const isThaiQuoteCard = has(
+    t,
+    'อ่านประกาศ',
+    'อ่านป้าย',
+    'ป้ายประกาศ',
+    'ป้ายโฆษณา',
+    'ข้อความต่อไปนี้',
+    'บทความ:',
+    'ข้อความ:',
+    'ข้อความ ',
+    'ประโยค ',
+    'คำประพันธ์',
+    'บทอ่าน',
+    'จับใจความ',
+    'ภาพพจน์'
+  );
+  if (!isThaiQuoteCard) return null;
+
+  const quoteMatch = q.question.match(/[“"']([^”"']{18,360})[”"']/);
   if (!quoteMatch) return null;
+  const quoted = quoteMatch[1].trim();
   return {
     type: 'thai_reading',
     data: {
-      title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา') ? 'ป้ายประกาศ / ข้อความจากโจทย์' : 'ข้อความสำหรับอ่านจับใจความ',
-      passage: clip(quoteMatch[1].trim(), 220),
-      note: 'อ่านใจความสำคัญและเงื่อนไขในกรอบข้อความให้ครบก่อนตอบ',
+      title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา')
+        ? 'ป้ายประกาศ / ข้อความจากโจทย์'
+        : has(t, 'ภาพพจน์')
+          ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
+          : 'ข้อความสำหรับอ่านวิเคราะห์',
+      passage: clip(quoted, 220),
+      note: 'อ่านใจความสำคัญและบริบทในกรอบข้อความให้ครบก่อนตอบ',
       caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
     },
   };

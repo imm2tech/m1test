@@ -175,14 +175,19 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   // กันทุจริต Fun Lab: เกณฑ์เดียวกับข้อสอบหลัก (เตือนก่อน เกินเกณฑ์ยกเลิกชุด/ภารกิจ
   // ไม่ให้คะแนน ไม่บันทึกผ่าน เด้งทำใหม่) บันทึกเหตุการณ์ลง Turso ให้แอดมินเห็น
   const [labResetNonce, setLabResetNonce] = useState(0);
-  // เปลี่ยนจำนวนข้อห้องทดลองภาพ: ยืนยันก่อนเพราะชุดภารกิจสร้างใหม่ตั้งแต่ข้อ 1
-  // (ห้องที่เคยผ่านแล้วยังผ่านอยู่ ความคืบหน้าที่บันทึกแล้วไม่หาย)
+  const [pendingLabCount, setPendingLabCount] = useState<FunLabQuestionCount | null>(null);
+  // เปลี่ยนจำนวนข้อห้องทดลองภาพ: ยืนยันในหน้า (ไม่ใช้ window.confirm ที่ถูกบล็อกใน iframe)
   const handleLabQuestionCountChange = (cnt: FunLabQuestionCount) => {
-    if (cnt === labQuestionCount) return;
-    const ok = window.confirm(
-      `เปลี่ยนเป็นชุดภารกิจภาพ ${cnt} ข้อต่อห้อง?\nชุดปัจจุบันจะเริ่มใหม่ตั้งแต่ข้อที่ 1/${cnt} ห้องที่เคยผ่านแล้วยังผ่านอยู่`
-    );
-    if (!ok) return;
+    if (cnt === labQuestionCount) {
+      setPendingLabCount(null);
+      return;
+    }
+    setPendingLabCount(cnt);
+  };
+  const confirmLabQuestionCountChange = () => {
+    if (pendingLabCount === null) return;
+    const cnt = pendingLabCount;
+    setPendingLabCount(null);
     setLabQuestionCount(cnt);
     saveCount('lab', cnt);
     setLabResetNonce((prev) => prev + 1);
@@ -571,28 +576,53 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
       {/* ==================== SECTION 1: 3 VISUAL MATH LABS ==================== */}
       {sectionTab === 'visual_labs' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <div>
-              <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-              <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
+                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+                {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    aria-pressed={labQuestionCount === cnt}
+                    onClick={() => handleLabQuestionCountChange(cnt)}
+                    className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                      labQuestionCount === cnt
+                        ? 'bg-[#0F4C81] text-white shadow-sm'
+                        : pendingLabCount === cnt
+                          ? 'bg-amber-200 text-amber-950'
+                          : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {cnt} ข้อ
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
-              {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
-                <button
-                  key={cnt}
-                  type="button"
-                  aria-pressed={labQuestionCount === cnt}
-                  onClick={() => handleLabQuestionCountChange(cnt)}
-                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
-                    labQuestionCount === cnt
-                      ? 'bg-[#0F4C81] text-white shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {cnt} ข้อ
-                </button>
-              ))}
-            </div>
+            {pendingLabCount !== null && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                <span>เปลี่ยนเป็น <strong>{pendingLabCount} ข้อต่อห้อง</strong>? ชุดปัจจุบันจะเริ่มใหม่ที่ข้อ 1/{pendingLabCount} (ห้องที่ผ่านแล้วยังอยู่ครบ)</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingLabCount(null)}
+                    className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmLabQuestionCountChange}
+                    className="min-h-[32px] rounded-lg bg-[#0F4C81] px-3 py-1 font-semibold text-white hover:bg-[#0c3d68]"
+                  >
+                    ยืนยันเปลี่ยน
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 3 Lab Selector Cards */}
