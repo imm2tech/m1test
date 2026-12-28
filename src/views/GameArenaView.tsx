@@ -734,49 +734,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     };
   }, [userId]);
 
-  // Server wallet is the single coin source: after any grant/spend/sync,
-  // overwrite the local profile copy so Arena, Dashboard and TopBar agree.
-  useEffect(() => {
-    const onWallet = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | {
-            wallet?: { coins: number; xp: number };
-            grantedCoins?: number;
-            grantedXp?: number;
-            capNoticeTh?: string | null;
-            breakdown?: CoinBreakdownItem[];
-            kind?: string;
-          }
-        | undefined;
-      if (!detail?.wallet) return;
-      const walletCoins = Math.max(0, Math.round(detail.wallet.coins));
-      if (profileRef.current.coins !== walletCoins) {
-        commitProfile((prev) => ({ ...prev, coins: walletCoins }));
-      }
-      // Summary must show what actually entered the wallet (daily caps and
-      // diminishing returns can grant less than the client-side estimate).
-      if (detail.kind === 'game-run' && typeof detail.grantedCoins === 'number') {
-        setSummaryData((prev) =>
-          prev
-            ? {
-                ...prev,
-                earnedCoins: detail.grantedCoins as number,
-                earnedXp:
-                  typeof detail.grantedXp === 'number' ? detail.grantedXp : prev.earnedXp,
-                coinBreakdown: detail.breakdown
-                  ? reconcileBreakdownToGranted(detail.breakdown, detail.grantedCoins as number)
-                  : prev.coinBreakdown,
-                antiGuessingNote: detail.capNoticeTh ?? prev.antiGuessingNote,
-              }
-            : prev
-        );
-        setLedgerRefreshKey((k) => k + 1);
-      }
-    };
-    window.addEventListener('smart-m1:wallet-updated', onWallet);
-    return () => window.removeEventListener('smart-m1:wallet-updated', onWallet);
-  }, [commitProfile]);
-
   // Sync Admin-controlled game mode ON/OFF visibility & Anti-Guessing Policy from central governance settings
   useEffect(() => {
     let cancelled = false;
@@ -894,6 +851,49 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     },
     [userId, onProfileChange]
   );
+
+  // Server wallet is the single coin source: after any grant/spend/sync,
+  // overwrite the local profile copy so Arena, Dashboard and TopBar agree.
+  useEffect(() => {
+    const onWallet = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | {
+            wallet?: { coins: number; xp: number };
+            grantedCoins?: number;
+            grantedXp?: number;
+            capNoticeTh?: string | null;
+            breakdown?: CoinBreakdownItem[];
+            kind?: string;
+          }
+        | undefined;
+      if (!detail?.wallet) return;
+      const walletCoins = Math.max(0, Math.round(detail.wallet.coins));
+      if (profileRef.current.coins !== walletCoins) {
+        commitProfile((prev) => ({ ...prev, coins: walletCoins }));
+      }
+      // Summary must show what actually entered the wallet (daily caps and
+      // diminishing returns can grant less than the client-side estimate).
+      if (detail.kind === 'game-run' && typeof detail.grantedCoins === 'number') {
+        setSummaryData((prev) =>
+          prev
+            ? {
+                ...prev,
+                earnedCoins: detail.grantedCoins as number,
+                earnedXp:
+                  typeof detail.grantedXp === 'number' ? detail.grantedXp : prev.earnedXp,
+                coinBreakdown: detail.breakdown
+                  ? reconcileBreakdownToGranted(detail.breakdown, detail.grantedCoins as number)
+                  : prev.coinBreakdown,
+                antiGuessingNote: detail.capNoticeTh ?? prev.antiGuessingNote,
+              }
+            : prev
+        );
+        setLedgerRefreshKey((k) => k + 1);
+      }
+    };
+    window.addEventListener('smart-m1:wallet-updated', onWallet);
+    return () => window.removeEventListener('smart-m1:wallet-updated', onWallet);
+  }, [commitProfile]);
 
   // Sync any server-issued Admin coin reset/reconciliation so abnormal coins are removed on the student device
   useEffect(() => {
