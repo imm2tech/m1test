@@ -14,6 +14,14 @@ import {
 } from '../src/lib/printableExamBuilder';
 import { buildDailyAutopilotPlan } from '../src/lib/dailyAutopilotEngine';
 import { buildReadinessCoachSummary } from '../src/lib/readinessCoachEngine';
+import {
+  formatDetailedExplanation,
+  formatGrade1Explanation,
+  formatStepByStepExplanation,
+  parseHintSteps,
+} from '../src/lib/explanationFormatter';
+import { translateStepToThai } from '../src/lib/stepTranslator';
+import { tokenizeMathFractions } from '../src/components/MathText';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -315,6 +323,55 @@ function runClientEngineTests(): void {
   assert.equal(coach.activeDaysLast7, 1);
   assert.ok(coach.weeklyPacePct > 0 && coach.weeklyPacePct <= 100);
   console.log('  PASS  buildReadinessCoachSummary computes exam countdown, 7-day pace, and high-ROI targets');
+
+  // 7. Explanation formatter (pipe-delimited hints, zero duplicate prefixes, clean math reading) & MathText fraction tokenizer
+  const fracInput = {
+    subject: 'math' as const,
+    topic: 'เศษส่วนและจำนวนคละ',
+    subtopic: 'โจทย์ปัญหาเศษส่วนของความจุ',
+    hint: 'ขั้นที่ 1: แปลงเศษส่วนทั้งสองให้มีตัวส่วนเท่ากันก่อน | ขั้นที่ 2: หาผลต่างของเศษส่วนที่ตรงกับปริมาณน้ำที่ตักออกไป | ขั้นที่ 3: ขั้นสุดท้ายเทียบหาค่าของ 1 ส่วนแล้วคูณให้ครบทั้งถัง',
+    explanation:
+      'สัดส่วนน้ำที่ตักออกไปคือ 5/8 − 1/4 = 5/8 − 2/8 = 3/8 ของถัง ซึ่งเท่ากับ 27 ลิตร ดังนั้น 1/8 ของถังเท่ากับ 9 ลิตร เต็มถังจึงจุ 9 × 8 = 72 ลิตร',
+    choices: ['64 ลิตร', '72 ลิตร', '80 ลิตร', '96 ลิตร'],
+    correctIndex: 1,
+  };
+  const hintItems = parseHintSteps(fracInput.hint);
+  assert.equal(hintItems.length, 3, 'Pipe-delimited hints must split into 3 clean items');
+  assert.ok(hintItems.every((h) => !h.includes('ขั้นที่') && !h.includes('|')));
+
+  const stepRes = formatStepByStepExplanation(fracInput);
+  assert.equal(stepRes.guideSteps.length, 3);
+  assert.equal(stepRes.steps.length, 3, 'Should split into 3 crisp calculation steps');
+  assert.ok(stepRes.steps.every((s) => !s.body.includes('|') && !s.body.startsWith('ขั้นที่')));
+  assert.equal(stepRes.steps[0].translation.labelTh, 'อ่านเป็นคำพูด');
+  assert.ok(stepRes.steps[0].translation.plainThai.includes('เศษ 5 ส่วน 8'));
+  assert.ok(!stepRes.steps[0].translation.plainThai.includes('แปลสมการและตัวเลขเป็นคำพูด:'));
+
+  const detailRes = formatDetailedExplanation(fracInput);
+  assert.equal(detailRes.coreConceptItems.length, 3);
+  assert.ok(detailRes.coreConceptItems.every((c) => !c.includes('|') && !c.startsWith('ขั้นที่')));
+
+  const grade1Res = formatGrade1Explanation(fracInput);
+  assert.equal(grade1Res.guideNotes.length, 3);
+  assert.ok(grade1Res.easySteps.every((s) => !s.text.includes('|') && !s.text.includes('ขั้นที่ 1:')));
+
+  const redundantThai = translateStepToThai({
+    stepText: 'ขั้นที่ 1: แปลงตัวเลขให้ตรงกันก่อนแล้วค่อยคิดต่อ',
+    stepIndex: 0,
+    subject: 'math',
+  });
+  assert.equal(redundantThai.isRedundant, true, 'Plain Thai step with no symbols/English/glossary should be flagged redundant');
+  assert.ok(!redundantThai.plainThai.includes('ขั้นที่ 1:'));
+
+  const tokens = tokenizeMathFractions('5/8 − 1/4 + 2 3/4 · วันที่ 12/05/2026 · ข้อ 1/10 · ม.1/2 · 5/0');
+  const fracTokens = tokens.filter((t) => t.kind === 'fraction');
+  assert.equal(fracTokens.length, 3, 'Only genuine math fractions/mixed numbers should tokenize as stacked fractions');
+  assert.equal(fracTokens[0].raw, '5/8');
+  assert.equal(fracTokens[1].raw, '1/4');
+  assert.equal(fracTokens[2].whole, '2');
+  assert.equal(fracTokens[2].numerator, '3');
+  assert.equal(fracTokens[2].denominator, '4');
+  console.log('  PASS  explanationFormatter & MathText eliminate duplicate step prefixes and tokenize stacked fractions safely');
 }
 
 runClientEngineTests();
