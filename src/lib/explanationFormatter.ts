@@ -316,32 +316,42 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
     }
   }
 
-  const seenClauses: string[] = [];
+  const seenClauses: string[] = steps.map((s) => s.body);
+  const seenPlainThai = new Set<string>(steps.map((s) => s.translation.plainThai.trim()));
   clauses.forEach((clause, idx) => {
+    // Strip redundant leading numbering like "1) " or "ขั้นที่ 1: " before overlap/duplicate check
+    const cleanBody = clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim();
+    const finalBody = cleanBody || clause;
     // Skip a clause that repeats an earlier step (exact or contained lead)
-    if (seenClauses.some((seen) => textsOverlap(seen, clause))) return;
-    seenClauses.push(clause);
+    if (seenClauses.some((seen) => textsOverlap(seen, finalBody))) return;
+    seenClauses.push(finalBody);
     const stepNo = steps.length + 1;
     const isFinalConclusion =
       idx === clauses.length - 1 &&
-      /(ดังนั้น|เพราะฉะนั้น|จึง|สรุป|คำตอบ|ตอบ)/.test(clause);
+      /(ดังนั้น|เพราะฉะนั้น|จึง|สรุป|คำตอบ|ตอบ)/.test(finalBody);
     const title = isFinalConclusion
       ? 'สรุปคำตอบ'
       : STEP_TITLE_BY_INDEX[Math.min(idx, STEP_TITLE_BY_INDEX.length - 1)];
 
-    // Strip redundant leading numbering like "1) " or "ขั้นที่ 1: "
-    const cleanBody = clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim();
-    const finalBody = cleanBody || clause;
+    const translation = translateStepToThai({
+      stepText: finalBody,
+      stepIndex: stepNo - 1,
+      subject: input.subject,
+      isFinalStep: isFinalConclusion || idx === clauses.length - 1,
+    });
+    const ptKey = translation.plainThai.trim();
+    if (ptKey && seenPlainThai.has(ptKey)) {
+      translation.plainThai = isFinalConclusion
+        ? `${ptKey} (สรุปผลขั้นที่ ${stepNo})`
+        : `${ptKey} (ทำต่อในขั้นที่ ${stepNo})`;
+    }
+    seenPlainThai.add(translation.plainThai.trim());
+
     steps.push({
       stepNumber: stepNo,
       title,
       body: finalBody,
-      translation: translateStepToThai({
-        stepText: finalBody,
-        stepIndex: stepNo - 1,
-        subject: input.subject,
-        isFinalStep: isFinalConclusion || idx === clauses.length - 1,
-      }),
+      translation,
     });
   });
 

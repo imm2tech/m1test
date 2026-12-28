@@ -2281,7 +2281,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
 
   // 2b) English Reading Passage / Email / Letter / Message / Postcard / Excerpt Card
   const isReadingCard =
-    /read (?:the )?(?:passage|email|letter|message|note|story|text|article|excerpt|ad|announcement|review|paragraph|postcard)/i.test(
+    /(?:read (?:the )?(?:passage|email|letter|message|note|story|text|article|excerpt|ad|announcement|review|paragraph|postcard)|^\s*(?:email|message|postcard|letter|announcement|notice)\s*:)/i.test(
       q.question
     );
   if (isReadingCard) {
@@ -2309,6 +2309,46 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
           caption: 'กรอบบทอ่านภาษาอังกฤษจากโจทย์ (แตะเพื่อขยาย)',
         },
       };
+    }
+  }
+
+  // 2b1) English Cafe/Food Menu Price Table ("Cafe Menu: Cheese Sandwich 45 baht, ...")
+  if (/menu\s*:/i.test(q.question) && /\d+\s*baht/i.test(q.question)) {
+    const afterColon = q.question.slice(q.question.indexOf(':') + 1).split('.')[0] || '';
+    const menuItems = [...afterColon.matchAll(/([A-Za-z][A-Za-z\s]{1,28}?)\s+(\d+(?:\.\d+)?)\s*baht/gi)];
+    if (menuItems.length >= 2) {
+      return {
+        type: 'chart_table',
+        data: {
+          title: 'Menu & Prices',
+          headers: ['Item', 'Price (THB)'],
+          rows: menuItems.slice(0, 6).map((m) => [m[1].trim().replace(/^,\s*/, ''), `${m[2]} baht`]),
+          caption: 'ตารางรายการและราคาจากโจทย์ (ไม่เฉลยคำตอบ)',
+        },
+      };
+    }
+  }
+
+  // 2b1b) English Bus/Train/Flight Schedule Card ("School Shuttle Bus Schedule: ...")
+  if (/(?:bus|train|flight|shuttle)\s+schedule\s*:/i.test(q.question)) {
+    const schedMatch = q.question.match(/schedule\s*:\s*([^?]+?)(?:\.\s*(?:If|When|What|Which|How)\b|$)/i);
+    if (schedMatch) {
+      const parts = schedMatch[1]
+        .split(/\.\s+/)
+        .map((s) => clip(s.trim(), 90))
+        .filter((s) => s.length >= 8)
+        .slice(0, 4);
+      if (parts.length > 0) {
+        return {
+          type: 'english_scene',
+          data: {
+            title: 'Transit Schedule Board',
+            lines: parts,
+            footer: 'Compare departure and arrival times carefully',
+            caption: 'ตารางเวลาการเดินทางจากโจทย์ (แตะเพื่อขยาย)',
+          },
+        };
+      }
     }
   }
 
@@ -2418,6 +2458,22 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 3b) English Quoted Sentence Blank Card (e.g. Complete the sentence: "The hike ..., ______ ...")
+  const quotedBlankM = q.question.match(
+    /(?:complete the sentence|choose the (?:right|correct|best) (?:conjunction|word|answer|verb|preposition))\s*:\s*[“"]([^”"\n]{10,180}_{2,}[^”"\n]{0,180})[”"]/i
+  );
+  if (quotedBlankM) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: /conjunction/i.test(q.question) ? 'Sentence Connector Focus' : 'Sentence Completion Frame',
+        lines: [clip(quotedBlankM[1].trim(), 160)],
+        footer: 'Look at the context before and after the blank (____)',
+        caption: 'กรอบประโยคภาษาอังกฤษจากโจทย์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
   return null;
 }
 
@@ -2477,7 +2533,7 @@ function enrichThai(q: Q): EnrichedIllustration | null {
     }
   }
 
-  // 3) Thai Notice / Passage / Figure-of-speech quote card
+  // 3) Thai Notice / Passage / Poem / Figure-of-speech quote card
   const isThaiQuoteCard = has(
     t,
     'อ่านประกาศ',
@@ -2489,7 +2545,13 @@ function enrichThai(q: Q): EnrichedIllustration | null {
     'ข้อความ:',
     'ข้อความ ',
     'ประโยค ',
+    'ในประโยค',
+    'จากประโยค',
     'คำประพันธ์',
+    'จากโคลง',
+    'จากบทกลอน',
+    'บทกลอน',
+    'โคลงโลกนิติ',
     'บทอ่าน',
     'จับใจความ',
     'ภาพพจน์'
@@ -2503,9 +2565,11 @@ function enrichThai(q: Q): EnrichedIllustration | null {
         data: {
           title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา')
             ? 'ป้ายประกาศ / ข้อความจากโจทย์'
-            : has(t, 'ภาพพจน์')
-              ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
-              : 'ข้อความสำหรับอ่านวิเคราะห์',
+            : has(t, 'โคลง', 'บทกลอน', 'คำประพันธ์')
+              ? 'บทประพันธ์สำหรับอ่านวิเคราะห์'
+              : has(t, 'ภาพพจน์')
+                ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
+                : 'ข้อความสำหรับอ่านวิเคราะห์',
           passage: clip(quoted, 220),
           note: 'อ่านใจความสำคัญและบริบทในกรอบข้อความให้ครบก่อนตอบ',
           caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
