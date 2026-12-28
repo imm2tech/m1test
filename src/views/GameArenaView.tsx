@@ -2229,14 +2229,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: res.defusedCount,
         answeredCount: res.totalAttempted,
       });
-      const evoCoinBonus = bombGate.gatedEvoBonus;
+      // Pet bonus counts inside the 70-coin per-run cap, same as server.
+      const evoCoinBonus = Math.min(
+        bombGate.gatedEvoBonus,
+        Math.max(0, 70 - bombGate.gatedBonusCoins)
+      );
       const finalBonusCoins = bombGate.gatedBonusCoins + evoCoinBonus;
-      const totalCoins = bombGate.totalCoins;
+      const totalCoins = finalBonusCoins;
       const coinBreakdown: CoinBreakdownItem[] = bombGate.blocked
         ? [{ label: bombGate.reasonTh ?? 'งดเหรียญโบนัส (ความแม่นยำต่ำกว่าเกณฑ์)', coins: 0 }]
         : [...res.coinBreakdown];
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      }
+      if (res.rewardNoticeTh) {
+        coinBreakdown.push({ label: res.rewardNoticeTh, coins: 0 });
       }
       if (bombGate.blocked && bombGate.reasonTh) {
         showToast(bombGate.reasonTh);
@@ -5181,7 +5188,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
                 อ่านข้อความความรู้ O-NET ป.6 และสอบเข้า ม.1 แล้วตัดสินใจตัดสาย “จริง” หรือ “เท็จ” ให้ทันก่อนชนวนหมด!
-                ตอบไวรับโบนัสเหรียญเพิ่ม ทุกครบ 5 ลูกผ่านเวฟรับแจ็คพอต +30 เหรียญและฟื้นโล่ป้องกันทันที
+                ตอบไวรับโบนัสแต้มเกมเพิ่ม ทุกครบ 5 ลูกผ่านเวฟรับแจ็กพอต +30 แต้มและฟื้นโล่ป้องกันทันที เหรียญรางวัลจริงสูงสุด 70 เหรียญต่อรอบ
               </p>
             </div>
           </div>

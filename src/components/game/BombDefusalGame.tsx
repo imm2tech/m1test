@@ -20,6 +20,7 @@ import {
   playVictoryFanfare,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
+import { computeBombReward, BOMB_MIN_READING_MS } from '../../lib/bombRewardBalance';
 import {
   breakBooleanStreaks,
   drawNonRepeatingItems,
@@ -48,6 +49,11 @@ export interface BombDefusalResult {
   activeSec: number;
   coinsEarned: number;
   xpEarned: number;
+  /** Arcade points only — not coins. */
+  gameScore: number;
+  scoreBreakdown: CoinBreakdownItem[];
+  rewardNoticeTh: string | null;
+  spamSuspected: boolean;
   coinBreakdown: CoinBreakdownItem[];
 }
 
@@ -517,6 +523,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   const [bannerImgFailed, setBannerImgFailed] = useState(false);
 
   const startedAtMsRef = useRef<number>(Date.now());
+  const questionStartedAtMsRef = useRef<number>(Date.now());
+  const answerTimesMsRef = useRef<number[]>([]);
   const submittedRef = useRef<boolean>(false);
 
   const currentDeckMeta = useMemo(
@@ -547,6 +555,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     setFeedback(null);
     setFinalResult(null);
     startedAtMsRef.current = Date.now();
+    questionStartedAtMsRef.current = Date.now();
+    answerTimesMsRef.current = [];
     submittedRef.current = false;
     playPowerUpSound();
     setGameState('PLAYING');
@@ -594,8 +604,23 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
           coins: snapshot.waveCoins,
         });
       }
-      const totalCoins =
+      const gameScore =
         snapshot.baseCoins + snapshot.speedCoins + snapshot.comboCoins + snapshot.waveCoins;
+      const reward = computeBombReward({
+        defusedCount: snapshot.defused,
+        attemptedCount: snapshot.attempted,
+        speedDefuses: snapshot.speeds,
+        maxCombo: snapshot.maxComboVal,
+        wavesCleared: snapshot.waves,
+        answerTimesMs: answerTimesMsRef.current,
+        gameScore,
+      });
+      const coinBreakdown: CoinBreakdownItem[] = [
+        {
+          label: `เหรียญรางวัลกู้ระเบิด (คะแนนเกม ${reward.gameScore.toLocaleString()} แต้ม)`,
+          coins: reward.coinsEarned,
+        },
+      ];
 
       const res: BombDefusalResult = {
         deckKey,
@@ -606,9 +631,13 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         wavesCleared: snapshot.waves,
         speedDefuses: snapshot.speeds,
         activeSec,
-        coinsEarned: totalCoins,
-        xpEarned: snapshot.totalXp,
-        coinBreakdown: breakdown,
+        coinsEarned: reward.coinsEarned,
+        xpEarned: reward.xpEarned,
+        gameScore: reward.gameScore,
+        scoreBreakdown: breakdown,
+        rewardNoticeTh: reward.noticeTh,
+        spamSuspected: reward.spamSuspected,
+        coinBreakdown,
       };
       setFinalResult(res);
       setGameState('GAME_OVER');
@@ -636,6 +665,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         questionId: currentBomb.id,
         poolSize: activePoolSize,
       });
+      const answerElapsedMs = Date.now() - questionStartedAtMsRef.current;
+      if (!isTimeout) answerTimesMsRef.current.push(answerElapsedMs);
       const isCorrect = !isTimeout && pickedTrue === currentBomb.isTrue;
       const nextAttempted = attemptedCount + 1;
       setAttemptedCount(nextAttempted);
@@ -644,7 +675,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         const nextDefused = defusedCount + 1;
         const nextCombo = combo + 1;
         const nextMaxCombo = Math.max(maxCombo, nextCombo);
-        const isSpeed = fuseLeft >= fuseMax * 0.45;
+        const isSpeed = fuseLeft >= fuseMax * 0.45 && answerElapsedMs >= BOMB_MIN_READING_MS;
         const isWaveClear = nextDefused % 5 === 0;
 
         const baseGain = 8;
@@ -743,6 +774,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     } else {
       setQIdx(nextIdx);
     }
+    questionStartedAtMsRef.current = Date.now();
     const nextFuse = getFuseDurationForBomb(attemptedCount + 1);
     setFuseMax(nextFuse);
     setFuseLeft(nextFuse);
@@ -837,23 +869,31 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               <div className="text-xs text-slate-500">รางวัลรวม</div>
               <div className="mt-0.5 font-mono text-sm font-bold text-amber-700 tabular-nums">
                 +{finalResult.coinsEarned} เหรียญ · +{finalResult.xpEarned} XP
+                <span className="block text-xs text-slate-500">
+                  คะแนนเกม {finalResult.gameScore.toLocaleString()} แต้ม
+                </span>
               </div>
             </div>
           </div>
 
           {/* Itemized Coin Receipt */}
-          {finalResult.coinBreakdown.length > 0 && (
+          {finalResult.rewardNoticeTh && (
+            <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+              {finalResult.rewardNoticeTh}
+            </div>
+          )}
+          {finalResult.scoreBreakdown.length > 0 && (
             <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
               <div className="flex items-center justify-between text-xs font-bold text-amber-900">
-                <span>รายละเอียดการได้รับเหรียญรอบนี้ (บันทึกเข้าบัญชีเหรียญแล้ว)</span>
-                <span className="font-mono tabular-nums">+{finalResult.coinsEarned} เหรียญ</span>
+                <span>รายละเอียดคะแนนเกมรอบนี้ (แต้มเกม ไม่ใช่เหรียญ)</span>
+                <span className="font-mono tabular-nums">{finalResult.gameScore.toLocaleString()} แต้ม</span>
               </div>
               <ul className="mt-2.5 divide-y divide-amber-200/60 text-xs">
-                {finalResult.coinBreakdown.map((item, idx) => (
+                {finalResult.scoreBreakdown.map((item, idx) => (
                   <li key={idx} className="flex items-center justify-between py-1.5 text-slate-700">
                     <span>{item.label}</span>
                     <span className="font-mono font-bold text-amber-800 tabular-nums">
-                      +{item.coins} เหรียญ
+                      +{item.coins.toLocaleString()} แต้ม
                     </span>
                   </li>
                 ))}
@@ -911,7 +951,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            {attemptedCount > 0 ? 'เก็บเหรียญ & จบรอบ' : 'ออก'}
+            {attemptedCount > 0 ? 'เก็บรางวัล & จบรอบ' : 'ออก'}
           </button>
 
           <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
@@ -929,7 +969,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             </div>
             <div className="flex items-center gap-1.5 font-mono font-bold text-amber-300">
               <Coins className="h-4 w-4" />
-              +{totalRunCoins} เหรียญ
+              +{totalRunCoins.toLocaleString()} แต้มเกม
             </div>
           </div>
         </div>
@@ -946,7 +986,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               }`}
             >
               <Timer className="h-3.5 w-3.5" />
-              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงโบนัสกู้ไว +6 เหรียญ' : ''}
+              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงโบนัสกู้ไว +6 แต้ม' : ''}
             </span>
           </div>
           <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">
@@ -981,7 +1021,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent p-3 text-xs text-white">
                 <div className="font-semibold text-amber-300">{currentBomb.subjectLabel}</div>
                 <div className="text-[11px] text-slate-200">
-                  กู้ครบทุก 5 ลูก รับแจ็กพอต +30 เหรียญ & ฟื้นโล่ +1
+                  กู้ครบทุก 5 ลูก รับแจ็กพอต +30 แต้ม & ฟื้นโล่ +1
                 </div>
               </div>
             </div>
@@ -1024,7 +1064,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                       }`}
                     >
                       {feedback.outcome === 'defused'
-                        ? `กู้ระเบิดสำเร็จ! +${feedback.coinsDelta} เหรียญ${
+                        ? `กู้ระเบิดสำเร็จ! +${feedback.coinsDelta} แต้ม${
                             feedback.speedBonus ? ' · กู้ไวสายฟ้า!' : ''
                           }${feedback.waveJackpot ? ' · แจ็กพอตผ่านเวฟ +30!' : ''}`
                         : feedback.outcome === 'timeout'
@@ -1040,7 +1080,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                     onClick={handleNextBomb}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800"
                   >
-                    {shields <= 0 ? 'ดูสรุปเหรียญและผลคะแนน' : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
+                    {shields <= 0 ? 'ดูสรุปคะแนนและรางวัล' : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
                   </button>
                 </div>
               )}

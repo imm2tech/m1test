@@ -162,6 +162,7 @@ export const MODE_REWARD_CAPS: Record<
   cloud_glider: { perRunCoins: 110, perRunXp: 165, dailyCoins: 240 },
   pvp_1v1: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },
   cross_grade_duel: { perRunCoins: 70, perRunXp: 100, dailyCoins: 140 },
+  bomb_defusal: { perRunCoins: 70, perRunXp: 100, dailyCoins: 140 },
   classroom_tournament: { perRunCoins: 130, perRunXp: 190, dailyCoins: 300 },
   team_2v2: { perRunCoins: 110, perRunXp: 160, dailyCoins: 280 },
   ai_boss_coop: { perRunCoins: 120, perRunXp: 175, dailyCoins: 280 },
