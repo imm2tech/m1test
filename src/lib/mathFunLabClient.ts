@@ -98,11 +98,12 @@ export interface CompleteMathLabResponse {
 export async function submitMathVisualLabCompletion(
   labId: MathVisualLabId,
   challengesCleared: number,
+  missionCount?: number,
   integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteMathLabResponse> {
   const res = await apiJson<CompleteMathLabResponse>('/api/math-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared, ...(integrity ? { integrity } : {}) }),
+    body: JSON.stringify({ labId, challengesCleared, missionCount, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeMathFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };

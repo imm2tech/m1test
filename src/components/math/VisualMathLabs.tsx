@@ -433,7 +433,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
             )}
           </div>
 
-          {(allCleared || alreadyPassed) && (
+          {(allCleared) && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
@@ -448,7 +448,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
         {/* Mission Selector */}
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {BALANCE_LEVELS.map((lv, i) => {
-            const done = alreadyPassed || clearedLevels.includes(lv.id);
+            const done = clearedLevels.includes(lv.id);
             return (
               <button
                 key={lv.id}
@@ -782,13 +782,13 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
 
-          {(allCleared || alreadyPassed) && (
+          {(allCleared) && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
                 {saving
                   ? 'กำลังบันทึกผลผ่านร้านพิซซ่าเศษส่วน...'
-                  : 'ผ่านร้านพิซซ่าเศษส่วน & ร้อยละครบ 3 ออเดอร์เรียบร้อยแล้ว!'}
+                  : 'ผ่านร้านพิซซ่าเศษส่วน & ร้อยละครบทุกออเดอร์ในชุดเรียบร้อยแล้ว!'}
               </span>
             </div>
           )}
@@ -796,7 +796,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
 
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {PIZZA_ORDERS.map((o, i) => {
-            const done = alreadyPassed || clearedOrders.includes(o.id);
+            const done = clearedOrders.includes(o.id);
             return (
               <button
                 key={o.id}
@@ -1252,13 +1252,13 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
 
-          {(allCleared || alreadyPassed) && (
+          {(allCleared) && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
                 {saving
                   ? 'กำลังบันทึกผลผ่านกระดานเรขาคณิต...'
-                  : 'ผ่านกระดานสร้างพื้นที่ & เส้นรอบรูปครบ 3 แบบแปลนแล้ว!'}
+                  : 'ผ่านกระดานสร้างพื้นที่ & เส้นรอบรูปครบทุกแบบแปลนในชุดแล้ว!'}
               </span>
             </div>
           )}
@@ -1266,7 +1266,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
 
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 max-h-32 overflow-y-auto">
           {GEOMETRY_MISSIONS.map((m, i) => {
-            const done = alreadyPassed || clearedMissions.includes(m.id);
+            const done = clearedMissions.includes(m.id);
             return (
               <button
                 key={m.id}

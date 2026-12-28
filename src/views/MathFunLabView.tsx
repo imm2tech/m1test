@@ -102,9 +102,20 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   const [savingLab, setSavingLab] = useState(false);
 
   // Active 5-Stage Math Quest runner state
-  const [selectedQuestionCount, setSelectedQuestionCount] = useState<FunLabQuestionCount>(
-    DEFAULT_FUN_LAB_QUESTION_COUNT
-  );
+  const countStorageKey = (kind: string) => `funlab-count:math:${userId}:${kind}`;
+  const loadSavedCount = (kind: string): FunLabQuestionCount => {
+    try {
+      const v = Number(window.localStorage.getItem(countStorageKey(kind)));
+      return (FUN_LAB_QUESTION_COUNT_OPTIONS as readonly number[]).includes(v)
+        ? (v as FunLabQuestionCount)
+        : DEFAULT_FUN_LAB_QUESTION_COUNT;
+    } catch { return DEFAULT_FUN_LAB_QUESTION_COUNT; }
+  };
+  const [labQuestionCount, setLabQuestionCount] = useState<FunLabQuestionCount>(() => loadSavedCount('lab'));
+  const [questQuestionCount, setQuestQuestionCount] = useState<FunLabQuestionCount>(() => loadSavedCount('quest'));
+  const saveCount = (kind: string, cnt: FunLabQuestionCount) => {
+    try { window.localStorage.setItem(countStorageKey(kind), String(cnt)); } catch {}
+  };
   const [activeStageId, setActiveStageId] = useState<MathQuestStageId | null>(null);
   const [activeQuestionCount, setActiveQuestionCount] = useState<FunLabQuestionCount>(
     DEFAULT_FUN_LAB_QUESTION_COUNT
@@ -157,8 +168,8 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   );
 
   const selectedPassMinCorrect = useMemo(
-    () => computeFunLabPassMinCorrect(selectedQuestionCount),
-    [selectedQuestionCount]
+    () => computeFunLabPassMinCorrect(questQuestionCount),
+    [questQuestionCount]
   );
 
   // กันทุจริต Fun Lab: เกณฑ์เดียวกับข้อสอบหลัก (เตือนก่อน เกินเกณฑ์ยกเลิกชุด/ภารกิจ
@@ -167,12 +178,13 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   // เปลี่ยนจำนวนข้อห้องทดลองภาพ: ยืนยันก่อนเพราะชุดภารกิจสร้างใหม่ตั้งแต่ข้อ 1
   // (ห้องที่เคยผ่านแล้วยังผ่านอยู่ ความคืบหน้าที่บันทึกแล้วไม่หาย)
   const handleLabQuestionCountChange = (cnt: FunLabQuestionCount) => {
-    if (cnt === selectedQuestionCount) return;
+    if (cnt === labQuestionCount) return;
     const ok = window.confirm(
       `เปลี่ยนเป็นชุดภารกิจภาพ ${cnt} ข้อต่อห้อง?\nชุดปัจจุบันจะเริ่มใหม่ตั้งแต่ข้อที่ 1/${cnt} ห้องที่เคยผ่านแล้วยังผ่านอยู่`
     );
     if (!ok) return;
-    setSelectedQuestionCount(cnt);
+    setLabQuestionCount(cnt);
+    saveCount('lab', cnt);
     setLabResetNonce((prev) => prev + 1);
     setBannerMsg({
       kind: 'success',
@@ -232,7 +244,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
     setSavingLab(true);
     setBannerMsg(null);
     try {
-      const res = await submitMathVisualLabCompletion(labId, challengesCleared, integrityGuard.getSubmitPayload());
+      const res = await submitMathVisualLabCompletion(labId, challengesCleared, labQuestionCount, integrityGuard.getSubmitPayload());
       onProgressChange(res.progress);
       const labMeta = MATH_VISUAL_LABS.find((l) => l.id === labId);
       if (res.coinsAwarded > 0) {
@@ -263,7 +275,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
   };
 
   const startStage = (stageId: MathQuestStageId, countOverride?: FunLabQuestionCount) => {
-    const countToUse = countOverride ?? selectedQuestionCount;
+    const countToUse = countOverride ?? questQuestionCount;
     const freshSeed = normalizeFunLabSessionSeed((Date.now() % 900_000_000) + Math.floor(Math.random() * 90_000) + 1);
     setActiveStageId(stageId);
     setActiveQuestionCount(countToUse);
@@ -409,7 +421,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>3 ห้องทดลองภาพ</span>
               <span aria-hidden="true">·</span>
-              <span>5 ด่านไต่ระดับพร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40/50 ข้อ)</span>
+              <span>10 ด่าน (5 ด่านหลัก + 5 ด่านพิเศษ) พร้อมคำใบ้ทีละขั้น (เลือกได้ 10/20/30/40/50 ข้อ)</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
@@ -507,10 +519,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
             <button
               type="button"
-              onClick={() => {
-                setSectionTab('visual_labs');
-                setActiveStageId(null);
-              }}
+              onClick={() => setSectionTab('visual_labs')}
               className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
                 sectionTab === 'visual_labs'
                   ? 'bg-white text-[#0F4C81] shadow-sm'
@@ -565,17 +574,17 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
             <div>
               <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-              <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {selectedQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+              <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
             </div>
             <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
               {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
                 <button
                   key={cnt}
                   type="button"
-                  aria-pressed={selectedQuestionCount === cnt}
+                  aria-pressed={labQuestionCount === cnt}
                   onClick={() => handleLabQuestionCountChange(cnt)}
                   className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
-                    selectedQuestionCount === cnt
+                    labQuestionCount === cnt
                       ? 'bg-[#0F4C81] text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -617,7 +626,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">{lab.subtitleTh}</p>
-                  <p className="mt-1 text-xs font-bold text-[#0F4C81] tabular-nums">ชุดนี้ {selectedQuestionCount} ภารกิจ · ผ่านครบ {selectedQuestionCount}/{selectedQuestionCount} จึงบันทึกผ่าน</p>
+                  <p className="mt-1 text-xs font-bold text-[#0F4C81] tabular-nums">ชุดนี้ {labQuestionCount} ภารกิจ · ผ่านครบ {labQuestionCount}/{labQuestionCount} จึงบันทึกผ่าน</p>
                 </button>
               );
             })}
@@ -634,26 +643,26 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
           {/* Active Visual Lab Sandbox */}
           <div className={integrityGuard.cancelled ? 'pointer-events-none select-none opacity-60' : 'select-none'}>
           {activeLabId === 'balance_scale' && (
-            <EquationBalanceLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
+            <EquationBalanceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.balance_scale?.passed)}
               saving={savingLab}
-              missionCount={selectedQuestionCount}
+              missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'pizza_fraction' && (
-            <PizzaFractionLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
+            <PizzaFractionLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.pizza_fraction?.passed)}
               saving={savingLab}
-              missionCount={selectedQuestionCount}
+              missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
           {activeLabId === 'geometry_grid' && (
-            <GeometryGridLab key={`lab-${activeLabId}-${selectedQuestionCount}-${labResetNonce}`}
+            <GeometryGridLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.geometry_grid?.passed)}
               saving={savingLab}
-              missionCount={selectedQuestionCount}
+              missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
@@ -670,7 +679,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                 เลือกด่านไต่ระดับคณิต 5 ขั้น + ด่านพิเศษ 6–10 (ไม่บังคับ เก็บเหรียญเพิ่ม) (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
               </h2>
               <p className="text-xs text-slate-600 tabular-nums">
-                เกณฑ์ผ่านชุด {selectedQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {selectedQuestionCount} ข้อ (75%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม{isP4Student ? ' · ชุดข้อระดับ ป.4' : ''}
+                เกณฑ์ผ่านชุด {questQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {questQuestionCount} ข้อ ({Math.round((selectedPassMinCorrect / questQuestionCount) * 100)}%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม · เหรียญรางวัลได้ครั้งเดียวต่อด่าน ไม่เพิ่มตามจำนวนข้อ ผ่านชุดเล็กแล้วสถานะผ่านยังอยู่แม้เลือกชุดใหญ่{isP4Student ? ' · ชุดข้อระดับ ป.4' : ''}
               </p>
             </div>
 
@@ -680,12 +689,17 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               </span>
               <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => {
-                  const isActive = selectedQuestionCount === cnt;
+                  const isActive = questQuestionCount === cnt;
                   return (
                     <button
                       key={cnt}
                       type="button"
-                      onClick={() => setSelectedQuestionCount(cnt)}
+                      onClick={() => {
+                        if (cnt === questQuestionCount) return;
+                        setQuestQuestionCount(cnt);
+                        saveCount('quest', cnt);
+                        setBannerMsg({ kind: 'success', text: `เปลี่ยนเป็นชุดด่าน ${cnt} ข้อแล้ว เกณฑ์ผ่าน ${computeFunLabPassMinCorrect(cnt)}/${cnt} ข้อ จำนวนข้อห้องทดลองภาพไม่เปลี่ยนตาม` });
+                      }}
                       className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
                         isActive
                           ? 'bg-[#0F4C81] text-white shadow-sm'
@@ -726,7 +740,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                       <span>
                         คะแนนสูงสุด:{' '}
                         <strong className="text-slate-900">
-                          {rec?.bestScore ?? 0}/{rec?.totalQuestions ?? 5}
+                          {rec?.bestScore ?? 0}/{rec?.totalQuestions ?? questQuestionCount}
                         </strong>
                       </span>
                       <span aria-hidden="true">·</span>
@@ -745,8 +759,8 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                   >
                     <Play className="h-3.5 w-3.5" />
                     {passed
-                      ? `ฝึกทบทวนชุดใหม่ (${selectedQuestionCount} ข้อ)`
-                      : `เริ่มทำด่านนี้ (${selectedQuestionCount} ข้อ)`}
+                      ? `ฝึกทบทวนชุดใหม่ (${questQuestionCount} ข้อ)`
+                      : `เริ่มทำด่านนี้ (${questQuestionCount} ข้อ)`}
                   </button>
                 </div>
               );
@@ -783,7 +797,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                     className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap"
                   >
                     <ArrowLeft className="h-4 w-4" />
-                    กลับหน้ารวม 5 ด่าน
+                    กลับหน้ารวมด่านทั้งหมด
                   </button>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1007,7 +1021,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
               }}
               className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
-              กลับหน้ารวม 5 ด่าน
+              กลับหน้ารวมด่านทั้งหมด
             </button>
 
             {!stageResult.passed ? (
@@ -1017,7 +1031,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                ลองทำชุดใหม่ ({selectedQuestionCount} ข้อ)
+                ลองทำชุดใหม่ ({questQuestionCount} ข้อ)
               </button>
             ) : (
               (() => {
@@ -1031,7 +1045,7 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                       onClick={() => startStage(nextStage.id)}
                       className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
                     >
-                      ลุยด่านถัดไป: {isP4Student ? getFunLabP4StageTitle('math', nextStage.id).shortTitleTh : nextStage.shortTitleTh} ({selectedQuestionCount} ข้อ)
+                      ลุยด่านถัดไป: {isP4Student ? getFunLabP4StageTitle('math', nextStage.id).shortTitleTh : nextStage.shortTitleTh} ({questQuestionCount} ข้อ)
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   );

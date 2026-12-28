@@ -342,6 +342,7 @@ export function createEnglishFoundationRouter(
       const body = (req.body ?? {}) as {
         labId?: string;
         challengesCleared?: number;
+        missionCount?: number;
       };
       const labId = String(body.labId || '').trim() as EnglishVisualLabId;
       if (!ENGLISH_VISUAL_LAB_IDS.includes(labId)) {
@@ -351,9 +352,12 @@ export function createEnglishFoundationRouter(
         0,
         Math.min(50, Math.floor(Number(body.challengesCleared) || 0))
       );
-      if (challengesCleared < 3) {
+      const missionCount = [10, 20, 30, 40, 50].includes(Number(body.missionCount))
+        ? Number(body.missionCount)
+        : 10;
+      if (challengesCleared < missionCount) {
         return res.status(400).json({
-          error: 'ต้องผ่านครบทั้ง 3 ภารกิจทดลองในห้องนี้ก่อนจึงจะบันทึกผ่านด่านได้',
+          error: `ต้องผ่านครบทั้ง ${missionCount} ภารกิจในชุดที่เลือกก่อนจึงจะบันทึกผ่านห้องได้`,
         });
       }
 

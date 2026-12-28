@@ -334,6 +334,8 @@ function buildContextChallenges(count: number): ContextChallenge[] {
         ['a cheetah', 'a turtle', 'fast'], ['a bear', 'a rabbit', 'strong'], ['a river', 'a stream', 'long'], ['a building', 'a house', 'tall'],
       ] as const;
       const [a, b, adj] = pairs[round % pairs.length];
+      const comparative = adj === 'big' ? 'bigger' : adj === 'heavy' ? 'heavier' : `${adj}er`;
+      const superlative = adj === 'big' ? 'biggest' : adj === 'heavy' ? 'heaviest' : `${adj}est`;
       push({
         sceneLabelTh: 'สถานที่: ห้องเรียนวิทยาศาสตร์',
         dialogueLines: [`${a[0].toUpperCase()}${a.slice(1)} is ___ than ${b}.`, 'Look at the picture.'],
@@ -341,12 +343,12 @@ function buildContextChallenges(count: number): ContextChallenge[] {
         clueMeaningTh: 'เห็นคำว่า than หลังช่องว่าง แปลว่าเป็นการเปรียบเทียบสองสิ่ง รูปคำคุณศัพท์ต้องเปลี่ยนอย่างไร?',
         options: [
           { word: adj, glossTh: 'รูปปกติ ไม่เปรียบเทียบ' },
-          { word: `${adj}er`, glossTh: 'รูปเปรียบเทียบขั้นกว่า' },
-          { word: `${adj}est`, glossTh: 'รูปเปรียบเทียบขั้นสุด' },
+          { word: comparative, glossTh: 'รูปเปรียบเทียบขั้นกว่า' },
+          { word: superlative, glossTh: 'รูปเปรียบเทียบขั้นสุด' },
           { word: `most ${adj}`, glossTh: 'รูปขั้นสุดของคำยาว' },
         ],
         correctIdx: 1,
-        explanationTh: `เปรียบเทียบสองสิ่งและมี than ตามหลัง ใช้ขั้นกว่า "${adj}er than"`,
+        explanationTh: `เปรียบเทียบสองสิ่งและมี than ตามหลัง ใช้ขั้นกว่า "${comparative} than"`,
       });
     }
   }
@@ -588,7 +590,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/3) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
               </button>
             )}
           </div>
@@ -614,7 +616,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
 
       {allCleared && !alreadyPassed && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900">
-          ผ่านครบ 3 ภารกิจในห้องเครื่องประกอบประโยคแล้ว!
+          ผ่านครบทุกภารกิจในชุดในห้องเครื่องประกอบประโยคแล้ว!
         </div>
       )}
     </div>
@@ -944,7 +946,7 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/3) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
               </button>
             )}
           </div>
@@ -1222,7 +1224,7 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/3) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
               </button>
             )}
           </div>

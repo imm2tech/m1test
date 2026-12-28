@@ -341,14 +341,16 @@ export function createMathFoundationRouter(
     const body = (req.body ?? {}) as {
       labId?: string;
       challengesCleared?: number;
+      missionCount?: number;
     };
     const labId = String(body.labId || '').trim() as MathVisualLabId;
     if (!MATH_VISUAL_LAB_IDS.includes(labId)) {
       return res.status(400).json({ error: 'Invalid visual math lab ID' });
     }
     const challengesCleared = Math.max(0, Math.min(50, Math.floor(Number(body.challengesCleared) || 0)));
-    if (challengesCleared < 3) {
-      return res.status(400).json({ error: 'ต้องผ่านครบทั้ง 3 โจทย์ทดลองในห้องนี้ก่อนจึงจะบันทึกผ่านด่านได้' });
+    const missionCount = [10,20,30,40,50].includes(Number(body.missionCount)) ? Number(body.missionCount) : 10;
+    if (challengesCleared < missionCount) {
+      return res.status(400).json({ error: `ต้องผ่านครบทั้ง ${missionCount} ภารกิจในชุดที่เลือกก่อนจึงจะบันทึกผ่านห้องได้` });
     }
 
     const labMeta = MATH_VISUAL_LABS.find((l) => l.id === labId)!;

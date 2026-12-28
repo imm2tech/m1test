@@ -98,11 +98,12 @@ export interface CompleteScienceLabResponse {
 export async function submitScienceVisualLabCompletion(
   labId: ScienceVisualLabId,
   challengesCleared: number,
+  missionCount?: number,
   integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteScienceLabResponse> {
   const res = await apiJson<CompleteScienceLabResponse>('/api/science-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared, ...(integrity ? { integrity } : {}) }),
+    body: JSON.stringify({ labId, challengesCleared, missionCount, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeScienceFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };

@@ -98,11 +98,12 @@ export interface CompleteEnglishLabResponse {
 export async function submitEnglishVisualLabCompletion(
   labId: EnglishVisualLabId,
   challengesCleared: number,
+  missionCount?: number,
   integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteEnglishLabResponse> {
   const res = await apiJson<CompleteEnglishLabResponse>('/api/english-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared, ...(integrity ? { integrity } : {}) }),
+    body: JSON.stringify({ labId, challengesCleared, missionCount, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeEnglishFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };
