@@ -2,6 +2,10 @@ import { GradeLevel, SubjectKey } from '../types/exam';
 import { getBangkokDateKey } from './dateUtils';
 import { authHeaders } from './sessionToken';
 import {
+  reconcileBreakdownToGranted,
+  resolveWalletSync,
+} from './gameRewardBalance';
+import {
   EXPANDED_ENGLISH_MATCH_PAIRS,
   EXPANDED_MATH_MATCH_PAIRS,
   EXPANDED_SCIENCE_MIX_MATCH_PAIRS,
@@ -890,6 +894,91 @@ export function mergeArenaProfiles(
   return syncBadges(merged);
 }
 
+export interface SyncedWalletBalance {
+  coins: number;
+  xp: number;
+  updatedAt?: string;
+  migratedCoins: number;
+}
+
+/**
+ * Server wallet = single source of truth for coins on every screen.
+ * On load, migrate any higher legacy profile balance UP into the wallet
+ * first (profile 834 vs wallet 45 -> wallet becomes 834, never a cut),
+ * then overwrite the profile copy with the wallet balance and broadcast it.
+ * Returns null offline (callers keep the local copy until reconnect).
+ */
+export async function syncWalletBalance(
+  userId: string,
+  legacyProfile?: GameArenaProfile
+): Promise<SyncedWalletBalance | null> {
+  try {
+    const legacy = legacyProfile ?? loadArenaProfile(userId);
+    const res = await arenaApi('/api/economy/wallet');
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      wallet: { coins: number; xp: number; updatedAt?: string };
+    };
+    let wallet = data.wallet;
+    const syncedKey = `smart_m1_wallet_synced_${userId || 'guest'}`;
+    let lastSyncedCoins: number | null = null;
+    try {
+      const raw = window.localStorage.getItem(syncedKey);
+      lastSyncedCoins = raw === null ? null : Number(raw);
+      if (!Number.isFinite(lastSyncedCoins)) lastSyncedCoins = null;
+    } catch {
+      lastSyncedCoins = null;
+    }
+    const decision = resolveWalletSync({
+      lastSyncedCoins,
+      serverCoins: wallet.coins,
+      serverXp: wallet.xp,
+      serverUpdatedAt: wallet.updatedAt,
+      legacyCoins: legacy.coins,
+      legacyXp: legacy.xp,
+      legacyUpdatedAt: legacy.updatedAt,
+    });
+    let migratedCoins = 0;
+    if (decision.needsMigration) {
+      const migRes = await arenaApi('/api/economy/wallet/reconcile-legacy', {
+        method: 'POST',
+        body: JSON.stringify({
+          // Target balances from the sync decision, not raw legacy totals:
+          // a stale copy must not resurrect coins spent on another device.
+          legacyCoins: wallet.coins + decision.migrationCoins,
+          legacyXp: wallet.xp + decision.migrationXp,
+        }),
+      });
+      if (migRes.ok) {
+        const mig = (await migRes.json()) as {
+          migratedCoins: number;
+          wallet: { coins: number; xp: number; updatedAt?: string };
+        };
+        wallet = mig.wallet;
+        migratedCoins = mig.migratedCoins;
+      }
+    }
+    if (legacy.coins !== wallet.coins) {
+      saveArenaProfile(userId, { ...legacy, coins: wallet.coins });
+    }
+    try {
+      window.localStorage.setItem(syncedKey, String(wallet.coins));
+    } catch {
+      // ignore storage quota
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('smart-m1:wallet-updated', {
+          detail: { wallet, kind: 'wallet-sync' },
+        })
+      );
+    }
+    return { coins: wallet.coins, xp: wallet.xp, updatedAt: wallet.updatedAt, migratedCoins };
+  } catch {
+    return null;
+  }
+}
+
 /** Fetch the Turso profile, merge with local, persist merged copy both sides. */
 export async function syncArenaProfileFromServer(
   userId: string
@@ -900,8 +989,11 @@ export async function syncArenaProfileFromServer(
     const data = (await res.json()) as { profile: Partial<GameArenaProfile> | null };
     const local = loadArenaProfile(userId);
     const merged = mergeArenaProfiles(local, data.profile);
-    saveArenaProfile(userId, merged);
-    return merged;
+    // Coins come from the server wallet alone (legacy balance migrates up).
+    const synced = await syncWalletBalance(userId, merged);
+    const finalProfile = synced ? { ...merged, coins: synced.coins } : merged;
+    saveArenaProfile(userId, finalProfile);
+    return finalProfile;
   } catch {
     return null;
   }
@@ -1390,6 +1482,9 @@ export function appendLocalCoinLedger(
     id: `lcoin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     direction: entry.deltaCoins < 0 ? 'SPEND' : 'EARN',
     ...entry,
+    breakdown: entry.breakdown
+      ? reconcileBreakdownToGranted(entry.breakdown, entry.deltaCoins)
+      : entry.breakdown,
     createdAt: new Date().toISOString(),
   };
   if (typeof window !== 'undefined') {

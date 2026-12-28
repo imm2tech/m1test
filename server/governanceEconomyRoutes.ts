@@ -16,7 +16,9 @@ import {
   getServerDailyQuests,
   getServerWalletDto,
   grantServerReward,
+  normalizeStoredBreakdown,
   openServerTreasureChest,
+  reconcileLegacyWallet,
   purchaseShopItemServer,
 } from './economyService.ts';
 import type { WalletEquipped, WalletInventory } from './economyService.ts';
@@ -530,9 +532,27 @@ export function createGovernanceEconomyRouter(
         deltaXp: Number(r.delta_xp),
         balanceAfter: Number(r.balance_after),
         detail: String(r.detail || ''),
+        ...(() => {
+          const normalized = normalizeStoredBreakdown(r.breakdown_json, Number(r.delta_coins));
+          return { breakdown: normalized.breakdown, capNoticeTh: normalized.capNoticeTh };
+        })(),
         createdAt: String(r.created_at),
       })),
     });
+  });
+
+  // One-way upward migration of legacy arena-profile coins/XP into the
+  // wallet (profile 834 vs wallet 45). Never lowers the wallet.
+  router.post('/economy/wallet/reconcile-legacy', requireVerifiedUser, (req: GovRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as { legacyCoins?: number; legacyXp?: number };
+    const result = reconcileLegacyWallet(db, {
+      userId: p.id,
+      displayName: p.displayName,
+      legacyCoins: Number(body.legacyCoins ?? 0),
+      legacyXp: Number(body.legacyXp ?? 0),
+    });
+    return res.json({ ok: true, ...result });
   });
 
   // Explicitly reject direct client wallet overwrites (anti-cheat guard!)
@@ -556,6 +576,7 @@ export function createGovernanceEconomyRouter(
       answeredCount?: number;
       activeSec?: number;
       speedAlerts?: number;
+      breakdown?: Array<{ label: string; coins: number }> | null;
     };
     const idem = sanitizeText(body.idempotencyKey || '', 160);
     if (!idem) {
@@ -576,6 +597,7 @@ export function createGovernanceEconomyRouter(
         answeredCount: typeof body.answeredCount === 'number' ? body.answeredCount : undefined,
         activeSec: typeof body.activeSec === 'number' ? body.activeSec : undefined,
         speedAlerts: typeof body.speedAlerts === 'number' ? body.speedAlerts : undefined,
+        breakdown: Array.isArray(body.breakdown) ? body.breakdown.slice(0, 12) : null,
       });
       return res.json(result);
     } catch (err) {

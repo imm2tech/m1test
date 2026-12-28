@@ -74,6 +74,7 @@ import {
   PET_IMAGE_SRC,
   getLevelInfo,
   loadArenaProfile,
+  syncWalletBalance,
 } from '../lib/gameArenaEngine';
 
 interface DashboardViewProps {
@@ -140,7 +141,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSubmitInterruptedSession,
   onUpdateProfile,
 }) => {
-  const arenaProfile = useMemo(() => loadArenaProfile(userId), [userId]);
+  const [arenaProfile, setArenaProfile] = useState(() => loadArenaProfile(userId));
+  // Coins: server wallet only. Sync on load (legacy balance migrates up,
+  // never down), on focus, and whenever a reward/spend updates the wallet,
+  // so this card never shows a stale local number.
+  const [walletCoins, setWalletCoins] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const sync = async () => {
+      const synced = await syncWalletBalance(userId);
+      if (cancelled) return;
+      if (synced) {
+        setWalletCoins(synced.coins);
+        setArenaProfile(loadArenaProfile(userId));
+      } else {
+        // Offline: fall back to the local copy until reconnect.
+        setWalletCoins(loadArenaProfile(userId).coins);
+      }
+    };
+    void sync();
+    const onWallet = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | { wallet?: { coins: number } }
+        | undefined;
+      if (detail?.wallet) setWalletCoins(Math.max(0, Math.round(detail.wallet.coins)));
+    };
+    const onFocus = () => void sync();
+    window.addEventListener('smart-m1:wallet-updated', onWallet);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('smart-m1:wallet-updated', onWallet);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [userId]);
   const arenaLevel = useMemo(() => getLevelInfo(arenaProfile.xp), [arenaProfile.xp]);
   const unclaimedQuests = useMemo(
     () => arenaProfile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
@@ -453,7 +487,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
                 <Coins className="h-3.5 w-3.5" />
-                {arenaProfile.coins} เหรียญ
+                {walletCoins === null ? '…' : walletCoins.toLocaleString()} เหรียญ
               </span>
             </div>
             <div className="mt-0.5 text-sm font-bold text-white">

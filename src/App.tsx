@@ -3611,27 +3611,33 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Top Bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 print:hidden">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-2.5 backdrop-blur-xs sm:gap-4 sm:px-6 print:hidden">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
               aria-label="เปิดเมนูนำทาง"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex min-w-0 items-baseline gap-2">
-              <div className="truncate text-sm font-semibold text-slate-900">
+              <div
+                className="truncate text-sm font-semibold text-slate-900"
+                title={runningSession ? runningSession.title : activeNavItem.label}
+              >
                 {runningSession ? runningSession.title : activeNavItem.label}
               </div>
-              <span className="shrink-0 font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+              {/* Version is intentionally hidden on narrow / zoomed screens
+                  (still visible in the menu drawer and sidebar footer)
+                  instead of pushing the header off either edge. */}
+              <span className="hidden shrink-0 font-mono text-[11px] font-medium whitespace-nowrap text-slate-400 tabular-nums md:inline">
                 {APP_VERSION_TAG}
               </span>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {!runningSession && (
               <>
                 <PWAInstallButton compact className="hidden sm:inline-flex" />
@@ -3659,7 +3665,7 @@ export default function App() {
               </>
             )}
             {!runningSession && authUser.role !== 'PARENT' && (
-              <div className="relative">
+              <div className="static sm:relative">
                 <button
                   type="button"
                   onClick={() => setReminderMenuOpen((v) => !v)}
@@ -3675,7 +3681,7 @@ export default function App() {
                 </button>
 
                 {reminderMenuOpen && (
-                  <div className="absolute right-0 top-12 z-40 w-[330px] max-w-[90vw] rounded-xl border border-slate-200 bg-white p-4 shadow-xl space-y-3">
+                  <div className="absolute top-14 right-2 z-40 w-[min(330px,calc(100vw-1rem))] space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xl sm:top-12 sm:right-0">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                       <div className="text-xs font-bold text-slate-900">
                         การแจ้งเตือนตารางสอบ (Reminders)
@@ -3764,17 +3770,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleStartQuickExam('exam', 'all', 25)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                aria-label="เริ่มสอบทันที"
+                title="เริ่มสอบทันที"
+                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-white hover:bg-[#0B3A63] sm:px-3.5"
               >
-                <Play className="h-3.5 w-3.5" />
-                เริ่มสอบทันที
+                <Play className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">เริ่มสอบทันที</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => void handleLogout()}
               title="ออกจากระบบ"
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:hidden"
+              className="inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:hidden"
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>

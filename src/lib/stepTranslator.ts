@@ -56,6 +56,8 @@ const ENGLISH_PHRASE_DICT: ReadonlyArray<readonly [string, string]> = [
   ['which of the following is not true', 'ข้อใดต่อไปนี้ไม่เป็นความจริง'],
   ['which of the following', 'ข้อใดต่อไปนี้'],
   ['in the blank', 'ในช่องว่าง'],
+  ['means that', 'หมายความว่า'],
+  ['means', 'หมายความว่า'],
 
   // Public signs & notices
   ['no flash photography', 'ห้ามใช้แฟลชในการถ่ายภาพ (ถ่ายรูปได้แต่ต้องปิดแฟลช)'],
@@ -987,80 +989,212 @@ export function translateEnglishLineToThai(rawText: string): string {
 }
 
 /**
- * Translates mathematical expressions & symbols inside a Thai/Math explanation into spoken Thai
- * so every calculation step is crystal-clear for young learners.
+ * Short plain-Thai meaning of ONE explanation step.
+ *
+ * The old implementation returned the step text itself (only verbalising
+ * math symbols), so the "คำแปล" line repeated the whole calculation that
+ * was already shown directly above it, in every subject and every mode.
+ * This version never copies the equation chain: it either keeps a short
+ * verbal lead clause (equations stripped) or, for equation-heavy steps,
+ * states what the operation is doing in everyday words, plus only the
+ * final result value when there is one.
  */
-function verbalizeMathSymbolsToThai(text: string): string {
-  let out = text;
-  // Convert fractions like 3/4 (not dates/codes) into spoken Thai "เศษ 3 ส่วน 4"
-  out = out.replace(/(?<![A-Za-z0-9/])(\d{1,3})\/(\d{1,3})(?![A-Za-z0-9/])/g, 'เศษ $1 ส่วน $2');
-  // Convert operators cleanly
-  out = out.replace(/\s*×\s*/g, ' คูณ ');
-  out = out.replace(/\s*÷\s*/g, ' หารด้วย ');
-  out = out.replace(/\s*=\s*/g, ' เท่ากับ ');
-  out = out.replace(/\s*\+\s*/g, ' บวก ');
-  out = out.replace(/\s*[−–]\s*/g, ' ลบ ');
-  out = out.replace(/(\d)\s*-\s*(\d)/g, '$1 ลบ $2');
-  out = out.replace(/°/g, ' องศา');
-  out = out.replace(/%/g, ' เปอร์เซ็นต์');
-  out = out.replace(/²/g, ' ยกกำลังสอง');
-  out = out.replace(/³/g, ' ยกกำลังสาม');
-  out = out.replace(/π/g, ' พาย (≈ 22/7 หรือ 3.14)');
-  out = out.replace(/\s*≥\s*/g, ' มากกว่าหรือเท่ากับ ');
-  out = out.replace(/\s*≤\s*/g, ' น้อยกว่าหรือเท่ากับ ');
-  out = out.replace(/\s*>\s*/g, ' มากกว่า ');
-  out = out.replace(/\s*<\s*/g, ' น้อยกว่า ');
-  out = out.replace(/ลบ\.ซม\./g, 'ลูกบาศก์เซนติเมตร');
-  out = out.replace(/ตร\.ซม\./g, 'ตารางเซนติเมตร');
-  out = out.replace(/ตร\.ม\./g, 'ตารางเมตร');
-  out = out.replace(/ซม\./g, 'เซนติเมตร');
-  out = out.replace(/กม\./g, 'กิโลเมตร');
-  out = out.replace(/กก\./g, 'กิโลกรัม');
-  out = out.replace(/\s{2,}/g, ' ').trim();
-  return out;
+
+const MAX_STEP_MEANING_CHARS = 120;
+
+/** Remove "a ÷ b = c × d = e" style chains, standalone fractions and digit parentheticals. */
+function stripEquationChains(text: string): string {
+  return text
+    .replace(/\([^)]*(?:\d\s*[×÷+\-=<>]|[×÷=]\s*\d)[^)]*\)/g, ' ')
+    .replace(
+      /(?:\(?\s*\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*)?\s*\)?\s*(?:[×÷+\-=<>≤≥:]\s*\(?\s*\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*)?\s*\)?\s*){1,})/g,
+      ' '
+    )
+    .replace(/(?<![A-Za-z0-9])\d+\s*\/\s*\d+(?![A-Za-z0-9])/g, ' ')
+    .replace(/\s*=\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
-const STEP_ROLE_THAI_INTROS: Record<SubjectKey, readonly string[]> = {
-  math: [
-    'แปลโจทย์ขั้นนี้เป็นวิธีคิด: ',
-    'แปลสมการและตัวเลขเป็นคำพูด: ',
-    'แปลผลลัพธ์ที่ได้ให้เข้าใจง่าย: ',
-    'สรุปความหมายคำตอบขั้นสุดท้าย: ',
-  ],
-  science: [
-    'แปลหลักวิทยาศาสตร์ขั้นนี้: ',
-    'แปลเหตุและผลที่เกิดขึ้น: ',
-    'แปลข้อสรุปจากการสังเกต: ',
-    'สรุปความหมายคำตอบที่ถูกต้อง: ',
-  ],
-  english: [
-    'แปลความหมายภาษาอังกฤษในขั้นนี้: ',
-    'แปลหลักไวยากรณ์/สำนวนที่ใช้: ',
-    'แปลเพื่อเทียบความหมายกับโจทย์: ',
-    'สรุปคำแปลของคำตอบที่ถูกต้อง: ',
-  ],
-  thai: [
-    'แปลความหมายและหลักภาษาขั้นนี้: ',
-    'แปลการวิเคราะห์คำ/ประโยค: ',
-    'แปลเหตุผลที่ตัดตัวเลือกอื่นออก: ',
-    'สรุปความหมายคำตอบที่ถูกต้อง: ',
-  ],
-  social: [
-    'แปลสาระสำคัญในขั้นนี้: ',
-    'แปลความเชื่อมโยงกับเหตุการณ์/กติกา: ',
-    'แปลข้อสรุปให้เข้าใจง่าย: ',
-    'สรุปคำตอบที่ถูกต้อง: ',
-  ],
-  aptitude: [
-    'แปลกติกา/รูปแบบของโจทย์ขั้นนี้: ',
-    'แปลความสัมพันธ์ทีละขั้น: ',
-    'แปลการตรวจคำตอบให้ตรงเงื่อนไข: ',
-    'สรุปความหมายคำตอบที่ถูกต้อง: ',
-  ],
-};
+function equationChainLength(text: string): number {
+  const chains = text.match(
+    /(?:\(?\s*\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*)?\s*\)?\s*(?:[×÷+\-=<>≤≥:]\s*\(?\s*\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*)?\s*\)?\s*){1,})/g
+  );
+  return (chains ?? []).reduce((sum, chain) => sum + chain.length, 0);
+}
+
+/** Last "= <value> <unit>" in the step, e.g. "15 ขวด". Value only, never the chain. */
+function extractStepResult(text: string): string | null {
+  const matches = [
+    ...text.matchAll(
+      /=\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(ขวด|กล่อง|ชิ้น|คน|กลุ่ม|ถุง|แพ็ก|เล่ม|อัน|ตัว|ใบ|แท่ง|ก้อน|เมตร|เซนติเมตร|กิโลเมตร|กิโลกรัม|กรัม|ลิตร|บาท|วัน|ชั่วโมง|นาที|องศา|เปอร์เซ็นต์|%|ตร\.ซม\.|ตร\.ม\.|ลบ\.ซม\.)?/g
+    ),
+  ];
+  const last = matches[matches.length - 1];
+  if (!last) return null;
+  return last[2] ? `${last[1]} ${last[2]}` : last[1];
+}
+
+function capMeaning(text: string, max = MAX_STEP_MEANING_CHARS): string {
+  const cleaned = text.replace(/\s{2,}/g, ' ').trim();
+  if (cleaned.length <= max) return cleaned;
+  const head = cleaned.slice(0, max);
+  const cut = Math.max(head.lastIndexOf(' '), head.lastIndexOf(' เพราะ'), head.lastIndexOf(' แล้ว'));
+  return `${(cut > max * 0.55 ? head.slice(0, cut) : head).trim()}…`;
+}
+
+const UNIT_WORDS = 'ขวด|กล่อง|ชิ้น|คน|กลุ่ม|ถุง|แพ็ก|เล่ม|อัน|ตัว|ใบ|แท่ง|ก้อน';
+
+/** Everyday-words description of what an equation-heavy step is doing. No numbers copied. */
+function operationMeaningTh(text: string): string | null {
+  const unitMatch = text.match(new RegExp(`(?:ต่อหนึ่ง|ต่อ|ละ|จำนวน|กี่)\\s*(${UNIT_WORDS})`));
+  const resultUnit = extractStepResult(text)?.match(new RegExp(`(${UNIT_WORDS})$`))?.[1];
+  const unit = unitMatch?.[1] ?? resultUnit;
+
+  if (/ค\.ร\.น\./.test(text)) return 'หาเลขน้อยที่สุดที่ทุกจำนวนหารลงตัวพร้อมกัน';
+  if (/ห\.ร\.ม\./.test(text)) return 'หาเลขมากที่สุดที่หารทุกจำนวนลงตัวพร้อมกัน';
+  if (/ร้อยละ|เปอร์เซ็นต์|%/.test(text)) return 'คิดสัดส่วนเทียบจากทั้งหมด 100 ส่วน เพื่อหาค่าที่โจทย์ถาม';
+  if (/ความน่าจะเป็น/.test(text)) return 'เอาจำนวนผลที่ต้องการหารด้วยจำนวนผลทั้งหมด เพื่อหาโอกาสที่เกิดขึ้น';
+  if (/ค่าเฉลี่ย/.test(text)) return 'เอาผลรวมทั้งหมดหารด้วยจำนวนรายการ เพื่อหาค่ากลางของข้อมูล';
+  if (/บัญญัติไตรยางศ์|อัตราส่วน|สัดส่วน/.test(text))
+    return 'เทียบสัดส่วนจากค่าที่รู้ เพื่อหาค่าที่โจทย์ถาม';
+  if (/ปริมาตร/.test(text)) return 'ใช้สูตรปริมาตรแทนค่าขนาดของรูปทรง เพื่อหาความจุหรือเนื้อที่ด้านใน';
+  if (/เส้นรอบวง|ความยาวรอบรูป|รอบรูป/.test(text))
+    return 'รวมความยาวของขอบรอบรูปเข้าด้วยกัน เพื่อหาความยาวรอบทั้งหมด';
+  if (/พื้นที่/.test(text))
+    return /กว้าง|ยาว/.test(text)
+      ? 'คูณความกว้างกับความยาว เพื่อหาพื้นที่ของรูป'
+      : 'แทนค่าลงในสูตรพื้นที่ เพื่อหาขนาดของพื้นที่ที่โจทย์ถาม';
+  if (/ความเร็ว/.test(text)) return 'เอาระยะทางหารด้วยเวลา เพื่อหาความเร็ว';
+  if (/สมการ|ย้ายข้าง|ตัวแปร/.test(text)) return 'จัดสมการเพื่อแยกค่าที่ไม่รู้ออกมาให้เห็นชัด';
+  if (/รหัส|แทนตัวอักษร|แทนค่า/.test(text)) return 'จับคู่ค่าตามกติกาที่โจทย์กำหนด แล้วรวมผลตามที่ถาม';
+  if (/หาร|÷/.test(text)) {
+    if (/แบ่งให้|แจก|เฉลี่ย/.test(text) && !new RegExp(`(?:${UNIT_WORDS})ละ`).test(text)) {
+      return unit
+        ? `แบ่งปริมาณทั้งหมดออกเท่า ๆ กัน เพื่อหาว่าแต่ละ${unit}ได้เท่าไร`
+        : 'แบ่งปริมาณทั้งหมดออกเท่า ๆ กัน เพื่อหาปริมาณของแต่ละส่วน';
+    }
+    if (unit) return `เอาปริมาณทั้งหมดหารด้วยปริมาณต่อหนึ่ง${unit} เพื่อหาว่าแบ่งได้กี่${unit}`;
+    if (/เศษส่วน|\d+\s*\/\s*\d+/.test(text))
+      return 'หารเศษส่วนเพื่อหาว่าปริมาณทั้งหมดแบ่งออกได้กี่ส่วน';
+    return 'ใช้การหารเพื่อหาจำนวนส่วนหรือจำนวนหน่วยที่แบ่งได้';
+  }
+  if (/คูณ|×/.test(text)) {
+    return /ต่อ|ละ|กลุ่ม|ชุด/.test(text)
+      ? 'คูณปริมาณต่อกลุ่มด้วยจำนวนกลุ่ม เพื่อหาปริมาณรวมทั้งหมด'
+      : 'ใช้การคูณเพื่อรวมปริมาณที่เท่ากันหลายชุดเข้าด้วยกัน';
+  }
+  if (/เหลือ|หัก|ผลต่าง|ต่างกัน|ลบ|−/.test(text) && /\d\s*[−-]\s*\d/.test(text))
+    return 'หักส่วนที่ไม่ต้องการออก เพื่อหาส่วนที่เหลือหรือผลต่าง';
+  if (/รวม|บวก|\+/.test(text)) return 'นำปริมาณที่เกี่ยวข้องมาบวกกัน เพื่อหาผลรวมทั้งหมด';
+  if (/=/.test(text)) return 'แทนค่าที่รู้ลงในความสัมพันธ์ที่โจทย์กำหนด เพื่อหาค่าที่ถาม';
+  return null;
+}
+
+const SOFTEN_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ดังนั้น/g, 'สรุปคือ'],
+  [/เพราะฉะนั้น/g, 'สรุปคือ'],
+  [/สรุปได้ว่า/g, 'สรุปคือ'],
+  [/เนื่องจาก/g, 'เพราะ'],
+  [/สอดคล้องกับ/g, 'ตรงกับ'],
+  [/พิจารณา/g, 'ดูที่'],
+  [/จึงใช้/g, 'เลยต้องใช้'],
+  [/จึงได้/g, 'เลยได้'],
+  [/ซึ่งเป็นอดีต/g, 'ซึ่งบอกว่าเป็นเรื่องอดีต'],
+  [/หมายความว่า/g, 'แปลว่า'],
+  [/สรุปคือคำตอบคือ/g, 'คำตอบคือ'],
+  [/สรุปคือตอบ/g, 'ตอบ'],
+  [/(?<!คำตอบ)(?<!ตอบ)คือ/g, 'หมายถึง'],
+  [/สรุปหมายถึง/g, 'สรุปคือ'],
+  [/ของ ([A-Za-z]+) ?หมายถึง/g, 'ของ $1 เปลี่ยนเป็น'],
+  [/แต่ต้อง/g, 'แต่ยังต้อง'],
+  [/เพื่อไม่ให้/g, 'จะได้ไม่ทำให้'],
+  [/จึง/g, 'เลย'],
+  [/\s*×\s*/g, ' คูณ '],
+  [/\s*÷\s*/g, ' หารด้วย '],
+];
+
+/** Short verbal lead of a step: quoted English translated, equations stripped, connectors softened. */
+function verbalLeadTh(text: string): string {
+  let working = text.replace(/"([^"]*[A-Za-z]{2,}[^"]*)"/g, (_match, inner: string) => {
+    const th = translateEnglishLineToThai(inner);
+    return th && th.toLowerCase() !== inner.toLowerCase()
+      ? `“${capMeaning(th, 60)}”`
+      : `“${inner}”`;
+  });
+  working = stripEquationChains(working)
+    .replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '')
+    .replace(/^[\s:：,，;；]+|[\s:：,，;；]+$/g, '')
+    .trim();
+  for (const [pattern, replacement] of SOFTEN_REPLACEMENTS) {
+    working = working.replace(pattern, replacement);
+  }
+  if (working.length <= 110) return working;
+  // Long step: keep only the lead clause before a conclusion connector.
+  const lead = working
+    .split(/\s*(?:สรุปคือ|ส่วนข้ออื่น|ส่วนตัวเลือกอื่น|จากนั้น|ต่อมา|ส่วน(?=คำว่า|ข้อ|ตัวเลือก))\s*/)[0]
+    .trim();
+  return capMeaning(lead.length >= 40 ? lead : working, 110);
+}
 
 /**
- * Generates a guaranteed, helpful Thai translation / plain-language reading for EVERY single step.
+ * One short plain-Thai sentence saying what this step means.
+ * Guaranteed not to repeat the step's equation chain or whole text.
+ */
+export function summarizeStepMeaningTh(
+  stepText: string,
+  subject?: SubjectKey,
+  isFinalStep?: boolean
+): string {
+  const raw = stepText.replace(/\s+/g, ' ').trim();
+  if (!raw) return 'ดูเงื่อนไขสำคัญของโจทย์ในขั้นนี้ก่อน';
+
+  const latinChars = (raw.match(/[A-Za-z]/g) ?? []).length;
+  const thaiChars = (raw.match(/[ก-๛]/g) ?? []).length;
+  const result = extractStepResult(raw);
+
+  let meaning: string;
+  if (latinChars > thaiChars && latinChars >= 8) {
+    // Predominantly English step: the translation itself is the meaning, kept short.
+    meaning = capMeaning(stripEquationChains(translateEnglishLineToThai(raw)), 110);
+  } else {
+    const digitCount = (raw.match(/\d/g) ?? []).length;
+    const equationHeavy =
+      equationChainLength(raw) >= 12 ||
+      digitCount >= 8 ||
+      (/=/.test(raw) && digitCount >= 3) ||
+      // A hint/step that already states the division in words still gets
+      // the operation meaning instead of echoing the same sentence back.
+      /หารด้วย[^.]*ต่อ(?:หนึ่ง)?(?:ขวด|กล่อง|ชิ้น|คน|กลุ่ม|ถุง|เล่ม|อัน|ตัว|ใบ)/.test(raw);
+    const operation = equationHeavy ? operationMeaningTh(raw) : null;
+    if (operation) {
+      meaning = operation;
+    } else {
+      meaning = verbalLeadTh(raw);
+      // Verbal lead collapsed (step was almost pure symbols): fall back to the operation.
+      if (meaning.replace(/[^ก-๛]/g, '').length < 8) {
+        meaning = operationMeaningTh(raw) ?? meaning;
+      }
+    }
+  }
+
+  if (!meaning || meaning.replace(/[^ก-๛]/g, '').length < 4) {
+    meaning =
+      subject === 'english'
+        ? 'ดูคำใบ้ในประโยคแล้วเทียบความหมายกับตัวเลือก'
+        : 'ดูเงื่อนไขสำคัญของโจทย์ในขั้นนี้ก่อน';
+  }
+
+  // Only the resulting value may be echoed, never how it was computed.
+  if (result && (isFinalStep || operationMeaningTh(raw)) && !meaning.includes(result)) {
+    meaning = `${meaning.replace(/[.…]+$/, '')} ได้ ${result}`;
+  }
+  return capMeaning(meaning);
+}
+
+/**
+ * Generates a short plain-Thai meaning for EVERY single step, without
+ * repeating the step text or its calculation (see summarizeStepMeaningTh).
  */
 export function translateStepToThai(params: {
   stepText: string;
@@ -1068,78 +1202,12 @@ export function translateStepToThai(params: {
   subject?: SubjectKey;
   isFinalStep?: boolean;
 }): StepTranslation {
-  const { stepText, stepIndex, subject, isFinalStep } = params;
+  const { stepText, subject, isFinalStep } = params;
   const raw = stepText.trim();
   const hasEnglish = /[A-Za-z]{2,}/.test(raw);
   const vocabPairs = extractGlossaryPairs(raw, 5);
-
-  const intros = subject
-    ? STEP_ROLE_THAI_INTROS[subject]
-    : [
-        'แปลความหมายขั้นนี้: ',
-        'แปลวิธีคิดให้เข้าใจง่าย: ',
-        'แปลผลลัพธ์ที่ได้: ',
-        'สรุปความหมายคำตอบ: ',
-      ];
-  const prefix = isFinalStep
-    ? intros[intros.length - 1]
-    : intros[Math.min(stepIndex, intros.length - 1)];
-
-  // 1) If the step contains quoted English text (e.g., "Go straight ahead..."), translate the English inline!
-  let translatedBody = raw;
-  if (hasEnglish) {
-    // Translate quoted English phrases inline with "(แปลว่า: ...)"
-    translatedBody = translatedBody.replace(/"([^"]*[A-Za-z]{2,}[^"]*)"/g, (_match, inner: string) => {
-      const th = translateEnglishLineToThai(inner);
-      return th && th.toLowerCase() !== inner.toLowerCase() ? `“${inner}” (แปลว่า: ${th})` : `“${inner}”`;
-    });
-
-    // If the entire step is predominantly English (>45% Latin letters), translate the whole line cleanly
-    const latinChars = (raw.match(/[A-Za-z]/g) ?? []).length;
-    const thaiChars = (raw.match(/[ก-๛]/g) ?? []).length;
-    if (latinChars > thaiChars) {
-      translatedBody = translateEnglishLineToThai(raw);
-    } else if (translatedBody === raw) {
-      // Inline-translate standalone English grammar/vocab expressions
-      for (const pair of vocabPairs) {
-        if (/^[A-Za-z]/.test(pair.term)) {
-          const escaped = pair.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const re = new RegExp(`(?<![A-Za-z])${escaped}(?![A-Za-z])`, 'i');
-          if (re.test(translatedBody) && !translatedBody.includes(pair.meaningTh)) {
-            translatedBody = translatedBody.replace(re, `${pair.term} (${pair.meaningTh})`);
-          }
-        }
-      }
-    }
-  }
-
-  // 2) Verbalize math expressions / scientific symbols into plain Thai words
-  const hasMathSymbols = /[×÷=°%²³π≤≥<>−]|(\d\/\d)|ลบ\.ซม\.|ตร\.ซม\.|ซม\.|กม\./.test(translatedBody);
-  if (hasMathSymbols) {
-    translatedBody = verbalizeMathSymbolsToThai(translatedBody);
-  }
-
-  // 3) Expand Thai academic terms inline if not already expanded
-  if (translatedBody === raw) {
-    for (const pair of vocabPairs) {
-      if (!/^[A-Za-z]/.test(pair.term) && translatedBody.includes(pair.term)) {
-        translatedBody = translatedBody.replace(pair.term, `${pair.term} [${pair.meaningTh}]`);
-        break;
-      }
-    }
-  }
-
-  // 4) Gently soften formal Thai connectors so the translation reads like a friendly tutor translating each step
-  if (translatedBody === raw) {
-    translatedBody = raw
-      .replace(/ดังนั้น/g, 'หมายความว่าสรุปได้คือ')
-      .replace(/เพราะฉะนั้น/g, 'จึงแปลผลได้ว่า')
-      .replace(/เนื่องจาก/g, 'เป็นเพราะว่า')
-      .replace(/สอดคล้องกับ/g, 'ตรงกันกับ')
-      .replace(/พิจารณา/g, 'ให้ลองดูที่');
-  }
-
-  const plainThai = `${prefix}${translatedBody}`;
+  const meaning = summarizeStepMeaningTh(raw, subject, isFinalStep);
+  const plainThai = `${isFinalStep ? 'สรุปสั้น ๆ: ' : 'หมายความว่า: '}${meaning}`;
 
   return {
     plainThai,

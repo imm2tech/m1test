@@ -168,9 +168,122 @@ export const MODE_REWARD_CAPS: Record<
   ai_boss_coop: { perRunCoins: 120, perRunXp: 175, dailyCoins: 280 },
   daily_pretest: { perRunCoins: 30, perRunXp: 45, dailyCoins: 30 },
   exam: { perRunCoins: 90, perRunXp: 140, dailyCoins: 260 },
-  treasure_chest: { perRunCoins: 45, perRunXp: 60, dailyCoins: 135 },
+  treasure_chest: { perRunCoins: 90, perRunXp: 90, dailyCoins: 270 },
   daily_quest: { perRunCoins: 50, perRunXp: 75, dailyCoins: 150 },
+  quest_claim: { perRunCoins: 150, perRunXp: 150, dailyCoins: 300 },
+  game_goal_bonus: { perRunCoins: 300, perRunXp: 0, dailyCoins: 300 },
+  math_foundation_bonus: { perRunCoins: 150, perRunXp: 150, dailyCoins: 300 },
+  english_foundation_bonus: { perRunCoins: 150, perRunXp: 150, dailyCoins: 300 },
+  science_foundation_bonus: { perRunCoins: 150, perRunXp: 150, dailyCoins: 300 },
 };
+
+export interface RewardBreakdownItem {
+  label: string;
+  coins: number;
+}
+
+export function capNoticeThForReason(
+  cappedReason: string | null | undefined,
+  sourceType?: string
+): string | null {
+  if (!cappedReason) return null;
+  const cap = sourceType ? MODE_REWARD_CAPS[sourceType] : undefined;
+  switch (cappedReason) {
+    case 'PER_RUN_CAP':
+      return cap
+        ? `เพดานต่อรอบ: สูงสุด ${cap.perRunCoins} เหรียญ · ${cap.perRunXp} XP ต่อรอบ (รวมโบนัสคู่หู)`
+        : 'เพดานรางวัลต่อรอบของโหมดนี้';
+    case 'MODE_DAILY_CAP_REACHED':
+      return cap
+        ? `เพดานรายวันของโหมดนี้: สูงสุด ${cap.dailyCoins} เหรียญ/วัน`
+        : 'เพดานเหรียญรายวันของโหมดนี้';
+    case 'DAILY_600_COIN_CAP_REACHED':
+      return 'เพดานเหรียญรวมรายวัน: สูงสุด 600 เหรียญ/วัน';
+    case 'DAILY_900_XP_CAP_REACHED':
+      return 'เพดาน XP รวมรายวัน: สูงสุด 900 XP/วัน';
+    case 'DIMINISHING_RETURNS_60PCT':
+      return 'เล่นซ้ำโหมดเดิมวันนี้รอบที่ 4 เป็นต้นไป: รางวัลลดเหลือ 60%';
+    case 'DIMINISHING_RETURNS_30PCT':
+      return 'เล่นซ้ำโหมดเดิมวันนี้รอบที่ 7 เป็นต้นไป: รางวัลลดเหลือ 30%';
+    case 'LEGACY_HISTORY_CAP':
+      return 'เพดานประวัติรางวัลเดิม (ตัดยอดที่บันทึกไว้เกินเพดาน)';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Breakdown items must sum EXACTLY to the coins that entered the wallet.
+ * Raw sub-items stay visible; a cap cut becomes one explicit negative line
+ * (244+45+12 capped at 200 -> 244+45+12-101 = 200).
+ */
+export function reconcileBreakdownToGranted(
+  breakdown: RewardBreakdownItem[] | null | undefined,
+  grantedCoins: number,
+  capLabel?: string | null
+): RewardBreakdownItem[] {
+  const granted = Math.round(Number(grantedCoins) || 0);
+  const items = (breakdown ?? [])
+    .filter((b) => b && typeof b.label === 'string' && Number.isFinite(Number(b.coins)))
+    .map((b) => ({ label: String(b.label).slice(0, 120), coins: Math.round(Number(b.coins)) }));
+  const sum = items.reduce((acc, b) => acc + b.coins, 0);
+  if (items.length === 0) {
+    return granted !== 0 ? [{ label: 'รางวัลที่เข้ากระเป๋า', coins: granted }] : [];
+  }
+  if (sum === granted) return items;
+  const diff = granted - sum;
+  return [
+    ...items,
+    {
+      label:
+        capLabel ??
+        (diff < 0
+          ? 'ตัดตามเพดานรางวัล (ยอดที่เข้ากระเป๋าจริง)'
+          : 'ปรับยอดให้ตรงเหรียญที่เข้ากระเป๋าจริง'),
+      coins: diff,
+    },
+  ];
+}
+
+/** Normalize a stored breakdown_json (array, or legacy grant object) for display. */
+export function normalizeStoredBreakdown(
+  raw: unknown,
+  deltaCoins: number
+): { breakdown: RewardBreakdownItem[] | null; capNoticeTh: string | null } {
+  const parsed = typeof raw === 'string' ? safeJsonParse<unknown>(raw, null) : raw;
+  if (Array.isArray(parsed)) {
+    const items = parsed as RewardBreakdownItem[];
+    const sum = items.reduce((acc, b) => acc + (Number(b?.coins) || 0), 0);
+    if (sum === deltaCoins) return { breakdown: items, capNoticeTh: null };
+    // Legacy rows: activity route clamped delta to 200/300 but kept raw
+    // sub-items, so the history never added up and showed no cap label.
+    const notice = capNoticeThForReason('LEGACY_HISTORY_CAP');
+    return {
+      breakdown: reconcileBreakdownToGranted(items, deltaCoins, notice),
+      capNoticeTh: notice,
+    };
+  }
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const reason = typeof obj.cappedReason === 'string' ? obj.cappedReason : null;
+    const notice = capNoticeThForReason(reason);
+    const items = Array.isArray(obj.items) ? (obj.items as RewardBreakdownItem[]) : null;
+    if (items) {
+      return { breakdown: reconcileBreakdownToGranted(items, deltaCoins, notice), capNoticeTh: notice };
+    }
+    if (notice && Number(obj.requestedCoins) > deltaCoins) {
+      return {
+        breakdown: reconcileBreakdownToGranted(
+          [{ label: 'รางวัลก่อนตัดเพดาน', coins: Number(obj.requestedCoins) || 0 }],
+          deltaCoins,
+          notice
+        ),
+        capNoticeTh: notice,
+      };
+    }
+  }
+  return { breakdown: null, capNoticeTh: null };
+}
 
 export function computeLevelFromXp(xp: number): { level: number; nextLevelXp: number } {
   const safeXp = Math.max(0, Math.floor(xp));
@@ -265,6 +378,10 @@ export function getDailyEarnedTotals(
       FROM user_coin_ledger
       WHERE user_id = ?
         AND direction = 'EARN'
+        -- Migration/admin adjustments are balance corrections, not earnings:
+        -- counting a 789-coin legacy migration would exhaust the 600/day cap
+        -- and zero out the student's next real reward.
+        AND source_type NOT IN ('legacy_wallet_migration', 'admin_reset')
         AND created_at >= ?
         AND created_at <= ?
     `)
@@ -365,6 +482,7 @@ export interface GrantRewardInput {
   activeSec?: number;
   speedAlerts?: number;
   bypassMinActivityCheck?: boolean;
+  breakdown?: RewardBreakdownItem[] | null;
   applyDiminishingReturns?: boolean;
   now?: Date;
 }
@@ -373,7 +491,12 @@ export interface GrantRewardResult {
   duplicate: boolean;
   grantedCoins: number;
   grantedXp: number;
+  requestedCoins: number;
+  requestedXp: number;
   cappedReason: string | null;
+  cappedReasons: string[];
+  capNoticeTh: string | null;
+  breakdown: RewardBreakdownItem[];
   diminishingFactor: number;
   wallet: ServerWalletDto;
   ledgerId: string | null;
@@ -398,7 +521,12 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
       duplicate: true,
       grantedCoins: existingIdem.delta_coins,
       grantedXp: existingIdem.delta_xp,
+      requestedCoins: cached.requestedCoins ?? existingIdem.delta_coins,
+      requestedXp: cached.requestedXp ?? existingIdem.delta_xp,
       cappedReason: cached.cappedReason ?? 'ALREADY_GRANTED',
+      cappedReasons: cached.cappedReasons ?? (cached.cappedReason ? [cached.cappedReason] : []),
+      capNoticeTh: cached.capNoticeTh ?? capNoticeThForReason(cached.cappedReason, input.sourceType),
+      breakdown: cached.breakdown ?? [],
       diminishingFactor: cached.diminishingFactor ?? 1,
       wallet: getServerWalletDto(db, input.userId, now),
       ledgerId: cached.ledgerId ?? null,
@@ -411,6 +539,11 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
   let rawCoins = Math.max(0, Math.floor(input.requestedCoins));
   let rawXp = Math.max(0, Math.floor(input.requestedXp));
   let cappedReason: string | null = null;
+  const cappedReasons: string[] = [];
+  const noteCap = (reason: string) => {
+    if (!cappedReasons.includes(reason)) cappedReasons.push(reason);
+    cappedReason = cappedReason ?? reason;
+  };
   let diminishingFactor = 1;
 
   // Anti-farm zero-reward gate
@@ -418,19 +551,19 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
     if (input.abandoned) {
       rawCoins = 0;
       rawXp = 0;
-      cappedReason = 'ABANDONED_NO_REWARD';
+      noteCap('ABANDONED_NO_REWARD');
     } else if (typeof input.speedAlerts === 'number' && input.speedAlerts >= 3) {
       rawCoins = 0;
       rawXp = 0;
-      cappedReason = 'ANTI_SPEED_NO_REWARD';
+      noteCap('ANTI_SPEED_NO_REWARD');
     } else if (typeof input.answeredCount === 'number' && input.answeredCount < 3) {
       rawCoins = 0;
       rawXp = 0;
-      cappedReason = 'TOO_FEW_ANSWERS_NO_REWARD';
+      noteCap('TOO_FEW_ANSWERS_NO_REWARD');
     } else if (typeof input.activeSec === 'number' && input.activeSec < 10) {
       rawCoins = 0;
       rawXp = 0;
-      cappedReason = 'RUN_TOO_SHORT_NO_REWARD';
+      noteCap('RUN_TOO_SHORT_NO_REWARD');
     }
   }
 
@@ -452,22 +585,24 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
       if (diminishingFactor < 1) {
         rawCoins = Math.floor(rawCoins * diminishingFactor);
         rawXp = Math.floor(rawXp * diminishingFactor);
-        cappedReason = cappedReason ?? `DIMINISHING_RETURNS_${Math.round(diminishingFactor * 100)}PCT`;
+        noteCap(`DIMINISHING_RETURNS_${Math.round(diminishingFactor * 100)}PCT`);
       }
     }
 
     if (rawCoins > modeCap.perRunCoins) {
       rawCoins = modeCap.perRunCoins;
-      cappedReason = cappedReason ?? 'PER_RUN_CAP';
+      noteCap('PER_RUN_CAP');
     }
     if (rawXp > modeCap.perRunXp) {
       rawXp = modeCap.perRunXp;
+      noteCap('PER_RUN_CAP');
     }
 
     const modeDailyCoinsRemaining = Math.max(0, modeCap.dailyCoins - modeStats.coinsToday);
     if (rawCoins > modeDailyCoinsRemaining) {
       rawCoins = modeDailyCoinsRemaining;
       cappedReason = 'MODE_DAILY_CAP_REACHED';
+      if (!cappedReasons.includes(cappedReason)) cappedReasons.push(cappedReason);
     }
 
     const globalCoinsRemaining = Math.max(0, MAX_DAILY_COINS - daily.coinsEarned);
@@ -476,13 +611,20 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
     if (rawCoins > globalCoinsRemaining) {
       rawCoins = globalCoinsRemaining;
       cappedReason = 'DAILY_600_COIN_CAP_REACHED';
+      if (!cappedReasons.includes(cappedReason)) cappedReasons.push(cappedReason);
     }
     if (rawXp > globalXpRemaining) {
       rawXp = globalXpRemaining;
-      if (!cappedReason) cappedReason = 'DAILY_900_XP_CAP_REACHED';
+      noteCap('DAILY_900_XP_CAP_REACHED');
     }
   }
 
+  const capNoticeTh = capNoticeThForReason(cappedReason, input.sourceType);
+  const reconciledBreakdown = reconcileBreakdownToGranted(
+    input.breakdown,
+    rawCoins,
+    capNoticeTh ? `ตัดตาม${capNoticeTh}` : null
+  );
   const nextCoins = Math.max(0, walletRow.coins + rawCoins);
   const nextXp = Math.max(0, walletRow.xp + rawXp);
   const { level: nextLevel } = computeLevelFromXp(nextXp);
@@ -510,19 +652,31 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
     nextCoins,
     (input.detail || '').slice(0, 400),
     JSON.stringify({
+      items: reconciledBreakdown,
       requestedCoins: input.requestedCoins,
       requestedXp: input.requestedXp,
       grantedCoins: rawCoins,
       grantedXp: rawXp,
       diminishingFactor,
       cappedReason,
+      cappedReasons,
+      capNoticeTh,
       bangkokDate: daily.bangkokDate,
     }),
     input.relatedRunId ?? null,
     nowIso
   );
 
-  const responseMeta = { cappedReason, diminishingFactor, ledgerId };
+  const responseMeta = {
+    cappedReason,
+    cappedReasons,
+    capNoticeTh,
+    breakdown: reconciledBreakdown,
+    requestedCoins: input.requestedCoins,
+    requestedXp: input.requestedXp,
+    diminishingFactor,
+    ledgerId,
+  };
   db.prepare(`
     INSERT INTO economy_idempotency (idempotency_key, user_id, delta_coins, delta_xp, source_type, response_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -532,7 +686,12 @@ export function grantServerReward(db: DatabaseSync, input: GrantRewardInput): Gr
     duplicate: false,
     grantedCoins: rawCoins,
     grantedXp: rawXp,
+    requestedCoins: input.requestedCoins,
+    requestedXp: input.requestedXp,
     cappedReason,
+    cappedReasons,
+    capNoticeTh,
+    breakdown: reconciledBreakdown,
     diminishingFactor,
     wallet: getServerWalletDto(db, input.userId, now),
     ledgerId,
@@ -872,4 +1031,138 @@ export function claimServerDailyQuest(
     grantedXp: grant.grantedXp,
     wallet: grant.wallet,
   };
+}
+
+/**
+ * One-way upward migration: game rewards historically credited only the
+ * local/Turso arena profile, so it can hold more coins/XP than the server
+ * wallet (e.g. profile 834 vs wallet 45). Credit the difference into the
+ * wallet so every screen can read the wallet alone. Never reduces a
+ * balance; calling again with the same legacy totals is a no-op.
+ */
+export function reconcileLegacyWallet(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName?: string;
+    legacyCoins: number;
+    legacyXp?: number;
+    now?: Date;
+  }
+): { migratedCoins: number; migratedXp: number; wallet: ServerWalletDto } {
+  const now = params.now ?? new Date();
+  const nowIso = now.toISOString();
+  const row = ensureUserWallet(db, params.userId);
+  const legacyCoins = Math.min(10_000_000, Math.max(0, Math.floor(Number(params.legacyCoins) || 0)));
+  const legacyXp = Math.min(10_000_000, Math.max(0, Math.floor(Number(params.legacyXp) || 0)));
+  const migratedCoins = Math.max(0, legacyCoins - row.coins);
+  const migratedXp = Math.max(0, legacyXp - row.xp);
+  if (migratedCoins === 0 && migratedXp === 0) {
+    return { migratedCoins: 0, migratedXp: 0, wallet: getServerWalletDto(db, params.userId, now) };
+  }
+  const nextCoins = row.coins + migratedCoins;
+  const nextXp = row.xp + migratedXp;
+  const { level: nextLevel } = computeLevelFromXp(nextXp);
+  db.prepare('UPDATE user_wallets SET coins = ?, xp = ?, level = ?, updated_at = ? WHERE user_id = ?').run(
+    nextCoins,
+    nextXp,
+    nextLevel,
+    nowIso,
+    params.userId
+  );
+  db.prepare(`
+    INSERT INTO user_coin_ledger (
+      id, user_id, display_name, direction, source_type, source_label,
+      delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+    ) VALUES (?, ?, ?, 'EARN', 'legacy_wallet_migration', ?, ?, ?, ?, ?, ?, NULL, ?)
+  `).run(
+    `ecl_${crypto.randomUUID()}`,
+    params.userId,
+    (params.displayName || '').slice(0, 80),
+    'ย้ายยอดเหรียญเดิมจากโปรไฟล์เกมเข้ากระเป๋าเซิร์ฟเวอร์',
+    migratedCoins,
+    migratedXp,
+    nextCoins,
+    `ยอดเดิมในโปรไฟล์เกม ${legacyCoins} เหรียญ · กระเป๋าเซิร์ฟเวอร์เดิม ${row.coins} เหรียญ · ย้ายส่วนต่างเข้าโดยไม่ลดยอดเดิม`,
+    JSON.stringify({
+      items: [
+        { label: 'ยอดเหรียญเดิมในโปรไฟล์เกม', coins: legacyCoins },
+        { label: 'หักยอดที่มีอยู่แล้วในกระเป๋าเซิร์ฟเวอร์', coins: -row.coins },
+      ],
+      requestedCoins: migratedCoins,
+      grantedCoins: migratedCoins,
+      cappedReason: null,
+      capNoticeTh: null,
+    }),
+    nowIso
+  );
+  return { migratedCoins, migratedXp, wallet: getServerWalletDto(db, params.userId, now) };
+}
+
+/** Spend from the server wallet (shop/pet/chest fee). Actual delta is ledgered. */
+export function spendServerCoins(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    displayName?: string;
+    sourceType: string;
+    sourceLabel: string;
+    amountCoins: number;
+    detail?: string;
+    breakdown?: RewardBreakdownItem[] | null;
+    now?: Date;
+  }
+): { spentCoins: number; wallet: ServerWalletDto; ledgerId: string } {
+  const now = params.now ?? new Date();
+  const nowIso = now.toISOString();
+  const row = ensureUserWallet(db, params.userId);
+  const requested = Math.max(0, Math.floor(Number(params.amountCoins) || 0));
+  const spentCoins = Math.min(row.coins, requested);
+  const nextCoins = row.coins - spentCoins;
+  const ledgerId = `ecl_${crypto.randomUUID()}`;
+  db.prepare('UPDATE user_wallets SET coins = ?, updated_at = ? WHERE user_id = ?').run(
+    nextCoins,
+    nowIso,
+    params.userId
+  );
+  db.prepare(`
+    INSERT INTO user_coin_ledger (
+      id, user_id, display_name, direction, source_type, source_label,
+      delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
+    ) VALUES (?, ?, ?, 'SPEND', ?, ?, ?, 0, ?, ?, ?, NULL, ?)
+  `).run(
+    ledgerId,
+    params.userId,
+    (params.displayName || '').slice(0, 80),
+    (params.sourceType || 'shop_purchase').slice(0, 40),
+    (params.sourceLabel || params.sourceType).slice(0, 120),
+    -spentCoins,
+    nextCoins,
+    (params.detail || '').slice(0, 400),
+    JSON.stringify({
+      items: reconcileBreakdownToGranted(params.breakdown, -spentCoins),
+      requestedCoins: -requested,
+      grantedCoins: -spentCoins,
+      cappedReason: spentCoins < requested ? 'INSUFFICIENT_WALLET_BALANCE' : null,
+      capNoticeTh: spentCoins < requested ? 'เหรียญในกระเป๋าไม่พอสำหรับรายการนี้' : null,
+    }),
+    nowIso
+  );
+  return { spentCoins, wallet: getServerWalletDto(db, params.userId, now), ledgerId };
+}
+
+/** Admin-only absolute set (coin reset). Returns delta vs the wallet itself. */
+export function setServerWalletCoinsForAdmin(
+  db: DatabaseSync,
+  userId: string,
+  targetCoins: number
+): { wallet: ServerWalletDto; deltaFromWallet: number } {
+  const row = ensureUserWallet(db, userId);
+  const target = Math.max(0, Math.floor(Number(targetCoins) || 0));
+  db.prepare('UPDATE user_wallets SET coins = ?, updated_at = ? WHERE user_id = ?').run(
+    target,
+    new Date().toISOString(),
+    userId
+  );
+  return { wallet: getServerWalletDto(db, userId), deltaFromWallet: target - row.coins };
 }

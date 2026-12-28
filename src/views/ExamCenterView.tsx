@@ -40,6 +40,7 @@ import {
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { KeyboardShortcutsPanel } from '../components/KeyboardShortcutsPanel';
 import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
 import { FullMockPretestArena } from '../components/FullMockPretestArena';
 import { PrintableExamModal } from '../components/PrintableExamModal';
@@ -343,6 +344,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           )}
         </div>
       </div>
+
+      <KeyboardShortcutsPanel />
 
       <PrintableExamModal
         open={printModalOpen}

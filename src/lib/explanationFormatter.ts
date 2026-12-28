@@ -1,6 +1,7 @@
 import { CHOICE_LABELS, SUBJECT_MAP, SubjectKey } from '../types/exam';
 import {
   buildQuestionTranslationPack,
+  summarizeStepMeaningTh,
   translateStepToThai,
 } from './stepTranslator';
 import type {
@@ -234,11 +235,27 @@ export function splitHintSegments(hint: string): string[] {
     .filter(Boolean);
 }
 
-function oneLineCoreConcept(hint: string | undefined): string | null {
+function oneLineCoreConcept(
+  hint: string | undefined,
+  subject?: SubjectKey
+): string | null {
   if (!hint || !hint.trim()) return null;
   const first = splitHintSegments(hint)[0] ?? hint.trim();
-  const oneLine = first.replace(/\s+/g, ' ').trim();
-  return oneLine.length > 140 ? `${oneLine.slice(0, 140).trim()}…` : oneLine;
+  // Short plain meaning only: the raw hint often contains the whole
+  // calculation, which the full explanation already shows above.
+  return summarizeStepMeaningTh(first, subject, false);
+}
+
+/** True when two texts are the same content or one contains the other's lead. */
+function textsOverlap(a: string, b: string): boolean {
+  const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
+  const na = norm(a);
+  const nb = norm(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  if (na.length < 24 || nb.length < 24) return false;
+  const lead = (t: string) => t.slice(0, 24);
+  return na.includes(lead(nb)) || nb.includes(lead(na));
 }
 
 function resolveCorrectAnswerText(input: ExplanationFormatInput): string | null {
@@ -283,8 +300,8 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
   const hintSegments = input.hint ? splitHintSegments(input.hint) : [];
   if (hintSegments.length === 1) {
     const hintTrimmed = hintSegments[0];
-    // Only add hint as Step 1 if it isn't almost identical to the first clause
-    if (!clauses[0] || !clauses[0].includes(hintTrimmed.slice(0, 20))) {
+    // Only add hint as Step 1 if it doesn't already appear in the explanation
+    if (!clauses.some((clause) => textsOverlap(clause, hintTrimmed))) {
       steps.push({
         stepNumber: 1,
         title: 'จุดเริ่มต้นที่ต้องสังเกต',
@@ -299,11 +316,11 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
     }
   }
 
-  const seenClauses = new Set<string>();
+  const seenClauses: string[] = [];
   clauses.forEach((clause, idx) => {
-    const clauseKey = clause.replace(/\s+/g, ' ').trim();
-    if (seenClauses.has(clauseKey)) return;
-    seenClauses.add(clauseKey);
+    // Skip a clause that repeats an earlier step (exact or contained lead)
+    if (seenClauses.some((seen) => textsOverlap(seen, clause))) return;
+    seenClauses.push(clause);
     const stepNo = steps.length + 1;
     const isFinalConclusion =
       idx === clauses.length - 1 &&
@@ -390,7 +407,7 @@ export function formatDetailedExplanation(input: ExplanationFormatInput): Format
 
   const coreConcept = input.keyVocab
     ? `คำศัพท์/ประเด็นสำคัญ: ${input.keyVocab}`
-    : oneLineCoreConcept(input.hint);
+    : oneLineCoreConcept(input.hint, input.subject);
 
   const examCautionTip = input.subject
     ? SUBJECT_EXAM_CAUTION[input.subject]
@@ -503,7 +520,10 @@ export function formatGrade1Explanation(input: ExplanationFormatInput): Formatte
   const easySteps: FormattedGrade1Step[] = [];
 
   const grade1HintSegments = input.hint ? splitHintSegments(input.hint) : [];
-  if (grade1HintSegments.length > 0) {
+  if (
+    grade1HintSegments.length > 0 &&
+    !rawClauses.some((clause) => textsOverlap(clause, grade1HintSegments[0]))
+  ) {
     const hintText = `ดูตรงนี้ก่อนนะ: ${simplifyForGrade1(grade1HintSegments[0])}`;
     easyBullets.push(hintText);
     easySteps.push({
@@ -523,6 +543,7 @@ export function formatGrade1Explanation(input: ExplanationFormatInput): Formatte
     const stripped = clause.replace(/^(?:ขั้นที่\s*\d+\s*[:.]?\s*|\d+[.)]\s*)/, '').trim();
     const clean = simplifyForGrade1(stripped);
     if (!clean) return;
+    if (easyBullets.some((bullet) => textsOverlap(bullet, clean))) return;
     const prefix = starters[Math.min(idx, starters.length - 1)];
     // Avoid double-leading connectors if the clause already starts with "ก็เลย..."
     const bulletText = /^(ก็เลย|เริ่มจาก|สรุป)/.test(clean)

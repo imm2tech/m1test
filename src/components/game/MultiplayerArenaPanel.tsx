@@ -33,6 +33,7 @@ import {
   startMultiplayerRoomApi,
 } from '../../lib/governanceClient';
 import { crossGradeHandicapFor } from '../../lib/crossGradeDuel';
+import type { DuelGradeLevel } from '../../lib/crossGradeDuel';
 import { playCorrectChime, playVictoryFanfare, playWrongBuzz } from '../../lib/gameSoundFx';
 
 interface MultiplayerArenaPanelProps {
@@ -86,6 +87,108 @@ const AI_TIERS: Array<{ id: AiBossTier; labelTh: string; hp: string }> = [
   { id: 'mage', labelTh: 'ระดับ 3: จอมเวท', hp: 'HP 1,200' },
   { id: 'legend', labelTh: 'ระดับ 4: ตำนาน', hp: 'HP 1,600' },
 ];
+
+
+const CROSS_GRADE_PAIRS: Array<[DuelGradeLevel, DuelGradeLevel]> = [
+  ['P4', 'P5'],
+  ['P5', 'P6'],
+  ['P4', 'P6'],
+];
+
+/**
+ * Handicap table shown BEFORE creating or joining a cross-grade
+ * invite room, for every grade (not only inside the lobby after
+ * joining). Values come straight from crossGradeHandicapFor, the
+ * same function the server scoring uses, so the table can never
+ * drift from the real rules. Pairs stack vertically on narrow
+ * screens; each mini-table is fixed-layout with short columns so
+ * nothing is cut off or needs sideways scrolling at 340px.
+ */
+const CrossGradeHandicapTable: React.FC<{ ownGrade: DuelGradeLevel }> = ({ ownGrade }) => (
+  <section
+    aria-label="ตารางแต้มต่อดวลข้ามชั้น ป.4 ป.5 ป.6"
+    className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 sm:p-4"
+  >
+    <h4 className="text-sm font-extrabold text-indigo-950">
+      ตารางแต้มต่อก่อนสร้างหรือรับห้องเชิญ
+    </h4>
+    <p className="mt-1 text-xs leading-relaxed text-slate-700">
+      แต่ละคนทำโจทย์ตรงชั้นของตัวเอง ชั้นเล็กได้เวลาต่อข้อมากกว่า หัวใจมากกว่า
+      และคะแนนข้อถูกสูงกว่า ทุกฝ่ายได้โบนัสความเร็วสูงสุด 30 คะแนนเท่ากัน
+      ตอบผิดหรือหมดเวลา หัวใจลด 1
+    </p>
+    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+      {CROSS_GRADE_PAIRS.map(([gradeA, gradeB]) => {
+        const profiles = [
+          crossGradeHandicapFor(gradeA, gradeB),
+          crossGradeHandicapFor(gradeB, gradeA),
+        ];
+        const involvesOwnGrade = gradeA === ownGrade || gradeB === ownGrade;
+        return (
+          <div
+            key={`${gradeA}-${gradeB}`}
+            className={`min-w-0 rounded-xl border bg-white p-3 ${
+              involvesOwnGrade ? 'border-indigo-400 ring-1 ring-indigo-300' : 'border-slate-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-slate-900">
+              <span>
+                {profiles[0].thaiLabel} พบ {profiles[1].thaiLabel}
+              </span>
+              {involvesOwnGrade && (
+                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                  คู่ที่มีชั้นของคุณ
+                </span>
+              )}
+            </div>
+            <table className="mt-2 w-full table-fixed border-collapse text-center text-xs">
+              <thead>
+                <tr className="text-[11px] text-slate-500">
+                  <th scope="col" className="px-1 py-1 font-semibold break-words">
+                    ชั้น (โจทย์ตรงชั้น)
+                  </th>
+                  <th scope="col" className="px-1 py-1 font-semibold break-words">
+                    เวลา/ข้อ
+                  </th>
+                  <th scope="col" className="px-1 py-1 font-semibold break-words">
+                    หัวใจ
+                  </th>
+                  <th scope="col" className="px-1 py-1 font-semibold break-words">
+                    ตอบถูกได้ (คะแนน)
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {profiles.map((profile) => (
+                  <tr
+                    key={profile.gradeLevel}
+                    className={`border-t border-slate-100 ${
+                      profile.gradeLevel === ownGrade ? 'bg-indigo-50 font-bold text-indigo-950' : 'text-slate-700'
+                    }`}
+                  >
+                    <th scope="row" className="px-1 py-1.5 font-bold break-words">
+                      {profile.thaiLabel}
+                      {profile.gradeLevel === ownGrade ? ' (คุณ)' : ''}
+                    </th>
+                    <td className="px-1 py-1.5 whitespace-nowrap tabular-nums">
+                      {profile.durationSec} วิ
+                    </td>
+                    <td className="px-1 py-1.5 whitespace-nowrap tabular-nums">{profile.hearts}</td>
+<td className="px-1 py-1.5 whitespace-nowrap tabular-nums">{profile.basePoints}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
+    </div>
+    <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
+      ถ้าเจอชั้นเดียวกัน: เวลาตามชั้นของตัวเอง (ป.4 30 วิ · ป.5 24 วิ · ป.6 20 วิ/ข้อ)
+      หัวใจ 3 และตอบถูกข้อละ 100 คะแนนทั้งสองฝ่าย
+    </p>
+  </section>
+);
 
 export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
   currentUserId,
@@ -765,13 +868,13 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
         <div className={`grid grid-cols-1 gap-5 ${crossGradeInviteOnly ? '' : 'lg:grid-cols-3'}`}>
           <div className="lg:col-span-2 space-y-4">
             {/* Mode Selector */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex min-w-0 items-center gap-2 text-base font-extrabold break-words text-slate-900">
                   <Swords className="w-5 h-5 text-indigo-600" />
                   {crossGradeInviteOnly ? 'ดวลข้ามชั้นแบบปรับแต้มต่อ (ห้องเชิญเท่านั้น)' : 'สร้างห้องแข่งมัลติเพลเยอร์เรียลไทม์'}
                 </h3>
-                <span className="text-xs font-semibold text-slate-500">
+                <span className="text-xs font-semibold break-words text-slate-500">
                   {crossGradeInviteOnly ? 'โจทย์ตรงชั้นของแต่ละคน · ผลแยกจากความพร้อมสอบ' : 'ตรวจเฉลยฝั่งเซิร์ฟเวอร์'}
                 </span>
               </div>
@@ -798,6 +901,12 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   </button>
                 ))}
               </div>
+
+              {selectedMode === 'cross_grade_duel' && (
+                <CrossGradeHandicapTable
+                  ownGrade={gradeLevel === 'P4' || gradeLevel === 'P5' ? gradeLevel : 'P6'}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -873,9 +982,9 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
             </div>
 
             {/* Join Room by Code + Active Rooms */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex min-w-0 items-center gap-2 text-sm font-extrabold break-words text-slate-900">
                   <Users className="w-4 h-4 text-emerald-600" />
                   {crossGradeInviteOnly ? 'รับคำเชิญด้วยรหัสห้อง 6 ตัว' : 'เข้าร่วมห้องด้วยรหัส 6 ตัว (หรือเข้าห้องแข่งรวมที่กำลังเปิด)'}
                 </h3>
@@ -894,7 +1003,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                   placeholder="กรอกรหัสห้อง 6 ตัว เช่น AB34XY"
                   maxLength={8}
-                  className="flex-1 min-w-[180px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono uppercase"
+                  className="min-w-[140px] flex-1 rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm uppercase"
                 />
                 {!crossGradeInviteOnly && (
                 <select

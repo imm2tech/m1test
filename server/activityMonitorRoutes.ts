@@ -7,6 +7,13 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import {
+  getServerWalletDto,
+  grantServerReward,
+  normalizeStoredBreakdown,
+  setServerWalletCoinsForAdmin,
+  spendServerCoins,
+} from './economyService.ts';
 
 interface ActivityRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -88,6 +95,11 @@ const VALID_COIN_SOURCES = new Set([
   'evo_bonus',
   'system_reward',
   'admin_reset',
+  'legacy_wallet_migration',
+  'game_goal_bonus',
+  'math_foundation_bonus',
+  'english_foundation_bonus',
+  'science_foundation_bonus',
 ]);
 
 const VALID_RESET_MODES = new Set(['RECALCULATE_LEGIT', 'RESET_TO_BASE', 'CUSTOM_SET']);
@@ -710,10 +722,10 @@ export function createActivityMonitorRouter(
         deltaXp: Number(r.delta_xp || 0),
         balanceAfter: Number(r.balance_after || 0),
         detail: String(r.detail || ''),
-        breakdown: safeJsonParse<Array<{ label: string; coins: number }> | null>(
-          r.breakdown_json,
-          null
-        ),
+        ...(() => {
+          const normalized = normalizeStoredBreakdown(r.breakdown_json, deltaCoins);
+          return { breakdown: normalized.breakdown, capNoticeTh: normalized.capNoticeTh };
+        })(),
         relatedRunId: r.related_run_id ? String(r.related_run_id) : null,
         createdAt: String(r.created_at),
       };
@@ -828,10 +840,8 @@ export function createActivityMonitorRouter(
     const starsEarned = clampNonNegativeInt(req.body?.starsEarned, 3);
     const activeSec = clampNonNegativeInt(req.body?.activeSec, 86_400);
     const pausedSec = clampNonNegativeInt(req.body?.pausedSec, 86_400);
-    const maxRunCoins = gameMode === 'tower_climb' ? 120 : 200;
-    const maxRunXp = gameMode === 'tower_climb' ? 180 : 300;
-    const coinsEarned = clampNonNegativeInt(req.body?.coinsEarned, maxRunCoins);
-    const xpEarned = clampNonNegativeInt(req.body?.xpEarned, maxRunXp);
+    const requestedCoins = clampNonNegativeInt(req.body?.coinsEarned, 100_000);
+    const requestedXp = clampNonNegativeInt(req.body?.xpEarned, 100_000);
     const meta =
       req.body?.meta && typeof req.body.meta === 'object'
         ? (req.body.meta as Record<string, unknown>)
@@ -843,6 +853,46 @@ export function createActivityMonitorRouter(
 
     const runId = `grun_${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
+
+    const modeLabelMap: Record<string, string> = {
+      boss_battle: 'ปราบบอส',
+      tower_climb: 'หอคอยนักปราชญ์',
+      match_blitz: 'จับคู่สายฟ้า',
+      speed_blitz: 'Speed Blitz 60 วิ',
+      bomb_defusal: 'กู้ระเบิดถูก-ผิด',
+      castle_defense: 'ป้องกันป้อมปราการ',
+      maze_escape: 'เขาวงกตมหาปราชญ์',
+      airship_race: 'เรือเหาะพิชิตฟ้า',
+      alchemy_forge: 'ห้องปรุงยานักปราชญ์',
+      treasure_island: 'เกาะมหาสมบัติความรู้',
+      starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
+      chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
+      deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
+      volcano_escape: 'ฝ่าภูเขาไฟลาวาความรู้',
+      cloud_glider: 'เมืองเมฆาพิทักษ์สายฟ้า',
+    };
+
+    const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
+    // Server wallet is the single source of truth: grant here (per-run +
+    // mode-daily + global-daily caps, diminishing on repeats) and ledger
+    // exactly what entered the wallet, breakdown reconciled to that amount.
+    const grant = grantServerReward(db, {
+      userId: principal.id,
+      displayName: principal.displayName,
+      idempotencyKey: `game-run:${sanitizeText(String(req.body?.idempotencyKey || runId), 120)}`,
+      sourceType: gameMode,
+      sourceLabel: `${modeLabelMap[gameMode] || gameMode}: ${title}`,
+      requestedCoins,
+      requestedXp,
+      detail: `คะแนน ${score}${totalItems > 0 ? `/${totalItems}` : ''} · แม่นยำ ${accuracy}% · คอมโบ x${maxCombo}`,
+      breakdown: coinBreakdown,
+      relatedRunId: runId,
+      answeredCount: totalItems > 0 ? totalItems : undefined,
+      activeSec: activeSec > 0 ? activeSec : undefined,
+      bypassMinActivityCheck: true,
+    });
+    const coinsEarned = grant.grantedCoins;
+    const xpEarned = grant.grantedXp;
 
     db.prepare(
       `INSERT INTO user_game_runs (
@@ -873,49 +923,12 @@ export function createActivityMonitorRouter(
       nowIso
     );
 
-    const modeLabelMap: Record<string, string> = {
-      boss_battle: 'ปราบบอส',
-      tower_climb: 'หอคอยนักปราชญ์',
-      match_blitz: 'จับคู่สายฟ้า',
-      speed_blitz: 'Speed Blitz 60 วิ',
-      bomb_defusal: 'กู้ระเบิดถูก-ผิด',
-      castle_defense: 'ป้องกันป้อมปราการ',
-      maze_escape: 'เขาวงกตมหาปราชญ์',
-      airship_race: 'เรือเหาะพิชิตฟ้า',
-      alchemy_forge: 'ห้องปรุงยานักปราชญ์',
-      treasure_island: 'เกาะมหาสมบัติความรู้',
-      starlight_shield: 'หอดูดาวพิทักษ์จักรวาล',
-      chrono_express: 'รถไฟด่วนกาลเวลา ม.1',
-      deep_sea_reef: 'เรือดำน้ำใต้สมุทรความรู้',
-      volcano_escape: 'ฝ่าภูเขาไฟลาวาความรู้',
-      cloud_glider: 'เมืองเมฆาพิทักษ์สายฟ้า',
-    };
-
-    const coinBreakdown = sanitizeBreakdownList(req.body?.coinBreakdown);
-    const balanceAfter = clampNonNegativeInt(
-      req.body?.balanceAfter ?? (req.body?.gameProfile as { coins?: unknown } | null)?.coins,
-      10_000_000
-    );
-
-    if (coinsEarned > 0 || xpEarned > 0) {
-      insertCoinLedgerEntry(principal, {
-        sourceType: gameMode,
-        sourceLabel: `${modeLabelMap[gameMode] || gameMode}: ${title}`,
-        deltaCoins: coinsEarned,
-        deltaXp: xpEarned,
-        balanceAfter,
-        detail: `คะแนน ${score}${totalItems > 0 ? `/${totalItems}` : ''} · แม่นยำ ${accuracy}% · คอมโบ x${maxCombo}`,
-        breakdown: coinBreakdown,
-        relatedRunId: runId,
-      });
-    }
-
     insertActivityEvent(principal, {
       category: 'GAME',
       eventType: `GAME_RUN_${gameMode.toUpperCase()}`,
       moduleKey: 'game_arena',
       title: `จบเกม ${modeLabelMap[gameMode] || gameMode}: ${title}`,
-      detail: `คะแนน ${score}${totalItems > 0 ? `/${totalItems}` : ''} · คอมโบ x${maxCombo} · +${coinsEarned} เหรียญ · +${xpEarned} XP`,
+      detail: `คะแนน ${score}${totalItems > 0 ? `/${totalItems}` : ''} · คอมโบ x${maxCombo} · +${coinsEarned} เหรียญ · +${xpEarned} XP${grant.capNoticeTh ? ` · ${grant.capNoticeTh}` : ''}`,
       durationSec: activeSec,
       pausedSec,
       meta: { runId, gameMode, victory: Boolean(victory), floorsCleared, starsEarned },
@@ -929,20 +942,31 @@ export function createActivityMonitorRouter(
       gameProfileJson,
     });
 
-    return res.json({ ok: true, runId });
+    return res.json({
+      ok: true,
+      runId,
+      grantedCoins: coinsEarned,
+      grantedXp: xpEarned,
+      requestedCoins,
+      requestedXp,
+      cappedReason: grant.cappedReason,
+      capNoticeTh: grant.capNoticeTh,
+      breakdown: grant.breakdown,
+      wallet: grant.wallet,
+    });
   });
 
   // 3b. Record any detailed coin earn/spend movement (quest claim, chest, pet treat, shop purchase)
   router.post('/activity/coin-ledger', requireVerifiedUser, (req: ActivityRequest, res) => {
     const principal = req.verifiedPrincipal!;
-    const sourceType =
+    const rawSourceType =
       typeof req.body?.sourceType === 'string' ? req.body.sourceType : 'system_reward';
+    const sourceType = VALID_COIN_SOURCES.has(rawSourceType) ? rawSourceType : 'system_reward';
     const sourceLabel =
       typeof req.body?.sourceLabel === 'string' ? req.body.sourceLabel : sourceType;
     const deltaCoinsRaw = Number(req.body?.deltaCoins);
     const deltaCoins = Number.isFinite(deltaCoinsRaw) ? Math.round(deltaCoinsRaw) : 0;
     const deltaXp = clampNonNegativeInt(req.body?.deltaXp, 100_000);
-    const balanceAfter = clampNonNegativeInt(req.body?.balanceAfter, 10_000_000);
     const detail = typeof req.body?.detail === 'string' ? req.body.detail : '';
     const breakdown = sanitizeBreakdownList(req.body?.breakdown);
     const relatedRunId =
@@ -953,19 +977,53 @@ export function createActivityMonitorRouter(
         : null;
 
     if (deltaCoins === 0 && deltaXp === 0) {
-      return res.json({ ok: true, skipped: true });
+      return res.json({ ok: true, skipped: true, wallet: getServerWalletDto(db, principal.id) });
     }
 
-    const ledgerId = insertCoinLedgerEntry(principal, {
-      sourceType,
-      sourceLabel,
-      deltaCoins,
-      deltaXp,
-      balanceAfter,
-      detail,
-      breakdown,
-      relatedRunId,
-    });
+    // Earn/spend must move the same server wallet every screen reads;
+    // writing history alone is what split profile coins from wallet coins.
+    let ledgerId: string | null = null;
+    let wallet = getServerWalletDto(db, principal.id);
+    let actualDeltaCoins = 0;
+    let actualDeltaXp = 0;
+    let capNoticeTh: string | null = null;
+    let resultBreakdown = breakdown;
+    if (deltaCoins < 0) {
+      const spend = spendServerCoins(db, {
+        userId: principal.id,
+        displayName: principal.displayName,
+        sourceType,
+        sourceLabel,
+        amountCoins: Math.abs(deltaCoins),
+        detail,
+        breakdown,
+      });
+      ledgerId = spend.ledgerId;
+      wallet = spend.wallet;
+      actualDeltaCoins = -spend.spentCoins;
+      resultBreakdown = breakdown;
+    } else {
+      const grant = grantServerReward(db, {
+        userId: principal.id,
+        displayName: principal.displayName,
+        idempotencyKey: `coin-ledger:${sanitizeText(String(req.body?.idempotencyKey || crypto.randomUUID()), 120)}`,
+        sourceType,
+        sourceLabel,
+        requestedCoins: deltaCoins,
+        requestedXp: deltaXp,
+        detail,
+        breakdown,
+        relatedRunId,
+        bypassMinActivityCheck: true,
+        applyDiminishingReturns: false,
+      });
+      ledgerId = grant.ledgerId;
+      wallet = grant.wallet;
+      actualDeltaCoins = grant.grantedCoins;
+      actualDeltaXp = grant.grantedXp;
+      capNoticeTh = grant.capNoticeTh;
+      resultBreakdown = grant.breakdown;
+    }
 
     if (gameProfileJson) {
       upsertPresence(principal, {
@@ -974,7 +1032,15 @@ export function createActivityMonitorRouter(
       });
     }
 
-    return res.json({ ok: true, ledgerId });
+    return res.json({
+      ok: true,
+      ledgerId,
+      grantedCoins: actualDeltaCoins,
+      grantedXp: actualDeltaXp,
+      capNoticeTh,
+      breakdown: resultBreakdown,
+      wallet,
+    });
   });
 
   // 3c. Authenticated student/user self-service view of their own detailed Game History & Coin Ledger
@@ -1020,6 +1086,7 @@ export function createActivityMonitorRouter(
     return res.json({
       generatedAt: new Date().toISOString(),
       userId: principal.id,
+      wallet: getServerWalletDto(db, principal.id),
       coinSummary,
       coinLedger,
       gameRuns: gameRunRows.map((g) => ({
@@ -1812,6 +1879,9 @@ export function createActivityMonitorRouter(
         ).run(JSON.stringify(nextProfile), nowIso, targetUserId);
       }
 
+      // Wallet follows the admin target immediately (single source of truth)
+      const walletSet = setServerWalletCoinsForAdmin(db, targetUserId, targetCoins);
+
       // Append immutable coin ledger audit row
       const targetDisplayName = presenceRow
         ? String(presenceRow.display_name || targetUserId)
@@ -1828,13 +1898,12 @@ export function createActivityMonitorRouter(
         {
           sourceType: 'admin_reset',
           sourceLabel: `ผู้ดูแลระบบรีเซ็ต/ปรับยอดเหรียญ (${rawMode === 'RECALCULATE_LEGIT' ? 'คำนวณตามการเล่นจริง' : rawMode === 'RESET_TO_BASE' ? 'รีเซ็ตค่าเริ่มต้น' : 'กำหนดยอดเอง'})`,
-          deltaCoins,
+          deltaCoins: walletSet.deltaFromWallet,
           deltaXp: 0,
           balanceAfter: targetCoins,
-          detail: `${reason} · โดย ${admin.displayName || admin.email}`,
+          detail: `${reason} · โดย ${admin.displayName || admin.email} · ยอดโปรไฟล์เดิม ${previousCoins} เหรียญ`,
           breakdown: [
-            { label: `ยอดเหรียญเดิมก่อนปรับปรุง`, coins: previousCoins },
-            { label: `ส่วนต่างที่ปรับปรุง`, coins: deltaCoins },
+            { label: 'ส่วนต่างที่ปรับปรุงในกระเป๋าเซิร์ฟเวอร์', coins: walletSet.deltaFromWallet },
           ],
         }
       );

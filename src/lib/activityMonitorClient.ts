@@ -108,6 +108,7 @@ export interface CoinLedgerRecord {
   balanceAfter: number;
   detail: string;
   breakdown: CoinBreakdownItem[] | null;
+  capNoticeTh?: string | null;
   relatedRunId: string | null;
   createdAt: string;
 }
@@ -120,9 +121,16 @@ export interface CoinLedgerSummary {
   earnedBySource: Record<string, number>;
 }
 
+export interface WalletBalanceDto {
+  coins: number;
+  xp: number;
+  updatedAt?: string;
+}
+
 export interface MyGameLedgerResponse {
   generatedAt: string;
   userId: string;
+  wallet?: WalletBalanceDto;
   coinSummary: CoinLedgerSummary;
   coinLedger: CoinLedgerRecord[];
   gameRuns: UserGameRunRecord[];
@@ -360,6 +368,36 @@ export async function logUserActivityEvent(payload: {
   }
 }
 
+export interface CoinGrantResult {
+  ok: boolean;
+  grantedCoins?: number;
+  grantedXp?: number;
+  capNoticeTh?: string | null;
+  breakdown?: CoinBreakdownItem[];
+  wallet?: WalletBalanceDto;
+}
+
+/** Broadcast the authoritative wallet balance to TopBar/Dashboard/Arena. */
+export function publishWalletUpdate(detail: {
+  wallet?: WalletBalanceDto | null;
+  grantedCoins?: number;
+  grantedXp?: number;
+  capNoticeTh?: string | null;
+  breakdown?: CoinBreakdownItem[];
+  kind?: string;
+}): void {
+  if (typeof window === 'undefined' || !detail.wallet) return;
+  window.dispatchEvent(new CustomEvent('smart-m1:wallet-updated', { detail }));
+}
+
+function newIdempotencyKey(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}:${rand}`;
+}
+
 export async function logUserGameRun(payload: {
   gameMode: GameModeKey;
   title: string;
@@ -379,14 +417,17 @@ export async function logUserGameRun(payload: {
   balanceAfter?: number;
   meta?: Record<string, unknown>;
   gameProfile?: Record<string, unknown> | null;
-}): Promise<void> {
+}): Promise<CoinGrantResult | null> {
   try {
-    await activityFetch('/api/activity/game-run', {
+    const res = await activityFetch<CoinGrantResult>('/api/activity/game-run', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, idempotencyKey: newIdempotencyKey('run') }),
     });
+    publishWalletUpdate({ ...res, kind: 'game-run' });
+    return res;
   } catch {
-    // Never interrupt gameplay if offline
+    // Never interrupt gameplay if offline; load-time wallet sync reconciles.
+    return null;
   }
 }
 
@@ -400,14 +441,17 @@ export async function logUserCoinLedger(payload: {
   breakdown?: CoinBreakdownItem[];
   relatedRunId?: string;
   gameProfile?: Record<string, unknown> | null;
-}): Promise<void> {
+}): Promise<CoinGrantResult | null> {
   try {
-    await activityFetch('/api/activity/coin-ledger', {
+    const res = await activityFetch<CoinGrantResult>('/api/activity/coin-ledger', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, idempotencyKey: newIdempotencyKey('coin') }),
     });
+    publishWalletUpdate({ ...res, kind: 'coin-ledger' });
+    return res;
   } catch {
-    // Non-blocking background sync
+    // Non-blocking background sync; load-time wallet sync reconciles.
+    return null;
   }
 }
 

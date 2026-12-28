@@ -127,7 +127,7 @@ import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
 import { canUseCrossGradeInvite } from '../lib/crossGradeDuel';
-import { clampGameReward } from '../lib/gameRewardBalance';
+import { clampGameReward, reconcileBreakdownToGranted } from '../lib/gameRewardBalance';
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -734,6 +734,49 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     };
   }, [userId]);
 
+  // Server wallet is the single coin source: after any grant/spend/sync,
+  // overwrite the local profile copy so Arena, Dashboard and TopBar agree.
+  useEffect(() => {
+    const onWallet = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | {
+            wallet?: { coins: number; xp: number };
+            grantedCoins?: number;
+            grantedXp?: number;
+            capNoticeTh?: string | null;
+            breakdown?: CoinBreakdownItem[];
+            kind?: string;
+          }
+        | undefined;
+      if (!detail?.wallet) return;
+      const walletCoins = Math.max(0, Math.round(detail.wallet.coins));
+      if (profileRef.current.coins !== walletCoins) {
+        commitProfile((prev) => ({ ...prev, coins: walletCoins }));
+      }
+      // Summary must show what actually entered the wallet (daily caps and
+      // diminishing returns can grant less than the client-side estimate).
+      if (detail.kind === 'game-run' && typeof detail.grantedCoins === 'number') {
+        setSummaryData((prev) =>
+          prev
+            ? {
+                ...prev,
+                earnedCoins: detail.grantedCoins as number,
+                earnedXp:
+                  typeof detail.grantedXp === 'number' ? detail.grantedXp : prev.earnedXp,
+                coinBreakdown: detail.breakdown
+                  ? reconcileBreakdownToGranted(detail.breakdown, detail.grantedCoins as number)
+                  : prev.coinBreakdown,
+                antiGuessingNote: detail.capNoticeTh ?? prev.antiGuessingNote,
+              }
+            : prev
+        );
+        setLedgerRefreshKey((k) => k + 1);
+      }
+    };
+    window.addEventListener('smart-m1:wallet-updated', onWallet);
+    return () => window.removeEventListener('smart-m1:wallet-updated', onWallet);
+  }, [commitProfile]);
+
   // Sync Admin-controlled game mode ON/OFF visibility & Anti-Guessing Policy from central governance settings
   useEffect(() => {
     let cancelled = false;
@@ -1042,8 +1085,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       });
       let gatedBonusCoins = gate.blocked ? gate.finalCoins : params.rawBonusCoins;
       let gatedEvoBonus = gate.blocked ? 0 : params.rawEvoBonus;
-      const extra = params.extraRunCoins ?? 0;
-      let totalCoins = extra + gatedBonusCoins + gatedEvoBonus;
+      let gatedExtraCoins = params.extraRunCoins ?? 0;
+      let totalCoins = gatedExtraCoins + gatedBonusCoins + gatedEvoBonus;
       // Per-run cap (incl. pet bonus) identical to server: shown == granted.
       let cappedNote: string | null = null;
       if (params.sourceType) {
@@ -1054,6 +1097,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           gatedBonusCoins -= cutBonus; overflow -= cutBonus;
           const cutEvo = Math.min(gatedEvoBonus, overflow);
           gatedEvoBonus -= cutEvo; overflow -= cutEvo;
+          // Overflow beyond bonus+pet must also cut the in-run coins in the
+          // breakdown, otherwise sub-items sum to more than the total
+          // (244 run coins + 45 + 12 shown against a capped total).
+          const cutExtra = Math.min(gatedExtraCoins, overflow);
+          gatedExtraCoins -= cutExtra; overflow -= cutExtra;
           totalCoins = clamped.coins;
           cappedNote = clamped.noticeTh;
         }
@@ -1061,6 +1109,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       return {
         gatedBonusCoins,
         gatedEvoBonus,
+        gatedExtraCoins,
         totalCoins,
         blocked: gate.blocked,
         reasonTh: gate.blocked ? gate.reasonTh : cappedNote,
@@ -1113,18 +1162,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     if (runCoinsRef.current > 0) {
       coinBreakdown.push({ label: `ตอบถูกระหว่าง 60 วิ (${finalCorrect} ข้อ)`, coins: runCoinsRef.current });
     }
-    if (bonusCoins > 0) {
+    // Show raw sub-items; reconcile below adds the labelled cap cut so the
+    // list sums to the granted total (244+45+12 capped -> adjustment line).
+    const shownBonusCoins = gate.blocked ? bonusCoins : rawBonusCoins;
+    const shownEvoCoins = gate.blocked ? evoCoinBonus : rawEvoCoinBonus;
+    if (shownBonusCoins > 0) {
       coinBreakdown.push({
         label: finalCorrect >= 5 ? 'โบนัสผ่านเกณฑ์ Speed Blitz' : 'โบนัสจบรอบ Speed Blitz',
-        coins: bonusCoins,
+        coins: shownBonusCoins,
       });
     }
-    if (evoCoinBonus > 0) {
-      coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+    if (shownEvoCoins > 0) {
+      coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: shownEvoCoins });
     }
-    if (gate.reasonTh) {
+    if (gate.reasonTh && !gate.cappedNote) {
       coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
     }
+    // Raw sub-items (e.g. 244+45+12) must sum to the capped total that
+    // enters the wallet; the cap cut is its own labelled line.
+    const reconciled = reconcileBreakdownToGranted(
+      coinBreakdown,
+      totalCoins,
+      gate.cappedNote ? `ตัดตาม${gate.cappedNote}` : null
+    );
+    coinBreakdown.length = 0;
+    coinBreakdown.push(...reconciled);
 
     let updatedProfileSnap: GameArenaProfile | null = null;
     commitProfile((prev) => {
@@ -1462,18 +1524,29 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (runCoinsRef.current > 0) {
         coinBreakdown.push({ label: `โจมตีตอบถูก (${finalCorrect} ข้อ)`, coins: runCoinsRef.current });
       }
-      if (bonusCoins > 0) {
+      const shownBonusCoins = gate.blocked ? bonusCoins : rawBonusCoins;
+      const shownEvoCoins = gate.blocked ? evoCoinBonus : rawEvoCoinBonus;
+      if (shownBonusCoins > 0) {
         coinBreakdown.push({
           label: victory ? `โบนัสพิชิตบอส ${boss.nameTh}` : 'โบนัสปลอบใจนักสู้',
-          coins: bonusCoins,
+          coins: shownBonusCoins,
         });
       }
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
+      if (shownEvoCoins > 0) {
+        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: shownEvoCoins });
       }
-      if (gate.reasonTh) {
+      if (gate.reasonTh && !gate.cappedNote) {
         coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
       }
+      // Raw sub-items (e.g. 244+45+12) must sum to the capped total that
+      // enters the wallet; the cap cut is its own labelled line.
+      const reconciled = reconcileBreakdownToGranted(
+        coinBreakdown,
+        totalCoins,
+        gate.cappedNote ? `ตัดตาม${gate.cappedNote}` : null
+      );
+      coinBreakdown.length = 0;
+      coinBreakdown.push(...reconciled);
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {

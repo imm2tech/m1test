@@ -36,6 +36,7 @@ import {
   saveSecondaryAdminRecord,
 } from './secondaryAdminService.ts';
 import type { SecondaryAdminPermissions } from '../src/lib/secondaryAdminTypes.ts';
+import { getServerWalletDto, grantServerReward } from './economyService.ts';
 
 interface ControlRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -618,7 +619,8 @@ export function createUserControlRouter(
           ok: true,
           alreadyClaimed: true,
           coinsAwarded: 0,
-          balanceAfter: Number(existingClaim.balance_after || 0),
+          balanceAfter: getServerWalletDto(db, p.id).coins,
+          wallet: getServerWalletDto(db, p.id),
           progress: nextProgress,
           evaluation: evaluateUserGameGoalStatus({
             role: p.role,
@@ -628,35 +630,23 @@ export function createUserControlRouter(
         });
       }
 
-      const latestLedger = db
-        .prepare(
-          `SELECT balance_after FROM user_coin_ledger
-           WHERE user_id = ?
-           ORDER BY created_at DESC LIMIT 1`
-        )
-        .get(p.id) as { balance_after?: number } | undefined;
-
       const bonusCoins = Math.max(1, Math.min(300, Math.round(goal.bonusCoins)));
-      const prevBalance = Math.max(0, Number(latestLedger?.balance_after || 0));
-      const balanceAfter = prevBalance + bonusCoins;
-
-      db.prepare(
-        `INSERT INTO user_coin_ledger (
-          id, user_id, display_name, direction, source_type, source_label,
-          delta_coins, delta_xp, balance_after, detail, breakdown_json, related_run_id, created_at
-        ) VALUES (?, ?, ?, 'EARN', 'game_goal_bonus', ?, ?, 0, ?, ?, ?, ?, ?)`
-      ).run(
-        `goal_${crypto.randomBytes(8).toString('hex')}`,
-        p.id,
-        sanitizeText(p.displayName || p.email || 'นักเรียน', 80),
-        'โบนัสเป้าหมายการเล่นเกมรายวัน',
-        bonusCoins,
-        balanceAfter,
-        `พิชิตเป้าหมาย ${progress.qualifyingGoalRoundsToday}/${goal.targetRounds} รอบ (แม่น ≥ ${goal.targetMinAccuracyPct}%) ประจำวันที่ ${progress.dateKey}`,
-        JSON.stringify([{ label: 'โบนัสพิชิตเป้าหมายเกมรายวัน', coins: bonusCoins }]),
-        relatedKey,
-        nowIso
-      );
+      // Credit the server wallet (single source of truth), not just history.
+      const grant = grantServerReward(db, {
+        userId: p.id,
+        displayName: p.displayName,
+        idempotencyKey: `game-goal:${p.id}:${progress.dateKey}`,
+        sourceType: 'game_goal_bonus',
+        sourceLabel: 'โบนัสเป้าหมายการเล่นเกมรายวัน',
+        requestedCoins: bonusCoins,
+        requestedXp: 0,
+        detail: `พิชิตเป้าหมาย ${progress.qualifyingGoalRoundsToday}/${goal.targetRounds} รอบ (แม่น ≥ ${goal.targetMinAccuracyPct}%) ประจำวันที่ ${progress.dateKey}`,
+        breakdown: [{ label: 'โบนัสพิชิตเป้าหมายเกมรายวัน', coins: bonusCoins }],
+        relatedRunId: relatedKey,
+        bypassMinActivityCheck: true,
+        applyDiminishingReturns: false,
+      });
+      const balanceAfter = grant.wallet.coins;
 
       db.exec('COMMIT');
 

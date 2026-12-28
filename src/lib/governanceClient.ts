@@ -143,6 +143,7 @@ export interface ServerWalletDto {
   coins: number;
   xp: number;
   level: number;
+  updatedAt?: string;
   dailyDateKey: string;
   dailyCoinsEarned: number;
   dailyCoinsRemaining: number;
@@ -429,6 +430,18 @@ export async function downloadAdminCsvExport(type: 'activity' | 'coins' | 'speed
 }
 
 /* ==================== SERVER ECONOMY ==================== */
+
+export function reconcileLegacyWalletApi(legacyCoins: number, legacyXp: number) {
+  return apiJson<{
+    ok: boolean;
+    migratedCoins: number;
+    migratedXp: number;
+    wallet: ServerWalletDto;
+  }>('/api/economy/wallet/reconcile-legacy', {
+    method: 'POST',
+    body: JSON.stringify({ legacyCoins, legacyXp }),
+  });
+}
 
 export function fetchServerWalletApi() {
   return apiJson<{ wallet: ServerWalletDto; shopCatalog: unknown[]; dailyQuests: unknown[] }>(

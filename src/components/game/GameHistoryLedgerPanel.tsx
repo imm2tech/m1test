@@ -19,6 +19,7 @@ import {
   fetchMyGameLedger,
 } from '../../lib/activityMonitorClient';
 import { GameArenaProfile, loadLocalCoinLedger } from '../../lib/gameArenaEngine';
+import { reconcileBreakdownToGranted } from '../../lib/gameRewardBalance';
 import { formatDateTimeTh } from '../../lib/storageEngine';
 
 interface GameHistoryLedgerPanelProps {
@@ -75,6 +76,7 @@ const SOURCE_LABELS: Record<string, string> = {
   evo_bonus: 'โบนัสร่างวิวัฒนาการ',
   system_reward: 'รางวัลระบบ',
   admin_reset: 'ผู้ดูแลระบบรีเซ็ต/ปรับยอดเหรียญ',
+  legacy_wallet_migration: 'ย้ายยอดเหรียญเดิมเข้ากระเป๋าเซิร์ฟเวอร์',
 };
 
 function formatDurationTh(sec: number): string {
@@ -139,7 +141,20 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
   // Combine server coin ledger with any local offline entries (deduplicated by timestamp/label proximity)
   const combinedLedger = useMemo<CoinLedgerRecord[]>(() => {
     const serverRows = data?.coinLedger ?? [];
-    if (serverRows.length > 0) return serverRows;
+    if (serverRows.length > 0) {
+      return serverRows.map((row) => {
+        if (!row.breakdown || row.breakdown.length === 0) return row;
+        const sum = row.breakdown.reduce((acc, b) => acc + b.coins, 0);
+        if (sum === row.deltaCoins) return row;
+        const notice =
+          row.capNoticeTh ?? 'เพดานประวัติรางวัลเดิม (ตัดยอดที่บันทึกไว้เกินเพดาน)';
+        return {
+          ...row,
+          capNoticeTh: notice,
+          breakdown: reconcileBreakdownToGranted(row.breakdown, row.deltaCoins, notice),
+        };
+      });
+    }
     return loadLocalCoinLedger(userId).map((l) => ({
       id: l.id,
       userId,
@@ -249,7 +264,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
           <div className="text-xs text-slate-500">เหรียญคงเหลือปัจจุบัน</div>
           <div className="mt-1 flex items-center gap-1.5 font-mono text-2xl font-bold text-amber-700 tabular-nums">
             <Coins className="h-5 w-5" />
-            {profile.coins}
+            {(data?.wallet?.coins ?? profile.coins).toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">พร้อมใช้แลกตัวช่วยทำข้อสอบ</div>
         </div>
@@ -408,6 +423,11 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
                             {SOURCE_LABELS[row.sourceType] ?? row.sourceType}
                             {row.detail ? ` · ${row.detail}` : ''}
                           </div>
+                          {row.capNoticeTh && (
+                            <span className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              {row.capNoticeTh}
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-3 align-top">
                           {row.breakdown && row.breakdown.length > 0 ? (

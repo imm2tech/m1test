@@ -393,15 +393,25 @@ export interface ClaimGameGoalRewardResponse {
   alreadyClaimed: boolean;
   coinsAwarded: number;
   balanceAfter: number;
+  wallet?: { coins: number; xp: number; updatedAt?: string };
+  capNoticeTh?: string | null;
   progress: UserDailyGameGoalProgress;
   evaluation: UserGameGoalEvaluation;
 }
 
 export async function claimMyGameGoalReward(): Promise<ClaimGameGoalRewardResponse> {
-  return apiJson<ClaimGameGoalRewardResponse>('/api/live-control/claim-game-goal-reward', {
+  const res = await apiJson<ClaimGameGoalRewardResponse>('/api/live-control/claim-game-goal-reward', {
     method: 'POST',
     body: JSON.stringify({}),
   });
+  if (typeof window !== 'undefined' && res.wallet) {
+    window.dispatchEvent(
+      new CustomEvent('smart-m1:wallet-updated', {
+        detail: { wallet: res.wallet, grantedCoins: res.coinsAwarded, kind: 'goal-reward' },
+      })
+    );
+  }
+  return res;
 }
 
 /* ==================== ADMIN API + FIRESTORE DUAL-SYNC ==================== */
