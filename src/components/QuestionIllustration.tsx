@@ -1773,6 +1773,68 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
       </svg>
     );
   }
+  if (data.mode === 'error_id_segments' && Array.isArray(data.segments)) {
+    const segments = (data.segments as Array<{ label: string; text: string }>).slice(0, 4);
+    return (
+      <svg viewBox="0 0 440 166" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="166" fill="#F8FAFC" rx="8" />
+        <text x="18" y="24" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        {segments.map((seg, i) => {
+          const col = i % 2;
+          const row = Math.floor(i / 2);
+          const x = 18 + col * 206;
+          const y = 38 + row * 54;
+          return (
+            <g key={seg.label}>
+              <rect x={x} y={y} width="198" height="46" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.4" />
+              <rect x={x + 8} y={y + 8} width="26" height="20" rx="5" fill="#DBEAFE" />
+              <text x={x + 21} y={y + 22} textAnchor="middle" fill="#0F4C81" fontSize="10.5" fontWeight="800">
+                {seg.label}
+              </text>
+              <WrappedText
+                x={x + 40}
+                y={y + 20}
+                maxWidth={150}
+                fontSize={10}
+                fill="#0F172A"
+                fontWeight="500"
+                anchor="start"
+                text={seg.text}
+              />
+            </g>
+          );
+        })}
+        <text x="220" y="154" textAnchor="middle" fill="#475569" fontSize="10.5">
+          เลือกส่วนที่มีข้อผิดพลาดทางไวยากรณ์ (A / B / C / D)
+        </text>
+      </svg>
+    );
+  }
+  if (data.mode === 'vocab_context') {
+    const word = str(data.word, '');
+    const sentence = str(data.sentence, '');
+    return (
+      <svg viewBox="0 0 440 132" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="132" fill="#F8FAFC" rx="8" />
+        <text x="18" y="24" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        <rect x="18" y="34" width="176" height="26" rx="13" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.4" />
+        <text x="106" y="51" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">
+          Target: “{word}”
+        </text>
+        <rect x="18" y="68" width="404" height="50" rx="8" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.3" />
+        <WrappedText
+          x={28}
+          y={88}
+          maxWidth={384}
+          fontSize={11}
+          fill="#0F172A"
+          fontWeight="500"
+          anchor="start"
+          text={sentence}
+        />
+      </svg>
+    );
+  }
   const lines = Array.isArray(data.lines) ? (data.lines as string[]) : [];
   const footer = str(data.footer, '');
   return (
@@ -3102,6 +3164,43 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
               <rect x={x} y="104" width="124" height="60" rx="8" fill={maskNames ? '#FEF3C7' : '#FFFFFF'} stroke={maskNames ? '#D97706' : '#0284C7'} strokeWidth="1.6" />
               <text x={x + 62} y="128" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">{b.name}</text>
               <text x={x + 62} y="148" textAnchor="middle" fill="#475569" fontSize="11" fontWeight="600">{b.role}</text>
+            </g>
+          );
+        })}
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'dharma_pillars_scene') {
+    const principle = str(data.principle, 'หลักธรรมสำคัญ');
+    const count = Math.max(3, Math.min(8, Math.round(num(data.count, 4))));
+    const cols = count <= 4 ? count : count <= 6 ? 3 : 4;
+    const rows = Math.ceil(count / cols);
+    const boxW = cols === 3 ? 118 : 88;
+    const gap = 12;
+    const totalW = cols * boxW + (cols - 1) * gap;
+    const startX = (440 - totalW) / 2;
+    const contentBottom = 74 + rows * 56;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <rect x="120" y="36" width="200" height="26" rx="13" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.4" />
+        <text x="220" y="53" textAnchor="middle" fill="#92400E" fontSize="11.5" fontWeight="800">
+          {principle} ({count} ประการ)
+        </text>
+        {Array.from({ length: count }).map((_, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const x = startX + c * (boxW + gap);
+          const y = 74 + r * 54;
+          return (
+            <g key={i}>
+              <rect x={x} y={y} width={boxW} height="44" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.5" strokeDasharray="4,2" />
+              <text x={x + boxW / 2} y={y + 18} textAnchor="middle" fill="#0F4C81" fontSize="10" fontWeight="700">ข้อที่ {i + 1}</text>
+              <text x={x + boxW / 2} y={y + 35} textAnchor="middle" fill="#64748B" fontSize="13" fontWeight="800">?</text>
             </g>
           );
         })}

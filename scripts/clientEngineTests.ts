@@ -556,6 +556,73 @@ function runClientEngineTests(): void {
   assert.ok(!fracHtml.includes('<script>'), 'Script tags must stay escaped alongside fraction formatting');
   assert.ok(!fracHtml.includes('<img src=x'), 'Image XSS tags must stay escaped alongside fraction formatting');
   console.log('  PASS  buildPrintableExamHtml renders stacked .frac spans while guarding dates/counters/XSS');
+
+  // 12. Printable A4 HTML fallback rendering for non-SVG english_scene & thai_reading cards (XSS-safe)
+  const cardSheet: PrintableExamSheetResponse = {
+    ok: true,
+    sheetId: 'PRINT-CARD1',
+    generatedAt: new Date().toISOString(),
+    title: 'ชุดทดสอบการ์ดบทอ่าน',
+    preset: 'custom',
+    gradeLevel: 'P6',
+    examTrack: 'all',
+    totalQuestions: 2,
+    estimatedMinutes: 10,
+    answerKeyIncluded: false,
+    answerKeyAuthorized: false,
+    answerKeyNoticeTh: '',
+    questions: [
+      {
+        number: 1,
+        id: 'qe1',
+        code: 'ENG-01',
+        subject: 'english',
+        topic: 'Reading',
+        subtopic: 'Notice',
+        difficulty: 'NORMAL',
+        gradeLevel: 'P6',
+        question: 'Read the notice carefully.',
+        choices: ['A', 'B', 'C', 'D'],
+        recommendedSeconds: 45,
+        illustration_type: 'english_scene',
+        illustration_data: {
+          title: 'Library <script>alert(1)</script>',
+          lines: ['Open 08:00 - 16:00', '<img src=x onerror=alert(2)>'],
+          footer: 'Quiet please',
+        },
+      },
+      {
+        number: 2,
+        id: 'qt1',
+        code: 'THA-01',
+        subject: 'thai',
+        topic: 'สำนวน',
+        subtopic: 'สุภาษิต',
+        difficulty: 'NORMAL',
+        gradeLevel: 'P6',
+        question: 'สำนวนนี้หมายถึงอะไร',
+        choices: ['ก', 'ข', 'ค', 'ง'],
+        recommendedSeconds: 45,
+        illustration_type: 'thai_reading',
+        illustration_data: {
+          title: 'สำนวนไทย',
+          passage: '“ขี่ช้างจับตั๊กแตน” 1/2',
+          note: 'อ่านบริบท <b>ให้ดี</b>',
+        },
+      },
+    ],
+  };
+  const cardHtml = buildPrintableExamHtml(cardSheet, {
+    includeOmrSheet: false,
+    includeAnswerKey: false,
+  });
+  assert.ok(cardHtml.includes('q-card-eng'), 'english_scene card must render in A4 HTML even without captured SVG');
+  assert.ok(cardHtml.includes('q-card-thai'), 'thai_reading card must render in A4 HTML even without captured SVG');
+  assert.ok(cardHtml.includes('Open 08:00 - 16:00'), 'english_scene card lines must be preserved');
+  assert.ok(cardHtml.includes('ขี่ช้างจับตั๊กแตน'), 'thai_reading passage must be preserved');
+  assert.ok(!cardHtml.includes('<script>'), 'XSS script inside card illustration must be escaped');
+  assert.ok(!cardHtml.includes('<img src=x'), 'XSS img inside card illustration must be escaped');
+  console.log('  PASS  buildPrintableExamHtml preserves non-SVG english_scene & thai_reading cards safely');
 }
 
 runClientEngineTests();

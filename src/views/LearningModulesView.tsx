@@ -39,6 +39,7 @@ import {
 } from '../types/exam';
 import { TopicMiniLessonModal } from '../components/TopicMiniLessonModal';
 import { MathText } from '../components/MathText';
+import { QuestionIllustration } from '../components/QuestionIllustration';
 import { buildTopicMiniLesson, type TopicMiniLesson } from '../lib/topicMiniLessonEngine';
 import {
   computePerformanceAnalytics,
@@ -1600,6 +1601,17 @@ export const SmartLearningView: React.FC<SmartLearningViewProps> = ({
               <p className="text-base leading-relaxed font-medium text-slate-900">
                 <MathText text={currentCard.question} />
               </p>
+              {currentCard.illustration_type &&
+                currentCard.illustration_type !== 'none' &&
+                currentCard.illustration_data && (
+                  <div className="mt-3">
+                    <QuestionIllustration
+                      type={currentCard.illustration_type}
+                      data={currentCard.illustration_data}
+                      compact
+                    />
+                  </div>
+                )}
               <p className="mt-3 text-xs text-slate-600">
                 <span className="font-semibold">คำใบ้:</span> <MathText text={currentCard.hint || ''} />
               </p>

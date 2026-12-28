@@ -127,6 +127,27 @@ function sanitizeInlineSvg(raw: string): string {
     .replace(/javascript\s*:/gi, '');
 }
 
+function buildFallbackCardIllustrationHtml(q: PrintableQuestionItem): string {
+  const d = q.illustration_data;
+  if (!d || typeof d !== 'object') return '';
+  if (q.illustration_type === 'english_scene') {
+    const title = escapeHtml(typeof d.title === 'string' ? d.title : 'NOTICE');
+    const lines = Array.isArray(d.lines) ? d.lines.map((l) => String(l)) : [];
+    if (lines.length === 0) return '';
+    const footer = typeof d.footer === 'string' && d.footer.trim() ? `<div class="q-card-foot">${escapeHtml(d.footer)}</div>` : '';
+    const linesHtml = lines.map((l) => `<div>${escapeHtml(l)}</div>`).join('');
+    return `<div class="q-card-illus q-card-eng"><div class="q-card-title">${title}</div><div class="q-card-body">${linesHtml}</div>${footer}</div>`;
+  }
+  if (q.illustration_type === 'thai_reading') {
+    const title = escapeHtml(typeof d.title === 'string' ? d.title : 'บทอ่าน / ข้อความประกอบโจทย์');
+    const passage = typeof d.passage === 'string' ? d.passage.trim() : '';
+    if (!passage) return '';
+    const note = typeof d.note === 'string' && d.note.trim() ? `<div class="q-card-foot">${escapeHtml(d.note)}</div>` : '';
+    return `<div class="q-card-illus q-card-thai"><div class="q-card-title">${title}</div><div class="q-card-body">${formatMathFractionsHtml(passage).replace(/\n/g, '<br/>')}</div>${note}</div>`;
+  }
+  return '';
+}
+
 export interface PrintableHtmlExportOptions {
   studentName?: string;
   targetSchool?: string;
@@ -165,7 +186,9 @@ export function buildPrintableExamHtml(
         .join('');
       const rawSvg = options.renderedIllustrations?.[q.id] ?? '';
       const safeSvg = rawSvg ? sanitizeInlineSvg(rawSvg) : '';
-      const illusHtml = safeSvg ? `<div class="q-illus">${safeSvg}</div>` : '';
+      const illusHtml = safeSvg
+        ? `<div class="q-illus">${safeSvg}</div>`
+        : buildFallbackCardIllustrationHtml(q);
       return `
       <article class="q-item">
         <div class="q-meta">ข้อที่ ${q.number} · ${subjectLabel} · ${topicLabel} <span class="q-code">[${escapeHtml(q.code)}]</span></div>
@@ -326,6 +349,20 @@ export function buildPrintableExamHtml(
       height: auto;
       display: block;
     }
+    .q-card-illus {
+      margin: 6px 0 9px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      break-inside: avoid;
+      font-size: 12.5px;
+    }
+    .q-card-eng { background: #ffffff; border-color: #94a3b8; }
+    .q-card-thai { background: #fffbeb; border-color: #fcd34d; }
+    .q-card-title { font-weight: 700; color: #0f4c81; font-size: 12px; margin-bottom: 4px; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; }
+    .q-card-thai .q-card-title { color: #92400e; border-bottom-color: #fde68a; }
+    .q-card-body { color: #0f172a; line-height: 1.5; }
+    .q-card-foot { color: #475569; font-size: 11.5px; margin-top: 5px; border-top: 1px dashed #cbd5e1; padding-top: 4px; }
     .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
     .choice { display: flex; gap: 6px; font-size: 13px; }
     .choice-label { font-weight: 700; color: #1e293b; min-width: 18px; }

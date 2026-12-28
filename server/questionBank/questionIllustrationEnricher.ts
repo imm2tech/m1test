@@ -76,6 +76,7 @@ type ConceptVariant =
   | 'interval_posts_scene'
   | 'grid_coord_scene'
   | 'thai_era_timeline'
+  | 'dharma_pillars_scene'
   | 'gov_branches_scene'
   | 'thai_region_map'
   | 'thai_poem_meter'
@@ -1727,6 +1728,19 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 1b2) Custom binary operator ("กำหนดตัวดำเนินการ ★ โดยที่ 3 ★ 4 = 10 และ 5 ★ 2 = 12 ... ค่าของ 6 ★ 5")
+  if (has(q.question, 'กำหนดตัวดำเนินการ', 'ตัวดำเนินการ')) {
+    const opPairs = [...q.question.matchAll(/(\d+(?:\.\d+)?)\s*([★◆⊕▲◎❖※◇●○△□■▪▫⊗])\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)/g)];
+    const targetOp = q.question.match(/ค่าของ\s*(\d+(?:\.\d+)?)\s*([★◆⊕▲◎❖※◇●○△□■▪▫⊗])\s*(\d+(?:\.\d+)?)/);
+    if (opPairs.length >= 2) {
+      return concept('เครื่องจักรตัวดำเนินการตามกฎจากโจทย์', 'function_machine_scene', {
+        pairs: opPairs.slice(0, 3).map((m) => ({ inp: `${m[1]} ${m[2]} ${m[3]}`, out: m[4] })),
+        targetInput: targetOp ? `${targetOp[1]} ${targetOp[2]} ${targetOp[3]}` : '?',
+        note: 'แทนค่าตัวแปรตามกฎของตัวดำเนินการที่กำหนด → ผลลัพธ์ = ?',
+      });
+    }
+  }
+
   // 1c) Pigeonhole / Opaque Bag Colored Balls ("ในถุงทึบแสงมีลูกบอลสีแดง 6 ลูก...")
   if (has(q.question, 'ถุงทึบแสง', 'หยิบอย่างน้อยที่สุดกี่ลูก', 'โดยไม่มอง')) {
     const colorPalette: Array<{ name: string; color: string }> = [
@@ -2129,6 +2143,28 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 14) Buddhist Dharma Pillars count diagram (strictly masked '?' boxes — zero answer leak)
+  const dharmaDefs: Array<[RegExp, string, number]> = [
+    [/อริยสัจ\s*4/, 'อริยสัจ 4', 4],
+    [/อิทธิบาท\s*4/, 'อิทธิบาท 4', 4],
+    [/พรหมวิหาร\s*4/, 'พรหมวิหาร 4', 4],
+    [/สังคหวัตถุ\s*4/, 'สังคหวัตถุ 4', 4],
+    [/ไตรสิกขา/, 'ไตรสิกขา', 3],
+    [/โอวาท\s*3/, 'โอวาท 3', 3],
+    [/ศีล\s*5|เบญจศีล/, 'เบญจศีล (ศีล 5)', 5],
+    [/เบญจธรรม/, 'เบญจธรรม', 5],
+    [/มรรค(?:\s*มีองค์)?\s*8/, 'มรรคมีองค์ 8', 8],
+  ];
+  for (const [re, principle, count] of dharmaDefs) {
+    if (re.test(q.question)) {
+      return concept(`โครงสร้างหลักธรรม: ${principle}`, 'dharma_pillars_scene', {
+        principle,
+        count,
+        note: 'ทบทวนองค์ประกอบของหลักธรรมให้ครบทุกข้อตรงตามโจทย์',
+      });
+    }
+  }
+
   return null;
 }
 
@@ -2214,6 +2250,64 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 2c) English Error Identification 2x2 segmented sentence diagram — "(A) ... / (B) ..." or "[A] ... [B] ..."
+  const errMatch = q.question.match(
+    /\(A\)\s*([^/\n]+?)\s*\/\s*\(B\)\s*([^/\n]+?)\s*\/\s*\(C\)\s*([^/\n]+?)\s*\/\s*\(D\)\s*([^"\n]+)/
+  );
+  if (errMatch) {
+    return {
+      type: 'english_scene',
+      data: {
+        mode: 'error_id_segments',
+        title: 'Error Identification Clauses',
+        segments: [
+          { label: 'A', text: clip(errMatch[1].trim(), 48) },
+          { label: 'B', text: clip(errMatch[2].trim(), 48) },
+          { label: 'C', text: clip(errMatch[3].trim(), 48) },
+          { label: 'D', text: clip(errMatch[4].trim().replace(/[".]+$/, ''), 48) },
+        ],
+        caption: 'แยกส่วนประโยค (A)–(D) เพื่อตรวจหาข้อผิดพลาดทางไวยากรณ์',
+      },
+    };
+  }
+  const bracketErr = q.question.match(
+    /\[A\]\s*([^\[\n]+?)\s*\[B\]\s*([^\[\n]+?)\s*\[C\]\s*([^\[\n]+?)\s*\[D\]\s*([^"”\n]+)/
+  );
+  if (bracketErr) {
+    return {
+      type: 'english_scene',
+      data: {
+        mode: 'error_id_segments',
+        title: 'Error Identification Clauses',
+        segments: [
+          { label: 'A', text: clip(bracketErr[1].trim().replace(/[,.\s]+$/, ''), 48) },
+          { label: 'B', text: clip(bracketErr[2].trim().replace(/[,.\s]+$/, ''), 48) },
+          { label: 'C', text: clip(bracketErr[3].trim().replace(/[,.\s]+$/, ''), 48) },
+          { label: 'D', text: clip(bracketErr[4].trim().replace(/["”.]+$/, ''), 48) },
+        ],
+        caption: 'แยกส่วนประโยค [A]–[D] เพื่อตรวจหาข้อผิดพลาดทางไวยากรณ์',
+      },
+    };
+  }
+
+  // 2d) English Vocabulary-in-Context target word card (zero synonym/meaning leak)
+  if (/closest in meaning|opposite in meaning|synonym|antonym/i.test(q.question)) {
+    const wordM = q.question.match(/[“"]([A-Za-z][A-Za-z\-]{2,26})[”"]/);
+    if (wordM) {
+      const sentencePart = q.question.split(/\.\s+(?:The word|Which word)/i)[0] || q.question;
+      return {
+        type: 'english_scene',
+        data: {
+          mode: 'vocab_context',
+          title: 'Vocabulary in Context',
+          word: wordM[1].trim(),
+          sentence: clip(sentencePart.trim(), 150),
+          caption: 'บริบทประโยคและคำศัพท์เป้าหมายจากโจทย์',
+        },
+      };
+    }
+  }
+
   // 3) English Time-Cue Timeline SVG for blank grammar sentences (zero tense-name / verb leak)
   if (/_{2,}/.test(q.question) && !/(?:^|\n|\s)[A-Z][a-zA-Z0-9]{0,14}\s*:\s*[“"]/.test(q.question)) {
     const cueMatch = q.question.match(
@@ -2287,6 +2381,22 @@ function enrichThai(q: Q): EnrichedIllustration | null {
         caption: 'กรอบประโยคและคำเน้นจากโจทย์ (แตะเพื่อขยาย)',
       },
     };
+  }
+
+  // 2b) Thai Idiom / Proverb / Saying focus card (zero meaning leak)
+  if (has(t, 'สำนวน', 'สุภาษิต', 'คำพังเพย')) {
+    const idiomM = q.question.match(/[“"']([^”"']{3,60})[”"']/);
+    if (idiomM) {
+      return {
+        type: 'thai_reading',
+        data: {
+          title: 'สำนวน / สุภาษิตที่ต้องวิเคราะห์',
+          passage: `“${idiomM[1].trim()}”`,
+          note: 'พิจารณาความหมายเชิงเปรียบเทียบจากสำนวนในโจทย์ให้ตรงบริบท',
+          caption: 'กรอบสำนวนภาษาไทยจากโจทย์ (แตะเพื่อขยาย)',
+        },
+      };
+    }
   }
 
   // 3) Thai Notice / Passage / Figure-of-speech quote card
