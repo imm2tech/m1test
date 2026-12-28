@@ -49,6 +49,7 @@ import {
   SUBJECT_MAP,
   SubjectKey,
 } from '../types/exam';
+import { MathText } from '../components/MathText';
 import {
   createSecureExamSession,
   requestPracticeLifeline5050,
@@ -2373,8 +2374,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: res.maxCombo,
         activeSec: res.activeSec,
         coinsEarned: totalCoins,
-        xpEarned: matchClamp.xp,
-        coinBreakdown: matchClamp.noticeTh ? [...coinBreakdown, { label: matchClamp.noticeTh, coins: 0 }] : coinBreakdown,
+        xpEarned: res.xpEarned,
+        coinBreakdown: res.rewardNoticeTh
+          ? [...coinBreakdown, { label: res.rewardNoticeTh, coins: 0 }]
+          : coinBreakdown,
         balanceAfter: finalBalance,
         meta: { wavesCleared: res.wavesCleared },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
@@ -3943,7 +3946,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </div>
 
             <div className="mt-3 whitespace-pre-line text-base font-semibold leading-relaxed text-slate-900 sm:text-lg">
-              {currentQuestion.question}
+              <MathText text={currentQuestion.question} />
             </div>
 
             {currentQuestion.illustration_type && currentQuestion.illustration_type !== 'none' && (
@@ -3969,7 +3972,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
             {hintRevealed && currentQuestion.hint && (
               <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950">
-                <span className="font-bold">คำใบ้เรดาร์:</span> {currentQuestion.hint}
+                <span className="font-bold">คำใบ้เรดาร์:</span> <MathText text={currentQuestion.hint} />
               </div>
             )}
 
@@ -4036,7 +4039,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-current/20 bg-white/80 font-mono text-xs font-bold">
                       {CHOICE_LABELS[idx]}
                     </span>
-                    <span className="leading-snug">{choiceText}</span>
+                    <span className="leading-snug"><MathText text={choiceText} /></span>
                   </button>
                 );
               })}

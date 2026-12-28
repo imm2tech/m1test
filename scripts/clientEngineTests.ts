@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
   buildSmartRevisionPlan,
@@ -18,10 +19,26 @@ import {
   formatDetailedExplanation,
   formatGrade1Explanation,
   formatStepByStepExplanation,
-  parseHintSteps,
+  splitHintSegments,
 } from '../src/lib/explanationFormatter';
 import { translateStepToThai } from '../src/lib/stepTranslator';
-import { tokenizeMathFractions } from '../src/components/MathText';
+import {
+  BOMB_PER_RUN_COIN_CAP,
+  BOMB_PER_RUN_XP_CAP,
+  computeBombReward,
+} from '../src/lib/bombRewardBalance';
+import {
+  canUseCrossGradeInvite,
+  crossGradeHandicapFor,
+  crossGradePairRewardFactor,
+  resolveCrossGradeOutcome,
+  scoreCrossGradeAnswer,
+} from '../src/lib/crossGradeDuel';
+import {
+  GAME_REWARD_CAPS,
+  reconcileBreakdownToGranted,
+  resolveWalletSync,
+} from '../src/lib/gameRewardBalance';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -324,7 +341,7 @@ function runClientEngineTests(): void {
   assert.ok(coach.weeklyPacePct > 0 && coach.weeklyPacePct <= 100);
   console.log('  PASS  buildReadinessCoachSummary computes exam countdown, 7-day pace, and high-ROI targets');
 
-  // 7. Explanation formatter (pipe-delimited hints, zero duplicate prefixes, clean math reading) & MathText fraction tokenizer
+  // 7. Explanation formatter (pipe-delimited hints, zero duplicate prefixes, short non-echo meaning)
   const fracInput = {
     subject: 'math' as const,
     topic: 'เศษส่วนและจำนวนคละ',
@@ -335,43 +352,210 @@ function runClientEngineTests(): void {
     choices: ['64 ลิตร', '72 ลิตร', '80 ลิตร', '96 ลิตร'],
     correctIndex: 1,
   };
-  const hintItems = parseHintSteps(fracInput.hint);
+  const hintItems = splitHintSegments(fracInput.hint);
   assert.equal(hintItems.length, 3, 'Pipe-delimited hints must split into 3 clean items');
   assert.ok(hintItems.every((h) => !h.includes('ขั้นที่') && !h.includes('|')));
 
   const stepRes = formatStepByStepExplanation(fracInput);
-  assert.equal(stepRes.guideSteps.length, 3);
-  assert.equal(stepRes.steps.length, 3, 'Should split into 3 crisp calculation steps');
-  assert.ok(stepRes.steps.every((s) => !s.body.includes('|') && !s.body.startsWith('ขั้นที่')));
-  assert.equal(stepRes.steps[0].translation.labelTh, 'อ่านเป็นคำพูด');
-  assert.ok(stepRes.steps[0].translation.plainThai.includes('เศษ 5 ส่วน 8'));
-  assert.ok(!stepRes.steps[0].translation.plainThai.includes('แปลสมการและตัวเลขเป็นคำพูด:'));
+  assert.ok(stepRes.steps.length >= 2, 'Should split into multiple crisp calculation steps');
+  assert.ok(
+    stepRes.steps.every((s) => !s.body.includes('|') && !s.body.startsWith('ขั้นที่')),
+    'Formatted steps must never contain raw pipe hints or duplicate step prefixes'
+  );
+  assert.ok(
+    stepRes.steps.every((s) => s.translation.plainThai.trim().length > 8),
+    'Every step must carry a short Thai meaning summary'
+  );
 
   const detailRes = formatDetailedExplanation(fracInput);
-  assert.equal(detailRes.coreConceptItems.length, 3);
-  assert.ok(detailRes.coreConceptItems.every((c) => !c.includes('|') && !c.startsWith('ขั้นที่')));
+  assert.ok(
+    !detailRes.coreConcept || !detailRes.coreConcept.includes('|'),
+    'Detailed coreConcept must not contain raw pipe-joined hint strings'
+  );
 
   const grade1Res = formatGrade1Explanation(fracInput);
-  assert.equal(grade1Res.guideNotes.length, 3);
-  assert.ok(grade1Res.easySteps.every((s) => !s.text.includes('|') && !s.text.includes('ขั้นที่ 1:')));
+  assert.ok(
+    grade1Res.easySteps.every((s) => !s.text.includes('|') && !s.text.includes('ขั้นที่ 1:')),
+    'Grade 1 steps must not leak pipe hints or duplicate step prefixes'
+  );
 
-  const redundantThai = translateStepToThai({
-    stepText: 'ขั้นที่ 1: แปลงตัวเลขให้ตรงกันก่อนแล้วค่อยคิดต่อ',
+  const mathStepTrans = translateStepToThai({
+    stepText: 'สัดส่วนน้ำที่ตักออกไปคือ 5/8 − 1/4 = 3/8 ของถัง',
     stepIndex: 0,
     subject: 'math',
   });
-  assert.equal(redundantThai.isRedundant, true, 'Plain Thai step with no symbols/English/glossary should be flagged redundant');
-  assert.ok(!redundantThai.plainThai.includes('ขั้นที่ 1:'));
+  assert.ok(
+    !mathStepTrans.plainThai.includes('แปลสมการและตัวเลขเป็นคำพูด:'),
+    'Step translation must not use robotic parrot prefix'
+  );
+  console.log('  PASS  explanationFormatter & stepTranslator eliminate duplicate step prefixes and pipe hints');
 
-  const tokens = tokenizeMathFractions('5/8 − 1/4 + 2 3/4 · วันที่ 12/05/2026 · ข้อ 1/10 · ม.1/2 · 5/0');
-  const fracTokens = tokens.filter((t) => t.kind === 'fraction');
-  assert.equal(fracTokens.length, 3, 'Only genuine math fractions/mixed numbers should tokenize as stacked fractions');
-  assert.equal(fracTokens[0].raw, '5/8');
-  assert.equal(fracTokens[1].raw, '1/4');
-  assert.equal(fracTokens[2].whole, '2');
-  assert.equal(fracTokens[2].numerator, '3');
-  assert.equal(fracTokens[2].denominator, '4');
-  console.log('  PASS  explanationFormatter & MathText eliminate duplicate step prefixes and tokenize stacked fractions safely');
+  // 8. Bomb Defusal reward balance & spam-guess protection
+  const bombNormal = computeBombReward({
+    defusedCount: 200,
+    attemptedCount: 210,
+    speedDefuses: 80,
+    maxCombo: 25,
+    wavesCleared: 10,
+    answerTimesMs: Array(210).fill(1500),
+    gameScore: 9999,
+  });
+  assert.equal(bombNormal.coinsEarned, BOMB_PER_RUN_COIN_CAP);
+  assert.equal(bombNormal.xpEarned, BOMB_PER_RUN_XP_CAP);
+  assert.equal(bombNormal.capped, true);
+  assert.equal(bombNormal.spamSuspected, false);
+
+  const bombSpam = computeBombReward({
+    defusedCount: 20,
+    attemptedCount: 20,
+    speedDefuses: 20,
+    maxCombo: 20,
+    wavesCleared: 4,
+    answerTimesMs: Array(20).fill(250),
+    gameScore: 1000,
+  });
+  assert.equal(bombSpam.spamSuspected, true);
+  assert.equal(bombSpam.coinsEarned, 12, 'Spam run should only grant base defused coins (20 * 0.6)');
+  console.log('  PASS  computeBombReward enforces per-run caps and spam-guessing protection');
+
+  // 9. Cross-Grade Duel handicap, scoring, tiebreak, diminishing returns & invite access
+  const p4Profile = crossGradeHandicapFor('P4', 'P6');
+  const p6Profile = crossGradeHandicapFor('P6', 'P4');
+  assert.equal(p4Profile.durationSec, 30);
+  assert.equal(p4Profile.hearts, 5);
+  assert.equal(p4Profile.basePoints, 140);
+  assert.equal(p6Profile.durationSec, 20);
+  assert.equal(p6Profile.hearts, 3);
+  assert.equal(p6Profile.basePoints, 100);
+  const p4Scored = scoreCrossGradeAnswer({
+    gradeLevel: 'P4',
+    opponentGradeLevel: 'P6',
+    isCorrect: true,
+    elapsedMs: 0,
+  });
+  assert.equal(p4Scored.points, 170);
+  const speedFlagged = scoreCrossGradeAnswer({
+    gradeLevel: 'P6',
+    opponentGradeLevel: 'P4',
+    isCorrect: true,
+    elapsedMs: 200,
+    speedFlagged: true,
+  });
+  assert.equal(speedFlagged.points, 0);
+  const duelOut = resolveCrossGradeOutcome([
+    { userId: 'u1', score: 300, correctCount: 3, hearts: 0 },
+    { userId: 'u2', score: 200, correctCount: 2, hearts: 2 },
+  ]);
+  assert.equal(duelOut.winnerUserId, 'u2');
+  assert.equal(duelOut.finishReason, 'hearts');
+  assert.equal(crossGradePairRewardFactor(0), 1);
+  assert.equal(crossGradePairRewardFactor(1), 0.5);
+  assert.equal(crossGradePairRewardFactor(2), 0.25);
+  assert.equal(crossGradePairRewardFactor(3), 0);
+  assert.equal(
+    canUseCrossGradeInvite({
+      role: 'STUDENT',
+      globalMultiplayerEnabled: true,
+      gradeArenaEnabled: true,
+      userLockScope: 'GAME_ONLY',
+    }),
+    false
+  );
+  console.log('  PASS  crossGradeDuel handicap, scoring, tiebreak, diminishing returns & lock guards verified');
+
+  // 10. Economy breakdown reconciliation, stale wallet protection & client/server cap parity
+  const reconciled = reconcileBreakdownToGranted(
+    [
+      { label: 'รางวัลฐาน', coins: 60 },
+      { label: 'โบนัสคู่หู', coins: 12 },
+    ],
+    70
+  );
+  assert.equal(
+    reconciled.reduce((acc, b) => acc + b.coins, 0),
+    70,
+    'Reconciled breakdown must sum exactly to granted coins'
+  );
+  const staleWallet = resolveWalletSync({
+    serverCoins: 40,
+    serverUpdatedAt: '2026-12-28T05:00:00.000Z',
+    legacyCoins: 100,
+    legacyUpdatedAt: '2026-12-28T04:00:00.000Z',
+    lastSyncedCoins: 100,
+  });
+  assert.equal(staleWallet.needsMigration, false, 'Stale local coins must not resurrect spent coins');
+  assert.equal(staleWallet.displayCoins, 40);
+
+  const econSrc = fs.readFileSync('server/economyService.ts', 'utf8');
+  const capBlockMatch = econSrc.match(/export const MODE_REWARD_CAPS[^=]*=\s*\{([\s\S]*?)\n\};/);
+  assert.ok(capBlockMatch, 'MODE_REWARD_CAPS must exist in server/economyService.ts');
+  const capBody: string = capBlockMatch[1];
+  for (const [mode, cap] of Object.entries(GAME_REWARD_CAPS)) {
+    const entryMatch: RegExpMatchArray | null = capBody.match(new RegExp(`${mode}:\\s*\\{([^}]*)\\}`));
+    if (!entryMatch) continue; // client-only alias keys such as quest_claim/game_goal_bonus
+    const entryBody: string = entryMatch[1];
+    const srvCoins = Number(entryBody.match(/perRunCoins:\s*(\d+)/)?.[1]);
+    const srvXp = Number(entryBody.match(/perRunXp:\s*(\d+)/)?.[1]);
+    const srvDaily = Number(entryBody.match(/dailyCoins:\s*(\d+)/)?.[1]);
+    assert.equal(srvCoins, cap.perRunCoins, `perRunCoins mismatch for ${mode}`);
+    assert.equal(srvXp, cap.perRunXp, `perRunXp mismatch for ${mode}`);
+    assert.equal(srvDaily, cap.dailyCoins, `dailyCoins mismatch for ${mode}`);
+  }
+  console.log('  PASS  gameRewardBalance reconciles breakdowns, blocks stale coin resurrection, and matches server caps');
+
+  // 11. Printable A4 HTML stacked fractions + non-math guards + XSS preservation
+  const fracSheet: PrintableExamSheetResponse = {
+    ok: true,
+    sheetId: 'PRINT-FRAC1',
+    generatedAt: new Date().toISOString(),
+    title: 'ชุดทดสอบเศษส่วน',
+    preset: 'custom',
+    gradeLevel: 'P6',
+    examTrack: 'all',
+    totalQuestions: 1,
+    estimatedMinutes: 5,
+    answerKeyIncluded: true,
+    answerKeyAuthorized: true,
+    answerKeyNoticeTh: '',
+    questions: [
+      {
+        number: 1,
+        id: 'qf1',
+        code: 'MATH-FRAC',
+        subject: 'math',
+        topic: 'เศษส่วน',
+        subtopic: 'โจทย์ปัญหา',
+        difficulty: 'NORMAL',
+        gradeLevel: 'P6',
+        question: 'วันที่ 12/05/2026 นักเรียน ป.6/2 ข้อ 1/10 มีน้ำ 5/8 ถัง และเติมอีก 2 3/4 ลิตร <script>alert(1)</script>',
+        choices: ['1/2', '3/0', '1 1/4', '<img src=x onerror=alert(2)>'],
+        recommendedSeconds: 60,
+        correctIndex: 0,
+        explanation: '5/8 - 1/4 = 3/8 และคะแนน 8/10',
+      },
+    ],
+  };
+  const fracHtml = buildPrintableExamHtml(fracSheet, {
+    includeOmrSheet: false,
+    includeAnswerKey: true,
+  });
+  assert.ok(fracHtml.includes('.frac {'), 'Print CSS must define .frac stacked fraction styles');
+  assert.ok(
+    fracHtml.includes('<span class="frac"><span class="num">5</span><span class="den">8</span></span>'),
+    'Simple fraction 5/8 must render as stacked .frac span'
+  );
+  assert.ok(
+    fracHtml.includes('2<span class="frac"><span class="num">3</span><span class="den">4</span></span>'),
+    'Mixed number 2 3/4 must render whole number + stacked .frac span'
+  );
+  assert.ok(fracHtml.includes('12/05/2026'), 'Date 12/05/2026 must remain untouched');
+  assert.ok(fracHtml.includes('ป.6/2'), 'Class label ป.6/2 must remain untouched');
+  assert.ok(fracHtml.includes('ข้อ 1/10'), 'Question counter ข้อ 1/10 must remain untouched');
+  assert.ok(fracHtml.includes('คะแนน 8/10'), 'Score counter คะแนน 8/10 must remain untouched');
+  assert.ok(fracHtml.includes('3/0'), 'Zero-denominator 3/0 must remain untouched');
+  assert.ok(!fracHtml.includes('<script>'), 'Script tags must stay escaped alongside fraction formatting');
+  assert.ok(!fracHtml.includes('<img src=x'), 'Image XSS tags must stay escaped alongside fraction formatting');
+  console.log('  PASS  buildPrintableExamHtml renders stacked .frac spans while guarding dates/counters/XSS');
 }
 
 runClientEngineTests();

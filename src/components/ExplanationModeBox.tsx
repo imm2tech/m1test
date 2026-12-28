@@ -62,7 +62,7 @@ const StepTranslationBlock: React.FC<{
         <Languages className="mt-0.5 h-3 w-3 shrink-0 opacity-80" />
         <div className="min-w-0">
           <span className={labelClass}>คำแปลขั้นที่ {stepNumber}: </span>
-          <span>{translation.plainThai}</span>
+          <MathText text={translation.plainThai} />
         </div>
       </div>
       {translation.vocabPairs.length > 0 && (

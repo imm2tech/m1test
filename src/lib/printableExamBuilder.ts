@@ -89,6 +89,34 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+const FRACTION_HTML_RE =
+  /(?<![\d.A-Za-zก-๛/])(\d{1,3})\s+(\d{1,3})\/(\d{1,3})(?![\d/])|(?<![\d.A-Za-zก-๛/])(\d{1,3})\/(\d{1,3})(?![\d/])/g;
+
+const SKIP_FRAC_PREFIX_RE =
+  /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|ป\.|ม\.)\s*$/i;
+
+/**
+ * Escapes untrusted HTML FIRST, then converts safe numeric fractions (5/8)
+ * and mixed numbers (2 3/4) to stacked print-ready `.frac` HTML spans.
+ */
+function formatMathFractionsHtml(raw: unknown): string {
+  const escaped = escapeHtml(raw);
+  FRACTION_HTML_RE.lastIndex = 0;
+  return escaped.replace(
+    FRACTION_HTML_RE,
+    (full, whole, mixedNum, mixedDen, num, den, offset: number, source: string) => {
+      const numerator = String(mixedNum ?? num);
+      const denominator = String(mixedDen ?? den);
+      const before = source.slice(Math.max(0, offset - 16), offset);
+      if (SKIP_FRAC_PREFIX_RE.test(before)) return full;
+      if (whole && Number(numerator) >= Number(denominator)) return full;
+      if (Number(denominator) === 0) return full;
+      const fracHtml = `<span class="frac"><span class="num">${numerator}</span><span class="den">${denominator}</span></span>`;
+      return whole ? `${whole}${fracHtml}` : fracHtml;
+    }
+  );
+}
+
 function sanitizeInlineSvg(raw: string): string {
   const trimmed = raw.trim();
   if (!/^<svg[\s>]/i.test(trimmed) || !/<\/svg>\s*$/i.test(trimmed)) return '';
@@ -128,11 +156,11 @@ export function buildPrintableExamHtml(
     .map((q) => {
       const subjectLabel = escapeHtml(SUBJECT_MAP[q.subject]?.nameTh ?? q.subject);
       const topicLabel = escapeHtml(q.topic);
-      const qText = escapeHtml(q.question).replace(/\n/g, '<br/>');
+      const qText = formatMathFractionsHtml(q.question).replace(/\n/g, '<br/>');
       const choicesHtml = q.choices
         .map(
           (choice, idx) =>
-            `<div class="choice"><span class="choice-label">${CHOICE_LABELS[idx]}.</span><span>${escapeHtml(choice)}</span></div>`
+            `<div class="choice"><span class="choice-label">${CHOICE_LABELS[idx]}.</span><span>${formatMathFractionsHtml(choice)}</span></div>`
         )
         .join('');
       const rawSvg = options.renderedIllustrations?.[q.id] ?? '';
@@ -207,7 +235,7 @@ export function buildPrintableExamHtml(
             typeof q.correctIndex === 'number' && CHOICE_LABELS[q.correctIndex]
               ? CHOICE_LABELS[q.correctIndex]
               : '-';
-          const exp = escapeHtml(q.explanation || 'ไม่มีคำอธิบายเพิ่มเติม').replace(/\n/g, '<br/>');
+          const exp = formatMathFractionsHtml(q.explanation || 'ไม่มีคำอธิบายเพิ่มเติม').replace(/\n/g, '<br/>');
           return `
           <div class="exp-item">
             <div class="exp-head">ข้อที่ ${q.number} [${escapeHtml(q.code)}] · คำตอบที่ถูก: <strong>${ansLetter}</strong> (${escapeHtml(SUBJECT_MAP[q.subject]?.nameTh ?? q.subject)} — ${escapeHtml(q.topic)})</div>
@@ -301,6 +329,24 @@ export function buildPrintableExamHtml(
     .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
     .choice { display: flex; gap: 6px; font-size: 13px; }
     .choice-label { font-weight: 700; color: #1e293b; min-width: 18px; }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      line-height: 1;
+      margin: 0 0.14em;
+      font-size: 0.86em;
+    }
+    .frac .num {
+      border-bottom: 1px solid currentColor;
+      padding: 0 0.2em 0.08em;
+      line-height: 1;
+    }
+    .frac .den {
+      padding: 0.08em 0.2em 0;
+      line-height: 1;
+    }
     .page-break { page-break-before: always; break-before: page; padding-top: 4px; }
     .omr-hint { font-size: 12px; color: #475569; margin: 0 0 12px; }
     .omr-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 14px; }

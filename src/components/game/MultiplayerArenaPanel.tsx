@@ -16,6 +16,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CHOICE_LABELS, GradeLevel, SUBJECTS, SubjectKey } from '../../types/exam';
+import { MathText } from '../MathText';
+import { QuestionIllustration } from '../QuestionIllustration';
 import {
   AiBossTier,
   LeaderboardEntryDto,
@@ -716,10 +718,19 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                 />
               </div>
 
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                 <p className="text-base font-bold text-slate-900 leading-relaxed">
-                  {room.currentQuestion.question}
+                  <MathText text={room.currentQuestion.question} />
                 </p>
+                {room.currentQuestion.illustration_type &&
+                  room.currentQuestion.illustration_type !== 'none' &&
+                  room.currentQuestion.illustration_data && (
+                    <QuestionIllustration
+                      type={room.currentQuestion.illustration_type}
+                      data={room.currentQuestion.illustration_data}
+                      compact
+                    />
+                  )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" onPointerDownCapture={recordChoiceClick}>
@@ -734,7 +745,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                     <span className="w-6 h-6 rounded-md bg-indigo-100 text-indigo-800 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
                       {CHOICE_LABELS[idx] ?? idx + 1}
                     </span>
-                    <span>{choice}</span>
+                    <span><MathText text={choice} /></span>
                   </button>
                 ))}
               </div>
@@ -766,7 +777,9 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                     </span>
                   </div>
                   {lastFeedback.explanation && (
-                    <p className="text-xs mt-1.5 opacity-90">{lastFeedback.explanation}</p>
+                    <p className="text-xs mt-1.5 opacity-90">
+                      <MathText text={lastFeedback.explanation} />
+                    </p>
                   )}
                 </div>
               )}

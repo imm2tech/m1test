@@ -27,6 +27,7 @@ import {
 } from '../lib/printableExamBuilder';
 import { buildSmartRevisionPlan } from '../lib/smartRevisionEngine';
 import { QuestionIllustration } from './QuestionIllustration';
+import { MathText } from './MathText';
 
 interface PrintableExamModalProps {
   open: boolean;
@@ -375,7 +376,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                       <span className="font-mono font-normal text-slate-400">[{q.code}]</span>
                     </div>
                     <p className="mt-1 whitespace-pre-line text-sm text-slate-900 leading-relaxed">
-                      {q.question}
+                      <MathText text={q.question} />
                     </p>
                     {q.illustration_type && q.illustration_type !== 'none' && q.illustration_data && (
                       <div className="my-2 max-w-md" data-print-q-id={q.id}>
@@ -389,7 +390,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                       {q.choices.map((choice, idx) => (
                         <div key={idx} className="flex gap-2">
                           <span className="font-bold text-slate-700">{CHOICE_LABELS[idx]}.</span>
-                          <span>{choice}</span>
+                          <span><MathText text={choice} /></span>
                         </div>
                       ))}
                     </div>
@@ -488,7 +489,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                           · {SUBJECT_MAP[q.subject]?.nameTh ?? q.subject} ({q.topic})
                         </div>
                         <p className="mt-1 whitespace-pre-line text-xs text-slate-700 leading-relaxed">
-                          {q.explanation || 'ไม่มีคำอธิบายเพิ่มเติม'}
+                          <MathText text={q.explanation || 'ไม่มีคำอธิบายเพิ่มเติม'} />
                         </p>
                       </div>
                     ))}

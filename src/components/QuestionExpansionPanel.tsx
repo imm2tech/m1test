@@ -19,6 +19,7 @@ import {
 } from '../types/exam';
 import { EXPANSION_TEMPLATES, generateValidatedQuestionBatch } from '../lib/expansionEngine';
 import { QuestionIllustration } from './QuestionIllustration';
+import { MathText } from './MathText';
 
 interface QuestionExpansionPanelProps {
   db: AppDatabase;
@@ -240,14 +241,14 @@ export const QuestionExpansionPanel: React.FC<QuestionExpansionPanelProps> = ({
                     </button>
                   </div>
                 </div>
-                <p className="font-medium text-slate-900">{q.question}</p>
+                <p className="font-medium text-slate-900"><MathText text={q.question} /></p>
                 {q.illustration_type !== 'none' && q.illustration_data && (
                   <QuestionIllustration type={q.illustration_type} data={q.illustration_data} compact />
                 )}
                 <div className="text-emerald-800">
                   <strong>เฉลย:</strong>{' '}
-                  {typeof q.correctIndex === 'number' ? q.choices[q.correctIndex] : '-'} —{' '}
-                  {q.explanation ?? ''}
+                  {typeof q.correctIndex === 'number' ? <MathText text={q.choices[q.correctIndex]} /> : '-'} —{' '}
+                  <MathText text={q.explanation ?? ''} />
                 </div>
               </div>
             ))}

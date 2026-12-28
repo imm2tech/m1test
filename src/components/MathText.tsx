@@ -9,6 +9,9 @@ import React from 'react';
 const FRACTION_PATTERN =
   /(?<![\d.A-Za-zก-๛/])(\d{1,3})\s+(\d{1,3})\/(\d{1,3})(?![\d/])|(?<![\d.A-Za-zก-๛/])(\d{1,3})\/(\d{1,3})(?![\d/])/g;
 
+const SKIP_LABEL_PREFIX_RE =
+  /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่)\s*$/i;
+
 const StackedFraction: React.FC<{ numerator: string; denominator: string }> = ({
   numerator,
   denominator,
@@ -36,6 +39,9 @@ export const MathText: React.FC<{ text: string; className?: string }> = ({ text,
     const [full, whole, mixedNum, mixedDen, num, den] = match;
     const numerator = mixedNum ?? num;
     const denominator = mixedDen ?? den;
+    const before = text.slice(Math.max(0, match.index - 14), match.index);
+    // Skip non-math counters such as "ข้อ 1/10", "หน้า 2/5", or "คะแนน 8/10"
+    if (SKIP_LABEL_PREFIX_RE.test(before)) continue;
     // A mixed number must have numerator < denominator; otherwise the
     // leading number is a separate quantity (e.g. "5 วัน 24/30" style text).
     if (whole && Number(numerator) >= Number(denominator)) continue;

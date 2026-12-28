@@ -73,6 +73,8 @@ type ConceptVariant =
   | 'order_line_scene'
   | 'calendar_cycle_scene'
   | 'pairing_network_scene'
+  | 'interval_posts_scene'
+  | 'grid_coord_scene'
   | 'thai_era_timeline'
   | 'gov_branches_scene'
   | 'thai_region_map'
@@ -1894,8 +1896,30 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
-  // 7) Ordering / Ranking / Queue lineup / Race finishing order
-  if (has(q.question, 'เรียงลำดับ', 'สูงกว่า', 'เตี้ยกว่า', 'เข้าแถว', 'อันดับที่', 'นั่งเรียง', 'โต๊ะกลม', 'โต๊ะวงกลม', 'เข้าก่อน', 'เข้าหลัง', 'เส้นชัย', 'เร็วกว่า', 'ช้ากว่า')) {
+  // 7) Ordering / Ranking / Queue lineup / Race finishing order / Price comparison
+  if (
+    has(
+      q.question,
+      'เรียงลำดับ',
+      'สูงกว่า',
+      'เตี้ยกว่า',
+      'เข้าแถว',
+      'อันดับที่',
+      'นั่งเรียง',
+      'โต๊ะกลม',
+      'โต๊ะวงกลม',
+      'เข้าก่อน',
+      'เข้าหลัง',
+      'พรีเซนต์ก่อน',
+      'พรีเซนต์หลัง',
+      'ก่อนทีม',
+      'หลังทีม',
+      'เส้นชัย',
+      'เร็วกว่า',
+      'ช้ากว่า'
+    ) ||
+    (has(q.question, 'แพงกว่า') && has(q.question, 'ถูกกว่า'))
+  ) {
     const isQueue = has(q.question, 'เข้าแถว', 'หัวแถว', 'ท้ายแถว', 'นับจากด้านหน้า', 'นับจากด้านหลัง');
     return concept(
       isQueue ? 'แผนภาพตำแหน่งในแถว' : 'แผนภาพเรียงลำดับเงื่อนไขจากโจทย์',
@@ -1930,6 +1954,27 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
       nLabel: nM ? `${nM[1]} คน/ทีม` : 'N คน/ทีม',
       nodes: Math.max(4, Math.min(6, nM ? Number(nM[1]) : 5)),
       note: 'นับจำนวนคู่ไม่ซ้ำกันจากทุกคนที่จับคู่กันคนละ 1 ครั้ง = ?',
+    });
+  }
+
+  // 10) Fence / Lamp-post / Tree interval problem
+  if (has(q.question, 'ปักเสา', 'เสาไฟ', 'ปลูกต้นไม้', 'รั้ว') && has(q.question, 'ทุกๆ', 'ทุก ๆ', 'ห่างกัน')) {
+    const totalM = q.question.match(/ยาว\s*(\d+(?:\.\d+)?)\s*(เมตร|ม\.|กิโลเมตร|กม\.)/);
+    const gapM = q.question.match(/(?:ทุกๆ|ทุก ๆ|ห่างกัน)\s*(\d+(?:\.\d+)?)\s*(เมตร|ม\.|เซนติเมตร|ซม\.)/);
+    return concept('แผนภาพระยะห่างและการปักเสา/ปลูกต้นไม้', 'interval_posts_scene', {
+      totalLabel: totalM ? `ยาว ${totalM[1]} ${totalM[2]}` : 'ความยาวรวมตามโจทย์',
+      gapLabel: gapM ? `ทุก ${gapM[1]} ${gapM[2]}` : 'ช่วงละเท่ากัน',
+      note: 'ระวังจำนวนช่วงกับจำนวนจุด (เช่น ปักทั้งหัวและท้าย ต้องบวกเพิ่ม 1 จุด)',
+    });
+  }
+
+  // 11) 4x4 Grid Coordinate path (e.g. robot starts at A1)
+  if (/ตาราง\s*4\s*[×xX]\s*4/.test(q.question)) {
+    const startM = q.question.match(/([A-D])([1-4])/);
+    return concept('แผนผังตารางพิกัด 4×4 จากโจทย์', 'grid_coord_scene', {
+      startCol: startM ? startM[1] : 'A',
+      startRow: startM ? Number(startM[2]) : 1,
+      note: 'ไล่พิกัดคอลัมน์ (A–D) และแถว (1–4) ทีละขั้นตามเงื่อนไขโจทย์',
     });
   }
 
@@ -2105,28 +2150,62 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     /(sign|notice|poster|weather forecast|schedule|timetable|book fair|club notice|trip notice|medicine label|library is open|menu|ticket)/i.test(
       t
     );
-  if (!isVisualNotice) return null;
+  if (isVisualNotice) {
+    const lines = extractQuotedNoticeLines(q.question);
+    if (lines.length > 0) {
+      const title = /weather/i.test(t)
+        ? 'Weather Forecast Board'
+        : /sign|quiet|danger|warning/i.test(t)
+          ? 'Public Sign / Notice'
+          : /trip|schedule|timetable|fair|club|library/i.test(t)
+            ? 'School Notice & Schedule'
+            : 'Information Notice';
 
-  const lines = extractQuotedNoticeLines(q.question);
-  if (lines.length === 0) return null;
+      return {
+        type: 'english_scene',
+        data: {
+          title,
+          lines,
+          footer: 'Read the visual notice carefully before choosing your answer',
+          caption: 'ป้ายประกาศ / ตารางข้อมูลจากโจทย์ (แตะเพื่อขยาย)',
+        },
+      };
+    }
+  }
 
-  const title = /weather/i.test(t)
-    ? 'Weather Forecast Board'
-    : /sign|quiet|danger|warning/i.test(t)
-      ? 'Public Sign / Notice'
-      : /trip|schedule|timetable|fair|club|library/i.test(t)
-        ? 'School Notice & Schedule'
-        : 'Information Notice';
+  // 3) English Time-Cue Timeline SVG for blank grammar sentences (zero tense-name / verb leak)
+  if (/_{2,}/.test(q.question) && !/(?:^|\n|\s)[A-Z][a-zA-Z0-9]{0,14}\s*:\s*[“"]/.test(q.question)) {
+    const cueMatch = q.question.match(
+      /\b(right now|at the moment|yesterday|last\s+(?:week|month|year|night|sunday|monday|summer)|two\s+days\s+ago|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|tomorrow|next\s+(?:week|month|year|monday|summer)|every\s+(?:day|morning|week|sunday|weekend)|usually|always|often|sometimes|since\s+(?:\d{4}|last|yesterday|monday)|for\s+\d+\s+(?:years?|months?|weeks?|days?|hours?))\b/i
+    );
+    if (cueMatch) {
+      const rawCue = cueMatch[1].trim();
+      const lower = rawCue.toLowerCase();
+      const zone =
+        /^(right now|at the moment)/.test(lower)
+          ? 'now'
+          : /^(yesterday|last |two days ago|\d+ .+ ago)/.test(lower)
+            ? 'past'
+            : /^(tomorrow|next )/.test(lower)
+              ? 'future'
+              : /^(since |for )/.test(lower)
+                ? 'upto_now'
+                : 'routine';
+      return {
+        type: 'english_scene',
+        data: {
+          mode: 'tense_timeline',
+          title: 'Time Reference Timeline',
+          zone,
+          cue: rawCue,
+          note: 'สังเกตคำบอกเวลาในโจทย์ก่อนเลือกรูปกริยา',
+          caption: 'เส้นเวลาประกอบคำบอกเวลาในประโยค (ไม่เฉลยคำตอบ)',
+        },
+      };
+    }
+  }
 
-  return {
-    type: 'english_scene',
-    data: {
-      title,
-      lines,
-      footer: 'Read the visual notice carefully before choosing your answer',
-      caption: 'ป้ายประกาศ / ตารางข้อมูลจากโจทย์ (แตะเพื่อขยาย)',
-    },
-  };
+  return null;
 }
 
 function enrichThai(q: Q): EnrichedIllustration | null {

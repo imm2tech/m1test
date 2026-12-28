@@ -33,6 +33,7 @@ import {
   normalizeGradeLevel,
 } from '../types/exam';
 import { QuestionIllustration } from '../components/QuestionIllustration';
+import { MathText } from '../components/MathText';
 import { QuestionExpansionPanel } from '../components/QuestionExpansionPanel';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import {
@@ -784,7 +785,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                               onClick={() => void handleToggleExpand(q)}
                               className="mt-1 text-left text-sm font-medium text-slate-900 hover:text-[#0F4C81]"
                             >
-                              {q.question}
+                              <MathText text={q.question} />
                             </button>
                           </td>
                           <td className="px-4 py-3.5 align-top text-xs text-slate-600">
@@ -895,7 +896,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                                           : 'border-slate-200 bg-white text-slate-700'
                                       }`}
                                     >
-                                      {CHOICE_LABELS[idx]}. {ch}
+                                      {CHOICE_LABELS[idx]}. <MathText text={ch} />
                                     </div>
                                   );
                                 })}
@@ -903,7 +904,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                               {canManageQuestions ? (
                                 <p className="mt-3 text-xs leading-relaxed text-slate-700">
                                   <span className="font-semibold text-slate-900">เฉลยละเอียด: </span>
-                                  {q.explanation}
+                                  <MathText text={q.explanation || ''} />
                                 </p>
                               ) : revState?.status === 'loading' ? (
                                 <p className="mt-3 text-xs text-slate-500">
@@ -912,7 +913,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                               ) : revState?.status === 'unlocked' ? (
                                 <p className="mt-3 text-xs leading-relaxed text-slate-700">
                                   <span className="font-semibold text-slate-900">เฉลยละเอียด: </span>
-                                  {revState.explanation}
+                                  <MathText text={revState.explanation || ''} />
                                 </p>
                               ) : (
                                 <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">

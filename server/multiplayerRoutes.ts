@@ -1065,7 +1065,9 @@ export function createMultiplayerHub(
     // Check if all human players have answered this question
     const humanPlayers = Array.from(room.players.values()).filter((pl) => !pl.isBot);
     const allHumansAnswered = humanPlayers.every((pl) => pl.answeredCurrentQuestion);
-    if (room.mode === 'cross_grade_duel' && (player.hearts <= 0 || player.integrityCancelled)) {
+    const duelEnded =
+      room.mode === 'cross_grade_duel' && (player.hearts <= 0 || player.integrityCancelled);
+    if (duelEnded) {
       finalizeRoomAndDistributeRewards(room);
     } else if (allHumansAnswered) {
       advanceRoomQuestion(room);
@@ -1075,7 +1077,7 @@ export function createMultiplayerHub(
 
     // Cross-grade: never reveal the answer/explanation while the opponent is
     // still answering, even though the two question sets are different.
-    const revealed = room.mode !== 'cross_grade_duel' || allHumansAnswered || room.status === 'finished';
+    const revealed = room.mode !== 'cross_grade_duel' || allHumansAnswered || duelEnded;
     return res.json({
       isCorrect,
       speedFlagged,

@@ -590,7 +590,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{SENTENCE_CHALLENGES.length}) →
               </button>
             )}
           </div>
@@ -946,7 +946,7 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{TENSE_CHALLENGES.length}) →
               </button>
             )}
           </div>
@@ -1224,7 +1224,7 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
                 onClick={() => switchChallenge(challengeIdx + 1)}
                 className="w-full min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800"
               >
-                ไปภารกิจถัดไป ({challengeIdx + 2}/{challenges.length}) →
+                ไปภารกิจถัดไป ({challengeIdx + 2}/{CONTEXT_CHALLENGES.length}) →
               </button>
             )}
           </div>

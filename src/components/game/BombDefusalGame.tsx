@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { BOMB_DEFUSAL_IMAGE_SRC } from '../../lib/gameArenaEngine';
+import { MathText } from '../MathText';
 import { CoinBreakdownItem } from '../../lib/activityMonitorClient';
 import {
   playCorrectChime,
@@ -1032,7 +1033,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                   พิจารณาข้อความนี้ว่า “จริง (TRUE)” หรือ “เท็จ (FALSE)”
                 </div>
                 <h2 className="mt-2 text-xl font-bold leading-relaxed text-slate-900 sm:text-2xl">
-                  “{currentBomb.statement}”
+                  “<MathText text={currentBomb.statement} />”
                 </h2>
               </div>
 
@@ -1073,7 +1074,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                     </div>
                   </div>
                   <p className="rounded-xl bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-700">
-                    {feedback.explanation}
+                    <MathText text={feedback.explanation} />
                   </p>
                   <button
                     type="button"

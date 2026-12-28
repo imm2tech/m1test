@@ -38,6 +38,7 @@ import {
   TOPIC_MASTERY_LABELS,
 } from '../types/exam';
 import { TopicMiniLessonModal } from '../components/TopicMiniLessonModal';
+import { MathText } from '../components/MathText';
 import { buildTopicMiniLesson, type TopicMiniLesson } from '../lib/topicMiniLessonEngine';
 import {
   computePerformanceAnalytics,
@@ -1597,17 +1598,17 @@ export const SmartLearningView: React.FC<SmartLearningViewProps> = ({
 
             <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-6">
               <p className="text-base leading-relaxed font-medium text-slate-900">
-                {currentCard.question}
+                <MathText text={currentCard.question} />
               </p>
               <p className="mt-3 text-xs text-slate-600">
-                <span className="font-semibold">คำใบ้:</span> {currentCard.hint}
+                <span className="font-semibold">คำใบ้:</span> <MathText text={currentCard.hint || ''} />
               </p>
 
               {revealed && typeof currentCard.correctIndex === 'number' && (
                 <div className="mt-5 border-t border-slate-200 pt-4">
                   <div className="text-sm font-semibold text-emerald-800">
                     คำตอบที่ถูกต้อง: {CHOICE_LABELS[currentCard.correctIndex]}.{' '}
-                    {currentCard.choices[currentCard.correctIndex]}
+                    <MathText text={currentCard.choices[currentCard.correctIndex] || ''} />
                   </div>
                   <div className="mt-2.5">
                     <ExplanationModeBox

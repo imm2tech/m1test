@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ExplanationModeBox } from '../ExplanationModeBox';
 import { QuestionIllustration } from '../QuestionIllustration';
+import { MathText } from '../MathText';
 import {
   createSecureExamSession,
   requestPracticeLifeline5050,
@@ -1057,7 +1058,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           </div>
 
           <h3 className="mt-3 text-base font-bold leading-relaxed text-slate-900 sm:text-lg">
-            {currentQuestion.question}
+            <MathText text={currentQuestion.question} />
           </h3>
 
           {currentQuestion.illustration_type && currentQuestion.illustration_type !== 'none' && (
@@ -1072,7 +1073,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
 
           {showHint && currentQuestion.hint && (
             <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
-              <span className="font-bold">คำใบ้เรดาร์:</span> {currentQuestion.hint}
+              <span className="font-bold">คำใบ้เรดาร์:</span> <MathText text={currentQuestion.hint} />
             </div>
           )}
 
@@ -1137,7 +1138,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700">
                     {labelChar}
                   </span>
-                  <span className="flex-1 leading-snug">{choice}</span>
+                  <span className="flex-1 leading-snug"><MathText text={choice} /></span>
                   {revealed && isCorrectChoice && (
                     <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
                   )}

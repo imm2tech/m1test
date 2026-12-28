@@ -17,6 +17,7 @@ import { formatMinutesSecondsTh, formatSeconds } from '../lib/storageEngine';
 import { QuestionIllustration } from './QuestionIllustration';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import { MathText } from './MathText';
 
 interface FiveColumnResultTableProps {
   session: ExamSession;
@@ -248,7 +249,7 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                             <span>{question.topic}</span>
                           </div>
                           <p className="mt-1 line-clamp-2 text-sm text-slate-900">
-                            {question.question || '(กำลังโหลดเนื้อหาโจทย์...)'}
+                            <MathText text={question.question || '(กำลังโหลดเนื้อหาโจทย์...)'} />
                           </p>
                           <div className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[#0F4C81]">
                             {isExpanded ? (
@@ -332,7 +333,7 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                           <td colSpan={5} className="px-6 py-4">
                             <div className="space-y-2 text-sm">
                               <p className="whitespace-pre-line font-medium text-slate-900">
-                                {question.question}
+                                <MathText text={question.question} />
                               </p>
                               {question.subject === 'english' && question.question && (
                                 <div className="pt-1" onClick={(e) => e.stopPropagation()}>
@@ -369,7 +370,7 @@ export const FiveColumnResultTable: React.FC<FiveColumnResultTableProps> = ({
                                             : 'border-slate-200 bg-white text-slate-700'
                                       }`}
                                     >
-                                      {CHOICE_LABELS[cIdx]}. {ch}
+                                      {CHOICE_LABELS[cIdx]}. <MathText text={ch} />
                                     </div>
                                   ))}
                                 </div>

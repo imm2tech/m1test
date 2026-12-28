@@ -1688,6 +1688,91 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
       </svg>
     );
   }
+  if (data.mode === 'tense_timeline') {
+    const zone = str(data.zone, 'now'); // 'past' | 'routine' | 'now' | 'upto_now' | 'future'
+    const cue = str(data.cue, '');
+    const noteText = str(data.note, 'สังเกตคำบอกเวลาในโจทย์ก่อนเลือกรูปกริยา');
+    const zoneColor =
+      zone === 'past' ? '#B45309' : zone === 'future' ? '#0F4C81' : zone === 'upto_now' ? '#0F766E' : zone === 'routine' ? '#4338CA' : '#0284C7';
+    const zoneBg =
+      zone === 'past' ? '#FEF3C7' : zone === 'future' ? '#DBEAFE' : zone === 'upto_now' ? '#CCFBF1' : zone === 'routine' ? '#E0E7FF' : '#E0F2FE';
+    const zoneLabel =
+      zone === 'past'
+        ? 'PAST (อดีต)'
+        : zone === 'future'
+          ? 'FUTURE (อนาคต)'
+          : zone === 'upto_now'
+            ? 'PAST → NOW'
+            : zone === 'routine'
+              ? 'REPEATED / ROUTINE'
+              : 'RIGHT NOW (ขณะนี้)';
+    return (
+      <svg viewBox="0 0 440 162" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="162" fill="#F8FAFC" rx="8" />
+        <text x="18" y="25" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        <line x1="36" y1="86" x2="404" y2="86" stroke="#94A3B8" strokeWidth="3" />
+        <polygon points="408,86 396,79 396,93" fill="#94A3B8" />
+        {/* Tick marks */}
+        <line x1="96" y1="78" x2="96" y2="94" stroke="#64748B" strokeWidth="2" />
+        <line x1="220" y1="74" x2="220" y2="98" stroke="#0F172A" strokeWidth="2.5" />
+        <line x1="344" y1="78" x2="344" y2="94" stroke="#64748B" strokeWidth="2" />
+        <text x="96" y="114" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">PAST</text>
+        <text x="220" y="114" textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="800">NOW</text>
+        <text x="344" y="114" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">FUTURE</text>
+        {/* Active zone highlight (zero tense-name / verb leak) */}
+        {zone === 'past' && (
+          <g>
+            <circle cx="96" cy="86" r="10" fill={zoneColor} stroke="#FFFFFF" strokeWidth="2" />
+            <rect x="44" y="42" width="104" height="24" rx="12" fill={zoneBg} stroke={zoneColor} strokeWidth="1.5" />
+            <text x="96" y="58" textAnchor="middle" fill={zoneColor} fontSize="10.5" fontWeight="800">{zoneLabel}</text>
+          </g>
+        )}
+        {zone === 'now' && (
+          <g>
+            <circle cx="220" cy="86" r="11" fill={zoneColor} stroke="#FFFFFF" strokeWidth="2" />
+            <rect x="150" y="42" width="140" height="24" rx="12" fill={zoneBg} stroke={zoneColor} strokeWidth="1.5" />
+            <text x="220" y="58" textAnchor="middle" fill={zoneColor} fontSize="10.5" fontWeight="800">{zoneLabel}</text>
+          </g>
+        )}
+        {zone === 'future' && (
+          <g>
+            <circle cx="344" cy="86" r="10" fill={zoneColor} stroke="#FFFFFF" strokeWidth="2" />
+            <rect x="286" y="42" width="116" height="24" rx="12" fill={zoneBg} stroke={zoneColor} strokeWidth="1.5" />
+            <text x="344" y="58" textAnchor="middle" fill={zoneColor} fontSize="10.5" fontWeight="800">{zoneLabel}</text>
+          </g>
+        )}
+        {zone === 'upto_now' && (
+          <g>
+            <line x1="96" y1="86" x2="220" y2="86" stroke={zoneColor} strokeWidth="6" strokeLinecap="round" />
+            <circle cx="96" cy="86" r="7" fill={zoneColor} />
+            <circle cx="220" cy="86" r="8" fill={zoneColor} stroke="#FFFFFF" strokeWidth="2" />
+            <rect x="106" y="42" width="114" height="24" rx="12" fill={zoneBg} stroke={zoneColor} strokeWidth="1.5" />
+            <text x="163" y="58" textAnchor="middle" fill={zoneColor} fontSize="10.5" fontWeight="800">{zoneLabel}</text>
+          </g>
+        )}
+        {zone === 'routine' && (
+          <g>
+            {[116, 150, 184, 220, 256, 290, 324].map((rx) => (
+              <circle key={rx} cx={rx} cy="86" r="5" fill={zoneColor} />
+            ))}
+            <rect x="148" y="42" width="144" height="24" rx="12" fill={zoneBg} stroke={zoneColor} strokeWidth="1.5" />
+            <text x="220" y="58" textAnchor="middle" fill={zoneColor} fontSize="10.5" fontWeight="800">{zoneLabel}</text>
+          </g>
+        )}
+        {cue && (
+          <g>
+            <rect x="120" y="124" width="200" height="24" rx="6" fill="#FFFFFF" stroke={zoneColor} strokeWidth="1.3" strokeDasharray="4,2" />
+            <text x="220" y="140" textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="700">
+              Time cue: “{cue}”
+            </text>
+          </g>
+        )}
+        {!cue && (
+          <text x="220" y="142" textAnchor="middle" fill="#475569" fontSize="11">{noteText}</text>
+        )}
+      </svg>
+    );
+  }
   const lines = Array.isArray(data.lines) ? (data.lines as string[]) : [];
   const footer = str(data.footer, '');
   return (
@@ -2831,6 +2916,88 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
         <text x="324" y="88" textAnchor="middle" fill="#92400E" fontSize="12" fontWeight="700">เริ่มต้น: {startDay}</text>
         <text x="324" y="114" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="700">เลื่อน {offsetLabel} (หาร 7 หาเศษ)</text>
         <text x="324" y="142" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">วันปลายทาง = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'interval_posts_scene') {
+    const totalLabel = str(data.totalLabel, 'ความยาวทั้งหมดตามโจทย์');
+    const gapLabel = str(data.gapLabel, 'ช่วงละเท่า ๆ กัน');
+    const posts = [48, 128, 208, 312, 392];
+    const contentBottom = 160;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <line x1="36" y1="114" x2="404" y2="114" stroke="#475569" strokeWidth="3.2" strokeLinecap="round" />
+        {posts.map((px, i) => (
+          <g key={px}>
+            <line x1={px} y1="114" x2={px} y2="70" stroke="#0F4C81" strokeWidth="4" strokeLinecap="round" />
+            <circle cx={px} cy="66" r="5.5" fill={i === 0 || i === posts.length - 1 ? '#D97706' : '#0284C7'} />
+          </g>
+        ))}
+        <text x="260" y="92" textAnchor="middle" fill="#64748B" fontSize="14" fontWeight="700">· · ·</text>
+        <line x1="48" y1="126" x2="128" y2="126" stroke="#0284C7" strokeWidth="1.6" />
+        <text x="88" y="140" textAnchor="middle" fill="#0369A1" fontSize="10.5" fontWeight="700">{gapLabel}</text>
+        <line x1="48" y1="44" x2="392" y2="44" stroke="#B45309" strokeWidth="1.6" strokeDasharray="4,2" />
+        <rect x="148" y="34" width="144" height="20" rx="5" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.1" />
+        <text x="220" y="48" textAnchor="middle" fill="#92400E" fontSize="10.5" fontWeight="700">{totalLabel}</text>
+        <text x="280" y="140" textAnchor="middle" fill="#0F172A" fontSize="11.5" fontWeight="800">จำนวนเสาทั้งหมด = ?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'grid_coord_scene') {
+    const cols = ['A', 'B', 'C', 'D'];
+    const rows = [1, 2, 3, 4];
+    const startCol = str(data.startCol, 'A');
+    const startRow = num(data.startRow, 1);
+    const cell = 32;
+    const gx = 104;
+    const gy = 50;
+    const contentBottom = 192;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {cols.map((c, ci) => (
+          <text key={c} x={gx + ci * cell + cell / 2} y={gy - 6} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="800">{c}</text>
+        ))}
+        {rows.map((r, ri) => (
+          <g key={r}>
+            <text x={gx - 14} y={gy + ri * cell + cell / 2 + 4} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="800">{r}</text>
+            {cols.map((c, ci) => {
+              const isStart = c === startCol && r === startRow;
+              return (
+                <g key={c + r}>
+                  <rect
+                    x={gx + ci * cell}
+                    y={gy + ri * cell}
+                    width={cell}
+                    height={cell}
+                    fill={isStart ? '#DBEAFE' : '#FFFFFF'}
+                    stroke="#94A3B8"
+                    strokeWidth="1.2"
+                  />
+                  {isStart && (
+                    <g>
+                      <circle cx={gx + ci * cell + cell / 2} cy={gy + ri * cell + cell / 2} r="9" fill="#0F4C81" />
+                      <text x={gx + ci * cell + cell / 2} y={gy + ri * cell + cell / 2 + 3.5} textAnchor="middle" fill="#FFFFFF" fontSize="8.5" fontWeight="800">S</text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        ))}
+        <rect x="254" y="64" width="166" height="96" rx="10" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.4" />
+        <text x="337" y="88" textAnchor="middle" fill="#0F4C81" fontSize="12" fontWeight="700">จุดเริ่มต้น: {startCol}{startRow} (S)</text>
+        <text x="337" y="114" textAnchor="middle" fill="#475569" fontSize="11">เดินตามคำสั่งในโจทย์</text>
+        <text x="337" y="140" textAnchor="middle" fill="#B45309" fontSize="12.5" fontWeight="800">ตำแหน่งปลายทาง = ?</text>
         {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
       </svg>
     );

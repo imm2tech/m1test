@@ -26,6 +26,7 @@ import {
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
+import { MathText } from '../MathText';
 
 interface StudentAssignmentsPanelProps {
   userId: string;
@@ -224,7 +225,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           </div>
         </div>
 
-        <div className="text-base font-bold text-slate-900 leading-relaxed">{q.questionText}</div>
+        <div className="text-base font-bold text-slate-900 leading-relaxed"><MathText text={q.questionText} /></div>
 
         {scratchpadOpen && (
           <MathScratchpad
@@ -254,7 +255,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
                 className={`flex min-h-[48px] items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm ${cls}`}
               >
                 <span className="font-mono font-bold">{CHOICE_LETTERS[idx]}.</span>
-                <span>{ch}</span>
+                <span><MathText text={ch} /></span>
               </button>
             );
           })}
@@ -262,7 +263,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 
         {checked && revealed?.explanation && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 leading-relaxed">
-            <strong className="text-slate-900">เฉลย:</strong> {revealed.explanation}
+            <strong className="text-slate-900">เฉลย:</strong> <MathText text={revealed.explanation} />
           </div>
         )}
 
