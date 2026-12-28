@@ -23,6 +23,7 @@ import {
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
+import { MathText } from '../MathText';
 
 interface SmartMistakeFixerPanelProps {
   userId: string;
@@ -294,7 +295,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
           </div>
 
           <div className="text-base font-bold text-slate-900 leading-relaxed">
-            {currentItem.questionText}
+            <MathText text={currentItem.questionText} />
           </div>
 
           {scratchpadOpen && (
@@ -321,7 +322,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
               <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
                 <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <span>
-                  <strong>คำใบ้ 1:</strong> {currentItem.hints[0]}
+                  <strong>คำใบ้ 1:</strong> <MathText text={currentItem.hints[0]} />
                 </span>
               </div>
             )}
@@ -329,7 +330,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
               <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-950">
                 <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-[#0F4C81]" />
                 <span>
-                  <strong>คำใบ้ 2:</strong> {currentItem.hints[1]}
+                  <strong>คำใบ้ 2:</strong> <MathText text={currentItem.hints[1]} />
                 </span>
               </div>
             )}
@@ -356,7 +357,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                   className={`flex min-h-[48px] items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm ${cls}`}
                 >
                   <span className="font-mono font-bold">{CHOICE_LETTERS[idx]}.</span>
-                  <span>{ch}</span>
+                  <span><MathText text={ch} /></span>
                 </button>
               );
             })}
@@ -369,7 +370,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                   ? 'เยี่ยมมาก! ตอบถูกต้อง (+1 รอบสะสม)'
                   : `ยังไม่ใช่ครับ คำตอบที่ถูกคือข้อ ${CHOICE_LETTERS[currentItem.correctIndex]} (รีเซ็ตรอบสะสมเป็น 0 เพื่อฝึกซ้ำให้แม่น)`}
               </div>
-              <p className="mt-1.5 leading-relaxed">{currentItem.explanationTh}</p>
+              <p className="mt-1.5 leading-relaxed"><MathText text={currentItem.explanationTh} /></p>
             </div>
           )}
 

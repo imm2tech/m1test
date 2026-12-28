@@ -34,6 +34,7 @@ import {
   markQuestionCompletedInDeck,
   permuteThreeOptions,
 } from '../../lib/noRepeatQuestionDeck';
+import { MathText } from '../MathText';
 
 export type VolcanoDeckKey = 'all' | 'math_sci' | 'lang_soc';
 
@@ -1145,7 +1146,7 @@ export const VolcanoEscapeGame: React.FC<VolcanoEscapeGameProps> = ({
               </div>
 
               <h3 className="text-base font-bold leading-relaxed text-slate-900 sm:text-lg">
-                {currentItem.source.prompt}
+                <MathText text={currentItem.source.prompt} />
               </h3>
 
               {spamNotice && (
@@ -1180,7 +1181,7 @@ export const VolcanoEscapeGame: React.FC<VolcanoEscapeGameProps> = ({
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-current/20 font-mono text-xs font-bold">
                         {idx + 1}
                       </span>
-                      <span className="leading-snug">{opt}</span>
+                      <span className="leading-snug"><MathText text={opt} /></span>
                     </button>
                   );
                 })}
@@ -1217,7 +1218,7 @@ export const VolcanoEscapeGame: React.FC<VolcanoEscapeGameProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="mt-1">{feedback.explainTh}</p>
+                  <p className="mt-1"><MathText text={feedback.explainTh} /></p>
                 </div>
               )}
             </div>

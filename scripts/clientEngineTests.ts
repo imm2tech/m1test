@@ -39,6 +39,9 @@ import {
   reconcileBreakdownToGranted,
   resolveWalletSync,
 } from '../src/lib/gameRewardBalance';
+import { buildPortableOfflineHtml } from '../src/lib/portableHtmlPackBuilder';
+import { OFFLINE_VAULT_ALG, OFFLINE_VAULT_KDF } from '../src/lib/offlineVaultCrypto';
+import { generateGasIndexHtml } from '../src/lib/gasPackageBuilder';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -531,7 +534,7 @@ function runClientEngineTests(): void {
         choices: ['1/2', '3/0', '1 1/4', '<img src=x onerror=alert(2)>'],
         recommendedSeconds: 60,
         correctIndex: 0,
-        explanation: '5/8 - 1/4 = 3/8 และคะแนน 8/10',
+        explanation: '5/8 - 1/4 = 3/8 และ ½ × ฐาน × สูง และคะแนน 8/10',
       },
     ],
   };
@@ -543,6 +546,10 @@ function runClientEngineTests(): void {
   assert.ok(
     fracHtml.includes('<span class="frac"><span class="num">5</span><span class="den">8</span></span>'),
     'Simple fraction 5/8 must render as stacked .frac span'
+  );
+  assert.ok(
+    fracHtml.includes('<span class="frac"><span class="num">1</span><span class="den">2</span></span> × ฐาน'),
+    'Unicode fraction ½ must normalize and render as stacked .frac span'
   );
   assert.ok(
     fracHtml.includes('2<span class="frac"><span class="num">3</span><span class="den">4</span></span>'),
@@ -623,6 +630,138 @@ function runClientEngineTests(): void {
   assert.ok(!cardHtml.includes('<script>'), 'XSS script inside card illustration must be escaped');
   assert.ok(!cardHtml.includes('<img src=x'), 'XSS img inside card illustration must be escaped');
   console.log('  PASS  buildPrintableExamHtml preserves non-SVG english_scene & thai_reading cards safely');
+
+  // 13. Portable Offline HTML inline <script> syntax + pure-DOM appendMathText fraction guards
+  const portableHtml = buildPortableOfflineHtml({
+    meta: {
+      packId: 'PACK-TEST1',
+      createdAt: '2026-12-28T00:00:00.000Z',
+      preset: 'standard',
+      totalQuestions: 1,
+      pinHint: 'hint',
+      lockedBy: 'ผู้ดูแลทดสอบ',
+    },
+    questions: [
+      {
+        ...makeQuestion('qp1', 'math', 'เศษส่วน'),
+        question: 'น้ำ 5/8 ถัง เติม 2 3/4 และ ½',
+        choices: ['1/2', '3/0', '1 1/4', '2'],
+      },
+    ],
+    encryptedAnswerVault: {
+      alg: OFFLINE_VAULT_ALG,
+      kdf: OFFLINE_VAULT_KDF,
+      iterations: 100_000,
+      saltB64: 'AAAAAAAAAAAAAAAAAAAAAA==',
+      ivB64: 'AAAAAAAAAAAAAAAAAAAAAA==',
+      tagB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      ctB64: 'AA==',
+      keyCount: 1,
+      lockedBy: 'ผู้ดูแลทดสอบ',
+      lockedByRole: 'ADMIN',
+      lockedAt: '2026-12-28T00:00:00.000Z',
+    },
+  });
+  assert.ok(portableHtml.includes('.frac {'), 'Portable HTML CSS must define .frac styles');
+  const scriptMatches = [...portableHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scriptMatches.length >= 1, 'Portable HTML must contain an inline <script> block');
+  for (const sm of scriptMatches) {
+    new Function(sm[1]); // throws SyntaxError if any regex/template escaping is broken
+  }
+  const fnMatch = scriptMatches[0][1].match(/function appendMathText\(target, rawText\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'Portable HTML inline script must define appendMathText');
+
+  interface MockNode {
+    type: 'text' | 'el';
+    tag?: string;
+    className?: string;
+    textContent?: string;
+    children: MockNode[];
+    appendChild(child: MockNode): MockNode;
+  }
+  const makeEl = (tag: string): MockNode => {
+    const node: MockNode = {
+      type: 'el',
+      tag,
+      className: '',
+      textContent: '',
+      children: [],
+      appendChild(c: MockNode) {
+        this.children.push(c);
+        return c;
+      },
+    };
+    return node;
+  };
+  const mockDoc = {
+    createTextNode(t: string): MockNode {
+      return {
+        type: 'text',
+        textContent: t,
+        children: [],
+        appendChild(c: MockNode) {
+          this.children.push(c);
+          return c;
+        },
+      };
+    },
+    createElement: makeEl,
+  };
+  const renderToTokens = (input: string): string => {
+    const root = makeEl('div');
+    const runner = new Function('document', `${fnMatch[0]}\nreturn appendMathText;`);
+    const appendMathTextFn = runner(mockDoc) as (target: MockNode, rawText: string) => void;
+    appendMathTextFn(root, input);
+    const ser = (n: MockNode): string => {
+      if (n.type === 'text') return n.textContent || '';
+      if (n.className === 'frac') {
+        const num = n.children[0]?.textContent || '';
+        const den = n.children[1]?.textContent || '';
+        return `[${num}/${den}]`;
+      }
+      return n.children.map(ser).join('');
+    };
+    return ser(root);
+  };
+
+  assert.equal(renderToTokens('น้ำ 5/8 ถัง'), 'น้ำ [5/8] ถัง');
+  assert.equal(renderToTokens('เติม 2 3/4 ลิตร'), 'เติม 2[3/4] ลิตร');
+  assert.equal(renderToTokens('½ × ฐาน'), '[1/2] × ฐาน');
+  assert.equal(renderToTokens('วันที่ 12/05/2026'), 'วันที่ 12/05/2026');
+  assert.equal(renderToTokens('นักเรียน ป.6/2'), 'นักเรียน ป.6/2');
+  assert.equal(renderToTokens('ข้อ 1/10 คะแนน 8/10'), 'ข้อ 1/10 คะแนน 8/10');
+  assert.equal(renderToTokens('3/0'), '3/0');
+  assert.equal(renderToTokens('<script>alert(1)</script> 1/4'), '<script>alert(1)</script> [1/4]');
+  console.log('  PASS  buildPortableOfflineHtml inline <script> parses cleanly and appendMathText formats/guards safely');
+
+  // 14. GAS Apps Script Index.html: zero innerHTML, visible #examError, valid inline JS & stacked fractions
+  const gasHtml = generateGasIndexHtml();
+  assert.ok(!gasHtml.includes('.innerHTML'), 'GAS Index.html must use pure DOM nodes with zero innerHTML');
+  assert.ok(gasHtml.includes('.frac {'), 'GAS Index.html CSS must define .frac styles');
+  assert.ok(gasHtml.includes('id="examError"'), 'GAS Index.html must render #examError inside #examCard');
+  const gasScripts = [...gasHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
+  assert.equal(gasScripts.length, 1, 'GAS Index.html must have one inline <script> block');
+  new Function(gasScripts[0][1]); // throws SyntaxError if broken
+  const gasFnMatch = gasScripts[0][1].match(/function appendMathText\(target, rawText\) \{[\s\S]*?\n    \}/);
+  assert.ok(gasFnMatch, 'GAS Index.html inline script must define appendMathText');
+  const renderGasTokens = (input: string): string => {
+    const root = makeEl('div');
+    const runner = new Function('document', `${gasFnMatch[0]}\nreturn appendMathText;`);
+    const fn = runner(mockDoc) as (target: MockNode, rawText: string) => void;
+    fn(root, input);
+    const ser = (n: MockNode): string => {
+      if (n.type === 'text') return n.textContent || '';
+      if (n.className === 'frac') {
+        return `[${n.children[0]?.textContent || ''}/${n.children[1]?.textContent || ''}]`;
+      }
+      return n.children.map(ser).join('');
+    };
+    return ser(root);
+  };
+  assert.equal(renderGasTokens('น้ำ 5/8 ถัง เติม 2 3/4 และ ½'), 'น้ำ [5/8] ถัง เติม 2[3/4] และ [1/2]');
+  assert.equal(renderGasTokens('12/05/2026 ป.6/2 ข้อ 1/10 3/0'), '12/05/2026 ป.6/2 ข้อ 1/10 3/0');
+  assert.equal(renderGasTokens('<img src=x onerror=alert(1)> 3/4'), '<img src=x onerror=alert(1)> [3/4]');
+  console.log('  PASS  generateGasIndexHtml uses zero innerHTML, exposes #examError, parses cleanly & formats fractions');
 }
 
 runClientEngineTests();

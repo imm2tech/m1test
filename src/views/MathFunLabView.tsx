@@ -974,9 +974,14 @@ export const MathFunLabView: React.FC<MathFunLabViewProps> = ({
                     <div className="font-bold mb-1">
                       {isCorrectChoice
                         ? 'ถูกต้อง เก่งมากครับ!'
-                        : `คำตอบที่ถูกต้องคือข้อ ${CHOICE_LETTERS[q.correctIndex]}. ${q.choices[q.correctIndex]}`}
+                        : (
+                          <>
+                            {`คำตอบที่ถูกต้องคือข้อ ${CHOICE_LETTERS[q.correctIndex]}. `}
+                            <MathText text={q.choices[q.correctIndex]} />
+                          </>
+                        )}
                     </div>
-                    <p>{q.explanationTh}</p>
+                    <p><MathText text={q.explanationTh} /></p>
                   </div>
                 )}
 

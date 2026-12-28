@@ -35,6 +35,7 @@ import {
 } from '../../lib/gameSoundFx';
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
+import { MathText } from '../MathText';
 
 interface FormulaAndSprintPanelProps {
   userId: string;
@@ -496,7 +497,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-6 py-8 text-center">
                 <div className="text-xs font-medium text-slate-500">{LEVEL_INFO[level].title}</div>
                 <div className="mt-2 font-mono text-3xl font-bold text-slate-900 tabular-nums">
-                  {currentQ.prompt}
+                  <MathText text={currentQ.prompt} />
                 </div>
               </div>
 
@@ -518,7 +519,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                     onClick={() => handleAnswerSprint(idx)}
                     className="min-h-[54px] rounded-xl border border-slate-200 bg-white px-4 py-3 font-mono text-lg font-bold text-slate-900 hover:border-[#0F4C81] hover:bg-sky-50"
                   >
-                    {choice}
+                    <MathText text={choice} />
                   </button>
                 ))}
               </div>
@@ -531,7 +532,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                       : 'border-amber-200 bg-amber-50 text-amber-950'
                   }`}
                 >
-                  {lastTrick.text}
+                  <MathText text={lastTrick.text} />
                 </div>
               )}
             </div>

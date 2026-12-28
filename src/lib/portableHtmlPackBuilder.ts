@@ -167,6 +167,12 @@ export function buildPortableOfflineHtml(params: {
     width: 28px; height: 28px; border-radius: 8px; border: 1px solid #CBD5E1;
     display: inline-flex; align-items: center; justify-content: center; font-weight: 700; flex-shrink: 0;
   }
+  .frac {
+    display: inline-flex; flex-direction: column; align-items: center;
+    vertical-align: middle; line-height: 1; margin: 0 0.14em; font-size: 0.85em;
+  }
+  .frac .num { border-bottom: 1px solid currentColor; padding: 0 0.18em 0.08em; line-height: 1; }
+  .frac .den { padding: 0.08em 0.18em 0; line-height: 1; }
   .shield-box {
     background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E3A8A;
     padding: 12px 14px; border-radius: 12px; font-size: 13px; margin-bottom: 16px;
@@ -481,6 +487,37 @@ function startTimer() {
 }
 function stopTimer() { if (timerHandle) { clearInterval(timerHandle); timerHandle = null; } }
 
+function appendMathText(target, rawText) {
+  const UNI = {'½':'1/2','⅓':'1/3','⅔':'2/3','¼':'1/4','¾':'3/4','⅕':'1/5','⅖':'2/5','⅗':'3/5','⅘':'4/5','⅙':'1/6','⅚':'5/6','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8'};
+  const text = String(rawText || '').replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, (c) => UNI[c] || c);
+  const re = /(?<![\\d.A-Za-zก-๛/])(\\d{1,3})\\s+(\\d{1,3})\\/(\\d{1,3})(?![\\d/])|(?<![\\d.A-Za-zก-๛/])(\\d{1,3})\\/(\\d{1,3})(?![\\d/])/g;
+  const skipPrefix = /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|ป\\.|ม\\.)\\s*$/i;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const full = m[0], whole = m[1], num = m[2] || m[4], den = m[3] || m[5];
+    const before = text.slice(Math.max(0, m.index - 14), m.index);
+    if (skipPrefix.test(before)) continue;
+    if (whole && Number(num) >= Number(den)) continue;
+    if (Number(den) === 0) continue;
+    if (m.index > last) target.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (whole) target.appendChild(document.createTextNode(whole));
+    const frac = document.createElement('span');
+    frac.className = 'frac';
+    const top = document.createElement('span');
+    top.className = 'num';
+    top.textContent = num;
+    const bot = document.createElement('span');
+    bot.className = 'den';
+    bot.textContent = den;
+    frac.appendChild(top);
+    frac.appendChild(bot);
+    target.appendChild(frac);
+    last = m.index + full.length;
+  }
+  if (last < text.length) target.appendChild(document.createTextNode(text.slice(last)));
+}
+
 function renderQuestion() {
   if (!activeSession) return;
   const q = activeSession.questions[activeSession.idx];
@@ -489,7 +526,9 @@ function renderQuestion() {
   document.getElementById('runStep').textContent = 'ข้อ ' + (activeSession.idx + 1) + ' / ' + activeSession.questions.length;
   document.getElementById('runMeta').textContent = (PACK.subjectLabels[q.s] || q.s) + ' · ' + q.g + ' · ' + q.t;
   document.getElementById('runBar').style.width = Math.round(((activeSession.idx + 1) / activeSession.questions.length) * 100) + '%';
-  document.getElementById('qPrompt').textContent = q.q;
+  const qPromptEl = document.getElementById('qPrompt');
+  qPromptEl.textContent = '';
+  appendMathText(qPromptEl, q.q);
 
   const answeredCount = activeSession.answers.filter(a => a !== null).length;
   document.getElementById('runAnsweredHint').textContent = 'ตอบแล้ว ' + answeredCount + ' / ' + activeSession.questions.length + ' ข้อ';
@@ -504,7 +543,7 @@ function renderQuestion() {
     letter.className = 'letter';
     letter.textContent = LETTERS[i] || String(i + 1);
     const label = document.createElement('span');
-    label.textContent = opt;
+    appendMathText(label, opt);
     btn.appendChild(letter);
     btn.appendChild(label);
     btn.onclick = () => {
@@ -623,14 +662,14 @@ function gradeAndShowResults(answerMap) {
     div.style.cssText = 'border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;margin-top:10px;background:' + (d.ok ? '#F0FDF4' : '#FEF2F2');
     const h = document.createElement('div');
     h.style.fontWeight = '700';
-    h.textContent = (idx + 1) + '. ' + (d.ok ? '[ถูก] ' : '[ผิด] ') + d.q.q;
+    appendMathText(h, (idx + 1) + '. ' + (d.ok ? '[ถูก] ' : '[ผิด] ') + d.q.q);
     const p1 = document.createElement('div');
     p1.className = 'muted';
     p1.style.marginTop = '4px';
-    p1.textContent = 'ตอบ: ' + (d.picked !== null ? LETTERS[d.picked] + '. ' + d.q.o[d.picked] : 'ไม่ได้ตอบ') + ' | เฉลย: ' + LETTERS[d.correctDisplayIdx] + '. ' + d.q.o[d.correctDisplayIdx];
+    appendMathText(p1, 'ตอบ: ' + (d.picked !== null ? LETTERS[d.picked] + '. ' + d.q.o[d.picked] : 'ไม่ได้ตอบ') + ' | เฉลย: ' + LETTERS[d.correctDisplayIdx] + '. ' + d.q.o[d.correctDisplayIdx]);
     const p2 = document.createElement('div');
     p2.style.cssText = 'font-size:13px;margin-top:6px;color:#1E293B;';
-    p2.textContent = 'คำอธิบาย: ' + (d.explanation || '-');
+    appendMathText(p2, 'คำอธิบาย: ' + (d.explanation || '-'));
     div.appendChild(h); div.appendChild(p1); div.appendChild(p2);
     list.appendChild(div);
   });

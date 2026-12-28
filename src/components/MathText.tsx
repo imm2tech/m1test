@@ -28,33 +28,54 @@ const StackedFraction: React.FC<{ numerator: string; denominator: string }> = ({
   </span>
 );
 
+const UNICODE_FRAC_MAP: Record<string, string> = {
+  '½': '1/2',
+  '⅓': '1/3',
+  '⅔': '2/3',
+  '¼': '1/4',
+  '¾': '3/4',
+  '⅕': '1/5',
+  '⅖': '2/5',
+  '⅗': '3/5',
+  '⅘': '4/5',
+  '⅙': '1/6',
+  '⅚': '5/6',
+  '⅛': '1/8',
+  '⅜': '3/8',
+  '⅝': '5/8',
+  '⅞': '7/8',
+};
+
+const UNICODE_FRAC_RE = /[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g;
+
 export const MathText: React.FC<{ text: string; className?: string }> = ({ text, className }) => {
   if (!text) return null;
+  const normalized = text.replace(UNICODE_FRAC_RE, (ch) => UNICODE_FRAC_MAP[ch] ?? ch);
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   FRACTION_PATTERN.lastIndex = 0;
   let key = 0;
-  while ((match = FRACTION_PATTERN.exec(text)) !== null) {
+  while ((match = FRACTION_PATTERN.exec(normalized)) !== null) {
     const [full, whole, mixedNum, mixedDen, num, den] = match;
     const numerator = mixedNum ?? num;
     const denominator = mixedDen ?? den;
-    const before = text.slice(Math.max(0, match.index - 14), match.index);
+    const before = normalized.slice(Math.max(0, match.index - 14), match.index);
     // Skip non-math counters such as "ข้อ 1/10", "หน้า 2/5", or "คะแนน 8/10"
     if (SKIP_LABEL_PREFIX_RE.test(before)) continue;
     // A mixed number must have numerator < denominator; otherwise the
     // leading number is a separate quantity (e.g. "5 วัน 24/30" style text).
     if (whole && Number(numerator) >= Number(denominator)) continue;
     if (Number(denominator) === 0) continue;
-    if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
+    if (match.index > lastIndex) parts.push(normalized.slice(lastIndex, match.index));
     if (whole) parts.push(<span key={key++}>{whole}</span>);
     parts.push(
       <StackedFraction key={key++} numerator={numerator} denominator={denominator} />
     );
     lastIndex = match.index + full.length;
   }
-  if (parts.length === 0) return <span className={className}>{text}</span>;
-  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
+  if (parts.length === 0) return <span className={className}>{normalized}</span>;
+  if (lastIndex < normalized.length) parts.push(normalized.slice(lastIndex));
   return <span className={className}>{parts}</span>;
 };
 

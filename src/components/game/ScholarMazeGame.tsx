@@ -28,6 +28,7 @@ import {
   markQuestionCompletedInDeck,
   permuteFourOptions,
 } from '../../lib/noRepeatQuestionDeck';
+import { MathText } from '../MathText';
 
 export type MazeDeckKey = 'all' | 'stem' | 'lang_social';
 
@@ -374,6 +375,10 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
       if (pendingGate) {
         const num = Number(e.key);
         if (num >= 1 && num <= 4) handleGateAnswer(num - 1);
@@ -556,7 +561,7 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
               )}
             </div>
 
-            <div className="relative z-10 mt-3 text-center text-xs text-emerald-200">{toast}</div>
+            <div className="relative z-10 mt-3 text-center text-xs text-emerald-200"><MathText text={toast} /></div>
           </div>
 
           {/* Right Panel: Gate Riddle OR D-Pad Controls */}
@@ -566,7 +571,7 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
                 <div className="text-xs font-bold text-sky-700">
                   ประตูรหัสวิชา{activeQuestion.subjectTh} · กด 1–4 เพื่อตอบ
                 </div>
-                <h3 className="text-base font-bold text-slate-900">{activeQuestion.prompt}</h3>
+                <h3 className="text-base font-bold text-slate-900"><MathText text={activeQuestion.prompt} /></h3>
                 <div className="space-y-2">
                   {activeQuestion.choices.map((ch, idx) => (
                     <button
@@ -578,7 +583,7 @@ export const ScholarMazeGame: React.FC<ScholarMazeGameProps> = ({
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 font-mono text-xs font-bold text-white">
                         {idx + 1}
                       </span>
-                      <span>{ch}</span>
+                      <span><MathText text={ch} /></span>
                     </button>
                   ))}
                 </div>

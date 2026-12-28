@@ -28,6 +28,7 @@ import {
   markQuestionCompletedInDeck,
   permuteFourOptions,
 } from '../../lib/noRepeatQuestionDeck';
+import { MathText } from '../MathText';
 
 export type CastleDeckKey = 'all' | 'stem' | 'lang_social';
 
@@ -672,7 +673,7 @@ export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
             <span className="tabular-nums">กำจัดแล้ว {monstersDefeated} ตัว · แม่นยำ {accuracy}%</span>
           </div>
 
-          <h3 className="text-base font-bold text-slate-900 sm:text-lg">{currentQuestion.prompt}</h3>
+          <h3 className="text-base font-bold text-slate-900 sm:text-lg"><MathText text={currentQuestion.prompt} /></h3>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {currentQuestion.choices.map((choice, idx) => (
@@ -686,7 +687,7 @@ export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 font-mono text-xs font-bold text-white">
                   {idx + 1}
                 </span>
-                <span>{choice}</span>
+                <span><MathText text={choice} /></span>
               </button>
             ))}
           </div>
@@ -699,7 +700,7 @@ export const CastleDefenseGame: React.FC<CastleDefenseGameProps> = ({
                   : 'border-amber-200 bg-amber-50 text-amber-900'
               }`}
             >
-              {feedback.text}
+              <MathText text={feedback.text} />
             </div>
           )}
         </div>

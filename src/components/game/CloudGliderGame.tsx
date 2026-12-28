@@ -37,6 +37,7 @@ import {
   markQuestionCompletedInDeck,
   permuteThreeOptions,
 } from '../../lib/noRepeatQuestionDeck';
+import { MathText } from '../MathText';
 
 export type CloudDeckKey = 'all' | 'math_sci' | 'lang_soc';
 
@@ -1248,13 +1249,13 @@ export const CloudGliderGame: React.FC<CloudGliderGameProps> = ({
               </div>
 
               <h3 className="text-base font-bold leading-relaxed text-slate-900 sm:text-lg">
-                {currentItem.source.prompt}
+                <MathText text={currentItem.source.prompt} />
               </h3>
 
               {activeHintText && !feedback && (
                 <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-950">
                   <span className="font-bold text-[#0F4C81]">สายลมใบ้คำ (ตัดตัวเลือกผิดออก 1 ข้อแล้ว): </span>
-                  {activeHintText}
+                  <MathText text={activeHintText} />
                 </div>
               )}
 
@@ -1293,7 +1294,7 @@ export const CloudGliderGame: React.FC<CloudGliderGameProps> = ({
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-current/20 font-mono text-xs font-bold">
                         {idx + 1}
                       </span>
-                      <span className="leading-snug">{opt}</span>
+                      <span className="leading-snug"><MathText text={opt} /></span>
                     </button>
                   );
                 })}
@@ -1330,7 +1331,7 @@ export const CloudGliderGame: React.FC<CloudGliderGameProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="mt-1">{feedback.explainTh}</p>
+                  <p className="mt-1"><MathText text={feedback.explainTh} /></p>
                 </div>
               )}
             </div>

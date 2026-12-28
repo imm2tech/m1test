@@ -33,6 +33,7 @@ import {
   stopEnglishSpeech,
 } from '../lib/englishSpeech';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import { MathText } from './MathText';
 
 interface ListeningItem {
   id: string;
@@ -799,7 +800,7 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
 
           <div className="space-y-2.5">
             <div className="text-sm font-semibold text-slate-900">
-              Q: {currentListening.question}
+              Q: <MathText text={currentListening.question} />
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {currentListening.choices.map((choice, idx) => {
@@ -822,13 +823,13 @@ export const EnglishListeningStudio: React.FC<EnglishListeningStudioProps> = ({
                     type="button"
                     disabled={selectedChoice !== null}
                     onClick={() => handleSelectListeningChoice(idx)}
-                    className={`flex min-h-[42px] items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-left text-xs transition-colors ${cls}`}
+                    className={`flex min-h-[44px] items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-left text-xs transition-colors ${cls}`}
                   >
                     <span>
                       <span className="mr-2 font-mono font-bold">
                         {String.fromCharCode(65 + idx)}.
                       </span>
-                      {choice}
+                      <MathText text={choice} />
                     </span>
                     {selectedChoice !== null && isCorrect && (
                       <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />

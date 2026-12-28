@@ -3209,6 +3209,75 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
     );
   }
 
+  if (variant === 'analogy_bridge_scene') {
+    const a = str(data.a, '?');
+    const b = str(data.b, '?');
+    const c = str(data.c, '?');
+    const contentBottom = 148;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        {/* Pair 1 */}
+        <rect x="24" y="42" width="160" height="38" rx="10" fill="#EFF6FF" stroke="#0F4C81" strokeWidth="1.5" />
+        <WrappedText x={104} y={66} maxWidth={144} fontSize={12} fill="#0F4C81" fontWeight="700" text={a} />
+        <line x1="188" y1="61" x2="246" y2="61" stroke="#0F4C81" strokeWidth="2" />
+        <polygon points="246,56 256,61 246,66" fill="#0F4C81" />
+        <rect x="256" y="42" width="160" height="38" rx="10" fill="#EFF6FF" stroke="#0F4C81" strokeWidth="1.5" />
+        <WrappedText x={336} y={66} maxWidth={144} fontSize={12} fill="#0F4C81" fontWeight="700" text={b} />
+        {/* Same Relation badge */}
+        <text x="220" y="96" textAnchor="middle" fill="#64748B" fontSize="10.5" fontWeight="700">มีความสัมพันธ์แบบเดียวกัน</text>
+        {/* Pair 2 */}
+        <rect x="24" y="106" width="160" height="38" rx="10" fill="#F0FDF4" stroke="#059669" strokeWidth="1.5" />
+        <WrappedText x={104} y={130} maxWidth={144} fontSize={12} fill="#065F46" fontWeight="700" text={c} />
+        <line x1="188" y1="125" x2="246" y2="125" stroke="#059669" strokeWidth="2" strokeDasharray="4,3" />
+        <polygon points="246,120 256,125 246,130" fill="#059669" />
+        <rect x="256" y="106" width="160" height="38" rx="10" fill="#FFFBEB" stroke="#D97706" strokeWidth="1.8" strokeDasharray="5,3" />
+        <text x="336" y="131" textAnchor="middle" fill="#B45309" fontSize="15" fontWeight="800">?</text>
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
+  if (variant === 'structure_slots_scene') {
+    const heading = str(data.heading, 'องค์ประกอบสำคัญ');
+    const count = Math.max(2, Math.min(6, Math.round(num(data.count, 4))));
+    const prefix = str(data.prefix, 'ข้อที่');
+    const cols = count <= 4 ? count : 3;
+    const rows = Math.ceil(count / cols);
+    const boxW = cols === 4 ? 88 : cols === 3 ? 118 : 168;
+    const gap = 12;
+    const totalW = cols * boxW + (cols - 1) * gap;
+    const startX = (440 - totalW) / 2;
+    const contentBottom = 74 + rows * 56;
+    const H = contentBottom + noteBlockH(note);
+    return (
+      <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height={H} fill="#F8FAFC" rx="8" />
+        <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
+        <rect x="90" y="36" width="260" height="26" rx="13" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.4" />
+        <text x="220" y="53" textAnchor="middle" fill="#0C4A6E" fontSize="11.5" fontWeight="800">
+          {heading}
+        </text>
+        {Array.from({ length: count }).map((_, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          const x = startX + c * (boxW + gap);
+          const y = 74 + r * 54;
+          return (
+            <g key={i}>
+              <rect x={x} y={y} width={boxW} height="44" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.5" strokeDasharray="4,2" />
+              <text x={x + boxW / 2} y={y + 18} textAnchor="middle" fill="#0F4C81" fontSize="10" fontWeight="700">{prefix} {i + 1}</text>
+              <text x={x + boxW / 2} y={y + 35} textAnchor="middle" fill="#64748B" fontSize="13" fontWeight="800">?</text>
+            </g>
+          );
+        })}
+        {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
+      </svg>
+    );
+  }
+
   if (variant === 'thai_region_map') {
     const maskRegions = Boolean(data.maskRegions);
     const contentBottom = 188;

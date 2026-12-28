@@ -102,7 +102,9 @@ type ConceptVariant =
   | 'function_machine_scene'
   | 'pigeonhole_bag_scene'
   | 'asean_map_scene'
-  | 'economics_factors_scene';
+  | 'economics_factors_scene'
+  | 'analogy_bridge_scene'
+  | 'structure_slots_scene';
 
 const SCENE_FALLBACK_STEPS: Partial<Record<ConceptVariant, string[]>> = {
   motion: ['สถานีเริ่มต้น', 'เคลื่อนที่เข้าหากัน', 'จุดสวนกัน ?', 'สิ่งที่โจทย์ถาม = ?'],
@@ -1739,6 +1741,30 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
         note: 'แทนค่าตัวแปรตามกฎของตัวดำเนินการที่กำหนด → ผลลัพธ์ = ?',
       });
     }
+    const formulaOp = q.question.match(
+      /([a-zA-Z])\s*([★◆⊕▲◎❖※◇●○△□■▪▫⊗])\s*([a-zA-Z])\s*=\s*([^\n]+?)(?:\s+(?:จงหา|หาค่า|ค่าของ)|$)/
+    );
+    if (formulaOp) {
+      const ruleText = clip(`${formulaOp[1]} ${formulaOp[2]} ${formulaOp[3]} = ${formulaOp[4].trim()}`, 28);
+      return concept('เครื่องจักรตัวดำเนินการตามกฎจากโจทย์', 'function_machine_scene', {
+        pairs: [{ inp: 'กฎโจทย์', out: ruleText }],
+        targetInput: targetOp ? `${targetOp[1]} ${targetOp[2]} ${targetOp[3]}` : '?',
+        note: 'นำตัวเลขที่โจทย์ถามไปแทนค่าตามกฎทีละขั้น → ผลลัพธ์ = ?',
+      });
+    }
+  }
+
+  // 1b3) Analogy Bridge ("A : B มีความสัมพันธ์เหมือนกับ C : ___" or "A : B :: C : ___")
+  const analogyM =
+    q.question.match(/([^\n:]{1,28}?)\s*:\s*([^\n:]{1,28}?)\s*::\s*([^\n:]{1,28}?)\s*:/) ||
+    q.question.match(/([^\n:]{1,28}?)\s*:\s*([^\n:]{1,28}?)\s*มีความสัมพันธ์เหมือนกับ\s*([^\n:]{1,28}?)\s*:/);
+  if (analogyM) {
+    return concept('แผนภาพความสัมพันธ์อุปมาอุปไมย', 'analogy_bridge_scene', {
+      a: clip(analogyM[1].trim(), 22),
+      b: clip(analogyM[2].trim(), 22),
+      c: clip(analogyM[3].trim(), 22),
+      note: 'วิเคราะห์ความสัมพันธ์ของคู่แรก แล้วนำไปเทียบหาคำที่หายไป (?)',
+    });
   }
 
   // 1c) Pigeonhole / Opaque Bag Colored Balls ("ในถุงทึบแสงมีลูกบอลสีแดง 6 ลูก...")
@@ -1972,9 +1998,9 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
   }
 
   // 10) Fence / Lamp-post / Tree interval problem
-  if (has(q.question, 'ปักเสา', 'เสาไฟ', 'ปลูกต้นไม้', 'รั้ว') && has(q.question, 'ทุกๆ', 'ทุก ๆ', 'ห่างกัน')) {
+  if (has(q.question, 'ปักเสา', 'เสาไฟ', 'ปลูกต้นไม้', 'รั้ว') && has(q.question, 'ทุกๆ', 'ทุก ๆ', 'ห่างกัน', 'ระยะห่าง')) {
     const totalM = q.question.match(/ยาว\s*(\d+(?:\.\d+)?)\s*(เมตร|ม\.|กิโลเมตร|กม\.)/);
-    const gapM = q.question.match(/(?:ทุกๆ|ทุก ๆ|ห่างกัน)\s*(\d+(?:\.\d+)?)\s*(เมตร|ม\.|เซนติเมตร|ซม\.)/);
+    const gapM = q.question.match(/(?:ทุกๆ|ทุก ๆ|ห่างกัน|ระยะห่าง[^0-9]{0,16})\s*(\d+(?:\.\d+)?)\s*(เมตร|ม\.|เซนติเมตร|ซม\.)/);
     return concept('แผนภาพระยะห่างและการปักเสา/ปลูกต้นไม้', 'interval_posts_scene', {
       totalLabel: totalM ? `ยาว ${totalM[1]} ${totalM[2]}` : 'ความยาวรวมตามโจทย์',
       gapLabel: gapM ? `ทุก ${gapM[1]} ${gapM[2]}` : 'ช่วงละเท่ากัน',
@@ -2165,6 +2191,40 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 15) Social Structure Slot Cards (strictly masked '?' boxes — zero answer leak)
+  if (has(q.question, 'ปัจจัย 4', 'ปัจจัยพื้นฐานที่จำเป็นต่อการดำรงชีวิต')) {
+    return concept('โครงสร้างปัจจัยพื้นฐานในการดำรงชีวิต (ปัจจัย 4)', 'structure_slots_scene', {
+      heading: 'ปัจจัย 4 (4 ประการ)',
+      count: 4,
+      prefix: 'ปัจจัย',
+      note: 'ทบทวนสิ่งจำเป็นพื้นฐาน 4 อย่างต่อการดำรงชีวิตของมนุษย์',
+    });
+  }
+  if (has(q.question, 'สิทธิพื้นฐาน 4 ประการ', 'สิทธิเด็ก', 'ละเมิดสิทธิเด็ก')) {
+    return concept('โครงสร้างสิทธิพื้นฐานของเด็ก', 'structure_slots_scene', {
+      heading: 'สิทธิพื้นฐานของเด็ก (4 ด้าน)',
+      count: 4,
+      prefix: 'ด้านที่',
+      note: 'เทียบสถานการณ์ในโจทย์กับสิทธิพื้นฐานของเด็กทั้ง 4 ด้าน',
+    });
+  }
+  if (has(q.question, 'องค์ประกอบใดบนแผนที่', 'องค์ประกอบของแผนที่', 'แผนที่กายภาพ', 'สัญลักษณ์บนแผนที่')) {
+    return concept('องค์ประกอบและการอ่านแผนที่เบื้องต้น', 'structure_slots_scene', {
+      heading: 'องค์ประกอบสำคัญของแผนที่',
+      count: 4,
+      prefix: 'ส่วนที่',
+      note: 'พิจารณาชื่อแผนที่ ทิศ มาตราส่วน และคำอธิบายสัญลักษณ์/สี',
+    });
+  }
+  if (has(q.question, 'สหกรณ์')) {
+    return concept('การจัดประเภทและหลักการของสหกรณ์', 'structure_slots_scene', {
+      heading: 'หลักการสำคัญของสหกรณ์',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'วิเคราะห์วัตถุประสงค์และกิจกรรมหลักของสหกรณ์ที่โจทย์กล่าวถึง',
+    });
+  }
+
   return null;
 }
 
@@ -2219,9 +2279,9 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     }
   }
 
-  // 2b) English Reading Passage / Email / Letter / Message / Excerpt Card
+  // 2b) English Reading Passage / Email / Letter / Message / Postcard / Excerpt Card
   const isReadingCard =
-    /read (?:the )?(?:passage|email|letter|message|note|story|text|article|excerpt|ad|announcement|review|paragraph)/i.test(
+    /read (?:the )?(?:passage|email|letter|message|note|story|text|article|excerpt|ad|announcement|review|paragraph|postcard)/i.test(
       q.question
     );
   if (isReadingCard) {
@@ -2229,15 +2289,17 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     if (lines.length > 0) {
       const title = /email/i.test(q.question)
         ? 'Email Excerpt'
-        : /letter/i.test(q.question)
-          ? 'Short Letter'
-          : /message|note/i.test(q.question)
-            ? 'Short Message / Note'
-            : /announcement|ad\b/i.test(q.question)
-              ? 'Announcement'
-              : /review/i.test(q.question)
-                ? 'Book / Product Review'
-                : 'Reading Passage';
+        : /postcard/i.test(q.question)
+          ? 'Postcard'
+          : /letter/i.test(q.question)
+            ? 'Short Letter'
+            : /message|note/i.test(q.question)
+              ? 'Short Message / Note'
+              : /announcement|ad\b/i.test(q.question)
+                ? 'Announcement'
+                : /review/i.test(q.question)
+                  ? 'Book / Product Review'
+                  : 'Reading Passage';
       return {
         type: 'english_scene',
         data: {
@@ -2245,6 +2307,22 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
           lines: lines.slice(0, 5),
           footer: 'Read carefully and find the key evidence in the text',
           caption: 'กรอบบทอ่านภาษาอังกฤษจากโจทย์ (แตะเพื่อขยาย)',
+        },
+      };
+    }
+  }
+
+  // 2b2) English Survey / Count Table ("Survey of ... : Robotics = 32 students, Art = 24 students, ...")
+  if (/survey/i.test(q.question) && q.question.includes('=')) {
+    const pairs = [...q.question.matchAll(/([A-Za-z][A-Za-z\s]{1,22}?)\s*=\s*(\d+(?:\.\d+)?)\s*(students?|people|votes?|books?|items?|%)?/gi)];
+    if (pairs.length >= 2) {
+      return {
+        type: 'chart_table',
+        data: {
+          title: 'Survey Data Summary',
+          headers: ['Category', 'Count'],
+          rows: pairs.slice(0, 6).map((m) => [m[1].trim(), `${m[2]}${m[3] ? ` ${m[3]}` : ''}`]),
+          caption: 'สรุปข้อมูลจากแบบสำรวจในโจทย์ (ไม่เฉลยคำตอบ)',
         },
       };
     }
@@ -2291,7 +2369,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
   }
 
   // 2d) English Vocabulary-in-Context target word card (zero synonym/meaning leak)
-  if (/closest in meaning|opposite in meaning|synonym|antonym/i.test(q.question)) {
+  if (/closest in meaning|opposite in meaning|opposite meaning|synonym|antonym|meaning of the word/i.test(q.question)) {
     const wordM = q.question.match(/[“"]([A-Za-z][A-Za-z\-]{2,26})[”"]/);
     if (wordM) {
       const sentencePart = q.question.split(/\.\s+(?:The word|Which word)/i)[0] || q.question;
@@ -2311,7 +2389,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
   // 3) English Time-Cue Timeline SVG for blank grammar sentences (zero tense-name / verb leak)
   if (/_{2,}/.test(q.question) && !/(?:^|\n|\s)[A-Z][a-zA-Z0-9]{0,14}\s*:\s*[“"]/.test(q.question)) {
     const cueMatch = q.question.match(
-      /\b(right now|at the moment|yesterday|last\s+(?:week|month|year|night|sunday|monday|summer)|two\s+days\s+ago|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|tomorrow|next\s+(?:week|month|year|monday|summer)|every\s+(?:day|morning|week|sunday|weekend)|usually|always|often|sometimes|since\s+(?:\d{4}|last|yesterday|monday)|for\s+\d+\s+(?:years?|months?|weeks?|days?|hours?))\b/i
+      /\b(right now|at the moment|yesterday|last\s+(?:week|weekend|month|year|night|sunday|monday|summer)|two\s+days\s+ago|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|tomorrow|next\s+(?:week|weekend|month|year|monday|summer)|every\s+(?:day|morning|week|sunday|weekend|year)|usually|always|often|sometimes|by the time|since\s+(?:\d{4}|last|yesterday|monday)|for\s+\d+\s+(?:years?|months?|weeks?|days?|hours?))\b/i
     );
     if (cueMatch) {
       const rawCue = cueMatch[1].trim();
@@ -2416,24 +2494,44 @@ function enrichThai(q: Q): EnrichedIllustration | null {
     'จับใจความ',
     'ภาพพจน์'
   );
-  if (!isThaiQuoteCard) return null;
+  if (isThaiQuoteCard) {
+    const quoteMatch = q.question.match(/[“"']([^”"']{18,360})[”"']/);
+    if (quoteMatch) {
+      const quoted = quoteMatch[1].trim();
+      return {
+        type: 'thai_reading',
+        data: {
+          title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา')
+            ? 'ป้ายประกาศ / ข้อความจากโจทย์'
+            : has(t, 'ภาพพจน์')
+              ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
+              : 'ข้อความสำหรับอ่านวิเคราะห์',
+          passage: clip(quoted, 220),
+          note: 'อ่านใจความสำคัญและบริบทในกรอบข้อความให้ครบก่อนตอบ',
+          caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
+        },
+      };
+    }
+  }
 
-  const quoteMatch = q.question.match(/[“"']([^”"']{18,360})[”"']/);
-  if (!quoteMatch) return null;
-  const quoted = quoteMatch[1].trim();
-  return {
-    type: 'thai_reading',
-    data: {
-      title: has(t, 'ป้าย', 'ประกาศ', 'โฆษณา')
-        ? 'ป้ายประกาศ / ข้อความจากโจทย์'
-        : has(t, 'ภาพพจน์')
-          ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
-          : 'ข้อความสำหรับอ่านวิเคราะห์',
-      passage: clip(quoted, 220),
-      note: 'อ่านใจความสำคัญและบริบทในกรอบข้อความให้ครบก่อนตอบ',
-      caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
-    },
-  };
+  // 4) Thai Focus Word / Spelling Pattern card (e.g. คำว่า "ประวัติศาสตร์", ใช้ "รร", ออกเสียง "ฤ", "ทรง")
+  const thaiTargetM = q.question.match(
+    /(?:คำว่า|ใช้คำว่า|ออกเสียงตัว|คำบุพบท|คำที่ใช้|สะกด|มาตรา)\s*[“"']([^”"']{1,36})[”"']/
+  );
+  if (thaiTargetM) {
+    const targetWord = thaiTargetM[1].trim();
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'คำ / รูปภาษาที่ต้องวิเคราะห์จากโจทย์',
+        passage: `“${clip(targetWord, 48)}”`,
+        note: 'วิเคราะห์รูปคำ เสียงอ่าน พยางค์ หรือหน้าที่ของคำตามที่โจทย์ถาม',
+        caption: 'กรอบคำเป้าหมายภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  return null;
 }
 
 /**

@@ -95,12 +95,32 @@ const FRACTION_HTML_RE =
 const SKIP_FRAC_PREFIX_RE =
   /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|ป\.|ม\.)\s*$/i;
 
+const UNICODE_FRAC_HTML_MAP: Record<string, string> = {
+  '½': '1/2',
+  '⅓': '1/3',
+  '⅔': '2/3',
+  '¼': '1/4',
+  '¾': '3/4',
+  '⅕': '1/5',
+  '⅖': '2/5',
+  '⅗': '3/5',
+  '⅘': '4/5',
+  '⅙': '1/6',
+  '⅚': '5/6',
+  '⅛': '1/8',
+  '⅜': '3/8',
+  '⅝': '5/8',
+  '⅞': '7/8',
+};
+
+const UNICODE_FRAC_HTML_RE = /[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g;
+
 /**
- * Escapes untrusted HTML FIRST, then converts safe numeric fractions (5/8)
- * and mixed numbers (2 3/4) to stacked print-ready `.frac` HTML spans.
+ * Escapes untrusted HTML FIRST, then converts safe numeric fractions (5/8),
+ * Unicode vulgar fractions (½), and mixed numbers (2 3/4) to stacked print-ready `.frac` HTML spans.
  */
 function formatMathFractionsHtml(raw: unknown): string {
-  const escaped = escapeHtml(raw);
+  const escaped = escapeHtml(raw).replace(UNICODE_FRAC_HTML_RE, (ch) => UNICODE_FRAC_HTML_MAP[ch] ?? ch);
   FRACTION_HTML_RE.lastIndex = 0;
   return escaped.replace(
     FRACTION_HTML_RE,

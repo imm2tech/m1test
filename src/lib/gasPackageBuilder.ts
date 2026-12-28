@@ -445,6 +445,10 @@ export function generateGasIndexHtml(): string {
     th { background: #f1f5f9; font-weight: 600; }
     .ok { color: #047857; font-weight: 700; }
     .bad { color: #be123c; font-weight: 700; }
+    .frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; line-height: 1; margin: 0 0.14em; font-size: 0.85em; }
+    .frac .num { border-bottom: 1px solid currentColor; padding: 0 0.18em 0.08em; line-height: 1; }
+    .frac .den { padding: 0.08em 0.18em 0; line-height: 1; }
+    .err-inline { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid #fecaca; background: #fef2f2; color: #991b1b; font-size: 13px; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -511,6 +515,7 @@ export function generateGasIndexHtml(): string {
         <strong id="timerLabel" style="color:#b45309;"></strong>
       </div>
       <div id="questionArea"></div>
+      <div id="examError" class="err-inline" style="display:none;"></div>
       <div style="margin-top:16px;display:flex;justify-content:space-between;">
         <button onclick="prevQ()">ข้อก่อนหน้า</button>
         <button onclick="nextQ()">ข้อถัดไป</button>
@@ -538,6 +543,37 @@ export function generateGasIndexHtml(): string {
     var timerHandle = null;
     var remainingSec = 0;
 
+    function appendMathText(target, rawText) {
+      var UNI = {'½':'1/2','⅓':'1/3','⅔':'2/3','¼':'1/4','¾':'3/4','⅕':'1/5','⅖':'2/5','⅗':'3/5','⅘':'4/5','⅙':'1/6','⅚':'5/6','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8'};
+      var text = String(rawText || '').replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, function(c) { return UNI[c] || c; });
+      var re = /(?<![\\d.A-Za-zก-๛/])(\\d{1,3})\\s+(\\d{1,3})\\/(\\d{1,3})(?![\\d/])|(?<![\\d.A-Za-zก-๛/])(\\d{1,3})\\/(\\d{1,3})(?![\\d/])/g;
+      var skipPrefix = /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|ป\\.|ม\\.)\\s*$/i;
+      var last = 0;
+      var m;
+      while ((m = re.exec(text)) !== null) {
+        var full = m[0], whole = m[1], num = m[2] || m[4], den = m[3] || m[5];
+        var before = text.slice(Math.max(0, m.index - 14), m.index);
+        if (skipPrefix.test(before)) continue;
+        if (whole && Number(num) >= Number(den)) continue;
+        if (Number(den) === 0) continue;
+        if (m.index > last) target.appendChild(document.createTextNode(text.slice(last, m.index)));
+        if (whole) target.appendChild(document.createTextNode(whole));
+        var frac = document.createElement('span');
+        frac.className = 'frac';
+        var top = document.createElement('span');
+        top.className = 'num';
+        top.textContent = num;
+        var bot = document.createElement('span');
+        bot.className = 'den';
+        bot.textContent = den;
+        frac.appendChild(top);
+        frac.appendChild(bot);
+        target.appendChild(frac);
+        last = m.index + full.length;
+      }
+      if (last < text.length) target.appendChild(document.createTextNode(text.slice(last)));
+    }
+
     google.script.run.withSuccessHandler(function(meta) {
       document.getElementById('countdown').textContent = 'เหลืออีก ' + meta.daysRemaining + ' วัน';
       document.getElementById('bankStats').textContent = 'คลังใน Google Sheets: ' + meta.totalQuestions + ' ข้อ (เฉลยเก็บฝั่ง Apps Script เท่านั้น)';
@@ -546,6 +582,7 @@ export function generateGasIndexHtml(): string {
     function startExam() {
       document.getElementById('startBtn').disabled = true;
       document.getElementById('status').textContent = 'กำลังสุ่มข้อสอบไม่ซ้ำจาก Google Sheets...';
+      document.getElementById('examError').style.display = 'none';
       google.script.run
         .withSuccessHandler(function(sess) {
           activeSession = sess;
@@ -565,7 +602,7 @@ export function generateGasIndexHtml(): string {
         })
         .withFailureHandler(function(err) {
           document.getElementById('startBtn').disabled = false;
-          document.getElementById('status').textContent = 'เกิดข้อผิดพลาด: ' + err.message;
+          document.getElementById('status').textContent = 'เกิดข้อผิดพลาด: ' + (err && err.message ? err.message : String(err));
         })
         .startGasExamSession({
           studentName: document.getElementById('studentName').value,
@@ -594,12 +631,21 @@ export function generateGasIndexHtml(): string {
       var q = activeSession.questions[currentIdx];
       document.getElementById('progressLabel').textContent = 'ข้อที่ ' + (currentIdx + 1) + ' / ' + activeSession.totalQuestions + ' (' + q.code + ')';
       var labels = ['ก', 'ข', 'ค', 'ง'];
-      var html = '<p style="font-size:16px;font-weight:600;">' + escapeHtml(q.question) + '</p>';
+      var area = document.getElementById('questionArea');
+      area.textContent = '';
+      var stem = document.createElement('p');
+      stem.style.cssText = 'font-size:16px;font-weight:600;';
+      appendMathText(stem, q.question);
+      area.appendChild(stem);
       q.choices.forEach(function(ch, idx) {
-        var sel = answers[q.code] === idx ? ' selected' : '';
-        html += '<button class="choice' + sel + '" onclick="pickChoice(' + idx + ')">' + labels[idx] + '. ' + escapeHtml(ch) + '</button>';
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'choice' + (answers[q.code] === idx ? ' selected' : '');
+        btn.onclick = function() { pickChoice(idx); };
+        btn.appendChild(document.createTextNode(labels[idx] + '. '));
+        appendMathText(btn, ch);
+        area.appendChild(btn);
       });
-      document.getElementById('questionArea').innerHTML = html;
     }
 
     function pickChoice(idx) {
@@ -614,19 +660,47 @@ export function generateGasIndexHtml(): string {
     function submitExam() {
       clearInterval(timerHandle);
       document.getElementById('submitBtn').disabled = true;
+      var errEl = document.getElementById('examError');
+      errEl.style.display = 'none';
       google.script.run
         .withSuccessHandler(function(res) {
           document.getElementById('submitBtn').disabled = false;
           document.getElementById('examCard').style.display = 'none';
           document.getElementById('resultCard').style.display = 'block';
           document.getElementById('scoreSummary').textContent = 'คะแนน: ' + res.score + ' / ' + res.totalQuestions + ' (' + res.accuracy + '%) · ใช้เวลา ' + res.elapsedSec + ' วินาที (บันทึกลง GAS_Results แล้ว)';
-          document.getElementById('reviewRows').innerHTML = res.review.map(function(r) {
-            return '<tr><td>' + r.index + '</td><td>' + escapeHtml(r.question) + '</td><td>' + escapeHtml(r.selectedText) + '</td><td><strong>' + escapeHtml(r.correctText) + '</strong><br><small>' + escapeHtml(r.explanation) + '</small></td><td class="' + (r.isCorrect ? 'ok' : 'bad') + '">' + (r.isCorrect ? 'ถูก' : 'ผิด') + '</td></tr>';
-          }).join('');
+          var tbody = document.getElementById('reviewRows');
+          tbody.textContent = '';
+          res.review.forEach(function(r) {
+            var tr = document.createElement('tr');
+            var tdIdx = document.createElement('td');
+            tdIdx.textContent = String(r.index);
+            var tdQ = document.createElement('td');
+            appendMathText(tdQ, r.question);
+            var tdSel = document.createElement('td');
+            appendMathText(tdSel, r.selectedText);
+            var tdExp = document.createElement('td');
+            var strong = document.createElement('strong');
+            appendMathText(strong, r.correctText);
+            tdExp.appendChild(strong);
+            tdExp.appendChild(document.createElement('br'));
+            var small = document.createElement('small');
+            appendMathText(small, r.explanation);
+            tdExp.appendChild(small);
+            var tdOk = document.createElement('td');
+            tdOk.className = r.isCorrect ? 'ok' : 'bad';
+            tdOk.textContent = r.isCorrect ? 'ถูก' : 'ผิด';
+            tr.appendChild(tdIdx);
+            tr.appendChild(tdQ);
+            tr.appendChild(tdSel);
+            tr.appendChild(tdExp);
+            tr.appendChild(tdOk);
+            tbody.appendChild(tr);
+          });
         })
         .withFailureHandler(function(err) {
           document.getElementById('submitBtn').disabled = false;
-          document.getElementById('status').textContent = 'ส่งข้อสอบไม่สำเร็จ: ' + err.message;
+          errEl.textContent = 'ส่งข้อสอบไม่สำเร็จ: ' + (err && err.message ? err.message : String(err));
+          errEl.style.display = 'block';
         })
         .submitGasExamSession(activeSession.sessionId, answers);
     }
@@ -634,10 +708,7 @@ export function generateGasIndexHtml(): string {
     function resetToSetup() {
       document.getElementById('resultCard').style.display = 'none';
       document.getElementById('setupCard').style.display = 'block';
-    }
-
-    function escapeHtml(s) {
-      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      document.getElementById('examError').style.display = 'none';
     }
   </script>
 </body>
