@@ -101,8 +101,8 @@ interface RevealedTowerAnswer {
 const MAX_HEARTS = 3;
 const SPEED_CRIT_THRESHOLD_SEC = 10;
 const MAX_TOWER_MULTIPLIER = 2.0;
-const MAX_TOWER_COINS_PER_RUN = 120;
-const MAX_TOWER_XP_PER_RUN = 180;
+const MAX_TOWER_COINS_PER_RUN = 100; // = server tower_climb cap, pet bonus inside
+const MAX_TOWER_XP_PER_RUN = 150;
 
 function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; isMiniBoss: boolean } {
   const isMiniBoss = floor > 0 && floor % 5 === 0;

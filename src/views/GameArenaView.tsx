@@ -127,6 +127,7 @@ import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
 import { canUseCrossGradeInvite } from '../lib/crossGradeDuel';
+import { clampGameReward } from '../lib/gameRewardBalance';
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -1029,6 +1030,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       answeredCount: number;
       spamFlags?: number;
       extraRunCoins?: number;
+      sourceType?: string;
     }) => {
       const totalRawBonus = params.rawBonusCoins + params.rawEvoBonus;
       const gate = evaluateCoinAccuracyGate({
@@ -1038,25 +1040,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         policy: antiGuessingPolicyRef.current,
         spamFlags: params.spamFlags ?? 0,
       });
-      if (!gate.blocked) {
-        return {
-          gatedBonusCoins: params.rawBonusCoins,
-          gatedEvoBonus: params.rawEvoBonus,
-          totalCoins: (params.extraRunCoins ?? 0) + params.rawBonusCoins + params.rawEvoBonus,
-          blocked: false,
-          reasonTh: null as string | null,
-        };
+      let gatedBonusCoins = gate.blocked ? gate.finalCoins : params.rawBonusCoins;
+      let gatedEvoBonus = gate.blocked ? 0 : params.rawEvoBonus;
+      const extra = params.extraRunCoins ?? 0;
+      let totalCoins = extra + gatedBonusCoins + gatedEvoBonus;
+      // Per-run cap (incl. pet bonus) identical to server: shown == granted.
+      let cappedNote: string | null = null;
+      if (params.sourceType) {
+        const clamped = clampGameReward(params.sourceType, totalCoins, 0);
+        if (clamped.capped) {
+          let overflow = totalCoins - clamped.coins;
+          const cutBonus = Math.min(gatedBonusCoins, overflow);
+          gatedBonusCoins -= cutBonus; overflow -= cutBonus;
+          const cutEvo = Math.min(gatedEvoBonus, overflow);
+          gatedEvoBonus -= cutEvo; overflow -= cutEvo;
+          totalCoins = clamped.coins;
+          cappedNote = clamped.noticeTh;
+        }
       }
-      // If fully blocked (accuracy below threshold), withhold bonus + evo bonus cleanly
-      const gatedBonusCoins = gate.finalCoins;
-      const gatedEvoBonus = 0;
-      const totalCoins = (params.extraRunCoins ?? 0) + gatedBonusCoins;
       return {
         gatedBonusCoins,
         gatedEvoBonus,
         totalCoins,
-        blocked: true,
-        reasonTh: gate.reasonTh,
+        blocked: gate.blocked,
+        reasonTh: gate.blocked ? gate.reasonTh : cappedNote,
+        cappedNote,
       };
     },
     []
@@ -1088,6 +1096,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     const prevEvo = getPetEvolution(profileRef.current.xp);
     const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
     const gate = applyRunCoinAccuracyGate({
+        sourceType: 'speed_blitz',
       rawBonusCoins,
       rawEvoBonus: rawEvoCoinBonus,
       correctCount: finalCorrect,
@@ -1097,7 +1106,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     const bonusCoins = gate.gatedBonusCoins;
     const evoCoinBonus = gate.gatedEvoBonus;
     const totalCoins = gate.totalCoins;
-    const totalXp = runXpRef.current + bonusXp;
+    const totalXp = clampGameReward('speed_blitz', 0, runXpRef.current + bonusXp).xp;
     const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
 
     const coinBreakdown: CoinBreakdownItem[] = [];
@@ -1113,7 +1122,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     if (evoCoinBonus > 0) {
       coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
     }
-    if (gate.blocked && gate.reasonTh) {
+    if (gate.reasonTh) {
       coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
     }
 
@@ -1121,8 +1130,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     commitProfile((prev) => {
       const next = applyArenaRunCompletion(prev, {
         kind: 'blitz_finish',
-        bonusCoins: bonusCoins + evoCoinBonus,
-        bonusXp,
+        bonusCoins: totalCoins,
+        bonusXp: totalXp,
         blitzScore: finalCorrect,
       });
       updatedProfileSnap = next;
@@ -1435,6 +1444,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const finalCorrect = correctRef.current;
       const finalAnswered = answeredRef.current;
       const gate = applyRunCoinAccuracyGate({
+        sourceType: 'boss_battle',
         rawBonusCoins,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: finalCorrect,
@@ -1445,7 +1455,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const bonusCoins = gate.gatedBonusCoins;
       const evoCoinBonus = gate.gatedEvoBonus;
       const totalCoins = gate.totalCoins;
-      const totalXp = runXpRef.current + bonusXp;
+      const totalXp = clampGameReward('boss_battle', 0, runXpRef.current + bonusXp).xp;
       const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
 
       const coinBreakdown: CoinBreakdownItem[] = [];
@@ -1461,7 +1471,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (gate.blocked && gate.reasonTh) {
+      if (gate.reasonTh) {
         coinBreakdown.push({ label: gate.reasonTh, coins: 0 });
       }
 
@@ -1471,8 +1481,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           kind: victory ? 'boss_victory' : 'boss_defeat',
           bossId: boss.id,
           bossStarsEarned: victory ? starsEarned : undefined,
-          bonusCoins: bonusCoins + evoCoinBonus,
-          bonusXp,
+          bonusCoins: totalCoins,
+          bonusXp: totalXp,
         });
         updatedProfileSnap = next;
         return next;
@@ -2065,10 +2075,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (summary.cashedOut || summary.floorsCleared >= 5) {
         triggerConfetti();
       }
-      const cappedSummaryCoins = Math.min(120, Math.max(0, Math.round(summary.coinsEarned)));
-      const cappedSummaryXp = Math.min(180, Math.max(0, Math.round(summary.xpEarned)));
+      const cappedSummaryCoins = Math.min(100, Math.max(0, Math.round(summary.coinsEarned)));
+      const cappedSummaryXp = Math.min(150, Math.max(0, Math.round(summary.xpEarned)));
       const towerEvo = getPetEvolution(profileRef.current.xp);
       const towerGate = applyRunCoinAccuracyGate({
+        sourceType: 'tower_climb',
         rawBonusCoins: cappedSummaryCoins,
         rawEvoBonus:
           summary.floorsCleared > 0 ? (towerEvo.stage === 3 ? 12 : towerEvo.stage === 2 ? 5 : 0) : 0,
@@ -2084,7 +2095,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           coins: finalBonusCoins,
         },
       ];
-      if (towerGate.blocked && towerGate.reasonTh) {
+      if (towerGate.reasonTh) {
         coinBreakdown.push({ label: towerGate.reasonTh, coins: 0 });
         showToast(towerGate.reasonTh);
       }
@@ -2152,8 +2163,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         triggerConfetti();
       }
       const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
+      const rawEvo = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
+      const matchClamp = clampGameReward('match_blitz', res.coinsEarned + rawEvo, res.xpEarned);
+      const evoCoinBonus = Math.min(rawEvo, Math.max(0, matchClamp.coins - res.coinsEarned));
+      const totalCoins = matchClamp.coins;
       const coinBreakdown: CoinBreakdownItem[] = [
         { label: `จับคู่สำเร็จ ${res.pairsMatched} คู่ (${res.wavesCleared} เวฟ)`, coins: res.coinsEarned },
       ];
@@ -2165,8 +2178,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'match_finish',
-          bonusCoins: res.coinsEarned + evoCoinBonus,
-          bonusXp: res.xpEarned,
+          bonusCoins: totalCoins,
+          bonusXp: matchClamp.xp,
           matchScore: res.score,
           correctDelta: res.pairsMatched,
           maxComboInRun: res.maxCombo,
@@ -2179,7 +2192,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         sourceType: 'match_blitz',
         sourceLabel: `จับคู่สายฟ้า: ${res.deckTitleTh}`,
         deltaCoins: totalCoins,
-        deltaXp: res.xpEarned,
+        deltaXp: matchClamp.xp,
         balanceAfter: finalBalance,
         detail: `${res.score} แต้ม · ${res.pairsMatched} คู่ · คอมโบสูงสุด x${res.maxCombo}`,
         breakdown: coinBreakdown,
@@ -2198,8 +2211,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: res.maxCombo,
         activeSec,
         coinsEarned: totalCoins,
-        xpEarned: res.xpEarned,
-        coinBreakdown,
+        xpEarned: matchClamp.xp,
+        coinBreakdown: matchClamp.noticeTh ? [...coinBreakdown, { label: matchClamp.noticeTh, coins: 0 }] : coinBreakdown,
         balanceAfter: finalBalance,
         meta: { wavesCleared: res.wavesCleared },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
@@ -2224,6 +2237,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const bombGate = applyRunCoinAccuracyGate({
+        sourceType: 'bomb_defusal',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.defusedCount,
@@ -2245,9 +2259,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.rewardNoticeTh) {
         coinBreakdown.push({ label: res.rewardNoticeTh, coins: 0 });
       }
-      if (bombGate.blocked && bombGate.reasonTh) {
-        showToast(bombGate.reasonTh);
-      }
+      if (bombGate.reasonTh) { showToast(bombGate.reasonTh); coinBreakdown.push({ label: bombGate.reasonTh, coins: 0 }); }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -2288,8 +2300,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: res.maxCombo,
         activeSec: res.activeSec,
         coinsEarned: totalCoins,
-        xpEarned: res.xpEarned,
-        coinBreakdown,
+        xpEarned: matchClamp.xp,
+        coinBreakdown: matchClamp.noticeTh ? [...coinBreakdown, { label: matchClamp.noticeTh, coins: 0 }] : coinBreakdown,
         balanceAfter: finalBalance,
         meta: { wavesCleared: res.wavesCleared },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
@@ -2314,6 +2326,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const castleGate = applyRunCoinAccuracyGate({
+        sourceType: 'castle_defense',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2328,9 +2341,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (castleGate.blocked && castleGate.reasonTh) {
-        showToast(castleGate.reasonTh);
-      }
+      if (castleGate.reasonTh) { showToast(castleGate.reasonTh); coinBreakdown.push({ label: castleGate.reasonTh, coins: 0 }); }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -2397,6 +2408,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const mazeGate = applyRunCoinAccuracyGate({
+        sourceType: 'maze_escape',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2411,9 +2423,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (mazeGate.blocked && mazeGate.reasonTh) {
-        showToast(mazeGate.reasonTh);
-      }
+      if (mazeGate.reasonTh) { showToast(mazeGate.reasonTh); coinBreakdown.push({ label: mazeGate.reasonTh, coins: 0 }); }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -2480,6 +2490,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const airshipGate = applyRunCoinAccuracyGate({
+        sourceType: 'airship_race',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2494,9 +2505,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (airshipGate.blocked && airshipGate.reasonTh) {
-        showToast(airshipGate.reasonTh);
-      }
+      if (airshipGate.reasonTh) { showToast(airshipGate.reasonTh); coinBreakdown.push({ label: airshipGate.reasonTh, coins: 0 }); }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -2563,6 +2572,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const alchemyGate = applyRunCoinAccuracyGate({
+        sourceType: 'alchemy_forge',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2577,9 +2587,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (alchemyGate.blocked && alchemyGate.reasonTh) {
-        showToast(alchemyGate.reasonTh);
-      }
+      if (alchemyGate.reasonTh) { showToast(alchemyGate.reasonTh); coinBreakdown.push({ label: alchemyGate.reasonTh, coins: 0 }); }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -2646,6 +2654,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const islandGate = applyRunCoinAccuracyGate({
+        sourceType: 'treasure_island',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2660,9 +2669,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (islandGate.blocked && islandGate.reasonTh) {
-        showToast(islandGate.reasonTh);
-      }
+      if (islandGate.reasonTh) { showToast(islandGate.reasonTh); coinBreakdown.push({ label: islandGate.reasonTh, coins: 0 }); }
       const deckMeta = ISLAND_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
@@ -2732,6 +2739,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const starlightGate = applyRunCoinAccuracyGate({
+        sourceType: 'starlight_shield',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2746,9 +2754,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (starlightGate.blocked && starlightGate.reasonTh) {
-        showToast(starlightGate.reasonTh);
-      }
+      if (starlightGate.reasonTh) { showToast(starlightGate.reasonTh); coinBreakdown.push({ label: starlightGate.reasonTh, coins: 0 }); }
       const deckMeta = STARLIGHT_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
@@ -2819,6 +2825,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const chronoGate = applyRunCoinAccuracyGate({
+        sourceType: 'chrono_express',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2833,9 +2840,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (chronoGate.blocked && chronoGate.reasonTh) {
-        showToast(chronoGate.reasonTh);
-      }
+      if (chronoGate.reasonTh) { showToast(chronoGate.reasonTh); coinBreakdown.push({ label: chronoGate.reasonTh, coins: 0 }); }
       const deckMeta = CHRONO_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
@@ -2909,6 +2914,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const reefGate = applyRunCoinAccuracyGate({
+        sourceType: 'deep_sea_reef',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -2923,9 +2929,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (reefGate.blocked && reefGate.reasonTh) {
-        showToast(reefGate.reasonTh);
-      }
+      if (reefGate.reasonTh) { showToast(reefGate.reasonTh); coinBreakdown.push({ label: reefGate.reasonTh, coins: 0 }); }
       const deckMeta = REEF_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
@@ -3001,6 +3005,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const volcanoGate = applyRunCoinAccuracyGate({
+        sourceType: 'volcano_escape',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -3015,9 +3020,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (volcanoGate.blocked && volcanoGate.reasonTh) {
-        showToast(volcanoGate.reasonTh);
-      }
+      if (volcanoGate.reasonTh) { showToast(volcanoGate.reasonTh); coinBreakdown.push({ label: volcanoGate.reasonTh, coins: 0 }); }
       const deckMeta = VOLCANO_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;
@@ -3093,6 +3096,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       const prevEvo = getPetEvolution(profileRef.current.xp);
       const rawEvoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
       const cloudGate = applyRunCoinAccuracyGate({
+        sourceType: 'cloud_glider',
         rawBonusCoins: res.coinsEarned,
         rawEvoBonus: rawEvoCoinBonus,
         correctCount: res.correctCount,
@@ -3107,9 +3111,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (evoCoinBonus > 0) {
         coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
       }
-      if (cloudGate.blocked && cloudGate.reasonTh) {
-        showToast(cloudGate.reasonTh);
-      }
+      if (cloudGate.reasonTh) { showToast(cloudGate.reasonTh); coinBreakdown.push({ label: cloudGate.reasonTh, coins: 0 }); }
       const deckMeta = CLOUD_DECK_META[res.deckKey];
       const accuracy =
         res.answeredCount > 0 ? Math.round((res.correctCount / res.answeredCount) * 100) : 0;

@@ -177,9 +177,9 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       metricsRef.current;
 
     const coinsEarned =
-      finalPairs <= 0 ? 0 : Math.min(95, Math.max(15, Math.round(finalScore * 0.35) + finalWaves * 15));
+      finalPairs <= 0 ? 0 : Math.min(75, Math.max(15, Math.round(finalScore * 0.35) + finalWaves * 15));
     const xpEarned =
-      finalPairs <= 0 ? 5 : Math.min(145, Math.max(20, Math.round(finalScore * 0.45) + finalPairs * 4));
+      finalPairs <= 0 ? 5 : Math.min(110, Math.max(20, Math.round(finalScore * 0.45) + finalPairs * 4));
 
     if (finalPairs >= 4) {
       playVictoryFanfare();
