@@ -32,7 +32,7 @@ export function buildContentSecurityPolicy(production: boolean): string {
     scriptSrc,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https://cdn.jsdelivr.net",
     "media-src 'self' data: blob:",
     connectSrc,
     'frame-src https://accounts.google.com',

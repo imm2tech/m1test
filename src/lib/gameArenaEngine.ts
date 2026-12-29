@@ -143,22 +143,22 @@ export interface ArenaBadgeDef {
   conditionCheck: (profile: GameArenaProfile) => boolean;
 }
 
-export const PET_IMAGE_SRC = '/src/assets/images/arena_pet_companion_1797720608265.jpg';
-export const PET_KNIGHT_IMAGE_SRC = '/src/assets/images/pet_scholar_knight_1797745727958.jpg';
-export const PET_SAGE_IMAGE_SRC = '/src/assets/images/pet_grand_sage_1797745726978.jpg';
-export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress_1797745724896.jpg';
-export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
-export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
-export const CASTLE_DEFENSE_IMAGE_SRC = '/src/assets/images/castle_defense_arena_1797776162010.jpg';
-export const MAZE_ESCAPE_IMAGE_SRC = '/src/assets/images/scholar_maze_arena_1797830389768.jpg';
-export const AIRSHIP_RACE_IMAGE_SRC = '/src/assets/images/sky_airship_race_arena_1797847623351.jpg';
-export const ALCHEMY_FORGE_IMAGE_SRC = '/src/assets/images/alchemy_forge_arena_1797849455135.jpg';
-export const TREASURE_ISLAND_IMAGE_SRC = '/src/assets/images/treasure_island_expedition_1797849877787.jpg';
-export const STARLIGHT_SHIELD_IMAGE_SRC = '/src/assets/images/starlight_observatory_arena_1797899745859.jpg';
-export const CHRONO_EXPRESS_IMAGE_SRC = '/src/assets/images/chrono_express_arena_1798029004928.jpg';
-export const DEEP_SEA_REEF_IMAGE_SRC = '/src/assets/images/abyssal_reef_arena_1798066873371.jpg';
-export const VOLCANO_ESCAPE_IMAGE_SRC = '/src/assets/images/volcano_escape_arena_1798179571330.jpg';
-export const CLOUD_GLIDER_IMAGE_SRC = '/src/assets/images/cloud_glider_arena_1798189854637.jpg';
+export const PET_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_pet_companion_1797720608265.jpg';
+export const PET_KNIGHT_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/pet_scholar_knight_1797745727958.jpg';
+export const PET_SAGE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/pet_grand_sage_1797745726978.jpg';
+export const TOWER_FORTRESS_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_tower_fortress_1797745724896.jpg';
+export const TREASURE_CHEST_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_treasure_chest_1797745726672.jpg';
+export const BOMB_DEFUSAL_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
+export const CASTLE_DEFENSE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/castle_defense_arena_1797776162010.jpg';
+export const MAZE_ESCAPE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/scholar_maze_arena_1797830389768.jpg';
+export const AIRSHIP_RACE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/sky_airship_race_arena_1797847623351.jpg';
+export const ALCHEMY_FORGE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/alchemy_forge_arena_1797849455135.jpg';
+export const TREASURE_ISLAND_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/treasure_island_expedition_1797849877787.jpg';
+export const STARLIGHT_SHIELD_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/starlight_observatory_arena_1797899745859.jpg';
+export const CHRONO_EXPRESS_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/chrono_express_arena_1798029004928.jpg';
+export const DEEP_SEA_REEF_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/abyssal_reef_arena_1798066873371.jpg';
+export const VOLCANO_ESCAPE_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/volcano_escape_arena_1798179571330.jpg';
+export const CLOUD_GLIDER_IMAGE_SRC = 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/cloud_glider_arena_1798189854637.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
@@ -203,7 +203,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 180,
     accentHex: '#D97706',
     badgeColorClass: 'text-amber-700',
-    imageSrc: '/src/assets/images/arena_boss_onet_1797720606114.jpg',
+    imageSrc: 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_boss_onet_1797720606114.jpg',
     emblemType: 'owl',
     tauntIntro: 'มาวัดฝีมือ O-NET ป.6 ครบ 4 วิชากับข้ากันเถอะ!',
     tauntVictory: 'ยอดเยี่ยมมาก! เจ้าพิชิตคลัง O-NET ป.6 ได้อย่างสง่างาม!',
@@ -220,7 +220,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 130,
     accentHex: '#0284C7',
     badgeColorClass: 'text-sky-700',
-    imageSrc: '/src/assets/images/arena_boss_math_1797720606463.jpg',
+    imageSrc: 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_boss_math_1797720606463.jpg',
     emblemType: 'dragon',
     tauntIntro: 'เตรียมลับสมองคิดเลขไวให้พร้อม ฟันเฟืองของข้าไม่เคยพลาด!',
     tauntVictory: 'พลังคณิตศาสตร์ของเจ้าแม่นยำกว่าฟันเฟืองของข้าเสียอีก!',
@@ -237,7 +237,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 130,
     accentHex: '#059669',
     badgeColorClass: 'text-emerald-700',
-    imageSrc: '/src/assets/images/arena_boss_science_1797720606060.jpg',
+    imageSrc: 'https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/arena_boss_science_1797720606060.jpg',
     emblemType: 'octopus',
     tauntIntro: 'ระวังน้ำยาวิทยาศาสตร์สูตรลับของข้าให้ดีนะนักสำรวจน้อย!',
     tauntVictory: 'สมองนักวิทย์ตัวจริง! เจ้าไขปริศนาห้องทดลองได้ครบทุกข้อ!',
