@@ -132,20 +132,10 @@ export default defineConfig(() => {
                 },
               },
             },
-            {
-              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/gh\/imm2tech\/m1test@[^/]+\/src\/assets\/images\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'smart-m1-offline-media-v1',
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
+            // Game arena images load from jsDelivr CDN (saves Render
+            // bandwidth). No SW runtime cache for them: cross-origin
+            // CacheFirst opaque responses broke image rendering in
+            // production; the CDN HTTP cache (7 days) covers reuse.
           ],
         },
         devOptions: {
