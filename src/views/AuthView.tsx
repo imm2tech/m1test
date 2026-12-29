@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   ShieldCheck,
-  LogIn,
+  Eye, EyeOff, LogIn,
   UserPlus,
   KeyRound,
   AlertTriangle,
@@ -83,6 +83,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // Login form
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   // Remember-me is opt-in: unchecked by default so a shared/family
   // computer does not silently keep a 30-day session.
   const [rememberMe, setRememberMe] = useState(false);
@@ -456,15 +457,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">รหัสผ่าน</label>
-                  <input
-                    required
-                    type="password"
-                    autoComplete="current-password"
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
-                  />
+                  <div className="relative">
+                    <input
+                      required
+                      type={showLoginPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 pr-11 text-sm outline-none focus:border-[#0F4C81]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPassword((v) => !v)}
+                      aria-label={showLoginPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                      className="absolute right-1 top-1/2 mt-0.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
