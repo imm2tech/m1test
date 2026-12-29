@@ -2,13 +2,21 @@ import { AppDatabase, BackupSnapshot, CloudProvisionState } from '../types/exam'
 import { CloudUserMetadataPayload } from '../types/auth';
 import { buildSourceCodeZipBlob } from './gasPackageBuilder';
 import {
-  ScopeInspectionResult,
   WORKSPACE_SCOPES,
-  WorkspaceScope,
-  clearCachedAccessToken,
   inspectAccessTokenScopes,
   redactSensitiveTokens,
-} from './googleAuth';
+} from './googleWorkspaceScopes';
+import type {
+  ScopeInspectionResult,
+  WorkspaceScope,
+} from './googleWorkspaceScopes';
+
+// โทเค็นแคชอยู่ใน googleAuth (โหลด lazy เฉพาะแอดมิน) ล้างผ่าน dynamic import
+function clearCachedAccessToken(): void {
+  void import('./googleAuth')
+    .then((m) => m.clearCachedAccessToken())
+    .catch(() => undefined);
+}
 
 const DRIVE_FOLDER_NAME = 'SMART_M1_EXAM_MASTER_V2.0';
 const SPREADSHEET_NAME = 'SMART_M1_EXAM_MASTER_V2_DB';

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Client } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
+import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
 import {
   getTursoUser,
   isUsernameTaken,
@@ -15,6 +16,7 @@ import {
   sha256Hex,
   timingSafeStringEqual,
   validateEmail,
+  validatePasswordForRole,
   validatePasswordStrength,
   validateUsername,
   verifyPassword,
@@ -222,8 +224,28 @@ export interface LoginResult {
 }
 
 // Precomputed dummy credential so unknown-user logins pay the same
-// scrypt cost as wrong-password logins (no timing enumeration).
-const DUMMY_CREDENTIAL = hashPassword('dummy-password-for-timing-equalization');
+// scrypt cost as wrong-password logins (no timing enumeration). The
+// hash/salt pair is a throwaway value in the normal stored format,
+// embedded so module load never runs scrypt.
+const DUMMY_CREDENTIAL = {
+  hash: '6f79c5b522bf79fd79d66fc98ce0d92ae128eba1a8a77bb9b88fd991d28f40a3dae878b3070e4a73f93c9149b11981af70a87ed30ac395121b68e133a46dd93f',
+  salt: '5a68f5063741b3dd87a382648e6bde71',
+};
+
+/**
+ * Resolves a login identifier (username or email) to the account id,
+ * so rate limiting can key on the account itself instead of letting
+ * username and email attempts count in separate buckets. Returns
+ * null when no account matches.
+ */
+export async function resolveLoginAccountId(
+  identifier: string,
+  db: Client = getTursoClient()
+): Promise<string | null> {
+  await ensureTursoSchema(db);
+  const row = await findUserRowByIdentifier(identifier, db);
+  return row ? String(row.uid) : null;
+}
 
 export async function loginWithPassword(
   identifier: string,
@@ -236,7 +258,7 @@ export async function loginWithPassword(
   const row = await findUserRowByIdentifier(identifier, db);
   // Same generic error (and same scrypt cost) for unknown user / wrong password.
   if (!row) {
-    verifyPassword(String(password || ''), DUMMY_CREDENTIAL.hash, DUMMY_CREDENTIAL.salt);
+    await verifyPassword(String(password || ''), DUMMY_CREDENTIAL.hash, DUMMY_CREDENTIAL.salt);
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
   }
   const hash = typeof row.password_hash === 'string' ? row.password_hash : '';
@@ -246,7 +268,7 @@ export async function loginWithPassword(
       'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่านในระบบใหม่ กรุณาให้ผู้ดูแลระบบตั้งรหัสผ่านให้ก่อน (เจ้าของระบบใช้รหัสตั้งค่าครั้งแรก)'
     );
   }
-  if (!verifyPassword(String(password || ''), hash, salt)) {
+  if (!(await verifyPassword(String(password || ''), hash, salt))) {
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
   }
   const user = rowToUser(row);
@@ -299,14 +321,21 @@ export async function registerWithPassword(
   if (role === 'STUDENT' && !payload.parentalConsentAccepted) {
     throw new Error('กรุณายืนยันความยินยอมจากผู้ปกครองก่อนสมัครบัญชีนักเรียน');
   }
+  // One generic duplicate message for username AND email: telling the
+  // caller which one collided lets anyone enumerate registered
+  // usernames/emails one guess at a time.
+  const duplicateError = () =>
+    new Error(
+      'สมัครบัญชีไม่สำเร็จ ชื่อผู้ใช้หรืออีเมลนี้อาจถูกใช้แล้วหรือข้อมูลไม่ถูกต้อง กรุณาตรวจสอบและลองใหม่อีกครั้ง'
+    );
   if (await isUsernameTaken(username, null, db)) {
-    throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+    throw duplicateError();
   }
   const emailTaken = await db.execute({
     sql: 'SELECT uid FROM users WHERE lower(email) = ? LIMIT 1',
     args: [email],
   });
-  if (emailTaken.rows[0]) throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบแทน');
+  if (emailTaken.rows[0]) throw duplicateError();
   const uid = `usr_${crypto.randomUUID()}`;
   const displayName =
     String(payload.displayName || username).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) ||
@@ -326,7 +355,7 @@ export async function registerWithPassword(
             : shifted.getUTCFullYear() - 1;
         })()
       : null;
-  const { hash, salt } = hashPassword(payload.password);
+  const { hash, salt } = await hashPassword(payload.password);
   const now = nowIso();
   try {
     await db.execute({
@@ -351,7 +380,7 @@ export async function registerWithPassword(
     });
   } catch (err) {
     if (/unique constraint/i.test(err instanceof Error ? err.message : '')) {
-      throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+      throw duplicateError();
     }
     throw err;
   }
@@ -385,9 +414,17 @@ export async function setUserPassword(
   db: Client = getTursoClient()
 ): Promise<void> {
   await ensureTursoSchema(db);
-  const passwordError = validatePasswordStrength(newPassword || '');
+  // Privileged accounts get the stricter policy (10+ chars, no common
+  // passwords); students/parents keep the 6-character minimum. The
+  // role is read from the account itself, never from the caller.
+  const roleRow = await db.execute({
+    sql: 'SELECT role FROM users WHERE uid = ?',
+    args: [uid],
+  });
+  const targetRole = String(roleRow.rows[0]?.role || '');
+  const passwordError = validatePasswordForRole(newPassword || '', targetRole);
   if (passwordError) throw new Error(passwordError);
-  const { hash, salt } = hashPassword(newPassword);
+  const { hash, salt } = await hashPassword(newPassword);
   const now = nowIso();
   await db.execute({
     sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
@@ -410,8 +447,11 @@ export async function claimOwnerPassword(
 ): Promise<LoginResult> {
   await ensureTursoSchema(db);
   const expected = (process.env.OWNER_SETUP_CODE || '').trim();
-  if (!expected) {
-    throw new Error('ยังไม่ได้ตั้งค่า OWNER_SETUP_CODE บนเซิร์ฟเวอร์ กรุณาตั้งค่าก่อนตั้งรหัสผ่านครั้งแรก');
+  if (!expected || !getDeploymentOwnerEmail()) {
+    // Closed unless BOTH the one-time setup code and the deployment
+    // owner email are configured. There is no hard-coded owner
+    // fallback any more.
+    throw new Error('ยังไม่ได้ตั้งค่า OWNER_SETUP_CODE และ DEPLOYMENT_OWNER_EMAIL บนเซิร์ฟเวอร์ กรุณาตั้งค่าก่อนตั้งรหัสผ่านครั้งแรก');
   }
   if (!setupCode || !timingSafeStringEqual(String(setupCode).trim(), expected)) {
     throw new Error('รหัสตั้งค่าครั้งแรกไม่ถูกต้อง');
@@ -419,7 +459,11 @@ export async function claimOwnerPassword(
   const row = await findUserRowByIdentifier(identifier, db);
   if (!row) throw new Error('ไม่พบบัญชีเจ้าของระบบ');
   const user = rowToUser(row);
-  if (user.role !== 'SUPER_ADMIN' || user.status !== 'ACTIVE') {
+  if (
+    user.role !== 'SUPER_ADMIN' ||
+    user.status !== 'ACTIVE' ||
+    !isDeploymentOwnerEmail(user.email)
+  ) {
     throw new Error('อนุญาตเฉพาะบัญชีเจ้าของระบบ (SUPER_ADMIN) เท่านั้น');
   }
   if (typeof row.password_hash === 'string' && row.password_hash) {
@@ -427,7 +471,8 @@ export async function claimOwnerPassword(
   }
   await setUserPassword(user.id, newPassword, db);
   await writeAudit(db, user.id, user.role, 'OWNER_PASSWORD_CLAIMED', user.id, 'Owner set first own password');
-  return loginWithPassword(identifier, newPassword, true, db);
+  // Short session by default; remember-me is an explicit opt-in.
+  return loginWithPassword(identifier, newPassword, false, db);
 }
 
 export async function userHasPassword(

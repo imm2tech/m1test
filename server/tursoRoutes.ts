@@ -1,4 +1,5 @@
 import express from 'express';
+import type { DatabaseSync } from 'node:sqlite';
 import type { NextFunction, Request, Response, Router } from 'express';
 import {
   adminListActiveSessions,
@@ -6,6 +7,7 @@ import {
   claimOwnerPassword,
   loginWithPassword,
   registerWithPassword,
+  resolveLoginAccountId,
   resolveSessionUser,
   revokeAllSessions,
   revokeSession,
@@ -70,7 +72,16 @@ import {
   handleFunLabIntegrityEvent,
   handleFunLabIntegrityHeartbeat,
 } from './funLabIntegrity.ts';
-import { getSecondaryAdminPermissionsFromTurso } from './secondaryAdminService.ts';
+import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
+import {
+  clearRateLimit,
+  peekRateLimit,
+  peekRateLimits,
+  recordRateLimitHit,
+  recordRateLimitHits,
+} from './rateLimiter.ts';
+import type { RateLimitDecision, RateLimitRule } from './rateLimiter.ts';
+import { isClientSafeMessage, publicErrorMessage, serverErrorMessage } from './publicError.ts';
 import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import {
   clearGameArenaRun,
@@ -95,6 +106,8 @@ interface TursoRequest extends Request {
 export interface TursoRouterOptions {
   // Kept for call-site compatibility; phase 3 ignores Firebase options.
   googleTokenVerifier?: unknown;
+  /** Local SQLite handle, used only to cross-check secondary-admin records. */
+  db: DatabaseSync;
 }
 
 function bearerToken(req: Request): string {
@@ -111,7 +124,9 @@ function setSessionCookie(
   res: Response,
   token: string,
   expiresAt: string,
-  rememberMe = true
+  // Remember-me is an explicit opt-in: a missing flag means a short
+  // browser-session cookie, never a silent 30-day session.
+  rememberMe = false
 ): void {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   // rememberMe=false must be a browser-session cookie: a persistent
@@ -130,9 +145,9 @@ function clearSessionCookie(res: Response): void {
   res.setHeader('Set-Cookie', `smart_m1_sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
 }
 
-export function createTursoRouter(options: TursoRouterOptions = {}): Router {
+export function createTursoRouter(options: TursoRouterOptions): Router {
   const router = express.Router();
-  void options;
+  const db = options.db;
 
   const clientIp = (req: TursoRequest): string =>
     // trust proxy = 1 (server.ts): req.ip is proxy-vouched. The first
@@ -151,7 +166,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       req.tursoUser = user;
       return next();
     } catch (err) {
-      return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
+      return res.status(503).json({ error: serverErrorMessage(err, 'ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง') });
     }
   };
 
@@ -165,7 +180,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       req.tursoUser = user;
       return next();
     } catch (err) {
-      return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
+      return res.status(503).json({ error: serverErrorMessage(err, 'ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง') });
     }
   };
 
@@ -178,7 +193,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       req.tursoUser = user;
       return next();
     } catch (err) {
-      return res.status(503).json({ error: err instanceof Error ? err.message : 'Turso unavailable' });
+      return res.status(503).json({ error: serverErrorMessage(err, 'ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง') });
     }
   };
 
@@ -193,18 +208,13 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     async (req: TursoRequest, res: Response, next: NextFunction) => {
       const user = req.tursoUser;
       if (!user) return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
-      if (user.role === 'SUPER_ADMIN') return next();
-      try {
-        const perms = await getSecondaryAdminPermissionsFromTurso(user.id);
-        if (perms && !perms[key]) {
-          return res
-            .status(403)
-            .json({ error: 'บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ส่วนนี้จากแอดมินหลัก' });
-        }
-        return next();
-      } catch {
-        return next();
+      // Fail-closed: a Turso lookup failure denies the ADMIN (503) instead
+      // of silently dropping restrictions saved by the SUPER_ADMIN.
+      const check = await checkAdminPermissionAsync(db, user, key);
+      if (!check.allowed) {
+        return res.status(check.status).json({ error: check.error });
       }
+      return next();
     };
 
   const handle =
@@ -214,6 +224,15 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         await fn(req, res);
       } catch (err) {
         const status = (err as { status?: number })?.status;
+        if (status === 429) {
+          const retryAfterSeconds =
+            (err as { retryAfterSeconds?: number })?.retryAfterSeconds || 2;
+          res.setHeader('Retry-After', String(retryAfterSeconds));
+          return res.status(429).json({
+            error: err instanceof Error ? err.message : 'คำขอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่',
+            retryAfterSeconds,
+          });
+        }
         if (status === 409) {
           return res.status(409).json({
             error: 'VERSION_CONFLICT',
@@ -224,7 +243,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         if (/unique constraint/i.test(rawMessage)) {
           return res
             .status(409)
-            .json({ error: 'ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น' });
+            .json({
+              error:
+                'สมัครบัญชีไม่สำเร็จ ชื่อผู้ใช้หรืออีเมลนี้อาจถูกใช้แล้วหรือข้อมูลไม่ถูกต้อง กรุณาตรวจสอบและลองใหม่อีกครั้ง',
+            });
         }
         const message = rawMessage;
         const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง|รหัสผ่านเดิมไม่ถูกต้อง/.test(message)
@@ -238,75 +260,142 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
                 : /กรุณา|ต้องมี|ต้องไม่|ไม่ถูกต้อง|รูปแบบ|ระดับชั้น|สถานะบัญชี|บทบาท|ชื่อแสดงผล|ข้อมูลบัญชี|venueId/.test(message)
                   ? 400
                   : 500;
+        // 5xx and anything that looks like a raw DB/driver error is
+        // logged here and answered with a generic Thai message;
+        // intended Thai domain errors keep their wording.
+        if (code >= 500 || !isClientSafeMessage(message)) {
+          return res.status(code >= 500 ? code : 400).json({
+            error: serverErrorMessage(
+              err,
+              code >= 500
+                ? 'เกิดข้อผิดพลาดภายในระบบ กรุณาลองใหม่อีกครั้ง'
+                : 'คำขอไม่ถูกต้อง กรุณาตรวจสอบข้อมูลแล้วลองใหม่อีกครั้ง'
+            ),
+          });
+        }
         return res.status(code).json({ error: message });
       }
     };
 
 
-  // Family-friendly login limiter: count only FAILED attempts, keyed by
-  // username+IP so one person's typos never lock out the other person on
-  // the same home IP. 10 failures within 5 minutes locks that
-  // username+IP for 2 minutes; a successful login clears the counter.
-  const LOGIN_FAIL_LIMIT = 10;
-  const LOGIN_FAIL_WINDOW_MS = 5 * 60_000;
-  const LOGIN_LOCK_MS = 2 * 60_000;
-  interface LoginFailBucket { failures: number[]; lockedUntil: number }
-  const loginFailures = new Map<string, LoginFailBucket>();
+  /* ===== Durable rate limiting (Turso-backed, see rateLimiter.ts) =====
+   * Only FAILED credential attempts count, so a family/school sharing
+   * one IP is not punished for successful logins. Login is limited on
+   * three dimensions at once, all of which must pass:
+   *  - IP+account pair: 10 failures / 5 min, lock 2 min (the original
+   *    family-friendly behaviour: one person's typos never lock out
+   *    another person on the same home IP).
+   *  - Account alone: 20 failures / 10 min, lock 2 min. The identifier
+   *    is resolved to the account id first, so username and email
+   *    attempts share one bucket and rotating IPs no longer resets
+   *    the budget. The lock is deliberately short and a successful
+   *    login clears it, so an outsider can at worst pause a victim
+   *    for 2 minutes at a time, never lock them out permanently.
+   *  - IP alone: 100 failures / 5 min, lock 2 min, against credential
+   *    stuffing across many accounts. The ceiling is high because a
+   *    whole classroom may share one school IP at the start of a lesson.
+   */
+  const LOGIN_PAIR_RULE: RateLimitRule = { limit: 10, windowMs: 5 * 60_000, lockMs: 2 * 60_000 };
+  const LOGIN_ACCOUNT_RULE: RateLimitRule = { limit: 20, windowMs: 10 * 60_000, lockMs: 2 * 60_000 };
+  const LOGIN_IP_RULE: RateLimitRule = { limit: 100, windowMs: 5 * 60_000, lockMs: 2 * 60_000 };
 
-  const loginKey = (req: TursoRequest, identifier: string): string =>
-    `${clientIp(req)}:${String(identifier || '').trim().toLowerCase()}`;
-
-  const sendLoginLocked = (res: Response, lockedUntil: number): void => {
-    const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+  const sendTooMany = (res: Response, retryAfterSeconds: number, message: string): void => {
     const minutes = Math.floor(retryAfterSeconds / 60);
     const seconds = retryAfterSeconds % 60;
     const waitText = minutes > 0 ? `${minutes} นาที ${seconds} วินาที` : `${seconds} วินาที`;
     res.setHeader('Retry-After', String(retryAfterSeconds));
     res.status(429).json({
-      error: `พยายามเข้าสู่ระบบผิดหลายครั้ง กรุณารออีก ${waitText}แล้วลองใหม่`,
+      error: `${message} กรุณารออีก ${waitText}แล้วลองใหม่`,
       retryAfterSeconds,
     });
   };
 
-  // Returns false (and responds 429) when this username+IP is locked.
-  const checkLoginLock = (req: TursoRequest, res: Response, identifier: string): boolean => {
-    const bucket = loginFailures.get(loginKey(req, identifier));
-    if (bucket && bucket.lockedUntil > Date.now()) {
-      sendLoginLocked(res, bucket.lockedUntil);
+  const sendLoginLocked = (res: Response, retryAfterSeconds: number): void =>
+    sendTooMany(res, retryAfterSeconds, 'พยายามเข้าสู่ระบบผิดหลายครั้ง');
+
+  type BucketSpec = { bucket: string; rule: RateLimitRule };
+
+  const loginBuckets = async (
+    req: TursoRequest,
+    identifier: string
+  ): Promise<{ buckets: BucketSpec[]; accountBucket: string; pairBucket: string }> => {
+    const ip = clientIp(req);
+    const uid = await resolveLoginAccountId(identifier).catch(() => null);
+    const accountKey = uid
+      ? `uid:${uid}`
+      : `id:${String(identifier || '').trim().toLowerCase().slice(0, 120)}`;
+    const accountBucket = `login:account:${accountKey}`;
+    const pairBucket = `login:pair:${ip}:${accountKey}`;
+    return {
+      accountBucket,
+      pairBucket,
+      buckets: [
+        { bucket: pairBucket, rule: LOGIN_PAIR_RULE },
+        { bucket: accountBucket, rule: LOGIN_ACCOUNT_RULE },
+        { bucket: `login:ip:${ip}`, rule: LOGIN_IP_RULE },
+      ],
+    };
+  };
+
+  // Returns false (and responds 429) when any login bucket is locked.
+  const checkLoginLock = async (
+    res: Response,
+    buckets: BucketSpec[]
+  ): Promise<boolean> => {
+    const decision = await peekRateLimits(buckets);
+    if (!decision.allowed) {
+      sendLoginLocked(res, decision.retryAfterSeconds);
       return false;
     }
     return true;
   };
 
-  // Records one failed attempt. Returns true when this failure just
-  // triggered the lock (caller should respond 429 instead of 401).
-  const recordLoginFailure = (req: TursoRequest, res: Response, identifier: string): boolean => {
-    const key = loginKey(req, identifier);
-    const now = Date.now();
-    const bucket = loginFailures.get(key) || { failures: [], lockedUntil: 0 };
-    bucket.failures = bucket.failures.filter((ts) => now - ts < LOGIN_FAIL_WINDOW_MS);
-    bucket.failures.push(now);
-    if (bucket.failures.length >= LOGIN_FAIL_LIMIT) {
-      bucket.lockedUntil = now + LOGIN_LOCK_MS;
-      bucket.failures = [];
-      loginFailures.set(key, bucket);
-      sendLoginLocked(res, bucket.lockedUntil);
+  // Records one failed attempt on every bucket. Returns true when this
+  // failure triggered a lock (caller responds 429 instead of 401).
+  const recordLoginFailure = async (
+    res: Response,
+    buckets: BucketSpec[]
+  ): Promise<boolean> => {
+    const decision = await recordRateLimitHits(buckets);
+    if (!decision.allowed) {
+      sendLoginLocked(res, decision.retryAfterSeconds);
       return true;
-    }
-    loginFailures.set(key, bucket);
-    // Opportunistic prune so the map cannot grow unbounded.
-    if (loginFailures.size > 1000) {
-      for (const [k, v] of loginFailures) {
-        if (v.lockedUntil <= now && v.failures.every((ts) => now - ts >= LOGIN_FAIL_WINDOW_MS)) {
-          loginFailures.delete(k);
-        }
-      }
     }
     return false;
   };
 
-  const clearLoginFailures = (req: TursoRequest, identifier: string): void => {
-    loginFailures.delete(loginKey(req, identifier));
+  // Successful login clears the account and pair counters. The IP
+  // bucket keeps its failure history so one success cannot launder a
+  // credential-stuffing run from the same address.
+  const clearLoginFailures = async (accountBucket: string, pairBucket: string): Promise<void> => {
+    await Promise.all([clearRateLimit(accountBucket), clearRateLimit(pairBucket)]);
+  };
+
+  /** Single-bucket failure limiter helper for the endpoints below. */
+  const failureBucket = async (
+    res: Response,
+    bucket: string,
+    rule: RateLimitRule,
+    message: string
+  ): Promise<{
+    locked: boolean;
+    recordFailure: () => Promise<boolean>;
+    clear: () => Promise<void>;
+  }> => {
+    const decision: RateLimitDecision = await peekRateLimit(bucket, rule);
+    if (!decision.allowed) sendTooMany(res, decision.retryAfterSeconds, message);
+    return {
+      locked: !decision.allowed,
+      recordFailure: async () => {
+        const after = await recordRateLimitHit(bucket, rule);
+        if (!after.allowed) {
+          sendTooMany(res, after.retryAfterSeconds, message);
+          return true;
+        }
+        return false;
+      },
+      clear: () => clearRateLimit(bucket),
+    };
   };
 
   const isCredentialFailure = (err: unknown): boolean =>
@@ -314,42 +403,46 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/auth/login', handle(async (req, res) => {
     const identifier = String(req.body?.identifier || '');
-    if (!checkLoginLock(req, res, identifier)) return;
+    const { buckets, accountBucket, pairBucket } = await loginBuckets(req, identifier);
+    if (!(await checkLoginLock(res, buckets))) return;
     let result;
     try {
       result = await loginWithPassword(
         identifier,
         String(req.body?.password || ''),
-        req.body?.rememberMe !== false,
+        req.body?.rememberMe === true,
         undefined,
         { userAgent: String(req.headers['user-agent'] || ''), ipAddress: clientIp(req) }
       );
     } catch (err) {
-      if (isCredentialFailure(err) && recordLoginFailure(req, res, identifier)) return;
+      if (isCredentialFailure(err) && (await recordLoginFailure(res, buckets))) return;
       throw err;
     }
-    clearLoginFailures(req, identifier);
-    setSessionCookie(res, result.token, result.expiresAt, req.body?.rememberMe !== false);
+    await clearLoginFailures(accountBucket, pairBucket);
+    setSessionCookie(res, result.token, result.expiresAt, req.body?.rememberMe === true);
     res.json(result);
   }));
 
-  // Registration keeps its own generous per-IP attempt cap so it can
-  // never consume or trigger the login lock.
-  const registerHits = new Map<string, number[]>();
+  // Registration keeps its own generous per-IP attempt cap (20 per
+  // 10 minutes, as before) so it can never consume or trigger the
+  // login lock. Attempt caps pass limit = max + 1 (see rateLimiter).
   router.post('/auth/register', handle(async (req, res) => {
-    const ip = clientIp(req);
-    const now = Date.now();
-    const hits = (registerHits.get(ip) || []).filter((ts) => now - ts < 10 * 60_000);
-    if (hits.length >= 20) {
-      return res.status(429).json({ error: 'สมัครสมาชิกบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+    const decision = await recordRateLimitHit(`register:ip:${clientIp(req)}`, {
+      limit: 21,
+      windowMs: 10 * 60_000,
+    });
+    if (!decision.allowed) {
+      return sendTooMany(res, decision.retryAfterSeconds, 'สมัครสมาชิกบ่อยเกินไป');
     }
-    hits.push(now); registerHits.set(ip, hits);
     res.json(await registerWithPassword(req.body || {}));
   }));
 
   router.post('/auth/claim-owner-password', handle(async (req, res) => {
     const identifier = String(req.body?.identifier || '');
-    if (!checkLoginLock(req, res, identifier)) return;
+    // Same buckets as login: guessing the one-time setup code burns
+    // the same budget as guessing the owner's password.
+    const { buckets, accountBucket, pairBucket } = await loginBuckets(req, identifier);
+    if (!(await checkLoginLock(res, buckets))) return;
     let result;
     try {
       result = await claimOwnerPassword(
@@ -358,11 +451,11 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         String(req.body?.newPassword || '')
       );
     } catch (err) {
-      if (isCredentialFailure(err) && recordLoginFailure(req, res, identifier)) return;
+      if (isCredentialFailure(err) && (await recordLoginFailure(res, buckets))) return;
       throw err;
     }
-    clearLoginFailures(req, identifier);
-    setSessionCookie(res, result.token, result.expiresAt);
+    await clearLoginFailures(accountBucket, pairBucket);
+    setSessionCookie(res, result.token, result.expiresAt, false);
     res.json(result);
   }));
 
@@ -392,13 +485,18 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       throw new Error('กรุณากรอกรหัสผ่านเดิมเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่าน');
     }
     if (current) {
-      const key = `set-password:${user.id}`;
-      if (!checkLoginLock(req, res, key)) return;
+      const limiter = await failureBucket(
+        res,
+        `set-password:user:${user.id}`,
+        LOGIN_PAIR_RULE,
+        'พยายามยืนยันรหัสผ่านเดิมผิดหลายครั้ง'
+      );
+      if (limiter.locked) return;
       if (!(await verifyUserPassword(user.id, current))) {
-        if (recordLoginFailure(req, res, key)) return;
+        if (await limiter.recordFailure()) return;
         throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
       }
-      clearLoginFailures(req, key);
+      await limiter.clear();
     }
     await setUserPassword(user.id, String(req.body?.newPassword || ''));
     clearSessionCookie(res);
@@ -527,15 +625,20 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     // Same failed-attempt limiter as login: this single shared code
     // unlocks offline mode and (as the pack key) the answer vault, so
     // unauthenticated guessing must not be unlimited.
-    const key = 'offline-access-code';
-    if (!checkLoginLock(req, res, key)) return;
+    const limiter = await failureBucket(
+      res,
+      `offline-access:ip:${clientIp(req)}`,
+      LOGIN_PAIR_RULE,
+      'พยายามใส่รหัสออฟไลน์ผิดหลายครั้ง'
+    );
+    if (limiter.locked) return;
     const result = await verifyOfflineAccessCode(String(req.body?.code || ''));
     if (result === 'not_configured') return res.status(404).json({ error: 'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน', configured: false });
     if (result !== 'ok') {
-      if (recordLoginFailure(req, res, key)) return;
+      if (await limiter.recordFailure()) return;
       return res.status(401).json({ error: 'รหัสออฟไลน์ไม่ถูกต้อง', configured: true });
     }
-    clearLoginFailures(req, key);
+    await limiter.clear();
     res.json({ ok: true, configured: true });
   }));
   router.post('/admin/offline-access-code', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (req, res) => {
@@ -600,7 +703,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   /* ===== Fun Lab integrity (เกณฑ์เดียวกับข้อสอบหลัก บันทึกลง integrity_events) ===== */
 
   router.post('/fun-lab/integrity-event', requireFirebase, requireActiveUser, handle(async (req, res) => {
-    const result = await handleFunLabIntegrityEvent(req.tursoUser!.id, req.body || {});
+    const result = await handleFunLabIntegrityEvent(req.tursoUser!.id, req.body || {}, req.tursoUser!.role);
     res.json({
       ok: result.ok,
       cancelled: result.cancel,
@@ -615,6 +718,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       context: req.body?.context,
       instanceId: req.body?.instanceId,
       counts: req.body?.counts,
+      role: req.tursoUser!.role,
     });
     res.json({
       ok: result.ok,
@@ -627,13 +731,13 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     });
   }));
 
-  router.get('/admin/integrity-events', requireFirebase, requireAdmin, handle(async (_req, res) => {
+  router.get('/admin/integrity-events', requireFirebase, requireAdmin, requirePermission('canManageLiveControl'), handle(async (_req, res) => {
     res.json({ events: await listIntegrityEvents(100) });
   }));
 
   /* ==================== PHASE 2 ADMIN ==================== */
 
-  router.get('/admin/sessions', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.get('/admin/sessions', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     const sessions = await adminListActiveSessions();
     res.json({ sessions, currentUserId: req.tursoUser!.id, currentSessionId: verifySessionTokenSignature(req.sessionToken || '')?.sid || '' });
   }));
@@ -650,7 +754,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json({ ok: true, revokedCount });
   }));
 
-  router.get('/admin/users', requireFirebase, requireAdmin, handle(async (_req, res) => {
+  router.get('/admin/users', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (_req, res) => {
     res.json(await adminListUsers());
   }));
 
@@ -694,15 +798,15 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminSetUserEmail(req.tursoUser!, req.params.uid, req.body?.email));
   }));
 
-  router.get('/admin/audit-logs', requireFirebase, requireAdmin, handle(async (_req, res) => {
+  router.get('/admin/audit-logs', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (_req, res) => {
     res.json(await adminGetAuditLogs());
   }));
 
-  router.get('/admin/security-summary', requireFirebase, requireAdmin, handle(async (_req, res) => {
+  router.get('/admin/security-summary', requireFirebase, requireAdmin, requirePermission('canManageGovernance'), handle(async (_req, res) => {
     res.json(await adminGetSecuritySummary());
   }));
 
-  router.get('/admin/parent-links', requireFirebase, requireAdmin, handle(async (_req, res) => {
+  router.get('/admin/parent-links', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (_req, res) => {
     res.json(await adminListParentLinks());
   }));
 
@@ -710,12 +814,14 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await adminSetParentLinkStatus(req.tursoUser!, req.params.linkId, req.body?.status));
   }));
 
-  router.get('/admin/students/:uid/insight', requireFirebase, requireAdmin, handle(async (req, res) => {
+  router.get('/admin/students/:uid/insight', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminGetStudentInsight(req.params.uid));
   }));
 
   router.get('/shared-questions', requireFirebase, requireActiveUser, handle(async (req, res) => {
-    const includePending = isAdminRole(req.tursoUser?.role);
+    const includePending =
+      isAdminRole(req.tursoUser?.role) &&
+      (await checkAdminPermissionAsync(db, req.tursoUser!, 'canManageQuestions')).allowed;
     res.json(await listSharedQuestions(includePending));
   }));
 
@@ -745,13 +851,53 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   /* ===== Parent links + own account (final migration sweep) ===== */
   router.post('/parent/invite-code', requireFirebase, requireActiveUser, handle(async (req, res) => {
+    // Cap code creation per student (10/hour). Creating a new code
+    // also revokes the student's previous unused codes, so a flood
+    // of live codes can never accumulate.
+    const decision = await recordRateLimitHit(
+      `parent-invite-create:user:${req.tursoUser!.id}`,
+      { limit: 11, windowMs: 60 * 60_000 }
+    );
+    if (!decision.allowed) {
+      return sendTooMany(res, decision.retryAfterSeconds, 'สร้างรหัสเชิญผู้ปกครองบ่อยเกินไป');
+    }
     res.json(await createStudentInviteCode(req.tursoUser!));
   }));
   router.get('/parent/student-links', requireFirebase, requireActiveUser, handle(async (req, res) => {
     res.json(await getStudentLinks(req.tursoUser!));
   }));
   router.post('/parent/link', requireFirebase, requireActiveUser, handle(async (req, res) => {
-    res.json(await linkParentWithCode(req.tursoUser!, String(req.body?.code || '')));
+    // Redeeming a code is a credential guess: limit failures per
+    // parent account (10/10 min, lock 5 min) and per IP (30/10 min,
+    // lock 5 min, generous for a shared home/school address).
+    const buckets: BucketSpec[] = [
+      {
+        bucket: `parent-link:user:${req.tursoUser!.id}`,
+        rule: { limit: 10, windowMs: 10 * 60_000, lockMs: 5 * 60_000 },
+      },
+      {
+        bucket: `parent-link:ip:${clientIp(req)}`,
+        rule: { limit: 30, windowMs: 10 * 60_000, lockMs: 5 * 60_000 },
+      },
+    ];
+    const peek = await peekRateLimits(buckets);
+    if (!peek.allowed) {
+      return sendTooMany(res, peek.retryAfterSeconds, 'พยายามเชื่อมบัญชีด้วยรหัสเชิญผิดหลายครั้ง');
+    }
+    try {
+      const result = await linkParentWithCode(req.tursoUser!, String(req.body?.code || ''));
+      await clearRateLimit(buckets[0].bucket);
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (/รหัสเชิญ/.test(message)) {
+        const after = await recordRateLimitHits(buckets);
+        if (!after.allowed) {
+          return sendTooMany(res, after.retryAfterSeconds, 'พยายามเชื่อมบัญชีด้วยรหัสเชิญผิดหลายครั้ง');
+        }
+      }
+      throw err;
+    }
   }));
   router.get('/parent/children', requireFirebase, requireActiveUser, handle(async (req, res) => {
     res.json(await getParentChildren(req.tursoUser!));
@@ -766,7 +912,22 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     res.json(await exportMyAccountData(req.tursoUser!));
   }));
   router.post('/account/delete', requireFirebase, requireActiveUser, handle(async (req, res) => {
-    res.json(await deleteMyAccount(req.tursoUser!, req.body || {}));
+    // Wrong-password guesses against this destructive endpoint are
+    // limited per account: 5 failures / 10 min locks for 5 minutes.
+    const limiter = await failureBucket(
+      res,
+      `account-delete:user:${req.tursoUser!.id}`,
+      { limit: 5, windowMs: 10 * 60_000, lockMs: 5 * 60_000 },
+      'พยายามยืนยันรหัสผ่านเพื่อลบบัญชีผิดหลายครั้ง'
+    );
+    if (limiter.locked) return;
+    try {
+      res.json(await deleteMyAccount(req.tursoUser!, req.body || {}));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (/รหัสผ่านไม่ถูกต้อง/.test(message) && (await limiter.recordFailure())) return;
+      throw err;
+    }
   }));
 
   /* ===== Game Arena profile + in-progress run on Turso ===== */

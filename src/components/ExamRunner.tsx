@@ -92,12 +92,20 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../lib/antiGuessingGuard';
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
-import { INTEGRITY_LIMITS, evaluateIntegrity, minReadingSec } from '../lib/integrityPolicy';
+import {
+  INTEGRITY_LIMITS,
+  evaluateIntegrity,
+  minReadingSec,
+  isIntegrityAdminRole,
+  shouldWarnBeforeUnloadOnLastRefresh,
+} from '../lib/integrityPolicy';
 import { heartbeatSecureExamSession } from '../lib/secureExamClient';
 import { diagnoseExamSession } from '../lib/progressDiagnosisEngine';
 
 interface ExamRunnerProps {
   session: ExamSession;
+  /** role จาก session เซิร์ฟเวอร์ (authUser) ใช้ยกเว้นการนับรีเฟรชสำหรับแอดมิน */
+  userRole?: string;
   questionMap: Map<string, Question>;
   isSubmitting?: boolean;
   onUpdateSession: (updated: ExamSession) => void;
@@ -151,6 +159,7 @@ const MAX_STRICT_VIOLATIONS = 3; // Auto-lock & auto-submit after 3 tab-switch /
 
 export const ExamRunner: React.FC<ExamRunnerProps> = ({
   session,
+  userRole,
   questionMap,
   isSubmitting = false,
   onUpdateSession,
@@ -199,7 +208,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   );
   const choiceClickTimesRef = useRef<number[]>([]);
   const rapidStreakRef = useRef<number>(0);
-  const integrityEnforced = secureMode || session.mode === 'daily_pretest';
+  const integrityAdminExempt = isIntegrityAdminRole(userRole);
+  const integrityEnforced = (secureMode || session.mode === 'daily_pretest') && !integrityAdminExempt;
   const [rapidGuessStreak, setRapidGuessStreak] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   // Daily Pretest เป็นกิจวัตรทุกวัน ข้ามหน้ากติกาให้กดครั้งเดียวเริ่มเลย (โหมดมาตรฐาน log_only)
@@ -379,6 +389,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       alertText: string | null,
       opts?: { detail?: string; durationAwaySec?: number; showBanner?: boolean }
     ) => {
+      if (integrityAdminExempt) return; // แอดมินไม่โดนเตือน/นับเหตุการณ์กันทุจริต
       const latest = sessionRef.current;
       if (latest.status !== 'in_progress' || latest.isPaused || idleLockedTriggeredRef.current) return;
       const nowIso = new Date().toISOString();
@@ -516,7 +527,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               awayTotalSec: nextAwayTotal,
               awayMaxSec: nextAwayMax,
             },
-            { latestAwaySec: awaySec, rapidStreak: rapidStreakRef.current }
+            { latestAwaySec: awaySec, rapidStreak: rapidStreakRef.current, exemptAll: integrityAdminExempt }
           )
         : { cancel: false, reasonCode: null, reasonTh: null };
       const reachedViolationLimit = verdict.cancel;
@@ -643,6 +654,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   // (in Practice mode, silently logs evidence without blocking/locking; in Secure mode, warns & enforces policy)
   useEffect(() => {
     if (
+      integrityAdminExempt ||
       (secureMode && !strictGateCleared) ||
       session.status !== 'in_progress' ||
       session.isPaused ||
@@ -809,6 +821,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   // รีเฟรชหน้าระหว่างสอบเพื่อเปลี่ยนชุดข้อ: เตือนก่อน เกินเกณฑ์ยกเลิกชุด
   useEffect(() => {
     if (!integrityEnforced || session.status !== 'in_progress' || !strictGateCleared) return;
+    if (isIntegrityAdminRole(userRole)) return; // แอดมินรีเฟรชตรวจระบบ ไม่นับเป็นทุจริต
     try {
       const w = window as unknown as { __smartM1LoadId?: string };
       if (!w.__smartM1LoadId) w.__smartM1LoadId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -827,6 +840,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     } catch { /* storage unavailable */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, strictGateCleared]);
+
+  // เหลือสิทธิ์รีเฟรชครั้งสุดท้าย: ดัก beforeunload ให้เบราว์เซอร์ถามยืนยันก่อน
+  // (ข้อความในกล่องเป็นของเบราว์เซอร์เอง กำหนดเองไม่ได้) อ่านค่าล่าสุดจาก ref เสมอ
+  useEffect(() => {
+    if (!integrityEnforced || session.status !== 'in_progress' || !strictGateCleared) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const latest = sessionRef.current;
+      if (latest.status !== 'in_progress' || latest.isPaused) return;
+      if (!shouldWarnBeforeUnloadOnLastRefresh(latest.integrity?.refreshCount, INTEGRITY_LIMITS.refreshMax, userRole)) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [integrityEnforced, session.status, strictGateCleared, userRole]);
 
   // Heartbeat ตรวจล็อกอินสองเครื่อง/สองหน้าต่างเปิดชุดเดียวกันพร้อมกัน
   useEffect(() => {
@@ -915,6 +943,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   // 5-minute inactivity auto-lock strictly applies ONLY in opted-in supervised_strict mode (P2-TIME)
   useEffect(() => {
     if (
+      integrityAdminExempt ||
       !isSupervisedStrict ||
       session.status !== 'in_progress' ||
       session.isPaused ||
@@ -1410,7 +1439,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       // Real-time Anti-Guessing Pattern & Spam Guard (skipped in Speed Drill)
-      if (!isSpeedMode) {
+      if (!isSpeedMode && !integrityAdminExempt) {
         const elapsedSinceEnterSec = Math.max(
           0.2,
           (Date.now() - questionEnteredAtMsRef.current) / 1000
@@ -1456,7 +1485,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       // Gentle real-time check in secure exam modes (neutral verification notice, never an accusation)
-      if (secureMode && !isSpeedMode) {
+      if (secureMode && !isSpeedMode && !integrityAdminExempt) {
         if (curAtt.timeSpentSec <= 4) {
           setRapidGuessStreak((prev) => prev + 1);
         } else {

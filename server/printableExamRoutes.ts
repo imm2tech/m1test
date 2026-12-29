@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -25,6 +26,8 @@ import {
   type VerifiedExamPrincipal,
 } from './firebaseFirestoreAuthCheck.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
+import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
+import { recordRateLimitHit } from './rateLimiter.ts';
 
 export interface PrintableExamRouterOptions {
   sessionCookieName: string;
@@ -254,7 +257,7 @@ export function createPrintableExamRouter(
   router.post(
     '/printable-exam/generate',
     requireActiveUser,
-    (req: PrintableReq, res: Response) => {
+    async (req: PrintableReq, res: Response) => {
       ensureProtectedQuestionBankSeeded(db);
 
       const principal = req.verifiedPrincipal!;
@@ -285,6 +288,58 @@ export function createPrintableExamRouter(
 
       const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
       const requestAnswerKey = body.includeAnswerKey !== false;
+
+      // Parent answer-key gate: a PARENT account may only receive an
+      // answer key when it is linked (ACTIVE) to a student — the
+      // specific student when the client names one, otherwise any
+      // linked child. Without a link the sheet is still generated,
+      // just without the key, with a Thai notice the modal shows.
+      // Linked parents are also capped per day so a parent account
+      // cannot harvest the whole bank key-by-key. Students and admins
+      // keep their existing behaviour below.
+      let parentAnswerKeyAllowed = false;
+      let parentNoticeTh = '';
+      if (principal.role === 'PARENT' && requestAnswerKey) {
+        const requestedStudentId =
+          typeof body.studentId === 'string' ? body.studentId.trim().slice(0, 128) : '';
+        try {
+          const tdb = getTursoClient();
+          await ensureTursoSchema(tdb);
+          const link = requestedStudentId
+            ? await tdb.execute({
+                sql: `SELECT link_id FROM parent_links
+                      WHERE parent_uid = ? AND student_uid = ? AND status = 'ACTIVE' LIMIT 1`,
+                args: [principal.id, requestedStudentId],
+              })
+            : await tdb.execute({
+                sql: `SELECT link_id FROM parent_links
+                      WHERE parent_uid = ? AND status = 'ACTIVE' LIMIT 1`,
+                args: [principal.id],
+              });
+          parentAnswerKeyAllowed = Boolean(link.rows[0]);
+        } catch (err) {
+          // Fail closed for the key, not for the sheet itself.
+          console.error('[printable-exam] parent link check failed:', err);
+          parentAnswerKeyAllowed = false;
+        }
+        if (!parentAnswerKeyAllowed) {
+          parentNoticeTh =
+            'บัญชีผู้ปกครองต้องเชื่อมต่อกับบัญชีนักเรียนก่อนจึงจะพิมพ์พร้อมเฉลยได้ กรุณาเชื่อมต่อด้วยรหัสเชิญจากนักเรียนก่อน ชุดนี้จึงไม่มีแผ่นเฉลย';
+        } else {
+          const decision = await recordRateLimitHit(
+            `printable-answer-key:parent:${principal.id}`,
+            // Attempt cap: 20 answer-key sheets per day (limit = max + 1).
+            { limit: 21, windowMs: 24 * 60 * 60_000 }
+          );
+          if (!decision.allowed) {
+            res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+            return res.status(429).json({
+              error: 'ขอชุดข้อสอบพร้อมเฉลยครบจำนวนสูงสุดของวันนี้แล้ว กรุณาลองใหม่พรุ่งนี้',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            });
+          }
+        }
+      }
 
       const requestedQuestionIds: string[] = Array.isArray(body.questionIds)
         ? body.questionIds
@@ -341,12 +396,14 @@ export function createPrintableExamRouter(
       }
 
       // Role-based Answer Key Safeguard:
-      // PARENT / ADMIN / SUPER_ADMIN always authorized for Answer Keys;
-      // STUDENT may only receive Answer Keys for questions already completed in their own exam history.
+      // PARENT / SUPER_ADMIN always authorized for Answer Keys; a secondary
+      // ADMIN needs canManageQuestions. STUDENT may only receive Answer
+      // Keys for questions already completed in their own exam history.
       const isPrivilegedRole =
-        principal.role === 'PARENT' ||
-        principal.role === 'ADMIN' ||
-        principal.role === 'SUPER_ADMIN';
+        (principal.role === 'PARENT' && parentAnswerKeyAllowed) ||
+        principal.role === 'SUPER_ADMIN' ||
+        (principal.role === 'ADMIN' &&
+          (await checkAdminPermissionAsync(db, principal, 'canManageQuestions')).allowed);
 
       let answerKeyAuthorized = isPrivilegedRole;
       let answerKeyNoticeTh = '';
@@ -359,6 +416,7 @@ export function createPrintableExamRouter(
         } else {
           answerKeyAuthorized = false;
           answerKeyNoticeTh =
+            parentNoticeTh ||
             'เพื่อคงมาตรฐานความปลอดภัยข้อสอบ ระบบจะซ่อนแผ่นเฉลยสำหรับข้อที่ยังไม่เคยส่งตรวจ (ผู้ปกครองหรือผู้ดูแลระบบสามารถพิมพ์พร้อมเฉลยแยกหน้าได้ทันที)';
         }
       }

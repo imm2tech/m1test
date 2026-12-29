@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import { requireSecondaryPermission } from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -31,6 +33,7 @@ import {
 } from './firebaseFirestoreAuthCheck.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { verifyOfflineAccessCode } from './offlineAccessStore.ts';
+import { serverErrorMessage } from './publicError.ts';
 import {
   encryptOfflineAnswerVaultServer,
   sanitizePinHint,
@@ -218,6 +221,8 @@ export function createOfflinePackRouter(
   options: OfflinePackRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: OfflinePackReq) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
 
@@ -311,7 +316,7 @@ export function createOfflinePackRouter(
    * GET /api/offline-pack/summary
    * Admin-only (SUPER_ADMIN + ADMIN) summary for Offline Pack & Go studio.
    */
-  router.get('/offline-pack/summary', requireAdminPrincipal, (_req: OfflinePackReq, res: Response) => {
+  router.get('/offline-pack/summary', requireAdminPrincipal, requirePerm('canManageQuestions'), (_req: OfflinePackReq, res: Response) => {
     try {
       ensureProtectedQuestionBankSeeded(db);
       const stats = getQuestionBankAggregateStats(db);
@@ -353,7 +358,7 @@ export function createOfflinePackRouter(
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถอ่านสรุปชุดออฟไลน์ได้',
+        error: serverErrorMessage(err, 'ไม่สามารถอ่านสรุปชุดออฟไลน์ได้'),
       });
     }
   });
@@ -361,7 +366,7 @@ export function createOfflinePackRouter(
   /**
    * Block legacy unencrypted GET /api/offline-pack/bundle requests explicitly.
    */
-  router.get('/offline-pack/bundle', requireAdminPrincipal, (_req: OfflinePackReq, res: Response) => {
+  router.get('/offline-pack/bundle', requireAdminPrincipal, requirePerm('canManageQuestions'), (_req: OfflinePackReq, res: Response) => {
     res.status(405).json({
       error: 'กรุณาใช้ POST /api/offline-pack/bundle พร้อมรหัสปลดล็อก (unlockPin) เพื่อสร้างชุดข้อสอบออฟไลน์แบบเข้ารหัสเฉลย',
     });
@@ -374,7 +379,7 @@ export function createOfflinePackRouter(
    * Encrypts ALL answer keys, explanations, hints, and explanation diagrams using AES-256-CTR + HMAC-SHA256
    * keyed by PBKDF2-SHA256(unlockPin). NEVER returns plaintext answers in the bundle!
    */
-  router.post('/offline-pack/bundle', requireAdminPrincipal, async (req: OfflinePackReq, res: Response) => {
+  router.post('/offline-pack/bundle', requireAdminPrincipal, requirePerm('canManageQuestions'), async (req: OfflinePackReq, res: Response) => {
     try {
       const principal = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -484,7 +489,7 @@ export function createOfflinePackRouter(
       }
 
       const fullQuestions = selectedRows.map(rowToFullQuestion);
-      const { sanitizedQuestions, encryptedAnswerVault } = encryptOfflineAnswerVaultServer({
+      const { sanitizedQuestions, encryptedAnswerVault } = await encryptOfflineAnswerVaultServer({
         questions: fullQuestions,
         pin: pinCheck.pin,
         pinHint,
@@ -544,7 +549,7 @@ export function createOfflinePackRouter(
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถสร้างชุดข้อสอบออฟไลน์แบบเข้ารหัสได้',
+        error: serverErrorMessage(err, 'ไม่สามารถสร้างชุดข้อสอบออฟไลน์แบบเข้ารหัสได้'),
       });
     }
   });

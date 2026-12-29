@@ -144,6 +144,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [autoQuestions, setAutoQuestions] = useState('10');
   const [autoMinAcc, setAutoMinAcc] = useState('70');
   const [autoCoins, setAutoCoins] = useState('45');
+  const [autoGradeLevels, setAutoGradeLevels] = useState<string[]>([]);
   const [autoSaving, setAutoSaving] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
@@ -166,6 +167,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           setAutoQuestions(String(autoRes.config.targetQuestions));
           setAutoMinAcc(String(autoRes.config.targetMinAccuracyPct));
           setAutoCoins(String(autoRes.config.rewardCoins));
+          setAutoGradeLevels(autoRes.config.targetGradeLevels ?? []);
         }
       }
     } catch (err) {
@@ -312,6 +314,13 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     );
   };
 
+  const toggleGrade = (
+    grade: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    setter((prev) => (prev.includes(grade) ? prev.filter((g) => g !== grade) : [...prev, grade]));
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (targetMode === 'selected' && selectedStudentIds.length === 0) {
@@ -361,6 +370,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         rewardCoins: coins,
         dueAt,
         targetStudentIds: allowedSelectedIds,
+        targetGradeLevels: [],
         noteTh: noteTh.trim(),
       });
       setMessage(
@@ -402,6 +412,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         targetQuestions: tq,
         targetMinAccuracyPct: acc,
         rewardCoins: coins,
+        targetGradeLevels: autoGradeLevels,
       });
       setAutopilot(updated);
       setAutoEnabled(updated.config.enabled);
@@ -450,7 +461,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               )}
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนทุกคนอัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา โดยดึงข้อสอบตรงตามระดับชั้นของนักเรียนแต่ละคน (ป.4 / ป.5 / ป.6) และให้โอกาสตอบได้ 2 ครั้งต่อข้อ (กำหนดส่ง 21:00 น.)
+              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนตามระดับชั้นที่ตั้งไว้ (ไม่เลือกชั้น = ทุกคน) อัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา โดยดึงข้อสอบตรงตามระดับชั้นของนักเรียนแต่ละคน (ป.4 / ป.5 / ป.6) และให้โอกาสตอบได้ 2 ครั้งต่อข้อ (กำหนดส่ง 21:00 น.)
             </p>
             <div className="mt-2 text-[11px] text-slate-500">
               ตารางหมุนเวียน: จันทร์ คณิต · อังคาร วิทย์ · พุธ อังกฤษ · พฤหัส ไทย · ศุกร์ สังคม · เสาร์–อาทิตย์ รวม 5 วิชา
@@ -505,6 +516,21 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               onChange={(e) => setAutoCoins(e.target.value)}
               className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
             />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600">ระดับชั้นเป้าหมาย (ไม่เลือก = ทุกคน)</label>
+            <div className="mt-1 flex min-h-[38px] flex-wrap items-center gap-3">
+              {['P4', 'P5', 'P6'].map((g) => (
+                <label key={g} className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={autoGradeLevels.includes(g)}
+                    onChange={() => toggleGrade(g, setAutoGradeLevels)}
+                  />
+                  ป.{g.slice(1)}
+                </label>
+              ))}
+            </div>
           </div>
           <div className="flex items-end">
             <button
@@ -767,6 +793,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               </div>
             </div>
 
+
             {targetMode === 'selected' && (
               <div className="flex flex-wrap gap-2">
                 {gradeScopedStudents.length === 0 ? (
@@ -897,6 +924,9 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                     </div>
                     <h4 className="mt-0.5 text-sm font-bold text-slate-900">{hw.title}</h4>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                      {(hw.targetGradeLevels?.length ?? 0) > 0
+                        ? `เฉพาะชั้น ${hw.targetGradeLevels!.map((g) => `ป.${g.slice(1)}`).join(', ')} · `
+                        : ''}
                       ส่งแล้ว {hw.submittedCount}/{hw.totalAssigned} คน (ผ่านเกณฑ์ {hw.passedCount} คน) ·
                       สร้างเมื่อ {formatDateTimeTh(hw.createdAt)}
                     </div>

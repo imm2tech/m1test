@@ -173,6 +173,7 @@ export default function FirestoreRestorePanel() {
       const token = getSessionToken();
       const res = await fetch('/api/admin/import-firestore', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'SmartM1Client',

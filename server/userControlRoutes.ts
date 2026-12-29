@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import {
+  checkAdminPermissionAsync,
+  requireSecondaryPermission,
+} from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -30,13 +35,13 @@ import type {
   UserGameGoalConfig,
 } from '../src/lib/userControlTypes.ts';
 import {
-  checkAdminPermission,
   getEffectivePermissionsForPrincipal,
   listSecondaryAdminRecords,
   saveSecondaryAdminRecord,
 } from './secondaryAdminService.ts';
 import type { SecondaryAdminPermissions } from '../src/lib/secondaryAdminTypes.ts';
 import { getServerWalletDto, grantServerReward } from './economyService.ts';
+import { serverErrorMessage } from './publicError.ts';
 
 interface ControlRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -324,6 +329,8 @@ export function createUserControlRouter(
   options: UserControlRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: ControlRequest) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ??
     ((token: string, opts?: { bypassCache?: boolean }) =>
@@ -464,7 +471,7 @@ export function createUserControlRouter(
     });
   });
 
-  router.get('/live-control/stream', requireVerifiedUser, (req: ControlRequest, res) => {
+  router.get('/live-control/stream', requireVerifiedUser, async (req: ControlRequest, res) => {
     const p = req.verifiedPrincipal!;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -479,7 +486,10 @@ export function createUserControlRouter(
     }
     bucket.add(res);
 
-    const isAdminUser = p.role === 'ADMIN' || p.role === 'SUPER_ADMIN';
+    const isAdminUser =
+      p.role === 'SUPER_ADMIN' ||
+      (p.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, p, 'canManageLiveControl')).allowed);
     if (isAdminUser) {
       adminStreams.add(res);
     }
@@ -673,14 +683,14 @@ export function createUserControlRouter(
         // ignore rollback failure
       }
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถบันทึกเหรียญโบนัสเป้าหมายได้',
+        error: serverErrorMessage(err, 'ไม่สามารถบันทึกเหรียญโบนัสเป้าหมายได้'),
       });
     }
   });
 
   /* ==================== ADMIN LIVE CONTROLS ==================== */
 
-  router.get('/admin/user-controls', requireVerifiedUser, requireAdmin, (_req: ControlRequest, res) => {
+  router.get('/admin/user-controls', requireVerifiedUser, requireAdmin, requirePerm('canManageLiveControl'), (_req: ControlRequest, res) => {
     const controls = getAllUserControlsFromDb(db);
     const globalControl = getGlobalLiveControlFromDb(db);
     const dateKey = getBangkokDateKeyFromIso();
@@ -709,7 +719,7 @@ export function createUserControlRouter(
     });
   });
 
-  router.put('/admin/user-controls/:targetUid', requireVerifiedUser, requireAdmin, (req: ControlRequest, res) => {
+  router.put('/admin/user-controls/:targetUid', requireVerifiedUser, requireAdmin, requirePerm('canManageLiveControl'), (req: ControlRequest, res) => {
     const actor = req.verifiedPrincipal!;
     const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
     if (!VALID_UID_REGEX.test(targetUid)) {
@@ -717,11 +727,6 @@ export function createUserControlRouter(
     }
     if (targetUid === actor.id) {
       return res.status(400).json({ error: 'ไม่สามารถล็อกหรือบังคับปิดเกมบัญชีของตัวคุณเองได้' });
-    }
-
-    const permCheck = checkAdminPermission(db, actor, 'canManageLiveControl');
-    if (!permCheck.allowed) {
-      return res.status(403).json({ error: permCheck.error });
     }
 
     // Protect SUPER_ADMIN and other ADMIN accounts from being locked by regular ADMIN
@@ -868,7 +873,7 @@ export function createUserControlRouter(
     });
   });
 
-  router.post('/admin/user-controls/global', requireVerifiedUser, requireAdmin, (req: ControlRequest, res) => {
+  router.post('/admin/user-controls/global', requireVerifiedUser, requireAdmin, async (req: ControlRequest, res) => {
     const actor = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       systemLocked?: boolean;
@@ -910,15 +915,15 @@ export function createUserControlRouter(
       typeof body.scienceFoundationMessageTh === 'string';
 
     if (touchesSystemLock) {
-      const lockPerm = checkAdminPermission(db, actor, 'canToggleSystemLock');
+      const lockPerm = await checkAdminPermissionAsync(db, actor, 'canToggleSystemLock');
       if (!lockPerm.allowed) {
-        return res.status(403).json({ error: lockPerm.error });
+        return res.status(lockPerm.status).json({ error: lockPerm.error });
       }
     }
     if (touchesOtherLiveControl) {
-      const livePerm = checkAdminPermission(db, actor, 'canManageLiveControl');
+      const livePerm = await checkAdminPermissionAsync(db, actor, 'canManageLiveControl');
       if (!livePerm.allowed) {
-        return res.status(403).json({ error: livePerm.error });
+        return res.status(livePerm.status).json({ error: livePerm.error });
       }
     }
 

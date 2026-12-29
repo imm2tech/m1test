@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import {
+  checkAdminPermissionAsync,
+  requireSecondaryPermission,
+} from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -7,7 +12,6 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
-import { checkAdminPermission } from './secondaryAdminService.ts';
 import {
   SERVER_SHOP_CATALOG,
   claimServerDailyQuest,
@@ -44,6 +48,7 @@ import {
 } from './secureQuestionStore.ts';
 import { normalizeStudentGradeLevel } from '../src/lib/gradePolicy.ts';
 import type { SubjectKey } from '../src/types/exam.ts';
+import { publicErrorMessage } from './publicError.ts';
 
 interface GovRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -75,8 +80,14 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 function escapeCsvCell(val: unknown): string {
-  const str = String(val ?? '');
-  if (/[",\n\r]/.test(str)) {
+  let str = String(val ?? '');
+  str = str.replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
+  // Guard against spreadsheet formula injection (=, +, -, @, tab),
+  // same as the admin command export.
+  if (/^[=+\-@\t]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -87,6 +98,8 @@ export function createGovernanceEconomyRouter(
   options: GovernanceEconomyRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: GovRequest) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ??
     ((token: string, opts?: { bypassCache?: boolean }) =>
@@ -203,7 +216,7 @@ export function createGovernanceEconomyRouter(
     });
   });
 
-  router.post('/governance/grade/lock', requireVerifiedUser, (req: GovRequest, res) => {
+  router.post('/governance/grade/lock', requireVerifiedUser, async (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as { userId?: string; gradeLevel?: string };
     const isAdmin = p.role === 'ADMIN' || p.role === 'SUPER_ADMIN';
@@ -211,6 +224,10 @@ export function createGovernanceEconomyRouter(
 
     if (!isAdmin && targetUserId !== p.id) {
       return res.status(403).json({ error: 'Cannot change another student grade' });
+    }
+    if (isAdmin && targetUserId !== p.id) {
+      const perm = await checkAdminPermissionAsync(db, p, 'canManageUsers');
+      if (!perm.allowed) return res.status(perm.status).json({ error: perm.error });
     }
     const gradeLevel = normalizeStudentGradeLevel(body.gradeLevel, 'P6');
     try {
@@ -222,25 +239,26 @@ export function createGovernanceEconomyRouter(
       });
       return res.json({ ok: true, grade: record });
     } catch (err) {
-      return res.status(403).json({ error: err instanceof Error ? err.message : 'Grade locked' });
+      return res.status(403).json({ error: publicErrorMessage(err, 'ระดับชั้นถูกล็อกไว้ ไม่สามารถเปลี่ยนได้') });
     }
   });
 
-  router.post('/governance/parent-pin/set', requireVerifiedUser, (req: GovRequest, res) => {
+  router.post('/governance/parent-pin/set', requireVerifiedUser, async (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
     if (p.role !== 'PARENT' && p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
       return res.status(403).json({ error: 'เฉพาะบัญชีผู้ปกครองเท่านั้นที่ตั้งรหัสปลดล็อกเคอร์ฟิวได้' });
     }
     const body = (req.body ?? {}) as { pin?: string };
     try {
-      setParentCurfewPin(db, p.id, String(body.pin ?? ''));
+      await setParentCurfewPin(db, p.id, String(body.pin ?? ''));
       return res.json({ ok: true, message: 'บันทึกรหัส PIN ปลดล็อกเคอร์ฟิวแบบเข้ารหัสเรียบร้อยแล้ว' });
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid PIN' });
+      const status = (err as { status?: number })?.status === 429 ? 429 : 400;
+      return res.status(status).json({ error: publicErrorMessage(err, 'รหัส PIN ไม่ถูกต้อง') });
     }
   });
 
-  router.post('/governance/curfew/unlock', requireVerifiedUser, (req: GovRequest, res) => {
+  router.post('/governance/curfew/unlock', requireVerifiedUser, async (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       studentUserId?: string;
@@ -268,7 +286,7 @@ export function createGovernanceEconomyRouter(
     }
 
     try {
-      const result = unlockCurfewWithParentPin(db, {
+      const result = await unlockCurfewWithParentPin(db, {
         parentUserId: p.id,
         studentUserId,
         pin: String(body.pin ?? ''),
@@ -276,8 +294,8 @@ export function createGovernanceEconomyRouter(
       });
       return res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ปลดล็อกเคอร์ฟิวไม่สำเร็จ';
-      const status = msg.includes('เฉพาะบัญชีลูก') ? 403 : msg.includes('พัก') ? 429 : 400;
+      const msg = publicErrorMessage(err, 'ปลดล็อกเคอร์ฟิวไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+      const status = (err as { status?: number })?.status === 429 || msg.includes('พัก') ? 429 : msg.includes('เฉพาะบัญชีลูก') ? 403 : 400;
       return res.status(status).json({ error: msg });
     }
   });
@@ -286,12 +304,8 @@ export function createGovernanceEconomyRouter(
     res.json({ settings: getSystemSettings(db) });
   });
 
-  router.put('/governance/settings', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+  router.put('/governance/settings', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const perm = checkAdminPermission(db, p, 'canManageGovernance');
-    if (!perm.allowed) {
-      return res.status(403).json({ error: perm.error });
-    }
     const body = (req.body ?? {}) as Partial<{
       m1ExamDateP6: string;
       onetExamDateP6: string;
@@ -308,9 +322,12 @@ export function createGovernanceEconomyRouter(
     res.json({ ok: true, settings });
   });
 
-  router.get('/governance/announcements', requireVerifiedUser, (req: GovRequest, res) => {
+  router.get('/governance/announcements', requireVerifiedUser, async (req: GovRequest, res) => {
     const isAdmin = req.verifiedPrincipal!.role === 'ADMIN' || req.verifiedPrincipal!.role === 'SUPER_ADMIN';
-    const includeInactive = isAdmin && req.query.all === 'true';
+    const includeInactive =
+      isAdmin &&
+      req.query.all === 'true' &&
+      (await checkAdminPermissionAsync(db, req.verifiedPrincipal!, 'canManageGovernance')).allowed;
     const rows = (
       includeInactive
         ? db.prepare('SELECT * FROM system_announcements ORDER BY updated_at DESC LIMIT 50').all()
@@ -331,12 +348,8 @@ export function createGovernanceEconomyRouter(
     });
   });
 
-  router.post('/governance/announcements', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+  router.post('/governance/announcements', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const perm = checkAdminPermission(db, p, 'canManageGovernance');
-    if (!perm.allowed) {
-      return res.status(403).json({ error: perm.error });
-    }
     const body = (req.body ?? {}) as {
       id?: string;
       title?: string;
@@ -368,23 +381,15 @@ export function createGovernanceEconomyRouter(
     return res.status(201).json({ ok: true, id });
   });
 
-  router.delete('/governance/announcements/:id', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+  router.delete('/governance/announcements/:id', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const perm = checkAdminPermission(db, p, 'canManageGovernance');
-    if (!perm.allowed) {
-      return res.status(403).json({ error: perm.error });
-    }
     const id = sanitizeText(req.params.id || '', 80);
     db.prepare('DELETE FROM system_announcements WHERE id = ?').run(id);
     res.json({ ok: true });
   });
 
-  router.post('/governance/admin/reset-pretest', requireVerifiedUser, requireAdmin, (req: GovRequest, res) => {
+  router.post('/governance/admin/reset-pretest', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
-    const perm = checkAdminPermission(db, p, 'canManageGovernance');
-    if (!perm.allowed) {
-      return res.status(403).json({ error: perm.error });
-    }
     const body = (req.body ?? {}) as { studentUserId?: string };
     const studentUserId = sanitizeText(body.studentUserId || '', 128);
     if (!studentUserId) {
@@ -394,7 +399,7 @@ export function createGovernanceEconomyRouter(
     res.json({ ok: true, ...result });
   });
 
-  router.get('/governance/admin/speed-alerts', requireVerifiedUser, requireAdmin, (req, res) => {
+  router.get('/governance/admin/speed-alerts', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req, res) => {
     const limit = Math.min(200, Math.max(10, Number(req.query.limit ?? 80)));
     const userId = typeof req.query.userId === 'string' ? sanitizeText(req.query.userId, 128) : '';
     const rows = (
@@ -419,7 +424,7 @@ export function createGovernanceEconomyRouter(
     });
   });
 
-  router.get('/governance/admin/curfew-unlocks', requireVerifiedUser, requireAdmin, (_req, res) => {
+  router.get('/governance/admin/curfew-unlocks', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (_req, res) => {
     const rows = db
       .prepare('SELECT * FROM curfew_unlocks ORDER BY created_at DESC LIMIT 100')
       .all() as Array<Record<string, unknown>>;
@@ -436,7 +441,7 @@ export function createGovernanceEconomyRouter(
     });
   });
 
-  router.get('/governance/admin/export-csv', requireVerifiedUser, requireAdmin, (req, res) => {
+  router.get('/governance/admin/export-csv', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req, res) => {
     const type = typeof req.query.type === 'string' ? req.query.type : 'ledger';
     const userId = typeof req.query.userId === 'string' ? sanitizeText(req.query.userId, 128) : '';
     const fromIso = typeof req.query.from === 'string' ? sanitizeText(req.query.from, 40) : '';
@@ -603,7 +608,7 @@ export function createGovernanceEconomyRouter(
       });
       return res.json(result);
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Reward failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'รับรางวัลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -620,7 +625,7 @@ export function createGovernanceEconomyRouter(
       });
       return res.json(result);
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Purchase failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'ซื้อไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -635,7 +640,7 @@ export function createGovernanceEconomyRouter(
       const wallet = equipCosmeticServer(db, p.id, slot, sanitizeText(body.itemId || '', 64));
       return res.json({ ok: true, wallet });
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Equip failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'สวมใส่ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -650,7 +655,7 @@ export function createGovernanceEconomyRouter(
       const result = consumeServerPowerup(db, p.id, key);
       return res.json(result);
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Consume failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'ใช้ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -663,7 +668,7 @@ export function createGovernanceEconomyRouter(
       });
       return res.json(result);
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Chest open failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'เปิดหีบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -678,7 +683,7 @@ export function createGovernanceEconomyRouter(
       });
       return res.json(result);
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Quest claim failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'รับรางวัลภารกิจไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 
@@ -895,7 +900,7 @@ export function createGovernanceEconomyRouter(
         wallet: consumed.wallet,
       });
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'Powerup failed' });
+      return res.status(400).json({ error: publicErrorMessage(err, 'ใช้ตัวช่วยไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
     }
   });
 

@@ -96,8 +96,13 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
       setError('กรุณากรอกอีเมลให้ถูกต้อง');
       return;
     }
-    if (password.length < 6) {
-      setError('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+    const minPasswordLength = role === 'ADMIN' ? 10 : 6;
+    if (password.length < minPasswordLength) {
+      setError(
+        role === 'ADMIN'
+          ? 'รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม'
+          : 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร'
+      );
       return;
     }
     if (password !== confirmPassword) {
@@ -296,7 +301,7 @@ export const CreateUserWithPasswordModal: React.FC<CreateUserWithPasswordModalPr
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="อย่างน้อย 6 ตัวอักษร (แนะนำ 8+ ตัว)"
+                  placeholder="นักเรียน/ผู้ปกครองอย่างน้อย 6 ตัว · แอดมินอย่างน้อย 10 ตัว"
                   className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-white py-2 pr-10 pl-3 font-mono text-xs outline-none focus:border-[#0F4C81]"
                 />
                 <button
@@ -385,8 +390,8 @@ export const SelfPasswordPanel: React.FC<SelfPasswordPanelProps> = ({
     setError(null);
     setSuccessMsg(null);
 
-    if (newPassword.length < 6) {
-      setError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+    if (newPassword.length < 10) {
+      setError('รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -502,7 +507,7 @@ export const SelfPasswordPanel: React.FC<SelfPasswordPanelProps> = ({
             autoComplete="new-password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="อย่างน้อย 6 ตัวอักษร (แนะนำ 8+ ตัว)"
+            placeholder="นักเรียน/ผู้ปกครองอย่างน้อย 6 ตัว · แอดมินอย่างน้อย 10 ตัว"
             className="min-h-[42px] w-full rounded-lg border border-slate-200 py-2 pr-10 pl-3 font-mono text-xs outline-none focus:border-[#0F4C81]"
           />
           <button
@@ -628,8 +633,8 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
-    if (newPassword.length < 6) {
-      setError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+    if (newPassword.length < 10) {
+      setError('รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม');
       return;
     }
     if (newPassword !== confirmPassword) {

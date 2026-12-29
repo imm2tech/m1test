@@ -167,6 +167,46 @@ export function createMultiplayerHub(
         tokenVerifier: options.googleTokenVerifier,
       }));
 
+  /**
+   * Resolve a session token (own 3-part Turso token or legacy SQLite
+   * session) to an ACTIVE principal, or null. Shared by REST and the
+   * WebSocket upgrade so both enforce identical authentication.
+   */
+  const resolvePrincipalFromToken = async (
+    rawToken: string
+  ): Promise<VerifiedExamPrincipal | null> => {
+    if (!rawToken) return null;
+    if (rawToken.split('.').length === 3) {
+      try {
+        const principal = await resolveFirebasePrincipal(rawToken);
+        return principal.status === 'ACTIVE' ? principal : null;
+      } catch {
+        return null;
+      }
+    }
+    const tokenHash = sha256Hex(rawToken);
+    const sessionRow = db
+      .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+      .get(tokenHash) as
+      | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
+      | undefined;
+    if (!sessionRow || sessionRow.revoked_at || new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+      return null;
+    }
+    const userRow = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
+    if (!userRow || userRow.status !== 'ACTIVE') return null;
+    return {
+      id: userRow.id,
+      email: userRow.email,
+      displayName: userRow.display_name,
+      role: userRow.role,
+      status: userRow.status,
+      authSource: 'sqlite_session',
+    };
+  };
+
   const requireVerifiedUser = async (req: MpRequest, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     let rawToken = '';
@@ -179,49 +219,55 @@ export function createMultiplayerHub(
     if (!rawToken) {
       return res.status(401).json({ error: 'Authentication required' });
     }
-
-    if (rawToken.split('.').length === 3) {
-      try {
-        const principal = await resolveFirebasePrincipal(rawToken);
-        if (principal.status !== 'ACTIVE') {
-          return res.status(403).json({ error: 'Account is not active' });
-        }
-        req.verifiedPrincipal = principal;
-        return next();
-      } catch {
-        return res.status(401).json({ error: 'Invalid or expired authentication token' });
-      }
-    }
-
-    const tokenHash = sha256Hex(rawToken);
-    const sessionRow = db
-      .prepare('SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
-      .get(tokenHash) as
-      | { id: string; user_id: string; expires_at: string; revoked_at: string | null }
-      | undefined;
-
-    if (!sessionRow || sessionRow.revoked_at || new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+    const principal = await resolvePrincipalFromToken(rawToken);
+    if (!principal) {
       return res.status(401).json({ error: 'Invalid or expired session' });
     }
-
-    const userRow = db
-      .prepare('SELECT * FROM users WHERE id = ?')
-      .get(sessionRow.user_id) as unknown as DbUserRow | undefined;
-    if (!userRow || userRow.status !== 'ACTIVE') {
-      return res.status(403).json({ error: 'Account is not active' });
-    }
-
-    req.verifiedPrincipal = {
-      id: userRow.id,
-      email: userRow.email,
-      displayName: userRow.display_name,
-      role: userRow.role,
-      status: userRow.status,
-      authSource: 'sqlite_session',
-    };
+    req.verifiedPrincipal = principal;
     return next();
   };
 
+  const isRoomMemberOrAdmin = (
+    room: ActiveMultiplayerRoom,
+    principal: { id: string; role: string }
+  ): boolean =>
+    room.players.has(principal.id) ||
+    principal.role === 'ADMIN' ||
+    principal.role === 'SUPER_ADMIN';
+
+  // Room lifetime: lobby rooms idle for 2h, finished rooms after 30min and
+  // playing rooms with no activity for 2h are reaped (with their sockets)
+  // so the in-memory map cannot grow forever.
+  const ROOM_LOBBY_TTL_MS = 2 * 60 * 60 * 1000;
+  const ROOM_FINISHED_TTL_MS = 30 * 60 * 1000;
+  const ROOM_PLAYING_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
+  const pruneExpiredRooms = () => {
+    const nowMs = Date.now();
+    for (const room of Array.from(rooms.values())) {
+      const createdMs = Date.parse(room.createdAt) || nowMs;
+      const updatedMs = Date.parse(room.updatedAt) || createdMs;
+      const expired =
+        (room.status === 'lobby' && nowMs - updatedMs > ROOM_LOBBY_TTL_MS) ||
+        (room.status === 'finished' && nowMs - updatedMs > ROOM_FINISHED_TTL_MS) ||
+        (room.status === 'playing' && nowMs - updatedMs > ROOM_PLAYING_IDLE_TTL_MS);
+      if (!expired) continue;
+      rooms.delete(room.code);
+      const subs = wsSubscribersByRoom.get(room.code);
+      if (subs) {
+        for (const ws of subs) {
+          wsViewerBySocket.delete(ws);
+          try {
+            ws.close(1001, 'Room expired');
+          } catch {
+            // ignore broken socket
+          }
+        }
+        wsSubscribersByRoom.delete(room.code);
+      }
+    }
+  };
+  const roomPruneTimer = setInterval(pruneExpiredRooms, 5 * 60 * 1000);
+  roomPruneTimer.unref?.();
 
   const gradeOfUser = (userId: string): DuelGradeLevel =>
     normalizeDuelGrade(getStudentGradeRecord(db, userId).effectiveGrade);
@@ -640,9 +686,12 @@ export function createMultiplayerHub(
     });
   });
 
-  router.get('/multiplayer/rooms', requireVerifiedUser, (_req, res) => {
-    const open = Array.from(rooms.values())
-      .filter((r) => r.status !== 'finished' && r.mode !== 'cross_grade_duel')
+  router.get('/multiplayer/rooms', requireVerifiedUser, (req: MpRequest, res) => {
+    pruneExpiredRooms();
+    // Only rooms the caller already belongs to: listing other people's
+    // room codes turned the 6-char code into a public directory.
+    const mine = Array.from(rooms.values())
+      .filter((r) => r.status !== 'finished' && r.players.has(req.verifiedPrincipal!.id))
       .slice(0, 20)
       .map((r) => ({
         code: r.code,
@@ -655,10 +704,11 @@ export function createMultiplayerHub(
         aiTier: r.aiTier ?? null,
         createdAt: r.createdAt,
       }));
-    res.json({ rooms: open });
+    res.json({ rooms: mine });
   });
 
   router.post('/multiplayer/rooms', requireVerifiedUser, (req: MpRequest, res) => {
+    pruneExpiredRooms();
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as {
       mode?: MultiplayerMode;
@@ -767,6 +817,7 @@ export function createMultiplayerHub(
   });
 
   router.post('/multiplayer/rooms/:code/join', requireVerifiedUser, (req: MpRequest, res) => {
+    pruneExpiredRooms();
     const p = req.verifiedPrincipal!;
     const code = sanitizeText(req.params.code || '', 12).toUpperCase();
     const room = rooms.get(code);
@@ -953,6 +1004,9 @@ export function createMultiplayerHub(
     const code = sanitizeText(req.params.code || '', 12).toUpperCase();
     const room = rooms.get(code);
     if (!room) return res.status(404).json({ error: 'ไม่พบห้องแข่งขัน' });
+    if (!isRoomMemberOrAdmin(room, p)) {
+      return res.status(403).json({ error: 'คุณยังไม่ได้เข้าร่วมห้องแข่งขันนี้' });
+    }
 
     // Server-side auto-advance when the longest allowance expires, or when
     // every cross-grade player has answered / passed their own deadline.
@@ -1117,72 +1171,131 @@ export function createMultiplayerHub(
   /* ==================== REAL WEBSOCKET ATTACH ON SAME PORT 3000 ==================== */
 
   const attachWebSocketServer = (server: http.Server) => {
-    const wss = new WebSocketServer({ noServer: true });
+    // Client messages are never expected (server-push only); cap payloads
+    // far below the ws default of 100MB.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+    const MAX_WS_PER_USER = 3;
+    const MAX_WS_PER_ROOM = 64;
+
+    const rejectUpgrade = (
+      socket: import('node:stream').Duplex,
+      status: number,
+      message: string
+    ) => {
+      try {
+        socket.write(
+          `HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`
+        );
+      } catch {
+        // ignore broken socket
+      }
+      socket.destroy();
+    };
 
     server.on('upgrade', (request, socket, head) => {
-      const url = new URL(request.url || '/', 'http://localhost');
-      if (url.pathname !== '/ws/multiplayer') {
-        return;
-      }
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    });
-
-    wss.on('connection', (ws, request) => {
-      const url = new URL(request.url || '/', 'http://localhost');
-      const code = sanitizeText(url.searchParams.get('code') || '', 12).toUpperCase();
-      if (!code || !rooms.has(code)) {
-        ws.close(1008, 'Room not found');
-        return;
-      }
-
-      let subs = wsSubscribersByRoom.get(code);
-      if (!subs) {
-        subs = new Set();
-        wsSubscribersByRoom.set(code, subs);
-      }
-      subs.add(ws);
-
-      // Identify the viewer from the existing session cookie so cross-grade
-      // broadcasts carry only that child's own-grade question.
-      try {
-        const cookies = parseCookies(request.headers.cookie);
-        const rawToken = cookies[options.sessionCookieName] || '';
-        if (rawToken && rawToken.split('.').length !== 3) {
-          const sessionRow = db
-            .prepare('SELECT user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
-            .get(sha256Hex(rawToken)) as
-            | { user_id: string; expires_at: string; revoked_at: string | null }
-            | undefined;
-          if (
-            sessionRow &&
-            !sessionRow.revoked_at &&
-            new Date(sessionRow.expires_at).getTime() > Date.now()
-          ) {
-            wsViewerBySocket.set(ws, sessionRow.user_id);
+      void (async () => {
+        const url = new URL(request.url || '/', 'http://localhost');
+        if (url.pathname !== '/ws/multiplayer') {
+          return;
+        }
+        // Origin must match the host when a browser sends it (CSWSH guard).
+        const origin = request.headers.origin;
+        if (typeof origin === 'string' && origin) {
+          const host = String(request.headers['x-forwarded-host'] || request.headers.host || '');
+          let originHost = '';
+          try {
+            originHost = new URL(origin).host;
+          } catch {
+            originHost = '';
+          }
+          if (!originHost || originHost !== host) {
+            return rejectUpgrade(socket, 403, 'Forbidden');
           }
         }
-      } catch {
-        // Polling fallback remains authenticated if WS identity is unavailable.
-      }
-
-      const room = rooms.get(code);
-      if (room) {
-        ws.send(JSON.stringify({
-          type: 'room:state',
-          room: serializeRoomForViewer(room, wsViewerBySocket.get(ws)),
-        }));
-      }
-
-      ws.on('close', () => {
-        wsViewerBySocket.delete(ws);
-        subs?.delete(ws);
-        if (subs && subs.size === 0) {
-          wsSubscribersByRoom.delete(code);
+        pruneExpiredRooms();
+        const code = sanitizeText(url.searchParams.get('code') || '', 12).toUpperCase();
+        const room = code ? rooms.get(code) : undefined;
+        if (!room) {
+          return rejectUpgrade(socket, 404, 'Room not found');
+        }
+        // Browsers cannot set Authorization on WebSocket: the session
+        // cookie is the credential. Non-browser clients may use Bearer.
+        const authHeader = request.headers.authorization;
+        let rawToken =
+          typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+            ? authHeader.slice(7).trim()
+            : '';
+        if (!rawToken) {
+          const cookies = parseCookies(request.headers.cookie);
+          rawToken = cookies[options.sessionCookieName] || '';
+        }
+        const principal = await resolvePrincipalFromToken(rawToken);
+        if (!principal) {
+          return rejectUpgrade(socket, 401, 'Unauthorized');
+        }
+        if (!isRoomMemberOrAdmin(room, principal)) {
+          return rejectUpgrade(socket, 403, 'Forbidden');
+        }
+        const subs = wsSubscribersByRoom.get(code);
+        if (subs && subs.size >= MAX_WS_PER_ROOM) {
+          return rejectUpgrade(socket, 429, 'Too Many Connections');
+        }
+        let userConnections = 0;
+        for (const viewerId of wsViewerBySocket.values()) {
+          if (viewerId === principal.id) userConnections += 1;
+        }
+        if (userConnections >= MAX_WS_PER_USER) {
+          return rejectUpgrade(socket, 429, 'Too Many Connections');
+        }
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request, principal, room);
+        });
+      })().catch(() => {
+        try {
+          socket.destroy();
+        } catch {
+          // ignore broken socket
         }
       });
     });
+
+    wss.on(
+      'connection',
+      (
+        ws: WebSocket,
+        _request: http.IncomingMessage,
+        principal: VerifiedExamPrincipal,
+        room: ActiveMultiplayerRoom
+      ) => {
+        const code = room.code;
+        let subs = wsSubscribersByRoom.get(code);
+        if (!subs) {
+          subs = new Set();
+          wsSubscribersByRoom.set(code, subs);
+        }
+        subs.add(ws);
+        // Viewer identity comes from the authenticated principal, so
+        // cross-grade broadcasts carry only that child's own-grade set.
+        wsViewerBySocket.set(ws, principal.id);
+        ws.send(
+          JSON.stringify({
+            type: 'room:state',
+            room: serializeRoomForViewer(room, principal.id),
+          })
+        );
+        ws.on('close', () => {
+          wsViewerBySocket.delete(ws);
+          subs?.delete(ws);
+          if (subs && subs.size === 0) {
+            wsSubscribersByRoom.delete(code);
+          }
+        });
+        ws.on('error', () => {
+          wsViewerBySocket.delete(ws);
+          subs?.delete(ws);
+        });
+      }
+    );
   };
 
   return {

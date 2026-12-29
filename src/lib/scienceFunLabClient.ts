@@ -127,7 +127,7 @@ export async function submitScienceQuestStageAnswers(
   stageId: ScienceQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
+  options?: { questionCount?: number; sessionSeed?: number; drawSessionId?: string; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
 ): Promise<CompleteScienceStageResponse> {
   const res = await apiJson<CompleteScienceStageResponse>('/api/science-foundation/stage-complete', {
     method: 'POST',
@@ -137,6 +137,7 @@ export async function submitScienceQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+        ...(options?.drawSessionId ? { drawSessionId: options.drawSessionId } : {}),
       ...(options?.integrity ? { integrity: options.integrity } : {}),
       ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),

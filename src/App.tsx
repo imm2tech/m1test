@@ -30,7 +30,7 @@ import {
   Languages,
   HardDriveDownload,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import {
   AdminSecurityState,
   AppDatabase,
@@ -67,16 +67,20 @@ import {
   runWatchdogAndRepair,
 } from './lib/storageEngine';
 import { APP_BRAND_NAME, APP_VERSION_TAG } from './lib/appVersion';
-import {
-  ScopeInspectionResult,
-  clearCachedAccessToken,
-  getCachedScopeInspection,
-  getWorkspaceAccessToken,
-  initGoogleAuth,
-  reauthorizeGoogleWorkspace,
-  signInWithGoogleWorkspace,
-  signOutGoogleWorkspace,
-} from './lib/googleAuth';
+import type { ScopeInspectionResult } from './lib/googleWorkspaceScopes';
+// Firebase (Drive/Sheets OAuth ของแอดมิน) โหลดแบบ lazy เฉพาะแอดมินใช้
+// ไม่ให้ติด bundle หลักที่นักเรียนต้องโหลดครั้งแรก
+type GoogleAuthModule = typeof import('./lib/googleAuth');
+let googleAuthModulePromise: Promise<GoogleAuthModule> | null = null;
+function loadGoogleAuth(): Promise<GoogleAuthModule> {
+  if (!googleAuthModulePromise) googleAuthModulePromise = import('./lib/googleAuth');
+  return googleAuthModulePromise;
+}
+function clearCachedAccessToken(): void {
+  if (googleAuthModulePromise) {
+    void googleAuthModulePromise.then((m) => m.clearCachedAccessToken()).catch(() => undefined);
+  }
+}
 import {
   ApiVerificationResult,
   syncIncrementalQuestionsToSheets,
@@ -231,6 +235,11 @@ import {
 } from './lib/scienceFunLabTypes';
 import { fetchMyLearningSuite } from './lib/learningSuiteClient';
 import {
+  getDefaultModuleForRole,
+  isModuleAllowedForRole,
+  resolveAuthLandingModule,
+} from './lib/authLanding';
+import {
   createDefaultLearningSuiteProgress,
   type StudentAssignmentView,
   type UserLearningSuiteProgress,
@@ -319,39 +328,10 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'account', label: 'Account & Privacy', group: 'วิเคราะห์และจัดการ', icon: ShieldCheck },
 ];
 
-function isModuleAllowedForRole(mod: ModuleKey, role: UserRole): boolean {
-  if (role === 'ADMIN' || role === 'SUPER_ADMIN') return true;
-  // Offline Pack & Go is strictly restricted to Primary Admin (SUPER_ADMIN) and Secondary Admin (ADMIN)
-  if (mod === 'offline_pack') return false;
-  if (role === 'PARENT') {
-    return (
-      mod === 'parent' ||
-      mod === 'school_targets' ||
-      mod === 'resources' ||
-      mod === 'account'
-    );
-  }
-  // STUDENT role: isolated from Admin Center, Parent Dashboard, Question Bank, Offline Pack Studio, and redundant mode links
-  return (
-    mod !== 'admin' &&
-    mod !== 'parent' &&
-    mod !== 'question_bank' &&
-    mod !== 'practice' &&
-    mod !== 'exam' &&
-    mod !== 'speed_training'
-  );
-}
-
 function countAnsweredQuestions(session: ExamSession): number {
   return Object.values(session.attempts ?? {}).filter(
     (a) => a.selectedIndex !== null || Boolean(a.textAnswer) || a.isUnknown
   ).length;
-}
-
-function getDefaultModuleForRole(role: UserRole): ModuleKey {
-  if (role === 'PARENT') return 'parent';
-  if (role === 'ADMIN' || role === 'SUPER_ADMIN') return 'admin';
-  return 'dashboard';
 }
 
 function loadSavedAdminCloudConfig(): Partial<CloudProvisionState> | null {
@@ -418,6 +398,13 @@ export default function App() {
     () => new Map(OFFLINE_PRACTICE_POOL.map((q) => [q.id, q]))
   );
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
+  // ผู้ใช้ที่ลงหน้าแรกของรอบนี้แล้ว: กัน hydrate/auth callback ดึงแอดมินกลับ Admin Center ระหว่างใช้งาน
+  const authLandedUserIdRef = useRef<string | null>(null);
+  const applyAuthLanding = useCallback((user: { id: string; role: UserRole }) => {
+    const alreadyLanded = authLandedUserIdRef.current === user.id;
+    setActiveModule((prev) => resolveAuthLandingModule(prev, user.role, alreadyLanded));
+    authLandedUserIdRef.current = user.id;
+  }, []);
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [completedPreviewSession, setCompletedPreviewSession] = useState<ExamSession | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
@@ -452,10 +439,8 @@ export default function App() {
 
   // Admin-only Google Workspace Auth state (access token stored strictly in memory)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [accessToken, setAccessToken] = useState<string | null>(() => getWorkspaceAccessToken());
-  const [scopeInspection, setScopeInspection] = useState<ScopeInspectionResult | null>(() =>
-    getCachedScopeInspection()
-  );
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [scopeInspection, setScopeInspection] = useState<ScopeInspectionResult | null>(null);
   const [apiVerification, setApiVerification] = useState<ApiVerificationResult | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -1115,9 +1100,7 @@ export default function App() {
       setCloudSyncError(null);
       setDb(freshBase);
       setHydratedUserId(user.id);
-      setActiveModule((prev) =>
-        isModuleAllowedForRole(prev, user.role) ? prev : getDefaultModuleForRole(user.role)
-      );
+      applyAuthLanding(user);
       return;
     }
 
@@ -1319,9 +1302,7 @@ export default function App() {
     );
     setDb(freshBase);
     setHydratedUserId(user.id);
-    setActiveModule((prev) =>
-      isModuleAllowedForRole(prev, user.role) ? prev : getDefaultModuleForRole(user.role)
-    );
+    applyAuthLanding(user);
 
     // If SQLite or Offline Outbox holds completed exams not yet synced to Firestore, backfill them immediately so Parent Dashboard matches
     if (needsHistoryBackfill && user.role !== 'PARENT') {
@@ -1361,11 +1342,7 @@ export default function App() {
     if (cachedUserNow) {
       optimisticUserId = cachedUserNow.id;
       setAuthUser(cachedUserNow);
-      setActiveModule((prev) =>
-        isModuleAllowedForRole(prev, cachedUserNow.role)
-          ? prev
-          : getDefaultModuleForRole(cachedUserNow.role)
-      );
+      applyAuthLanding(cachedUserNow);
       // โหลดเฉพาะข้อมูลในเครื่องก่อน ห้ามเรียกคลาวด์จนกว่า Firebase จะยืนยันตัวตนเสร็จ
       const localBackup = loadLocalOfflineStudentState(cachedUserNow.id);
       if (localBackup) {
@@ -1392,11 +1369,7 @@ export default function App() {
           const cachedUser = getLastAuthenticatedUserForOffline();
           if (cachedUser) {
             setAuthUser(cachedUser);
-            setActiveModule((prev) =>
-              isModuleAllowedForRole(prev, cachedUser.role)
-                ? prev
-                : getDefaultModuleForRole(cachedUser.role)
-            );
+            applyAuthLanding(cachedUser);
             void hydrateUserWorkspace(cachedUser);
           }
           setAuthChecked(true);
@@ -1410,11 +1383,7 @@ export default function App() {
       const cachedUser = getLastAuthenticatedUserForOffline();
       if (cachedUser) {
         setAuthUser(cachedUser);
-        setActiveModule((prev) =>
-          isModuleAllowedForRole(prev, cachedUser.role)
-            ? prev
-            : getDefaultModuleForRole(cachedUser.role)
-        );
+        applyAuthLanding(cachedUser);
         void hydrateUserWorkspace(cachedUser);
       }
       setAuthChecked(true);
@@ -1430,9 +1399,7 @@ export default function App() {
         }
         setPendingAuthState(null);
         setAuthUser(res.user);
-        setActiveModule((prev) =>
-          isModuleAllowedForRole(prev, res.user!.role) ? prev : getDefaultModuleForRole(res.user!.role)
-        );
+        applyAuthLanding(res.user);
         if (!connectionChecked && !isBrowserOffline()) {
           connectionChecked = true;
           void testFirestoreConnection().then((status) => {
@@ -1463,17 +1430,25 @@ export default function App() {
   // Only initialize Admin Workspace Drive/Sheets OAuth listener for ADMIN / SUPER_ADMIN
   useEffect(() => {
     if (!isAdminRole) return;
-    const unsub = initGoogleAuth((snapshot) => {
-      setGoogleUser(snapshot.user);
-      setScopeInspection(snapshot.scopeInspection);
-      if (!snapshot.hasToken || !snapshot.authorized) {
-        setAccessToken(null);
-        setApiVerification(null);
-      } else {
-        setAccessToken(getWorkspaceAccessToken());
-      }
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    void loadGoogleAuth().then((m) => {
+      if (cancelled) return;
+      unsub = m.initGoogleAuth((snapshot) => {
+        setGoogleUser(snapshot.user);
+        setScopeInspection(snapshot.scopeInspection);
+        if (!snapshot.hasToken || !snapshot.authorized) {
+          setAccessToken(null);
+          setApiVerification(null);
+        } else {
+          setAccessToken(m.getWorkspaceAccessToken());
+        }
+      });
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
   }, [isAdminRole]);
 
   const flushStudentStateToCloud = useCallback(
@@ -1638,6 +1613,7 @@ export default function App() {
       setRunningSessionId(null);
       setCompletedPreviewSession(null);
       const nextDefaultModule: ModuleKey = getDefaultModuleForRole(user.role);
+      authLandedUserIdRef.current = user.id;
       setActiveModule(nextDefaultModule);
       void hydrateUserWorkspace(user);
       if (!isOfflineUser(user) && !isBrowserOffline()) {
@@ -1656,6 +1632,7 @@ export default function App() {
   );
 
   const handleLogout = useCallback(async () => {
+    authLandedUserIdRef.current = null;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1957,7 +1934,7 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     try {
-      const { user, accessToken: token, scopeInspection: insp } = await signInWithGoogleWorkspace();
+      const { user, accessToken: token, scopeInspection: insp } = await (await loadGoogleAuth()).signInWithGoogleWorkspace();
       return await completeAuthVerification(user, token, insp, 'Sign-In');
     } catch (err) {
       clearCachedAccessToken();
@@ -1982,7 +1959,7 @@ export default function App() {
         user,
         accessToken: token,
         scopeInspection: insp,
-      } = await reauthorizeGoogleWorkspace(googleUser?.email ?? null);
+      } = await (await loadGoogleAuth()).reauthorizeGoogleWorkspace(googleUser?.email ?? null);
       return await completeAuthVerification(user, token, insp, 'Re-Authorize');
     } catch (err) {
       clearCachedAccessToken();
@@ -2011,7 +1988,7 @@ export default function App() {
   }, []);
 
   const handleGoogleSignOut = async () => {
-    await signOutGoogleWorkspace();
+    await (await loadGoogleAuth()).signOutGoogleWorkspace();
     setGoogleUser(null);
     setAccessToken(null);
     setScopeInspection(null);
@@ -4088,6 +4065,7 @@ export default function App() {
           {runningSession ? (
             <ExamRunner
               session={runningSession}
+              userRole={authUser.role}
               questionMap={questionMap}
               isSubmitting={isSubmittingExam}
               onUpdateSession={handleUpdateSession}

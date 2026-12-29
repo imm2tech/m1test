@@ -18,7 +18,7 @@ export async function getOfflineAccessStatus(db: Client = getTursoClient()) {
 export async function setOfflineAccessCode(actor: TursoAuthUser, code: string, db: Client = getTursoClient()) {
   const clean = String(code || '').trim();
   if (clean.length < 6 || clean.length > 32) throw new Error('รหัสออฟไลน์ต้องมี 6–32 ตัวอักษร (รหัสเดียวกันใช้เข้ารหัสชุดข้อสอบและเปิดเฉลย)');
-  const { hash, salt } = hashPassword(clean); // scrypt, never store plaintext
+  const { hash, salt } = await hashPassword(clean); // scrypt, never store plaintext
   await ensureTursoSchema(db);
   await db.execute({
     sql: `INSERT INTO system_config (key, value_json, updated_by_uid, updated_at) VALUES (?, ?, ?, ?)
@@ -30,5 +30,5 @@ export async function setOfflineAccessCode(actor: TursoAuthUser, code: string, d
 export async function verifyOfflineAccessCode(code: string, db: Client = getTursoClient()): Promise<'ok' | 'wrong' | 'not_configured'> {
   const rec = await read(db);
   if (!rec?.hash || !rec?.salt) return 'not_configured';
-  return verifyPassword(String(code || '').trim(), rec.hash, rec.salt) ? 'ok' : 'wrong';
+  return (await verifyPassword(String(code || '').trim(), rec.hash, rec.salt)) ? 'ok' : 'wrong';
 }

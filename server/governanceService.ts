@@ -976,12 +976,12 @@ export function resetDailyPretestForStudent(
 
 /* ==================== PARENT CURFEW PIN (HASHED + 5-FAIL 10-MIN LOCKOUT) ==================== */
 
-export function setParentCurfewPin(db: DatabaseSync, parentUserId: string, rawPin: string): void {
+export async function setParentCurfewPin(db: DatabaseSync, parentUserId: string, rawPin: string): Promise<void> {
   const cleanPin = rawPin.trim();
   if (!/^\d{4,8}$/.test(cleanPin)) {
     throw new Error('รหัสปลดล็อกเคอร์ฟิวต้องเป็นตัวเลข 4–8 หลัก');
   }
-  const { hash, salt } = hashPassword(cleanPin);
+  const { hash, salt } = await hashPassword(cleanPin);
   const nowIso = new Date().toISOString();
   db.prepare(`
     INSERT INTO parent_curfew_pins (parent_user_id, pin_hash, pin_salt, failed_attempts, locked_until, updated_at)
@@ -1002,7 +1002,7 @@ export function hasParentCurfewPin(db: DatabaseSync, parentUserId: string): bool
   return Boolean(row);
 }
 
-export function unlockCurfewWithParentPin(
+export async function unlockCurfewWithParentPin(
   db: DatabaseSync,
   params: {
     parentUserId: string;
@@ -1012,7 +1012,7 @@ export function unlockCurfewWithParentPin(
     skipParentLinkCheckForTests?: boolean;
     now?: Date;
   }
-): { ok: true; unlockId: string; bangkokDate: string } {
+): Promise<{ ok: true; unlockId: string; bangkokDate: string }> {
   const now = params.now ?? new Date();
   const bangkokDate = getBangkokDateKey(now);
 
@@ -1050,7 +1050,7 @@ export function unlockCurfewWithParentPin(
     }
   }
 
-  const isMatch = verifyPassword(params.pin.trim(), pinRow.pin_hash, pinRow.pin_salt);
+  const isMatch = await verifyPassword(params.pin.trim(), pinRow.pin_hash, pinRow.pin_salt);
   if (!isMatch) {
     const nextFails = (pinRow.failed_attempts || 0) + 1;
     const shouldLock = nextFails >= PIN_LOCKOUT_MAX_ATTEMPTS;

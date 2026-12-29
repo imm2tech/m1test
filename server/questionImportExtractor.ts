@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { verifyBase64FileSignature } from './fileSignature.ts';
 import type { AcademicQcStatus, Difficulty, SubjectKey } from '../src/types/exam.ts';
 
 export interface ExtractedQuestionDraft {
@@ -126,6 +127,15 @@ export async function extractQuestionsFromExamMedia(params: {
     .replace(/\s+/g, '');
   if (!cleanBase64) {
     const err = new Error('ไม่พบข้อมูลไฟล์สำหรับถอดข้อสอบ') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Magic bytes decide, not the client-claimed MIME type: a renamed
+  // non-image/non-PDF payload is rejected before it reaches Gemini.
+  const signatureError = verifyBase64FileSignature(mimeType, cleanBase64);
+  if (signatureError) {
+    const err = new Error(signatureError) as Error & { statusCode?: number };
     err.statusCode = 400;
     throw err;
   }

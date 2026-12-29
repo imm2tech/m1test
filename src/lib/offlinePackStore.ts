@@ -291,7 +291,7 @@ export async function verifyOfflineAccessCode(code:string):Promise<void>{
   const clean=code.trim(); if(clean.length<4) throw new Error('กรุณาใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้');
   // Online: server verifies against Turso hash
   try{
-    const res=await fetch('/api/offline-access/verify',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client'},body:JSON.stringify({code:clean})});
+    const res=await fetch('/api/offline-access/verify',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client'},body:JSON.stringify({code:clean})});
     const data=await res.json().catch(()=>({}));
     if(res.ok&&data?.ok){
       const v=await makeOfflineCodeVerifier(clean);
@@ -318,10 +318,10 @@ export async function adminSetOfflineAccessCode(code:string):Promise<void>{
   const clean=code.trim();
   if(clean.length<6||clean.length>32) throw new Error('รหัสออฟไลน์ต้องมี 6–32 ตัวอักษร');
   const token=getSessionToken();
-  const res=await fetch('/api/admin/offline-access-code',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:clean})});
+  const res=await fetch('/api/admin/offline-access-code',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client',...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({code:clean})});
   const data=await res.json().catch(()=>({}));
   if(!res.ok) throw new Error(typeof data?.error==='string'?data.error:'ตั้งรหัสออฟไลน์ไม่สำเร็จ');
-  const st=await fetch('/api/offline-access/status',{headers:{'X-Requested-With':'SmartM1Client'}}).then(r=>r.json()).catch(()=>null);
+  const st=await fetch('/api/offline-access/status',{credentials:'include',headers:{'X-Requested-With':'SmartM1Client'}}).then(r=>r.json()).catch(()=>null);
   if(!st?.configured) throw new Error('บันทึกรหัสออฟไลน์ไม่สำเร็จ กรุณาลองอีกครั้ง');
   // Keep this device in sync with the rotated code. Packs encrypted
   // with the old code still need a re-pack to open with the new one.

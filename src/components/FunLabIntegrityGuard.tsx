@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, ShieldAlert } from 'lucide-react';
-import { INTEGRITY_LIMITS, evaluateIntegrity, minReadingSec } from '../lib/integrityPolicy';
+import {
+  INTEGRITY_LIMITS,
+  evaluateIntegrity,
+  minReadingSec,
+  isIntegrityAdminRole,
+  shouldWarnBeforeUnloadOnLastRefresh,
+} from '../lib/integrityPolicy';
 import {
   createEmptyFunLabIntegrityCounts,
   createFunLabAttemptId,
@@ -66,12 +72,17 @@ interface UseFunLabIntegrityGuardOptions {
   context: FunLabIntegrityContextBase | null;
   /** ห้องทดลองภาพ: เริ่มเฝ้าหลังแตะทำภารกิจครั้งแรก */
   armOnFirstInteraction?: boolean;
+  /** role จาก session เซิร์ฟเวอร์ ใช้ยกเว้นการนับรีเฟรชสำหรับแอดมิน */
+  userRole?: string;
 }
 
 export function useFunLabIntegrityGuard(
   options: UseFunLabIntegrityGuardOptions
 ): FunLabIntegrityGuard {
-  const { active, attemptKey, context, armOnFirstInteraction = false } = options;
+  const { active, attemptKey, context, armOnFirstInteraction = false, userRole } = options;
+  const userRoleRef = useRef(userRole);
+  userRoleRef.current = userRole;
+  const integrityAdminExempt = isIntegrityAdminRole(userRole);
 
   const [alert, setAlert] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState<{ reasonTh: string; reasonCode: string } | null>(
@@ -138,6 +149,7 @@ export function useFunLabIntegrityGuard(
       alertText: string | null,
       opts?: { detail?: string; durationAwaySec?: number; questionIndex?: number; showBanner?: boolean }
     ) => {
+      if (isIntegrityAdminRole(userRoleRef.current)) return; // แอดมินยกเว้นทุกกฎ
       if (!activeRef.current || !armedRef.current || cancelledRef.current) return;
       const ctx = buildContext();
       if (!ctx) return;
@@ -192,6 +204,7 @@ export function useFunLabIntegrityGuard(
       const verdict = evaluateIntegrity(counts, {
         latestAwaySec: awaySec,
         rapidStreak: rapidStreakRef.current,
+        exemptAll: isIntegrityAdminRole(userRoleRef.current),
       });
 
       void reportFunLabIntegrityEvent({
@@ -251,7 +264,7 @@ export function useFunLabIntegrityGuard(
         prevActive.loadId !== loadId &&
         Date.now() - (prevActive.at ?? 0) < 30 * 60 * 1000;
 
-      if (wasActiveBeforeReload) {
+      if (wasActiveBeforeReload && !isIntegrityAdminRole(userRoleRef.current)) {
         const prevRefreshRaw = sessionStorage.getItem(refreshKey);
         const prevRefresh = prevRefreshRaw
           ? (JSON.parse(prevRefreshRaw) as { count?: number; consumedLoadId?: string })
@@ -311,7 +324,7 @@ export function useFunLabIntegrityGuard(
 
   // ตัวเฝ้าหลัก: สลับแท็บ/แอป ออกเต็มจอ แบ่งครึ่งจอ วางข้อความ คัดลอก ปุ่มลัด
   useEffect(() => {
-    if (!active || !armed || cancelled) return;
+    if (!active || !armed || cancelled || integrityAdminExempt) return;
 
     const triggerAwayStart = (reason: 'tab_hidden' | 'window_blur') => {
       if (cancelledRef.current) return;
@@ -505,9 +518,23 @@ export function useFunLabIntegrityGuard(
     };
   }, [active, armed, cancelled, attemptKey, recordEvent]);
 
-  // Heartbeat ตรวจเปิดด่านเดียวกันซ้อนสองเครื่อง/สองหน้าต่าง
+  // เหลือสิทธิ์รีเฟรชครั้งสุดท้าย: ดัก beforeunload ให้เบราว์เซอร์ถามยืนยันก่อน
+  // (ข้อความในกล่องเป็นของเบราว์เซอร์เอง กำหนดเองไม่ได้) อ่านค่าล่าสุดจาก ref เสมอ
   useEffect(() => {
     if (!active || !armed || cancelled) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!activeRef.current || !armedRef.current || cancelledRef.current) return;
+      if (!shouldWarnBeforeUnloadOnLastRefresh(countsRef.current.refreshCount, INTEGRITY_LIMITS.refreshMax, userRoleRef.current)) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [active, armed, cancelled, attemptKey]);
+
+  // Heartbeat ตรวจเปิดด่านเดียวกันซ้อนสองเครื่อง/สองหน้าต่าง
+  useEffect(() => {
+    if (!active || !armed || cancelled || integrityAdminExempt) return;
     let instanceId = '';
     try {
       instanceId = sessionStorage.getItem('funlab-integrity-instance') || '';
@@ -558,6 +585,7 @@ export function useFunLabIntegrityGuard(
 
   const noteAnswerChecked = useCallback(
     (promptText: string, questionIndex: number) => {
+      if (isIntegrityAdminRole(userRoleRef.current)) return;
       if (!activeRef.current || !armedRef.current || cancelledRef.current) return;
       const elapsedSec = Math.max(0.2, (Date.now() - questionEnteredAtMsRef.current) / 1000);
       const minSec = minReadingSec(promptText || '');
@@ -582,6 +610,7 @@ export function useFunLabIntegrityGuard(
   );
 
   const recordChoiceClick = useCallback(() => {
+    if (isIntegrityAdminRole(userRoleRef.current)) return;
     if (!activeRef.current || !armedRef.current || cancelledRef.current) return;
     const nowMs = Date.now();
     choiceClickTimesRef.current = [

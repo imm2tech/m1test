@@ -66,7 +66,8 @@ import {
   syncUserMetadataToSheets,
   uploadBackupSnapshotToDrive,
 } from '../lib/googleWorkspace';
-import { ScopeInspectionResult, WORKSPACE_SCOPES, redactSensitiveTokens } from '../lib/googleAuth';
+import { WORKSPACE_SCOPES, redactSensitiveTokens } from '../lib/googleWorkspaceScopes';
+import type { ScopeInspectionResult } from '../lib/googleWorkspaceScopes';
 import { buildSourceCodeZipBlob } from '../lib/gasPackageBuilder';
 import { runLiveAutomatedQASuite } from '../lib/qaRunner';
 import {

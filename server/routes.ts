@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import {
+  checkAdminPermissionAsync,
+  requireSecondaryPermission,
+} from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { Request, Response, NextFunction, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { toPublicUser } from './db.ts';
@@ -22,6 +27,8 @@ import {
   sha256Hex,
   timingSafeStringEqual,
   validateEmail,
+  validateAdminPasswordStrength,
+  validatePasswordForRole,
   validatePasswordStrength,
   validateUsername,
   verifyPassword,
@@ -44,7 +51,15 @@ import { getQuestionBankAggregateStats } from './secureQuestionStore.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedFirebaseIdToken } from './googleTokenVerify.ts';
 import { getTursoUser } from './tursoStore.ts';
+import {
+  clearRateLimit,
+  peekRateLimit,
+  recordRateLimitHit,
+} from './rateLimiter.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
+import { createSecurityHeadersMiddleware } from './securityHeaders.ts';
+import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
+import { publicErrorMessage } from './publicError.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -58,10 +73,6 @@ const RATE_LIMIT_MAX_ATTEMPTS = 5;
 interface AuthenticatedRequest extends Request {
   authUser?: DbUserRow;
   authSessionId?: string;
-}
-
-interface RateBucket {
-  timestamps: number[];
 }
 
 export interface ApiRouterOptions {
@@ -125,7 +136,9 @@ function clearSessionCookie(res: Response): void {
 
 export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}): Router {
   const router = express.Router();
-  const rateBuckets = new Map<string, RateBucket>();
+  // API responses carry the same security headers even if this router is
+  // mounted without server.ts in front of it.
+  router.use(createSecurityHeadersMiddleware({ production: true }));
 
   const logAudit = (params: {
     actorUserId?: string | null;
@@ -153,29 +166,61 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     );
   };
 
-  const checkRateLimit = (key: string): { allowed: boolean; retryAfterSec: number } => {
-    const now = Date.now();
-    const bucket = rateBuckets.get(key) ?? { timestamps: [] };
-    bucket.timestamps = bucket.timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
-    rateBuckets.set(key, bucket);
-    if (bucket.timestamps.length >= RATE_LIMIT_MAX_ATTEMPTS) {
-      const oldest = bucket.timestamps[0];
-      const retryAfterSec = Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000));
-      return { allowed: false, retryAfterSec };
+  const LEGACY_RATE_RULE = {
+    limit: RATE_LIMIT_MAX_ATTEMPTS,
+    windowMs: RATE_LIMIT_WINDOW_MS,
+  };
+
+  const checkRateLimit = async (
+    key: string
+  ): Promise<{ allowed: boolean; retryAfterSec: number }> => {
+    const decision = await peekRateLimit(`legacy:${key}`, LEGACY_RATE_RULE);
+    return { allowed: decision.allowed, retryAfterSec: decision.retryAfterSeconds };
+  };
+
+  const recordRateFailure = async (key: string): Promise<void> => {
+    await recordRateLimitHit(`legacy:${key}`, LEGACY_RATE_RULE);
+  };
+
+  const clearRateBucket = async (key: string): Promise<void> => {
+    await clearRateLimit(`legacy:${key}`);
+  };
+
+  // Async scrypt with a response-ready failure path (429 when the
+  // scrypt queue is saturated) for the legacy handlers below, which
+  // have no central error wrapper.
+  const hashPasswordOrRespond = async (
+    res: Response,
+    password: string
+  ): Promise<{ hash: string; salt: string } | null> => {
+    try {
+      return await hashPassword(password);
+    } catch (err) {
+      const status = (err as { status?: number })?.status === 429 ? 429 : 500;
+      if (status === 429) res.setHeader('Retry-After', '2');
+      res.status(status).json({
+        error: publicErrorMessage(err, 'ไม่สามารถประมวลผลรหัสผ่านได้ กรุณาลองใหม่อีกครั้ง'),
+      });
+      return null;
     }
-    return { allowed: true, retryAfterSec: 0 };
   };
 
-  const recordRateFailure = (key: string) => {
-    const now = Date.now();
-    const bucket = rateBuckets.get(key) ?? { timestamps: [] };
-    bucket.timestamps = bucket.timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
-    bucket.timestamps.push(now);
-    rateBuckets.set(key, bucket);
-  };
-
-  const clearRateBucket = (key: string) => {
-    rateBuckets.delete(key);
+  const verifyPasswordOrRespond = async (
+    res: Response,
+    password: string,
+    hash: string,
+    salt: string
+  ): Promise<boolean | null> => {
+    try {
+      return await verifyPassword(password, hash, salt);
+    } catch (err) {
+      const status = (err as { status?: number })?.status === 429 ? 429 : 500;
+      if (status === 429) res.setHeader('Retry-After', '2');
+      res.status(status).json({
+        error: publicErrorMessage(err, 'ไม่สามารถตรวจสอบรหัสผ่านได้ กรุณาลองใหม่อีกครั้ง'),
+      });
+      return null;
+    }
   };
 
   const createSession = (userId: string, rememberMe: boolean, req: Request): {
@@ -417,12 +462,16 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     };
   };
 
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: AuthenticatedRequest) => req.authUser);
+
   // Turso API mounted BEFORE legacy routes so migrated endpoints win
   // collisions (auth login/register/logout/me, admin users/audit/security).
   // Unmatched paths fall through to the legacy routes below.
   router.use(
     createTursoRouter({
       googleTokenVerifier: options.googleTokenVerifier,
+      db,
     })
   );
 
@@ -579,39 +628,61 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const envSecret = (process.env.INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET || '').trim();
     const providedSecret = typeof req.body?.bootstrapSecret === 'string' ? req.body.bootstrapSecret.trim() : '';
     const googleIdToken = typeof req.body?.googleIdToken === 'string' ? req.body.googleIdToken.trim() : '';
-    const deploymentOwnerEmail = (process.env.DEPLOYMENT_OWNER_EMAIL || 'immb251@gmail.com').trim().toLowerCase();
+    const deploymentOwnerEmail = getDeploymentOwnerEmail();
 
     // Legacy SQLite is ephemeral on Render (wiped every deploy), so an
     // unguarded first-admin bootstrap would reopen to anyone after each
     // deploy. The real owner already exists in Turso; this legacy path
     // must stay locked unless a bootstrap secret is configured.
-    if (envSecret.length === 0) {
+    if (envSecret.length === 0 || deploymentOwnerEmail.length === 0) {
       logAudit({
         eventType: 'BOOTSTRAP_LOCKED_NO_SECRET',
         status: 'BLOCKED',
         ipAddress: ip,
-        detail: 'Legacy first-admin bootstrap denied: INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET is not configured',
+        detail: 'Legacy first-admin bootstrap denied: bootstrap secret or deployment owner email is not configured',
       });
       return res.status(403).json({
         error: 'ปิดการตั้งค่า SUPER_ADMIN ครั้งแรกแล้ว บัญชีเจ้าของระบบอยู่ใน Turso กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน',
       });
     }
     {
+      // Strict per-IP limit on secret guesses: 5 failures / 15 min
+      // locks this endpoint for that IP for 15 minutes. Durable in
+      // Turso (in-process fallback), so deploys do not reset it.
+      const bootstrapBucket = `bootstrap:ip:${ip}`;
+      const bootstrapRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
+      const peek = await peekRateLimit(bootstrapBucket, bootstrapRule);
+      if (!peek.allowed) {
+        res.setHeader('Retry-After', String(peek.retryAfterSeconds));
+        return res.status(429).json({
+          error: 'พยายามตั้งค่า SUPER_ADMIN ผิดหลายครั้ง กรุณารอสักครู่แล้วลองใหม่',
+          retryAfterSeconds: peek.retryAfterSeconds,
+        });
+      }
       const secretOk = providedSecret.length > 0 && timingSafeStringEqual(providedSecret, envSecret);
       const ownerTokenOk = false;
       void googleIdToken;
       void deploymentOwnerEmail;
       if (!secretOk && !ownerTokenOk) {
+        const after = await recordRateLimitHit(bootstrapBucket, bootstrapRule);
         logAudit({
           eventType: 'BOOTSTRAP_SECRET_INVALID',
           status: 'BLOCKED',
           ipAddress: ip,
           detail: 'First-admin claim denied: requires valid INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET or verified deployment-owner Google ID token',
         });
+        if (!after.allowed) {
+          res.setHeader('Retry-After', String(after.retryAfterSeconds));
+          return res.status(429).json({
+            error: 'พยายามตั้งค่า SUPER_ADMIN ผิดหลายครั้ง กรุณารอสักครู่แล้วลองใหม่',
+            retryAfterSeconds: after.retryAfterSeconds,
+          });
+        }
         return res.status(403).json({
           error: 'Bootstrap authorization failed: provide a valid bootstrap secret or sign in as the verified deployment owner',
         });
       }
+      await clearRateLimit(bootstrapBucket);
     }
 
     const username = normalizeUsername(String(req.body?.username || ''));
@@ -623,8 +694,19 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     if (uErr) return res.status(400).json({ error: uErr });
     const eErr = validateEmail(email);
     if (eErr) return res.status(400).json({ error: eErr });
-    const pErr = validatePasswordStrength(password);
+    if (!isDeploymentOwnerEmail(email)) {
+      return res.status(403).json({
+        error: 'อีเมลนี้ไม่ใช่บัญชีเจ้าของระบบที่ตั้งค่าไว้',
+      });
+    }
+    const pErr = validateAdminPasswordStrength(password);
     if (pErr) return res.status(400).json({ error: pErr });
+
+    // Hash before opening the SQLite transaction: scrypt is async now
+    // and must never run while BEGIN IMMEDIATE is held.
+    const hashed = await hashPasswordOrRespond(res, password);
+    if (!hashed) return;
+    const { hash, salt } = hashed;
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -652,7 +734,6 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
       const nowIso = new Date().toISOString();
       const userId = `usr_${crypto.randomUUID()}`;
-      const { hash, salt } = hashPassword(password);
       const recoveryKey = generateRecoveryKey();
 
       db.prepare(`
@@ -709,7 +790,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   });
 
   /* ==================== REGISTRATION & LOGIN ==================== */
-  router.post('/auth/register', (req, res) => {
+  router.post('/auth/register', async (req, res) => {
     const ip = getClientIp(req);
     const requestedRole = String(req.body?.role || 'STUDENT').toUpperCase();
 
@@ -753,7 +834,9 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
     const nowIso = new Date().toISOString();
     const userId = `usr_${crypto.randomUUID()}`;
-    const { hash, salt } = hashPassword(password);
+    const hashed = await hashPasswordOrRespond(res, password);
+    if (!hashed) return;
+    const { hash, salt } = hashed;
     const recoveryKey = generateRecoveryKey();
 
     db.prepare(`
@@ -807,7 +890,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     });
   });
 
-  router.post('/auth/login', (req, res) => {
+  router.post('/auth/login', async (req, res) => {
     const ip = getClientIp(req);
     const identifier = sanitizeText(req.body?.identifier || req.body?.username || '', 120).toLowerCase();
     const password = String(req.body?.password || '');
@@ -818,7 +901,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     }
 
     const rateKey = `login:${ip}:${identifier}`;
-    const rl = checkRateLimit(rateKey);
+    const rl = await checkRateLimit(rateKey);
     if (!rl.allowed) {
       logAudit({
         eventType: 'LOGIN_RATE_LIMITED',
@@ -838,7 +921,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       .get(identifier, identifier) as unknown as DbUserRow | undefined;
 
     if (!userRow || !userRow.password_hash || !userRow.password_salt) {
-      recordRateFailure(rateKey);
+      await recordRateFailure(rateKey);
       logAudit({
         eventType: 'LOGIN_FAILED',
         status: 'FAILURE',
@@ -848,8 +931,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
     }
 
-    if (!verifyPassword(password, userRow.password_hash, userRow.password_salt)) {
-      recordRateFailure(rateKey);
+    const passwordOk = await verifyPasswordOrRespond(
+      res,
+      password,
+      userRow.password_hash,
+      userRow.password_salt
+    );
+    if (passwordOk === null) return;
+    if (!passwordOk) {
+      await recordRateFailure(rateKey);
       logAudit({
         actorUserId: userRow.id,
         actorRole: userRow.role,
@@ -875,7 +965,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       return res.status(403).json({ error: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' });
     }
 
-    clearRateBucket(rateKey);
+    await clearRateBucket(rateKey);
     const nowIso = new Date().toISOString();
     db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(
       nowIso,
@@ -1053,15 +1143,15 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     res.json({ ok: true });
   });
 
-  router.post('/auth/request-password-reset', (req, res) => {
+  router.post('/auth/request-password-reset', async (req, res) => {
     const ip = getClientIp(req);
     const identifier = sanitizeText(req.body?.identifier || '', 120).toLowerCase();
     const rateKey = `reset:${ip}`;
-    const rl = checkRateLimit(rateKey);
+    const rl = await checkRateLimit(rateKey);
     if (!rl.allowed) {
       return res.status(429).json({ error: 'คำขอรีเซ็ตรหัสผ่านถี่เกินไป กรุณารอสักครู่' });
     }
-    recordRateFailure(rateKey);
+    await recordRateFailure(rateKey);
 
     const userRow = db
       .prepare('SELECT * FROM users WHERE username = ? OR email = ?')
@@ -1089,7 +1179,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     });
   });
 
-  router.post('/auth/reset-password', (req, res) => {
+  router.post('/auth/reset-password', async (req, res) => {
     const ip = getClientIp(req);
     const identifier = sanitizeText(req.body?.identifier || '', 120).toLowerCase();
     const recoveryKey = sanitizeText(req.body?.recoveryKey || '', 40).toUpperCase();
@@ -1097,7 +1187,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     const newPassword = String(req.body?.newPassword || '');
 
     const rateKey = `reset_exec:${ip}:${identifier || 'tok'}`;
-    const rl = checkRateLimit(rateKey);
+    const rl = await checkRateLimit(rateKey);
     if (!rl.allowed) {
       return res.status(429).json({ error: 'พยายามรีเซ็ตรหัสผ่านเกินกำหนด กรุณารอสักครู่' });
     }
@@ -1117,7 +1207,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         | { id: string; user_id: string; expires_at: string; used_at: string | null }
         | undefined;
       if (!tokRow || tokRow.used_at || new Date(tokRow.expires_at).getTime() <= Date.now()) {
-        recordRateFailure(rateKey);
+        await recordRateFailure(rateKey);
         return res.status(400).json({ error: 'โทเค็นรีเซ็ตรหัสผ่านไม่ถูกต้องหรือหมดอายุ' });
       }
       usedResetTokenId = tokRow.id;
@@ -1129,11 +1219,11 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         .prepare('SELECT * FROM users WHERE username = ? OR email = ?')
         .get(identifier, identifier) as unknown as DbUserRow | undefined;
       if (!userRow || !userRow.recovery_key_hash) {
-        recordRateFailure(rateKey);
+        await recordRateFailure(rateKey);
         return res.status(400).json({ error: 'ชื่อผู้ใช้หรือรหัสกู้คืนไม่ถูกต้อง' });
       }
       if (!timingSafeStringEqual(sha256Hex(recoveryKey), userRow.recovery_key_hash)) {
-        recordRateFailure(rateKey);
+        await recordRateFailure(rateKey);
         logAudit({
           actorUserId: userRow.id,
           actorRole: userRow.role,
@@ -1153,9 +1243,13 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     if (!targetUser || targetUser.status === 'SUSPENDED') {
       return res.status(403).json({ error: 'ไม่สามารถรีเซ็ตรหัสผ่านสำหรับบัญชีนี้ได้' });
     }
+    const rolePassErr = validatePasswordForRole(newPassword, targetUser.role);
+    if (rolePassErr) return res.status(400).json({ error: rolePassErr });
 
     const nowIso = new Date().toISOString();
-    const { hash, salt } = hashPassword(newPassword);
+    const hashed = await hashPasswordOrRespond(res, newPassword);
+    if (!hashed) return;
+    const { hash, salt } = hashed;
     const nextRecoveryKey = generateRecoveryKey();
 
     db.prepare(`
@@ -1176,7 +1270,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       nowIso,
       targetUser.id
     );
-    clearRateBucket(rateKey);
+    await clearRateBucket(rateKey);
 
     logAudit({
       actorUserId: targetUser.id,
@@ -1814,7 +1908,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     }
   );
 
-  router.delete('/links/:linkId', requireAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/links/:linkId', requireAuth, async (req: AuthenticatedRequest, res) => {
     const actor = req.authUser!;
     const linkId = String(req.params.linkId || '');
     const link = db
@@ -1826,7 +1920,10 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     if (!link) return res.status(404).json({ error: 'ไม่พบการเชื่อมต่อนี้' });
 
     const isOwner = link.parent_id === actor.id || link.student_id === actor.id;
-    const isAdmin = actor.role === 'ADMIN' || actor.role === 'SUPER_ADMIN';
+    const isAdmin =
+      actor.role === 'SUPER_ADMIN' ||
+      (actor.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, actor, 'canManageUsers')).allowed);
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ error: 'ไม่มีสิทธิ์ยกเลิกการเชื่อมต่อของผู้อื่น' });
     }
@@ -1850,8 +1947,11 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   });
 
   /* ==================== SHARED QUESTIONS (ADMIN APPROVAL WORKFLOW) ==================== */
-  router.get('/questions/shared', requireAuth, (req: AuthenticatedRequest, res) => {
-    const isAdmin = req.authUser!.role === 'ADMIN' || req.authUser!.role === 'SUPER_ADMIN';
+  router.get('/questions/shared', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const isAdmin =
+      req.authUser!.role === 'SUPER_ADMIN' ||
+      (req.authUser!.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, req.authUser!, 'canManageQuestions')).allowed);
     const approvedRows = db
       .prepare("SELECT data_json FROM shared_questions WHERE review_status = 'approved' ORDER BY updated_at DESC")
       .all() as Array<{ data_json: string }>;
@@ -1872,6 +1972,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/questions/queue',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageQuestions'),
     (req: AuthenticatedRequest, res) => {
       const questions = Array.isArray(req.body?.questions) ? req.body.questions : [];
       if (questions.length === 0 || questions.length > 200) {
@@ -1905,6 +2006,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/questions/:questionId/approve',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageQuestions'),
     (req: AuthenticatedRequest, res) => {
       const qId = String(req.params.questionId || '');
       const row = db
@@ -1934,6 +2036,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/questions/:questionId/reject',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageQuestions'),
     (req: AuthenticatedRequest, res) => {
       const qId = String(req.params.questionId || '');
       db.prepare(
@@ -1948,6 +2051,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/users',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageUsers'),
     (_req: AuthenticatedRequest, res) => {
       const rows = db
         .prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT 500')
@@ -1960,7 +2064,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/users/:userId/status',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
-    (req: AuthenticatedRequest, res) => {
+    requirePerm('canManageUsers'),
+    async (req: AuthenticatedRequest, res) => {
       const actor = req.authUser!;
       const targetId = String(req.params.userId || '');
       const nextStatus = String(req.body?.status || '').toUpperCase() as AccountStatus;
@@ -2076,7 +2181,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/users',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
-    (req: AuthenticatedRequest, res) => {
+    requirePerm('canManageUsers'),
+    async (req: AuthenticatedRequest, res) => {
       const actor = req.authUser!;
       const rawUsername = String(req.body?.username || '');
       const rawEmail = String(req.body?.email || '');
@@ -2107,7 +2213,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       if (usernameErr) return res.status(400).json({ error: usernameErr });
       const emailErr = validateEmail(rawEmail);
       if (emailErr) return res.status(400).json({ error: emailErr });
-      const passErr = validatePasswordStrength(password);
+      const passErr = validatePasswordForRole(password, requestedRole);
       if (passErr) return res.status(400).json({ error: passErr });
 
       const username = normalizeUsername(rawUsername);
@@ -2123,7 +2229,9 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
       const nowIso = new Date().toISOString();
       const userId = `usr_${crypto.randomUUID()}`;
-      const { hash, salt } = hashPassword(password);
+      const hashed = await hashPasswordOrRespond(res, password);
+      if (!hashed) return;
+      const { hash, salt } = hashed;
       const recoveryKey = generateRecoveryKey();
       const recoveryKeyHash = sha256Hex(recoveryKey);
 
@@ -2171,18 +2279,18 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/users/:userId/password',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
-    (req: AuthenticatedRequest, res) => {
+    requirePerm('canManageUsers'),
+    async (req: AuthenticatedRequest, res) => {
       const actor = req.authUser!;
       const targetId = String(req.params.userId || '');
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-
-      const passErr = validatePasswordStrength(newPassword);
-      if (passErr) return res.status(400).json({ error: passErr });
 
       const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as unknown as
         | DbUserRow
         | undefined;
       if (!target) return res.status(404).json({ error: 'ไม่พบบัญชีผู้ใช้' });
+      const passErr = validatePasswordForRole(newPassword, target.role);
+      if (passErr) return res.status(400).json({ error: passErr });
 
       if (
         target.id !== actor.id &&
@@ -2204,7 +2312,9 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       }
 
       const nowIso = new Date().toISOString();
-      const { hash, salt } = hashPassword(newPassword);
+      const hashed = await hashPasswordOrRespond(res, newPassword);
+      if (!hashed) return;
+      const { hash, salt } = hashed;
       const nextProvider =
         target.auth_provider === 'google' ? 'hybrid' : target.auth_provider || 'password';
 
@@ -2249,6 +2359,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/audit-logs',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageGovernance'),
     (_req: AuthenticatedRequest, res) => {
       const logs = db
         .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 200')
@@ -2261,6 +2372,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/admin/security-summary',
     requireAuth,
     requireRole(['ADMIN', 'SUPER_ADMIN']),
+    requirePerm('canManageGovernance'),
     (_req: AuthenticatedRequest, res) => {
       const nowIso = new Date().toISOString();
       const totalUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
@@ -2370,7 +2482,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     });
   });
 
-  router.post('/account/delete', requireAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/account/delete', requireAuth, async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
@@ -2385,7 +2497,14 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     }
 
     if (user.password_hash && user.password_salt) {
-      if (!verifyPassword(password, user.password_hash, user.password_salt)) {
+      const passwordOk = await verifyPasswordOrRespond(
+        res,
+        password,
+        user.password_hash,
+        user.password_salt
+      );
+      if (passwordOk === null) return;
+      if (!passwordOk) {
         return res.status(401).json({ error: 'รหัสผ่านยืนยันไม่ถูกต้อง' });
       }
     } else if (confirmPhrase !== 'DELETE_MY_ACCOUNT') {
@@ -2411,14 +2530,20 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
 
   /* ==================== SQLITE → FIRESTORE SANITIZED MIGRATION EXPORT ==================== */
   router.get('/admin/sqlite-migration-export', async (req, res) => {
-    const deploymentOwnerEmail = (process.env.DEPLOYMENT_OWNER_EMAIL || 'immb251@gmail.com')
-      .trim()
-      .toLowerCase();
+    const deploymentOwnerEmail = getDeploymentOwnerEmail();
+    if (!deploymentOwnerEmail) {
+      return res.status(403).json({
+        error: 'ปิดการส่งออกข้อมูล migration แล้ว (ยังไม่ได้ตั้งค่าอีเมลเจ้าของระบบ)',
+      });
+    }
     const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
+    const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+    const idToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : cookieToken;
+    if (!idToken) {
       return res.status(401).json({ error: 'Session token required for migration export' });
     }
-    const idToken = authHeader.slice(7).trim();
     try {
       const principal = await resolveFirebaseBearerPrincipal(idToken);
       if (principal.role !== 'SUPER_ADMIN' || principal.email.trim().toLowerCase() !== deploymentOwnerEmail) {

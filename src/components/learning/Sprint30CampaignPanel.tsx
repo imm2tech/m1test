@@ -35,9 +35,11 @@ import {
 } from '../../lib/sprint30Plan';
 import type { Sprint30DayRecord, Sprint30DaySpec } from '../../lib/sprint30Plan';
 import {
+  checkDrawSessionAnswer,
   drawSprint30Questions,
   fetchSprint30Records,
   saveSprint30DayRecord,
+  useDrawSessionLifeline,
 } from '../../lib/learningSuiteClient';
 import type { Sprint30DrawnQuestion } from '../../lib/learningSuiteClient';
 import type { UserLearningSuiteProgress } from '../../lib/learningSuiteTypes';
@@ -92,18 +94,6 @@ function saveLocalRecords(userId: string, records: Record<string, Sprint30DayRec
   }
 }
 
-function pickTwoWrongIndices(choiceCount: number, correctIndex: number | undefined): number[] {
-  const wrong: number[] = [];
-  for (let i = 0; i < choiceCount; i += 1) {
-    if (i !== correctIndex) wrong.push(i);
-  }
-  for (let i = wrong.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [wrong[i], wrong[j]] = [wrong[j], wrong[i]];
-  }
-  return wrong.slice(0, 2);
-}
-
 export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
   userId,
   initialRecords,
@@ -122,6 +112,12 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
   const [loadingDraw, setLoadingDraw] = useState(false);
   const [drawError, setDrawError] = useState<string | null>(null);
   const [poolInfo, setPoolInfo] = useState<{ poolTotal: number; unseenRemaining: number } | null>(null);
+  const [drawSessionId, setDrawSessionId] = useState<string | null>(null);
+  const [revealedByIdx, setRevealedByIdx] = useState<
+    Record<number, { correctIndex: number; explanation: string; isCorrect: boolean }>
+  >({});
+  const [checkingIdx, setCheckingIdx] = useState<number | null>(null);
+  const [lifelinePending, setLifelinePending] = useState(false);
 
   // Active game state
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -144,11 +140,15 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
   const [lastScore, setLastScore] = useState(0);
 
   const submittedRef = useRef(false);
+  const drawSessionIdRef = useRef<string | null>(null);
+  const revealedRef = useRef<Record<number, { correctIndex: number; explanation: string; isCorrect: boolean }>>({});
   const answersRef = useRef<Record<number, number>>({});
   const spottedRef = useRef<number[]>([]);
   const elapsedRef = useRef(0);
   const calloutTimerRef = useRef<number | null>(null);
 
+  drawSessionIdRef.current = drawSessionId;
+  revealedRef.current = revealedByIdx;
   answersRef.current = answers;
   spottedRef.current = spottedTrapIndices;
   elapsedRef.current = elapsedSec;
@@ -204,8 +204,10 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
     if (!activeDay || submittedRef.current) return;
     submittedRef.current = true;
     const total = questions.length;
+    // Local estimate from server-checked answers; the save response carries
+    // the authoritative score computed from recorded first answers.
     const score = questions.reduce(
-      (acc, q, idx) => acc + (finalAnswers[idx] === q.correctIndex ? 1 : 0),
+      (acc, _q, idx) => acc + (revealedRef.current[idx]?.isCorrect ? 1 : 0),
       0
     );
     const stars = computeSprint30Stars(score, total);
@@ -231,13 +233,17 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
 
     setSavingResult(true);
     try {
+      if (!drawSessionIdRef.current) throw new Error('missing draw session');
       const res = await saveSprint30DayRecord({
         day: activeDay.day,
-        score,
-        total,
+        drawSessionId: drawSessionIdRef.current,
         elapsedSec: Math.max(1, finalElapsed),
         trapsSpotted: finalTraps.length,
       });
+      if (typeof res.score === 'number' && typeof res.total === 'number' && res.total > 0) {
+        setLastScore(res.score);
+        setLastEarnedStars(computeSprint30Stars(res.score, res.total));
+      }
       if (res?.records) {
         setRecords(res.records);
         saveLocalRecords(userId, res.records);
@@ -299,12 +305,17 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
     setCallout(null);
     setElapsedSec(0);
     setTimeLeftSec(spec.timeLimitSec);
+    setDrawSessionId(null);
+    setRevealedByIdx({});
+    setCheckingIdx(null);
+    setLifelinePending(false);
     submittedRef.current = false;
     try {
       const res = await drawSprint30Questions(spec.day);
-      if (!res.questions || res.questions.length === 0) {
+      if (!res.questions || res.questions.length === 0 || !res.drawSessionId) {
         throw new Error('ยังไม่พบข้อสอบในชุดวันนี้ กรุณาลองใหม่อีกครั้ง');
       }
+      setDrawSessionId(res.drawSessionId);
       setQuestions(res.questions);
       setPoolInfo({ poolTotal: res.poolTotal, unseenRemaining: res.unseenRemaining });
       playPowerUpSound();
@@ -319,24 +330,60 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
   const exitToMap = () => {
     setActiveDay(null);
     setQuestions([]);
+    setDrawSessionId(null);
+    setRevealedByIdx({});
+    setCheckingIdx(null);
     setDrawError(null);
     setFinished(false);
     setCallout(null);
     submittedRef.current = false;
   };
 
-  const handleSelectChoice = (choiceIdx: number) => {
-    if (answers[currentIdx] !== undefined || finished) return;
+  const handleSelectChoice = async (choiceIdx: number) => {
+    if (answers[currentIdx] !== undefined || checkingIdx !== null || finished || !drawSessionId) return;
     const eliminated = eliminatedByQ[currentIdx] ?? [];
     if (eliminated.includes(choiceIdx)) return;
 
     const q = questions[currentIdx];
-    const nextAnswers = { ...answers, [currentIdx]: choiceIdx };
-    setAnswers(nextAnswers);
-    setFlaggedIndices((prev) => prev.filter((i) => i !== currentIdx));
+    const idxAtPick = currentIdx;
+    setAnswers((prev) => ({ ...prev, [idxAtPick]: choiceIdx }));
+    setFlaggedIndices((prev) => prev.filter((i) => i !== idxAtPick));
+    setCheckingIdx(idxAtPick);
 
-    const isRight = choiceIdx === q.correctIndex;
-    const spottedHere = spottedTrapIndices.includes(currentIdx);
+    let isRight: boolean;
+    try {
+      const res = await checkDrawSessionAnswer(drawSessionId, {
+        questionId: q.id,
+        selectedIndex: choiceIdx,
+      });
+      isRight = res.isCorrect;
+      setAnswers((prev) => ({ ...prev, [idxAtPick]: res.selectedIndex }));
+      setRevealedByIdx((prev) => ({
+        ...prev,
+        [idxAtPick]: {
+          correctIndex: res.correctIndex,
+          explanation: res.explanation || '',
+          isCorrect: res.isCorrect,
+        },
+      }));
+    } catch (err) {
+      setAnswers((prev) => {
+        const next = { ...prev };
+        delete next[idxAtPick];
+        return next;
+      });
+      showCallout(
+        'bad',
+        err instanceof Error
+          ? `ตรวจคำตอบไม่สำเร็จ: ${err.message} ลองแตะตัวเลือกอีกครั้งได้เลย`
+          : 'ตรวจคำตอบไม่สำเร็จ ลองแตะตัวเลือกอีกครั้งได้เลย'
+      );
+      return;
+    } finally {
+      setCheckingIdx(null);
+    }
+
+    const spottedHere = spottedTrapIndices.includes(idxAtPick);
     const trapWords = q.trapKeywords && q.trapKeywords.length > 0 ? q.trapKeywords : detectTrapKeywords(q.question);
 
     if (isRight) {
@@ -378,15 +425,28 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
     }
   };
 
-  const handleUseFiftyFifty = () => {
-    if (fiftyUsed || answers[currentIdx] !== undefined || finished) return;
+  const handleUseFiftyFifty = async () => {
+    if (fiftyUsed || lifelinePending || answers[currentIdx] !== undefined || finished || !drawSessionId) return;
     const q = questions[currentIdx];
     if (!q || !Array.isArray(q.choices) || q.choices.length < 4) return;
-    const cut = pickTwoWrongIndices(q.choices.length, q.correctIndex);
-    setEliminatedByQ((prev) => ({ ...prev, [currentIdx]: cut }));
-    setFiftyUsed(true);
-    playPowerUpSound();
-    showCallout('info', 'ใช้ตัวช่วย 50/50 ตัดตัวเลือกหลอกออก 2 ข้อแล้ว!');
+    const idxAtUse = currentIdx;
+    setLifelinePending(true);
+    try {
+      const res = await useDrawSessionLifeline(drawSessionId, q.id);
+      setEliminatedByQ((prev) => ({ ...prev, [idxAtUse]: res.eliminatedIndices }));
+      setFiftyUsed(true);
+      playPowerUpSound();
+      showCallout('info', 'ใช้ตัวช่วย 50/50 ตัดตัวเลือกหลอกออก 2 ข้อแล้ว!');
+    } catch (err) {
+      showCallout(
+        'bad',
+        err instanceof Error
+          ? `ใช้ตัวช่วย 50/50 ไม่สำเร็จ: ${err.message}`
+          : 'ใช้ตัวช่วย 50/50 ไม่สำเร็จ ลองอีกครั้งได้เลย'
+      );
+    } finally {
+      setLifelinePending(false);
+    }
   };
 
   const handleUseTimeBoost = () => {
@@ -428,7 +488,7 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
       if (answers[currentIdx] === undefined && ['1', '2', '3', '4'].includes(e.key)) {
         const idx = Number(e.key) - 1;
         if (idx >= 0 && idx < (questions[currentIdx]?.choices?.length ?? 0)) {
-          handleSelectChoice(idx);
+          void handleSelectChoice(idx);
         }
       } else if (e.key === 'Enter' && answers[currentIdx] !== undefined) {
         if (Object.keys(answers).length === questions.length) {
@@ -502,8 +562,8 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
       const nextDay = SPRINT_30_DAYS[activeDay.day] ?? null;
       const accuracyPct = Math.round((lastScore / Math.max(1, questions.length)) * 100);
       const missedItems = questions
-        .map((item, idx) => ({ item, idx, chosen: answers[idx] }))
-        .filter(({ item, chosen }) => chosen !== item.correctIndex);
+        .map((item, idx) => ({ item, idx, chosen: answers[idx], revealed: revealedByIdx[idx] }))
+        .filter(({ chosen, revealed }) => chosen === undefined || (revealed && !revealed.isCorrect));
 
       return (
         <div className="space-y-4">
@@ -618,7 +678,7 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
                 ทบทวนข้อที่พลาด ({missedItems.length} ข้อ) — อ่านจบจำแม่นไม่พลาดซ้ำ
               </h3>
               <div className="space-y-3">
-                {missedItems.map(({ item, idx, chosen }) => {
+                {missedItems.map(({ item, idx, chosen, revealed }) => {
                   const traps = item.trapKeywords?.length ? item.trapKeywords : detectTrapKeywords(item.question);
                   return (
                     <div key={item.id || idx} className="rounded-lg border border-amber-200 bg-amber-50/40 p-3.5 text-xs space-y-1.5">
@@ -637,14 +697,14 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
                         </span>
                         <span className="text-emerald-700 font-bold">
                           คำตอบที่ถูก:{' '}
-                          {item.correctIndex != null
-                            ? `${THAI_CHOICE_LABELS[item.correctIndex] ?? item.correctIndex + 1}. ${item.choices[item.correctIndex] ?? ''}`
-                            : '-'}
+                          {revealed
+                            ? `${THAI_CHOICE_LABELS[revealed.correctIndex] ?? revealed.correctIndex + 1}. ${item.choices[revealed.correctIndex] ?? ''}`
+                            : 'ข้อนี้ไม่ได้ตอบ จึงยังไม่เปิดเฉลย'}
                         </span>
                       </div>
-                      {item.explanation && (
+                      {revealed?.explanation && (
                         <p className="text-slate-600 leading-relaxed whitespace-pre-line">
-                          {item.explanation}
+                          {revealed.explanation}
                         </p>
                       )}
                     </div>
@@ -660,7 +720,8 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
     const q = questions[currentIdx];
     const selectedChoice = answers[currentIdx];
     const answered = selectedChoice !== undefined;
-    const isCorrect = answered && selectedChoice === q.correctIndex;
+    const revealed = revealedByIdx[currentIdx];
+    const isCorrect = Boolean(revealed?.isCorrect);
     const eliminated = eliminatedByQ[currentIdx] ?? [];
     const trapWords = q.trapKeywords && q.trapKeywords.length > 0 ? q.trapKeywords : detectTrapKeywords(q.question);
     const hasTrap = trapWords.length > 0;
@@ -745,11 +806,12 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
                 const isCurr = idx === currentIdx;
                 const isFlag = flaggedIndices.includes(idx);
                 let cls = 'border-slate-200 bg-slate-50 text-slate-600';
-                if (ans !== undefined) {
-                  cls =
-                    ans === questions[idx].correctIndex
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-rose-300 bg-rose-50 text-rose-800';
+                if (ans !== undefined && revealedByIdx[idx]) {
+                  cls = revealedByIdx[idx].isCorrect
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-rose-300 bg-rose-50 text-rose-800';
+                } else if (ans !== undefined) {
+                  cls = 'border-sky-300 bg-sky-50 text-sky-800';
                 } else if (isFlag) {
                   cls = 'border-amber-400 bg-amber-50 text-amber-800';
                 }
@@ -771,12 +833,12 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={fiftyUsed || answered}
-                onClick={handleUseFiftyFifty}
+                disabled={fiftyUsed || answered || lifelinePending}
+                onClick={() => void handleUseFiftyFifty()}
                 className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-[#0F4C81] hover:bg-sky-100 disabled:opacity-40"
               >
                 <Scissors className="h-3.5 w-3.5" />
-                {fiftyUsed ? 'ใช้ 50/50 แล้ว' : '50/50 ตัดช้อยส์'}
+                {fiftyUsed ? 'ใช้ 50/50 แล้ว' : lifelinePending ? 'กำลังตัดช้อยส์...' : '50/50 ตัดช้อยส์'}
               </button>
               <button
                 type="button"
@@ -885,7 +947,7 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
           <div className="space-y-2.5">
             {q.choices.map((choice, cIdx) => {
               const isSelected = selectedChoice === cIdx;
-              const isRight = cIdx === q.correctIndex;
+              const isRight = revealed !== undefined && cIdx === revealed.correctIndex;
               const isCut = eliminated.includes(cIdx);
               let cls = 'border-slate-200 bg-white text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50/40';
               if (isCut && !answered) {
@@ -899,8 +961,8 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
                 <button
                   key={cIdx}
                   type="button"
-                  disabled={answered || isCut}
-                  onClick={() => handleSelectChoice(cIdx)}
+                  disabled={answered || isCut || checkingIdx !== null}
+                  onClick={() => void handleSelectChoice(cIdx)}
                   className={`flex w-full min-h-[46px] items-center gap-3 rounded-lg border px-3.5 py-2.5 text-left text-sm transition-colors ${cls}`}
                 >
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-current/25 bg-white/80 text-xs font-bold">
@@ -914,17 +976,23 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
             })}
           </div>
 
-          {/* Instant Explanation */}
-          {answered && (
+          {checkingIdx === currentIdx && (
+            <div className="text-center text-xs font-semibold text-slate-500">
+              กำลังตรวจคำตอบกับเซิร์ฟเวอร์...
+            </div>
+          )}
+
+          {/* Instant Explanation (revealed by the server after answering) */}
+          {answered && revealed && (
             <div className={`rounded-lg border p-3.5 text-xs leading-relaxed ${isCorrect ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
               <div className="font-bold">
                 {isCorrect
                   ? 'ตอบถูกต้อง!'
-                  : q.correctIndex != null
-                    ? `ข้อที่ถูกต้องคือข้อ ${THAI_CHOICE_LABELS[q.correctIndex] ?? String(q.correctIndex + 1)}`
-                    : 'ตรวจสอบคำอธิบายด้านล่าง'}
+                  : `ข้อที่ถูกต้องคือข้อ ${THAI_CHOICE_LABELS[revealed.correctIndex] ?? String(revealed.correctIndex + 1)}`}
               </div>
-              {q.explanation && <p className="mt-1 whitespace-pre-line">{q.explanation}</p>}
+              {revealed.explanation && (
+                <p className="mt-1 whitespace-pre-line">{revealed.explanation}</p>
+              )}
             </div>
           )}
 

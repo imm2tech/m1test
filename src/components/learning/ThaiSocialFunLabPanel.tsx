@@ -17,6 +17,7 @@ import { AppDatabase, CHOICE_LABELS, Question, SubjectKey } from '../../types/ex
 import { mergeExtraFunLabRecord } from '../../lib/learningSuiteTypes';
 import type { ExtraFunLabStageRecord } from '../../lib/learningSuiteTypes';
 import {
+  checkDrawSessionAnswer,
   drawExtraFunLabQuestions,
   fetchExtraFunLabRecords,
   saveExtraFunLabStageRecord,
@@ -151,6 +152,10 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
   const [loadingStage, setLoadingStage] = useState(false);
   const [drawError, setDrawError] = useState<string | null>(null);
   const [poolStats, setPoolStats] = useState<{ poolTotal: number; unseenRemaining: number } | null>(null);
+  const [drawSessionId, setDrawSessionId] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<{ correctIndex: number; explanation: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -195,9 +200,17 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
     setScore(0);
     setFinished(false);
     setDrawError(null);
+    setDrawSessionId(null);
+    setRevealed(null);
+    setChecking(false);
+    setCheckError(null);
     setLoadingStage(true);
     try {
       const res = await drawExtraFunLabQuestions(stage.id, 8);
+      if (!res.drawSessionId) {
+        throw new Error('เซิร์ฟเวอร์ยังไม่ออกชุดข้อสอบให้ กรุณาลองใหม่อีกครั้ง');
+      }
+      setDrawSessionId(res.drawSessionId);
       setSessionQuestions(res.questions || []);
       setPoolStats({
         poolTotal: res.poolTotal,
@@ -210,12 +223,33 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
     }
   };
 
-  const handlePickChoice = (idx: number) => {
-    if (pickedIdx !== null || !activeStage) return;
+  const handlePickChoice = async (idx: number) => {
+    if (pickedIdx !== null || checking || !activeStage || !drawSessionId) return;
     const current = sessionQuestions[qIdx];
+    if (!current) return;
     setPickedIdx(idx);
-    if (current && idx === current.correctIndex) {
-      setScore((s) => s + 1);
+    setChecking(true);
+    setCheckError(null);
+    try {
+      const res = await checkDrawSessionAnswer(drawSessionId, {
+        questionId: current.id,
+        selectedIndex: idx,
+      });
+      // The server records the first answer; reflect it exactly.
+      setPickedIdx(res.selectedIndex);
+      setRevealed({ correctIndex: res.correctIndex, explanation: res.explanation || '' });
+      if (res.isCorrect) {
+        setScore((s) => s + 1);
+      }
+    } catch (err) {
+      setPickedIdx(null);
+      setCheckError(
+        err instanceof Error
+          ? `ตรวจคำตอบไม่สำเร็จ: ${err.message} ลองแตะตัวเลือกอีกครั้งได้เลยครับ`
+          : 'ตรวจคำตอบไม่สำเร็จ ลองแตะตัวเลือกอีกครั้งได้เลยครับ'
+      );
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -224,6 +258,8 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
     if (qIdx < sessionQuestions.length - 1) {
       setQIdx((i) => i + 1);
       setPickedIdx(null);
+      setRevealed(null);
+      setCheckError(null);
       return;
     }
     const total = sessionQuestions.length;
@@ -234,11 +270,11 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
     };
     setRecords(nextRecords);
     saveStageRecords(userId, nextRecords);
-    void saveExtraFunLabStageRecord({
-      stageId: activeStage.id,
-      score,
-      total,
-    })
+    if (drawSessionId) {
+      void saveExtraFunLabStageRecord({
+        stageId: activeStage.id,
+        drawSessionId,
+      })
       .then((res) => {
         if (!res?.records) return;
         setRecords((prev) => {
@@ -247,9 +283,10 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
           return synced;
         });
       })
-      .catch(() => {
-        // local copy already saved
-      });
+        .catch(() => {
+          // local copy already saved
+        });
+    }
     setFinished(true);
   };
 
@@ -354,7 +391,7 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {current.choices.map((ch, idx) => {
                 const isSelected = pickedIdx === idx;
-                const isCorrect = idx === current.correctIndex;
+                const isCorrect = revealed !== null && idx === revealed.correctIndex;
                 let cls = 'border-slate-200 bg-white text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50/40';
                 if (pickedIdx !== null) {
                   if (isCorrect) cls = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold';
@@ -365,8 +402,8 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
                   <button
                     key={idx}
                     type="button"
-                    disabled={pickedIdx !== null}
-                    onClick={() => handlePickChoice(idx)}
+                    disabled={pickedIdx !== null || checking}
+                    onClick={() => void handlePickChoice(idx)}
                     className={`flex min-h-[48px] items-center justify-between gap-2.5 rounded-xl border px-4 py-2.5 text-left text-sm transition-colors ${cls}`}
                   >
                     <span className="flex items-start gap-2.5">
@@ -384,17 +421,27 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
               })}
             </div>
 
-            {pickedIdx !== null && (
+            {checking && (
+              <div className="text-center text-xs font-semibold text-slate-500">
+                กำลังตรวจคำตอบกับเซิร์ฟเวอร์...
+              </div>
+            )}
+            {checkError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                {checkError}
+              </div>
+            )}
+            {pickedIdx !== null && revealed !== null && (
               <div className="space-y-3">
                 <ExplanationModeBox
-                  explanation={current.explanation || ''}
+                  explanation={revealed.explanation}
                   question={current.question}
                   subject={current.subject}
                   topic={current.topic}
                   subtopic={current.subtopic}
                   hint={current.hint}
                   choices={current.choices}
-                  correctIndex={current.correctIndex}
+                  correctIndex={revealed.correctIndex}
                   questionKey={current.id}
                   compact
                 />

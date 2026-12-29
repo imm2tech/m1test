@@ -356,7 +356,7 @@ export async function decryptOfflineAnswerVault(
   const ciphertext = b64ToBytes(vault.ctB64);
   const iterations = Number(vault.iterations) > 0 ? Number(vault.iterations) : 100_000;
   // A crafted pack with a huge iteration count would freeze the
-  // device at unlock time; real packs use 100_000.
+  // device at unlock time; real packs use 100_000 (old) or 600_000 (new).
   if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 600_000) {
     throw new Error('ข้อมูลคลังเฉลยเข้ารหัสไม่สมบูรณ์');
   }
@@ -447,12 +447,28 @@ async function decryptVaultOffline(vault, rawPin){
 
 /* ===== Generic encrypted payload (whole question pack) ===== */
 export interface EncryptedOfflinePayload { alg: typeof OFFLINE_VAULT_ALG; kdf: typeof OFFLINE_VAULT_KDF; iterations: number; saltB64: string; ivB64: string; tagB64: string; ctB64: string; }
+async function deriveOfflineKey(code: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const codeBytes=new TextEncoder().encode(code);
+  // WebCrypto PBKDF2 is native and fast at 600k iterations; the
+  // pure-JS path remains for file:// / non-secure contexts.
+  if (globalThis.crypto && globalThis.crypto.subtle) {
+    try {
+      const baseKey=await globalThis.crypto.subtle.importKey('raw', codeBytes as BufferSource, 'PBKDF2', false, ['deriveBits']);
+      const bits=await globalThis.crypto.subtle.deriveBits(
+        { name:'PBKDF2', salt: salt as BufferSource, iterations, hash:'SHA-256' }, baseKey, 512);
+      return new Uint8Array(bits);
+    } catch { /* fall through to pure JS */ }
+  }
+  return pbkdf2Sha256Pure(codeBytes,salt,iterations,64);
+}
 export async function encryptOfflinePayload(plaintext: string, rawCode: string): Promise<EncryptedOfflinePayload> {
   const code=String(rawCode||'').trim(); if(code.length<4) throw new Error('รหัสออฟไลน์ต้องมีอย่างน้อย 4 ตัวอักษร');
   const salt=new Uint8Array(16); const iv=new Uint8Array(16);
   globalThis.crypto.getRandomValues(salt); globalThis.crypto.getRandomValues(iv);
-  const iterations=100_000;
-  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,iterations,64);
+  // New bundles: OWASP PBKDF2-HMAC-SHA256 work factor. The count is
+  // stored in the payload, so old 100k bundles still open.
+  const iterations=600_000;
+  const derived=await deriveOfflineKey(code,salt,iterations);
   const ct=aes256CtrPure(derived.subarray(0,32),iv,new TextEncoder().encode(plaintext));
   const tag=hmacSha256Pure(derived.subarray(32,64),concatBytes(new TextEncoder().encode(MAC_DOMAIN_PREFIX),salt,iv,ct));
   return {alg:OFFLINE_VAULT_ALG,kdf:OFFLINE_VAULT_KDF,iterations,saltB64:bytesToB64(salt),ivB64:bytesToB64(iv),tagB64:bytesToB64(tag),ctB64:bytesToB64(ct)};
@@ -463,7 +479,7 @@ export async function decryptOfflinePayload(payload: EncryptedOfflinePayload, ra
   const salt=b64ToBytes(payload.saltB64), iv=b64ToBytes(payload.ivB64), ct=b64ToBytes(payload.ctB64);
   const iterations=payload.iterations||100_000;
   if(!Number.isInteger(iterations)||iterations<10_000||iterations>600_000) throw new Error('ไฟล์ชุดข้อสอบเข้ารหัสไม่สมบูรณ์');
-  const derived=pbkdf2Sha256Pure(new TextEncoder().encode(code),salt,iterations,64);
+  const derived=await deriveOfflineKey(code,salt,iterations);
   const tag=hmacSha256Pure(derived.subarray(32,64),concatBytes(new TextEncoder().encode(MAC_DOMAIN_PREFIX),salt,iv,ct));
   if(!constantTimeEqual(tag,b64ToBytes(payload.tagB64))) throw new Error('รหัสออฟไลน์ไม่ถูกต้อง');
   return new TextDecoder().decode(aes256CtrPure(derived.subarray(0,32),iv,ct));

@@ -1040,7 +1040,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
 
               {!crossGradeInviteOnly && openRooms.length > 0 && (
                 <div className="pt-2 space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-500">ห้องที่เปิดอยู่ตอนนี้:</div>
+                  <div className="text-xs font-semibold text-slate-500">ห้องของคุณที่ยังเปิดอยู่ (เข้าร่วมด้วยรหัสจากเพื่อนได้ด้านบน):</div>
                   {openRooms.map((r) => (
                     <div
                       key={r.code}

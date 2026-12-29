@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import {
+  checkAdminPermissionAsync,
+  requireSecondaryPermission,
+} from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -45,6 +50,7 @@ import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { hydrateExamSessionsIntoSqlite, mirrorExamSessionFromSqlite } from './tursoExamSessionStore.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getOrComputeAcademicQcReport,
@@ -88,7 +94,7 @@ import {
   selectDailyPretestQuestions,
 } from './governanceService.ts';
 import { grantServerReward } from './economyService.ts';
-import { evaluateIntegrity } from '../src/lib/integrityPolicy.ts';
+import { evaluateIntegrity, isIntegrityAdminRole } from '../src/lib/integrityPolicy.ts';
 import { getDailyPretestPolicy } from '../src/lib/pretestGradePolicy.ts';
 import { recordIntegrityEvent } from './tursoIntegrityStore.ts';
 
@@ -704,9 +710,30 @@ function cancelSessionIfIntegrityExceeded(
   db: DatabaseSync,
   row: SecureExamSessionRow,
   integrity: ExamIntegritySummary,
-  nowIso: string
+  nowIso: string,
+  actorRole?: string | null
 ): { reasonCode: string; reasonTh: string } | null {
   if (row.status !== 'in_progress' || !(row.is_secure_mode || isSecureExamMode(row.mode))) return null;
+  // แอดมินรีเฟรชตรวจระบบได้: ไม่นับรีเฟรชเป็นทุจริต (role จาก principal/DB เท่านั้น)
+  let ownerRole = actorRole ?? null;
+  if (!ownerRole) {
+    try {
+      const owner = db.prepare('SELECT role FROM users WHERE id = ?').get(row.owner_user_id) as
+        | { role?: string }
+        | undefined;
+      ownerRole = owner?.role ?? null;
+    } catch {
+      ownerRole = null;
+    }
+  }
+  if (isIntegrityAdminRole(ownerRole)) {
+    // แอดมินยกเว้นทุกกฎ: ล้าง flag ยกเลิกที่อาจติดมาจาก client แล้วไม่ยกเลิกชุด
+    integrity.cancelled = false;
+    integrity.cancelReasonCode = undefined;
+    integrity.cancelReasonTh = undefined;
+    integrity.cancelledAt = undefined;
+    return null;
+  }
   const verdict = evaluateIntegrity(integrity);
   if (!verdict.cancel || !verdict.reasonCode || !verdict.reasonTh) return null;
   integrity.cancelled = true;
@@ -1248,6 +1275,8 @@ export function createSecureExamRouter(
   options: SecureExamRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: SecureExamRequest) => req.verifiedPrincipal);
   // Exam sessions live on Turso so in-progress answers survive deploy/restart.
   // Warm up eagerly at startup and mirror every mutation back to Turso.
   let examHydration: Promise<void> | null = null;
@@ -1467,9 +1496,14 @@ export function createSecureExamRouter(
   });
 
   // Paginated Question Bank catalog (max 100/page to prevent unauthorized bulk downloads; zero answer keys for non-admins)
-  router.get('/questions/catalog', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  router.get('/questions/catalog', requireVerifiedUser(), async (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
-    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    // Answer keys in the catalog are a question-bank power: a secondary
+    // admin without canManageQuestions gets the student view.
+    const isAdmin =
+      principal.role === 'SUPER_ADMIN' ||
+      (principal.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, principal, 'canManageQuestions')).allowed);
     const page = Number(req.query.page ?? 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25)));
     const subject = (typeof req.query.subject === 'string' ? req.query.subject : 'all') as
@@ -1506,7 +1540,7 @@ export function createSecureExamRouter(
   });
 
   // Single-question authorized review (reveals answer ONLY if admin OR student already completed this question & not in an active exam)
-  router.get('/questions/:id/review', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  router.get('/questions/:id/review', requireVerifiedUser(), async (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
     const questionId = sanitizeText(req.params.id, 128);
     const question = getProtectedQuestionById(db, questionId);
@@ -1514,7 +1548,10 @@ export function createSecureExamRouter(
       return res.status(404).json({ error: 'Question not found' });
     }
 
-    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    const isAdmin =
+      principal.role === 'SUPER_ADMIN' ||
+      (principal.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, principal, 'canManageQuestions')).allowed);
     if (!isAdmin) {
       // Check user's sessions: must NOT be in an active in_progress secure session, AND must have appeared in a completed session
       const userSessions = db
@@ -1566,7 +1603,7 @@ export function createSecureExamRouter(
   router.get(
     '/questions/admin/list',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const page = Number(req.query.page ?? 1);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 50)));
@@ -1604,7 +1641,7 @@ export function createSecureExamRouter(
   router.get(
     '/questions/admin/qc-report',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const force = req.query.refresh === 'true';
       const report = getOrComputeAcademicQcReport(db, force);
@@ -1615,7 +1652,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin/revalidate',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const questionId =
         typeof req.body?.questionId === 'string' && req.body.questionId.trim()
@@ -1644,7 +1681,7 @@ export function createSecureExamRouter(
   router.get(
     '/questions/admin/withdrawal-audits',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const questionId =
         typeof req.query.questionId === 'string'
@@ -1660,7 +1697,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin/:id/withdraw-preview',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const id = sanitizeText(req.params.id, 128);
       const policyMode = normalizeRegradePolicyMode(req.body?.policyMode);
@@ -1669,7 +1706,7 @@ export function createSecureExamRouter(
         return res.json({ ok: true, preview });
       } catch (err) {
         if (err instanceof QuestionWithdrawalError) {
-          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return res.status(err.statusCode).json({ error: publicErrorMessage(err, 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'), code: err.code });
         }
         return res.status(500).json({ error: 'ไม่สามารถคำนวณผลกระทบการถอนข้อสอบได้' });
       }
@@ -1679,7 +1716,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin/:id/withdraw',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const id = sanitizeText(req.params.id, 128);
       const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
@@ -1704,7 +1741,7 @@ export function createSecureExamRouter(
         return res.json(result);
       } catch (err) {
         if (err instanceof QuestionWithdrawalError) {
-          return res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return res.status(err.statusCode).json({ error: publicErrorMessage(err, 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'), code: err.code });
         }
         return res.status(500).json({ error: 'ไม่สามารถถอนข้อสอบและปรับคะแนนได้ (ธุรกรรมถูกยกเลิกอย่างปลอดภัย)' });
       }
@@ -1725,7 +1762,7 @@ export function createSecureExamRouter(
   router.get(
     '/admin/mastery-policy',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageGovernance'),
     (req: SecureExamRequest, res) => {
       const limit =
         typeof req.query.limit === 'string' ? Number(req.query.limit) : 30;
@@ -1737,7 +1774,7 @@ export function createSecureExamRouter(
   router.post(
     '/admin/mastery-policy/preview',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageGovernance'),
     (req: SecureExamRequest, res) => {
       const candidate =
         req.body?.policy && typeof req.body.policy === 'object'
@@ -1751,7 +1788,7 @@ export function createSecureExamRouter(
   router.put(
     '/admin/mastery-policy',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageGovernance'),
     (req: SecureExamRequest, res) => {
       const candidate =
         req.body?.policy && typeof req.body.policy === 'object'
@@ -1775,7 +1812,7 @@ export function createSecureExamRouter(
       } catch (err) {
         if (err instanceof MasteryPolicyServiceError) {
           return res.status(err.statusCode).json({
-            error: err.message,
+            error: publicErrorMessage(err, 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'),
             code: err.code,
             ...(err.errors ? { errors: err.errors } : {}),
           });
@@ -1788,7 +1825,7 @@ export function createSecureExamRouter(
   router.post(
     '/admin/mastery-policy/reset',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageGovernance'),
     (req: SecureExamRequest, res) => {
       const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
       const confirmed = req.body?.confirmed === true;
@@ -1808,7 +1845,7 @@ export function createSecureExamRouter(
       } catch (err) {
         if (err instanceof MasteryPolicyServiceError) {
           return res.status(err.statusCode).json({
-            error: err.message,
+            error: publicErrorMessage(err, 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'),
             code: err.code,
             ...(err.errors ? { errors: err.errors } : {}),
           });
@@ -1821,7 +1858,7 @@ export function createSecureExamRouter(
   router.get(
     '/questions/admin/:id',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const id = sanitizeText(req.params.id, 128);
       const question = getProtectedQuestionById(db, id);
@@ -1834,7 +1871,7 @@ export function createSecureExamRouter(
   router.patch(
     '/questions/admin/:id/qc-status',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const id = sanitizeText(req.params.id, 128);
       const qcStatus = String(req.body?.qcStatus || '').toUpperCase() as AcademicQcStatus;
@@ -1860,7 +1897,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const q = req.body?.question as Partial<ProtectedQuestion> | undefined;
       if (
@@ -1892,7 +1929,7 @@ export function createSecureExamRouter(
         });
         return res.status(201).json({ ok: true, question: saved });
       } catch (err) {
-        return res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save question' });
+        return res.status(400).json({ error: publicErrorMessage(err, 'Unable to save question') });
       }
     }
   );
@@ -1901,7 +1938,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin/bulk-import',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const rawList = req.body?.questions;
       if (!Array.isArray(rawList) || rawList.length === 0) {
@@ -2013,7 +2050,7 @@ export function createSecureExamRouter(
         } catch (err) {
           errors.push({
             index: i + 1,
-            message: err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อสอบนี้ได้',
+            message: publicErrorMessage(err, 'ไม่สามารถบันทึกข้อสอบนี้ได้'),
           });
         }
       }
@@ -2042,7 +2079,7 @@ export function createSecureExamRouter(
   router.post(
     '/questions/admin/extract-media',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     async (req: SecureExamRequest, res) => {
       try {
         const fileName = sanitizeText(req.body?.fileName || 'exam-sheet', 140);
@@ -2089,7 +2126,12 @@ export function createSecureExamRouter(
             : typeof (err as { status?: number })?.status === 'number'
               ? (err as { status: number }).status
               : 500;
-        const message = err instanceof Error ? err.message : 'ไม่สามารถถอดข้อสอบจากไฟล์ได้';
+        const rawMessage = err instanceof Error ? err.message : '';
+        const message =
+          statusCode >= 400 && statusCode < 500
+            ? publicErrorMessage(err, 'ไม่สามารถถอดข้อสอบจากไฟล์ได้ กรุณาตรวจสอบไฟล์แล้วลองใหม่')
+            : serverErrorMessage(err, 'ไม่สามารถถอดข้อสอบจากไฟล์ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
+        void rawMessage;
         logAudit({
           actorUserId: req.verifiedPrincipal!.id,
           actorRole: req.verifiedPrincipal!.role,
@@ -2097,7 +2139,7 @@ export function createSecureExamRouter(
           targetId: sanitizeText(req.body?.fileName || 'exam-sheet', 140),
           status: 'FAILURE',
           ipAddress: getClientIp(req),
-          detail: message.slice(0, 220),
+          detail: `extract failed (${statusCode}): ${message.slice(0, 180)}`,
         });
         return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
           error: message,
@@ -2109,7 +2151,7 @@ export function createSecureExamRouter(
   router.patch(
     '/questions/admin/:id/toggle',
     requireVerifiedUser({ bypassCache: true }),
-    requireAdminPrincipal,
+    requireAdminPrincipal, requirePerm('canManageQuestions'),
     (req: SecureExamRequest, res) => {
       const id = sanitizeText(req.params.id, 128);
       const existing = getProtectedQuestionById(db, id);
@@ -2758,7 +2800,7 @@ export function createSecureExamRouter(
   });
 
   // 3. Retrieve authorized exam session & questions (for Resume or Review)
-  router.get('/exam/sessions/:id', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  router.get('/exam/sessions/:id', requireVerifiedUser(), async (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id, 128);
     const row = db
@@ -2768,7 +2810,10 @@ export function createSecureExamRouter(
     if (!row) {
       return res.status(404).json({ error: 'Exam session not found' });
     }
-    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    const isAdmin =
+      principal.role === 'SUPER_ADMIN' ||
+      (principal.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, principal, 'canManageUsers')).allowed);
     if (row.owner_user_id !== principal.id && !isAdmin) {
       logAudit({
         actorUserId: principal.id,
@@ -3770,7 +3815,7 @@ export function createSecureExamRouter(
       mergeExtraIntegrityCounts(integrity, c);
     }
 
-    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso);
+    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso, principal?.role);
     if (cancelVerdict) {
       return res.status(409).json({
         error: `ชุดข้อสอบถูกยกเลิก: ${cancelVerdict.reasonTh} ไม่ให้คะแนน กรุณาทำชุดใหม่`,
@@ -3848,6 +3893,7 @@ export function createSecureExamRouter(
       });
     }
     if (row.status !== 'in_progress') return res.json({ ok: true, concurrent: false });
+    if (isIntegrityAdminRole(principal.role)) return res.json({ ok: true, concurrent: false, concurrentCount: 0 });
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const ownerAlive =
@@ -3883,7 +3929,7 @@ export function createSecureExamRouter(
     }
     db.prepare('UPDATE secure_exam_sessions SET integrity_json = ?, updated_at = ? WHERE id = ?')
       .run(serializeIntegrityWithMeta(integrity, parseShortfallMetaFromIntegrityJson(row.integrity_json), parseRegradeHistoryFromIntegrityJson(row.integrity_json), parseTargetMetaFromIntegrityJson(row.integrity_json), parsePausedDurationFromIntegrityJson(row.integrity_json), parseGuidedFunModeFromIntegrityJson(row.integrity_json)), nowIso, sessionId);
-    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso);
+    const cancelVerdict = cancelSessionIfIntegrityExceeded(db, row, integrity, nowIso, principal?.role);
     if (cancelVerdict) {
       return res.status(409).json({
         error: `ชุดข้อสอบถูกยกเลิก: ${cancelVerdict.reasonTh} ไม่ให้คะแนน กรุณาทำชุดใหม่`,
@@ -4271,7 +4317,8 @@ export function createSecureExamRouter(
           db,
           row,
           finalIntegrity,
-          new Date().toISOString()
+          new Date().toISOString(),
+          principal?.role
         );
         if (submitCancel) {
           db.exec('COMMIT');
@@ -4436,7 +4483,7 @@ export function createSecureExamRouter(
   );
 
   // 9. Retrieve authorized post-submission results (403 if still in_progress or cross-user!)
-  router.get('/exam/sessions/:id/result', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  router.get('/exam/sessions/:id/result', requireVerifiedUser(), async (req: SecureExamRequest, res) => {
     const principal = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id, 128);
     const row = db
@@ -4444,7 +4491,10 @@ export function createSecureExamRouter(
       .get(sessionId) as unknown as SecureExamSessionRow | undefined;
 
     if (!row) return res.status(404).json({ error: 'Exam session not found' });
-    const isAdmin = principal.role === 'ADMIN' || principal.role === 'SUPER_ADMIN';
+    const isAdmin =
+      principal.role === 'SUPER_ADMIN' ||
+      (principal.role === 'ADMIN' &&
+        (await checkAdminPermissionAsync(db, principal, 'canManageUsers')).allowed);
     if (row.owner_user_id !== principal.id && !isAdmin) {
       return res.status(403).json({ error: 'Cross-user exam result access is strictly forbidden' });
     }

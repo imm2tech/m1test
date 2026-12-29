@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { requireSecondaryPermission } from './secondaryAdminService.ts';
+import { verifyBase64FileSignature } from './fileSignature.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow, UserRole } from './db.ts';
@@ -153,6 +156,8 @@ export function createActivityMonitorRouter(
   options: ActivityMonitorRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: ActivityRequest) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
   const lastPeriodicSnapshotAt = new Map<string, number>();
@@ -1277,7 +1282,14 @@ export function createActivityMonitorRouter(
     if (!imageDataUrl || imageDataUrl.length > MAX_SNAPSHOT_CHARS) {
       return res.status(400).json({ error: 'Snapshot exceeds maximum allowed size' });
     }
-    if (!SNAPSHOT_DATA_URL_REGEX.test(imageDataUrl)) {
+    const snapshotMatch = SNAPSHOT_DATA_URL_REGEX.exec(imageDataUrl);
+    if (!snapshotMatch) {
+      return res.status(400).json({ error: 'Invalid snapshot image format' });
+    }
+    // Magic bytes must match the declared image type, not just the
+    // data-URL prefix a client can write by hand.
+    const snapshotBase64 = imageDataUrl.slice(imageDataUrl.indexOf(',') + 1);
+    if (verifyBase64FileSignature(`image/${snapshotMatch[1]}`, snapshotBase64)) {
       return res.status(400).json({ error: 'Invalid snapshot image format' });
     }
 
@@ -1342,7 +1354,7 @@ export function createActivityMonitorRouter(
   router.get(
     '/admin/activity/overview',
     requireVerifiedUser,
-    requireAdminRole,
+    requireAdminRole, requirePerm('canManageLiveControl'),
     (_req: ActivityRequest, res) => {
       const presenceRows = db
         .prepare('SELECT * FROM user_presence ORDER BY last_seen_at DESC LIMIT 200')
@@ -1585,7 +1597,7 @@ export function createActivityMonitorRouter(
   router.get(
     '/admin/activity/user/:userId',
     requireVerifiedUser,
-    requireAdminRole,
+    requireAdminRole, requirePerm('canManageLiveControl'),
     (req: ActivityRequest, res) => {
       const targetUserId = sanitizeText(String(req.params.userId || ''), 128);
       if (!targetUserId) {
@@ -1791,7 +1803,7 @@ export function createActivityMonitorRouter(
   router.post(
     '/admin/activity/user/:userId/reset-coins',
     requireVerifiedUser,
-    requireAdminRole,
+    requireAdminRole, requirePerm('canManageGovernance'),
     requireCsrfHeader,
     (req: ActivityRequest, res) => {
       const admin = req.verifiedPrincipal!;

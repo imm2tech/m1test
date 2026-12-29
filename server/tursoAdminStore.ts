@@ -16,7 +16,8 @@ import {
   normalizePretestVenues,
 } from '../src/lib/gradePolicy.ts';
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
-import { hashPassword, validateEmail, validatePasswordStrength, validateUsername } from './authCrypto.ts';
+import { hashPassword, validateEmail, validatePasswordForRole, validateUsername } from './authCrypto.ts';
+import { isDeploymentOwnerEmail } from './ownerEmail.ts';
 import { revokeAllSessions } from './tursoAuth.ts';
 
 /**
@@ -28,9 +29,11 @@ import { revokeAllSessions } from './tursoAuth.ts';
  * active SUPER_ADMIN cannot be removed.
  */
 
-const OWNER_EMAIL = (
-  process.env.DEPLOYMENT_OWNER_EMAIL || 'immb251@gmail.com'
-).trim().toLowerCase();
+// Owner identity is env-only (see ownerEmail.ts). When the owner
+// email env var is unset these comparisons match nobody, so no
+// account gets owner protection/reservation by accident.
+const isOwnerEmail = (email: string | null | undefined): boolean =>
+  isDeploymentOwnerEmail(email);
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -138,7 +141,7 @@ export async function adminSetUserStatus(
     // the last active SUPER_ADMIN back to pending locks the whole
     // system out just as surely as suspending them.
     if (target.id === actor.id) throw new Error('ไม่สามารถระงับหรือส่งบัญชีตนเองกลับไปรออนุมัติได้');
-    if (target.email.trim().toLowerCase() === OWNER_EMAIL) {
+    if (isOwnerEmail(target.email)) {
       throw new Error('ไม่สามารถระงับบัญชีเจ้าของระบบได้');
     }
     if (
@@ -189,7 +192,7 @@ export async function adminSetUserRole(
   }
   if (targetUid === actor.id) throw new Error('ไม่สามารถเปลี่ยนบทบาทบัญชีตนเองได้');
   const target = await requireTarget(targetUid, db);
-  if (target.email.trim().toLowerCase() === OWNER_EMAIL && role !== 'SUPER_ADMIN') {
+  if (isOwnerEmail(target.email) && role !== 'SUPER_ADMIN') {
     throw new Error('ไม่สามารถลดบทบาทเจ้าของระบบได้');
   }
   if (
@@ -299,9 +302,9 @@ export async function adminSetUserPassword(
   await ensureTursoSchema(db);
   const target = await requireTarget(targetUid, db);
   assertCanManageTarget(actor, target);
-  const passwordError = validatePasswordStrength(newPassword || '');
+  const passwordError = validatePasswordForRole(newPassword || '', target.role);
   if (passwordError) throw new Error(passwordError);
-  const { hash, salt } = hashPassword(newPassword);
+  const { hash, salt } = await hashPassword(newPassword);
   const now = nowIso();
   await db.execute({
     sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
@@ -332,9 +335,9 @@ export async function adminCreateUserRecord(
     args: [email],
   });
   if (emailTaken.rows[0]) throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาใช้อีเมลอื่น');
-  const passwordError = validatePasswordStrength(payload.password || '');
+  const passwordError = validatePasswordForRole(payload.password || '', role);
   if (passwordError) throw new Error(passwordError);
-  const { hash: passwordHash, salt: passwordSalt } = hashPassword(payload.password as string);
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(payload.password as string);
   const username = String(payload.username || email.split('@')[0]).trim().toLowerCase();
   const usernameError = validateUsername(username);
   if (usernameError) throw new Error(usernameError);
@@ -376,7 +379,7 @@ export async function adminDeleteUser(
   }
   const target = await requireTarget(targetUid, db);
   if (target.id === actor.id) throw new Error('ไม่สามารถลบบัญชีของตัวเองได้');
-  if (target.email.trim().toLowerCase() === OWNER_EMAIL) {
+  if (isOwnerEmail(target.email)) {
     throw new Error('ไม่สามารถลบบัญชีเจ้าของระบบได้');
   }
   assertCanManageTarget(actor, target);
@@ -473,10 +476,10 @@ export async function adminSetUserEmail(
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
     throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
   }
-  if (target.email.trim().toLowerCase() === OWNER_EMAIL && email !== OWNER_EMAIL) {
+  if (isOwnerEmail(target.email) && !isOwnerEmail(email)) {
     throw new Error('ไม่สามารถเปลี่ยนอีเมลของบัญชีเจ้าของระบบได้');
   }
-  if (email === OWNER_EMAIL && target.email.trim().toLowerCase() !== OWNER_EMAIL) {
+  if (isOwnerEmail(email) && !isOwnerEmail(target.email)) {
     throw new Error('อีเมลนี้สงวนไว้สำหรับบัญชีเจ้าของระบบ');
   }
   const dup = await db.execute({

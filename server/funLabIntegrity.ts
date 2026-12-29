@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { evaluateIntegrity, INTEGRITY_LIMITS } from '../src/lib/integrityPolicy.ts';
+import { evaluateIntegrity, INTEGRITY_LIMITS, isIntegrityAdminRole } from '../src/lib/integrityPolicy.ts';
 import {
   FUN_LAB_INTEGRITY_EVENT_TYPES,
   describeFunLabIntegrityContext,
@@ -82,7 +82,8 @@ export interface FunLabIntegrityEventInput {
 /** บันทึกเหตุการณ์หนึ่งครั้งจาก client + ประเมินเกณฑ์ คืนคำตัดสินให้ client ยกเลิกตาม */
 export async function handleFunLabIntegrityEvent(
   uid: string,
-  input: FunLabIntegrityEventInput
+  input: FunLabIntegrityEventInput,
+  role?: string | null
 ): Promise<FunLabIntegrityVerdict & { ok: boolean }> {
   const ctx = sanitizeFunLabIntegrityContext(input.context);
   const eventType =
@@ -104,7 +105,7 @@ export async function handleFunLabIntegrityEvent(
       ? Math.min(500, input.questionIndex)
       : null;
 
-  const verdict = evaluateIntegrity(counts);
+  const verdict = evaluateIntegrity(counts, { exemptAll: isIntegrityAdminRole(role) });
   try {
     await recordIntegrityEvent({
       id: `int-${ctx.attemptId}-${crypto.randomBytes(5).toString('hex')}`,
@@ -140,7 +141,10 @@ export async function checkFunLabSubmitIntegrity(params: {
   unitId: string;
   unitTitleTh: string;
   integrity: unknown;
+  /** role จาก principal ที่ยืนยันแล้วฝั่งเซิร์ฟเวอร์ */
+  role?: string | null;
 }): Promise<FunLabIntegrityVerdict> {
+  if (isIntegrityAdminRole(params.role)) return OK; // แอดมินยกเว้นทุกกฎ
   const missing: FunLabIntegrityVerdict = {
     cancel: true,
     reasonCode: 'integrity_payload_missing',
@@ -176,7 +180,7 @@ export async function checkFunLabSubmitIntegrity(params: {
     console.error('[funlab-integrity] turso read failed', err);
   }
 
-  const verdict = evaluateIntegrity(recordedCounts);
+  const verdict = evaluateIntegrity(recordedCounts, { exemptAll: isIntegrityAdminRole(params.role) });
   if (verdict.cancel) {
     try {
       await recordCancelIfNeeded(
@@ -216,9 +220,14 @@ export async function handleFunLabIntegrityHeartbeat(params: {
   context: unknown;
   instanceId: unknown;
   counts?: unknown;
+  role?: string | null;
 }): Promise<
   FunLabIntegrityVerdict & { ok: boolean; concurrent: boolean; concurrentCount: number; warningTh: string | null }
 > {
+  // แอดมินยกเว้นทุกกฎ รวมถึงเปิดซ้อน: ไม่เตือน ไม่นับ
+  if (isIntegrityAdminRole(params.role)) {
+    return { ok: true, concurrent: false, concurrentCount: 0, warningTh: null, ...OK };
+  }
   const ctx = sanitizeFunLabIntegrityContext(params.context);
   const instanceId =
     typeof params.instanceId === 'string' ? params.instanceId.trim().slice(0, 80) : '';
@@ -271,7 +280,7 @@ export async function handleFunLabIntegrityHeartbeat(params: {
     ...counts,
     concurrentCount: Math.max(counts.concurrentCount, prev.concurrentCount),
   };
-  const verdict = evaluateIntegrity(mergedCounts);
+  const verdict = evaluateIntegrity(mergedCounts, { exemptAll: isIntegrityAdminRole(params.role) });
 
   if (shouldCount) {
     try {

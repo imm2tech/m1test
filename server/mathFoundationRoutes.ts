@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { requireSecondaryPermission } from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -36,6 +38,13 @@ import {
 } from '../src/lib/funLabQuestionExpander.ts';
 import { resolveFunLabGradeLevel } from './funLabGradeResolver.ts';
 import { checkFunLabSubmitIntegrity } from './funLabIntegrity.ts';
+import { serverErrorMessage } from './publicError.ts';
+import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import {
+  checkFunLabStageAnswer,
+  createFunLabStageSession,
+  scoreFunLabStageSession,
+} from './funLabStageSessions.ts';
 
 interface MathReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -218,6 +227,8 @@ export function createMathFoundationRouter(
   options: MathFoundationRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: MathReq) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ??
     ((token: string, opts?: { bypassCache?: boolean }) =>
@@ -362,6 +373,7 @@ export function createMathFoundationRouter(
       unitId: labId,
       unitTitleTh: labMeta.titleTh,
       integrity: (body as { integrity?: unknown }).integrity,
+      role: p.role,
     });
     if (labIntegrityVerdict.cancel) {
       return res.status(409).json({
@@ -383,6 +395,7 @@ export function createMathFoundationRouter(
             passed: true,
             challengesCleared: Math.max(current.labs[labId].challengesCleared, challengesCleared),
             passedAt: current.labs[labId].passedAt || nowIso,
+            lastDailyPassedDate: getBangkokDateKey(),
           },
         },
       };
@@ -440,9 +453,58 @@ export function createMathFoundationRouter(
       });
     } catch (err) {
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'บันทึกผลการทดลองคณิตไม่สำเร็จ',
+        error: serverErrorMessage(err, 'บันทึกผลการทดลองคณิตไม่สำเร็จ'),
       });
     }
+  });
+
+
+  // ชุดข้อที่เซิร์ฟเวอร์ออกให้: ข้อประจำด่าน + ข้อจริงจากคลังหลัก (ไม่มีเฉลยใน payload)
+  router.post('/math-foundation/stage-draw', requireCsrfHeader, requireVerifiedUser, async (req: MathReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as { stageId?: string; questionCount?: number; gradeLevel?: string };
+    const stageId = String(body.stageId || '').trim() as MathQuestStageId;
+    if (!MATH_QUEST_STAGE_IDS.includes(stageId)) {
+      return res.status(400).json({ error: 'Invalid math quest stage ID' });
+    }
+    try {
+      const gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
+      const draw = createFunLabStageSession(db, {
+        userId: p.id,
+        subject: 'math',
+        stageId,
+        count: body.questionCount,
+        gradeLevel,
+      });
+      return res.json({ ok: true, stageId, ...draw });
+    } catch (err) {
+      return res.status(500).json({ error: serverErrorMessage(err, 'สร้างชุดข้อคณิตไม่สำเร็จ') });
+    }
+  });
+
+  // ตรวจทีละข้อฝั่งเซิร์ฟเวอร์: ผิดครั้งแรกยังไม่เฉลย (ลองใหม่ได้ 1 ครั้ง) ครั้งสุดท้ายจึงเปิดเฉลย
+  router.post('/math-foundation/stage-check', requireCsrfHeader, requireVerifiedUser, async (req: MathReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as {
+      stageId?: string;
+      drawSessionId?: string;
+      questionId?: string;
+      selectedIndex?: number;
+    };
+    const stageId = String(body.stageId || '').trim() as MathQuestStageId;
+    if (!MATH_QUEST_STAGE_IDS.includes(stageId)) {
+      return res.status(400).json({ error: 'Invalid math quest stage ID' });
+    }
+    const result = checkFunLabStageAnswer(db, {
+      userId: p.id,
+      subject: 'math',
+      stageId,
+      sessionId: body.drawSessionId,
+      questionId: body.questionId,
+      selectedIndex: body.selectedIndex,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    return res.json(result);
   });
 
   router.post('/math-foundation/stage-complete', requireCsrfHeader, requireVerifiedUser, async (req: MathReq, res) => {
@@ -453,6 +515,7 @@ export function createMathFoundationRouter(
       hintsUsed?: number;
       questionCount?: number;
       sessionSeed?: number;
+      drawSessionId?: string;
       gradeLevel?: string;
     };
     const stageId = String(body.stageId || '').trim() as MathQuestStageId;
@@ -468,6 +531,7 @@ export function createMathFoundationRouter(
       unitId: stageId,
       unitTitleTh: stageMeta.titleTh,
       integrity: (body as { integrity?: unknown }).integrity,
+      role: p.role,
     });
     if (stageIntegrityVerdict.cancel) {
       return res.status(409).json({
@@ -481,34 +545,54 @@ export function createMathFoundationRouter(
     const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
     const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
-    // ชั้นจริงตัดสินฝั่งเซิร์ฟเวอร์: ป.4 ตรวจด้วยชุดข้อระดับ ป.4 ชุดเดียวกับที่เด็กเห็น
-    const gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
-    const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
-    const activeQuestions =
-      useExpanded || gradeLevel === 'P4'
-        ? buildMathStageQuestions(
-            stageId,
-            normalizeFunLabQuestionCount(body.questionCount),
-            normalizeFunLabSessionSeed(body.sessionSeed),
-            gradeLevel
-          )
-        : stageMeta.questions;
-    const passMinCorrect =
-      useExpanded || gradeLevel === 'P4'
-        ? computeFunLabPassMinCorrect(activeQuestions.length)
-        : stageMeta.passMinCorrect;
-
-    // Server-authoritative grading against deterministic canonical curriculum answer key
+    // ชุดใหม่: คะแนนจาก session ที่เซิร์ฟเวอร์ออกให้เท่านั้น (ข้อจากคลังหลักรวมอยู่ด้วย)
+    // ชุดเก่า (client รุ่นก่อน): ตรวจแบบ deterministic เดิมเฉพาะชุดไม่เกิน 10 ข้อ
+    let gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
     let correctCount = 0;
-    const questionResults: Record<string, boolean> = {};
-    for (const q of activeQuestions) {
-      const submitted = Number(rawAnswers[q.id]);
-      const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
-      questionResults[q.id] = isCorrect;
-      if (isCorrect) correctCount += 1;
+    let totalQuestions = 0;
+    let passMinCorrect = 0;
+    let questionResults: Record<string, boolean> = {};
+    if (body.drawSessionId) {
+      const scored = scoreFunLabStageSession(db, {
+        userId: p.id,
+        subject: 'math',
+        stageId,
+        sessionId: body.drawSessionId,
+      });
+      if (!scored.ok) return res.status(scored.status).json({ error: scored.error });
+      correctCount = scored.score.correctCount;
+      totalQuestions = scored.score.totalQuestions;
+      passMinCorrect = scored.score.passMinCorrect;
+      questionResults = scored.score.questionResults;
+      gradeLevel = scored.score.gradeLevel;
+    } else {
+      if (normalizeFunLabQuestionCount(body.questionCount) > 10) {
+        return res.status(400).json({
+          error: 'ชุดข้อมากกว่า 10 ข้อต้องเริ่มจากชุดที่เซิร์ฟเวอร์ออกให้ กรุณารีเฟรชหน้าเว็บแล้วเริ่มด่านใหม่',
+        });
+      }
+      const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
+      const activeQuestions =
+        useExpanded || gradeLevel === 'P4'
+          ? buildMathStageQuestions(
+              stageId,
+              normalizeFunLabQuestionCount(body.questionCount),
+              normalizeFunLabSessionSeed(body.sessionSeed),
+              gradeLevel
+            )
+          : stageMeta.questions;
+      passMinCorrect =
+        useExpanded || gradeLevel === 'P4'
+          ? computeFunLabPassMinCorrect(activeQuestions.length)
+          : stageMeta.passMinCorrect;
+      for (const q of activeQuestions) {
+        const submitted = Number(rawAnswers[q.id]);
+        const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
+        questionResults[q.id] = isCorrect;
+        if (isCorrect) correctCount += 1;
+      }
+      totalQuestions = activeQuestions.length;
     }
-
-    const totalQuestions = activeQuestions.length;
     const passedNow = correctCount >= passMinCorrect;
     const nowIso = new Date().toISOString();
     try {
@@ -535,6 +619,7 @@ export function createMathFoundationRouter(
             attempts: Math.min(999, prevStage.attempts + 1),
             hintsUsedTotal: Math.min(9999, prevStage.hintsUsedTotal + hintsUsed),
             passedAt: prevStage.passedAt || (passedNow ? nowIso : ''),
+            lastDailyPassedDate: passedNow ? getBangkokDateKey() : prevStage.lastDailyPassedDate,
           },
         },
       };
@@ -601,14 +686,14 @@ export function createMathFoundationRouter(
       });
     } catch (err) {
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านคณิตไม่สำเร็จ',
+        error: serverErrorMessage(err, 'ตรวจและบันทึกผลด่านคณิตไม่สำเร็จ'),
       });
     }
   });
 
   /* ==================== ADMIN OVERVIEW & OVERRIDE ==================== */
 
-  router.get('/admin/math-foundation/overview', requireVerifiedUser, requireAdmin, async (_req: MathReq, res) => {
+  router.get('/admin/math-foundation/overview', requireVerifiedUser, requireAdmin, requirePerm('canManageLiveControl'), async (_req: MathReq, res) => {
     const rows = await listFunLabProgressRows('math');
     const progressByUid: Record<string, UserMathFoundationProgress> = {};
     for (const row of rows) {
@@ -628,7 +713,7 @@ export function createMathFoundationRouter(
     '/admin/math-foundation/:targetUid/action',
     requireCsrfHeader,
     requireVerifiedUser,
-    requireAdmin,
+    requireAdmin, requirePerm('canManageLiveControl'),
     async (req: MathReq, res) => {
       const actor = req.verifiedPrincipal!;
       const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);
