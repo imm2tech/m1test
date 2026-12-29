@@ -182,6 +182,7 @@ const lazyViewFallback = (
   </div>
 );
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { StudentComfortTools } from './components/StudentComfortTools';
 import {
   OfflinePackMeta,
   decryptAndHydrateOfflineSessionQuestions,
@@ -4601,6 +4602,8 @@ export default function App() {
         packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0}
         onOpenOfflineHub={isAdminRole ? () => handleNavigate('offline_pack') : undefined}
       />
+
+      {!isAdminRole && <StudentComfortTools username={authUser.username} />}
     </div>
   );
 }
