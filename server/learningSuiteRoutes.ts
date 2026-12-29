@@ -10,14 +10,22 @@ import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermission } from './secondaryAdminService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
-import { getProtectedQuestionsByIds, queryProtectedQuestionsPaginated } from './secureQuestionStore.ts';
 import {
+  getProtectedQuestionsByIds,
+  getStudentQuestionExposureMap,
+  recordStudentSeenQuestions,
+} from './secureQuestionStore.ts';
+import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
+import type { IllustrationType, SubjectKey } from '../src/types/exam.ts';
+import {
+  EXTRA_FUN_LAB_STAGE_IDS,
   FORMULA_FLASHCARDS,
   SCIENCE_ALL_LABS_BONUS_COINS,
   SCIENCE_LAB_REWARD_COINS,
   SCIENCE_VISUAL_LABS,
   SCIENCE_VISUAL_LAB_IDS,
   createDefaultLearningSuiteProgress,
+  mergeExtraFunLabRecord,
   normalizeLearningSuiteProgress,
 } from '../src/lib/learningSuiteTypes.ts';
 import type {
@@ -956,13 +964,379 @@ export function createLearningSuiteRouter(
     }
   );
 
+  /* ==========================================================================
+   * STUDENT: GET /api/learning-suite/extra-labs/progress
+   * Sync Thai/Social & Aptitude Fun Lab stage stars across devices.
+   * ========================================================================== */
+  router.get(
+    '/learning-suite/extra-labs/progress',
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const current = getUserSuiteProgress(db, user.id);
+      return res.json({
+        ok: true,
+        records: current.extraFunLabRecords,
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/extra-labs/save
+   * ========================================================================== */
+  const allowedExtraStageSet = new Set<string>(EXTRA_FUN_LAB_STAGE_IDS);
+  router.post(
+    '/learning-suite/extra-labs/save',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        stageId?: unknown;
+        score?: unknown;
+        total?: unknown;
+      };
+      const stageId = typeof body.stageId === 'string' ? body.stageId.trim() : '';
+      if (!stageId || !allowedExtraStageSet.has(stageId)) {
+        return res.status(400).json({ error: 'รหัสด่าน Fun Lab ไม่ถูกต้อง' });
+      }
+      const rawTotal = Number(body.total);
+      const rawScore = Number(body.score);
+      if (!Number.isFinite(rawTotal) || !Number.isFinite(rawScore)) {
+        return res.status(400).json({ error: 'คะแนนหรือจำนวนข้อไม่ถูกต้อง' });
+      }
+      const total = Math.round(rawTotal);
+      const score = Math.round(rawScore);
+      if (total < 1 || total > 50 || score < 0 || score > total) {
+        return res.status(400).json({ error: 'ช่วงคะแนนอยู่นอกขอบเขตที่อนุญาต' });
+      }
+
+      const nowIso = new Date().toISOString();
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const merged = mergeExtraFunLabRecord(
+          current.extraFunLabRecords[stageId],
+          score,
+          total,
+          nowIso
+        );
+        const nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          extraFunLabRecords: {
+            ...current.extraFunLabRecords,
+            [stageId]: merged,
+          },
+        });
+        db.exec('COMMIT');
+        return res.json({
+          ok: true,
+          records: nextProgress.extraFunLabRecords,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกดาว Fun Lab ไม่สำเร็จ',
+        });
+      }
+    }
+  );
+
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/extra-labs/draw
+   * Serves real, unseen-first questions directly from protected_questions for
+   * Thai/Social & Aptitude Fun Labs (the client only stores blank metadata).
+   * ========================================================================== */
+  const EXTRA_FUN_LAB_STAGE_SPECS: Record<
+    string,
+    { subject: 'thai' | 'social' | 'aptitude'; keywords: string[] }
+  > = {
+    thai_sound: {
+      subject: 'thai',
+      keywords: ['ไตรยางศ์', 'อักษร', 'วรรณยุกต์', 'มาตรา', 'ตัวสะกด', 'ควบกล้ำ', 'พยางค์'],
+    },
+    thai_royal: {
+      subject: 'thai',
+      keywords: ['ราชาศัพท์', 'ทรง', 'สุภาพ', 'บุพบท', 'สันธาน', 'คำซ้อน', 'สมาส', 'สนธิ', 'ชนิดของคำ'],
+    },
+    thai_idiom: {
+      subject: 'thai',
+      keywords: ['สำนวน', 'สุภาษิต', 'คำพังเพย', 'กลอน', 'กาพย์', 'โคลง', 'ฉันทลักษณ์', 'ภาพพจน์', 'จับใจความ', 'โดยนัย'],
+    },
+    soc_geo: {
+      subject: 'social',
+      keywords: ['ภูมิศาสตร์', 'แผนที่', 'มาตราส่วน', 'ทิศ', 'ภาค', 'ละติจูด', 'ลองจิจูด', 'อาเซียน', 'มรสุม'],
+    },
+    soc_hist: {
+      subject: 'social',
+      keywords: ['ประวัติศาสตร์', 'สุโขทัย', 'อยุธยา', 'ธนบุรี', 'รัตนโกสินทร์', 'รัชกาล', 'พ.ศ.', 'ค.ศ.', 'ราชธานี'],
+    },
+    soc_civic: {
+      subject: 'social',
+      keywords: ['หน้าที่พลเมือง', 'เศรษฐศาสตร์', 'อำนาจ', 'สิทธิ', 'สหกรณ์', 'พอเพียง', 'ภาษี', 'อุปสงค์', 'ปัจจัย'],
+    },
+    apt_series: {
+      subject: 'aptitude',
+      keywords: ['อนุกรม', 'แบบรูป', 'จำนวนถัดไป', 'ลำดับ', 'เลขถัดไป', 'พจน์', 'pattern', 'series'],
+    },
+    apt_spatial: {
+      subject: 'aptitude',
+      keywords: ['มิติสัมพันธ์', 'ลูกเต๋า', 'พับ', 'รูปคลี่', 'หมุน', 'เงา', 'ภาพ', 'นับ', 'ลูกบาศก์', 'สมมาตร'],
+    },
+    apt_analogy: {
+      subject: 'aptitude',
+      keywords: ['อุปมา', 'คู่คำ', 'สัมพันธ์', 'หมวด', 'เปรียบเทียบ', 'เหมือนกับ', 'เช่นเดียวกับ', 'analogy'],
+    },
+    apt_logic: {
+      subject: 'aptitude',
+      keywords: ['ตรรกะ', 'เงื่อนไข', 'สรุป', 'จริง', 'เท็จ', 'ถ้า', 'อันดับ', 'สูงกว่า', 'หนักกว่า', 'มากกว่า'],
+    },
+    apt_calendar: {
+      subject: 'aptitude',
+      keywords: ['ปฏิทิน', 'วัน', 'นาฬิกา', 'เข็ม', 'คิว', 'แถว', 'เสา', 'ระยะห่าง', 'จับมือ', 'รอบ'],
+    },
+    apt_quant: {
+      subject: 'aptitude',
+      keywords: ['สัญลักษณ์', 'นิยาม', 'แทน', 'เครื่องจักร', 'รหัส', 'ปริศนา', 'อายุ', 'หัว', 'ขา', 'เหรียญ'],
+    },
+  };
+
+  const secureShuffle = <T,>(arr: T[]): T[] => {
+    const out = [...arr];
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
+
+  type RawProtectedRow = {
+    id: string;
+    subject: string;
+    topic: string;
+    subtopic: string | null;
+    difficulty: string | null;
+    question_text: string;
+    choices_json: string;
+    correct_index: number;
+    hint: string | null;
+    explanation: string | null;
+    illustration_type: string | null;
+    illustration_data_json: string | null;
+  };
+
+  const pickUnseenFirst = <T extends { id: string }>(
+    candidates: T[],
+    exposureMap: ReturnType<typeof getStudentQuestionExposureMap>,
+    limit: number
+  ): { picked: T[]; unseenCount: number } => {
+    const unseen = secureShuffle(candidates.filter((c) => !exposureMap.has(c.id)));
+    const seenSorted = secureShuffle(candidates.filter((c) => exposureMap.has(c.id))).sort(
+      (a, b) => {
+        const ea = exposureMap.get(a.id);
+        const eb = exposureMap.get(b.id);
+        const cntDiff = (ea?.seenCount ?? 1) - (eb?.seenCount ?? 1);
+        if (cntDiff !== 0) return cntDiff;
+        return (ea?.lastSeenOrder ?? 0) - (eb?.lastSeenOrder ?? 0);
+      }
+    );
+    return {
+      picked: [...unseen, ...seenSorted].slice(0, limit),
+      unseenCount: unseen.length,
+    };
+  };
+
+  router.post(
+    '/learning-suite/extra-labs/draw',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { stageId?: unknown; count?: unknown };
+      const stageId = typeof body.stageId === 'string' ? body.stageId.trim() : '';
+      const spec = EXTRA_FUN_LAB_STAGE_SPECS[stageId];
+      if (!spec) {
+        return res.status(400).json({ error: 'รหัสด่าน Fun Lab ไม่ถูกต้อง' });
+      }
+      const requested = Math.max(1, Math.min(12, Math.round(Number(body.count) || 8)));
+
+      const rows = db
+        .prepare(
+          `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
+                  hint, explanation, illustration_type, illustration_data_json
+           FROM protected_questions
+           WHERE active = 1 AND subject = ?`
+        )
+        .all(spec.subject) as RawProtectedRow[];
+
+      const validRows = rows.filter((r) => {
+        if (!r.question_text || !r.choices_json) return false;
+        if (typeof r.correct_index !== 'number' || r.correct_index < 0 || r.correct_index > 3) return false;
+        try {
+          const parsed = JSON.parse(r.choices_json);
+          return Array.isArray(parsed) && parsed.length === 4;
+        } catch {
+          return false;
+        }
+      });
+
+      const keywordMatched = validRows.filter((r) => {
+        const blob = `${r.topic || ''} ${r.subtopic || ''} ${r.question_text || ''}`.toLowerCase();
+        return spec.keywords.some((kw) => blob.includes(kw.toLowerCase()));
+      });
+      const pool = keywordMatched.length >= requested ? keywordMatched : validRows;
+
+      const exposureMap = getStudentQuestionExposureMap(db, user.id);
+      const { picked, unseenCount } = pickUnseenFirst(pool, exposureMap, requested);
+      if (picked.length === 0) {
+        return res.status(404).json({ error: 'ยังไม่พบข้อสอบในหมวดนี้' });
+      }
+
+      // Record globally so subsequent draws & exams rotate fresh unseen questions
+      recordStudentSeenQuestions(db, user.id, picked.map((r) => r.id));
+
+      const questions = picked.map((r) => {
+        const choices = (JSON.parse(r.choices_json) as string[]).slice(0, 4);
+        let illData: Record<string, unknown> | null = null;
+        if (r.illustration_data_json) {
+          try {
+            illData = JSON.parse(r.illustration_data_json) as Record<string, unknown>;
+          } catch {
+            illData = null;
+          }
+        }
+        const enriched = withMathScienceIllustration({
+          id: r.id,
+          subject: r.subject as SubjectKey,
+          topic: r.topic || '',
+          subtopic: r.subtopic || '',
+          question: r.question_text,
+          choices,
+          correctIndex: r.correct_index,
+          illustration_type: (r.illustration_type || 'none') as IllustrationType,
+          illustration_data: illData ?? undefined,
+        });
+        return {
+          id: r.id,
+          subject: r.subject,
+          topic: r.topic || '',
+          subtopic: r.subtopic || '',
+          difficulty: r.difficulty || 'NORMAL',
+          question: r.question_text,
+          choices,
+          correctIndex: r.correct_index,
+          hint: r.hint || '',
+          explanation: r.explanation || '',
+          illustration_type: enriched.illustration_type || 'none',
+          illustration_data: enriched.illustration_data || undefined,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        stageId,
+        poolTotal: pool.length,
+        unseenRemaining: Math.max(0, unseenCount - picked.filter((p) => !exposureMap.has(p.id)).length),
+        questions,
+      });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/mistake-fixer/hydrate
+   * Hydrates real wrong-book question IDs from protected_questions so Smart
+   * Mistake Fixer drills actual missed questions instead of repeating fallbacks.
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/mistake-fixer/hydrate',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        entries?: Array<{ questionId?: unknown; wrongCount?: unknown }>;
+      };
+      const rawEntries = Array.isArray(body.entries) ? body.entries.slice(0, 40) : [];
+      const currentProgress = getUserSuiteProgress(db, user.id);
+      const graduated = new Set(currentProgress.graduatedMistakeIds);
+
+      const countMap = new Map<string, number>();
+      for (const e of rawEntries) {
+        if (!e || typeof e !== 'object') continue;
+        const qid = typeof e.questionId === 'string' ? e.questionId.trim() : '';
+        if (!qid || !VALID_ID_REGEX.test(qid) || graduated.has(qid)) continue;
+        const wc = Math.max(1, Math.min(99, Math.round(Number(e.wrongCount) || 1)));
+        countMap.set(qid, Math.max(countMap.get(qid) ?? 0, wc));
+      }
+
+      const ids = Array.from(countMap.keys());
+      if (ids.length === 0) {
+        return res.json({ ok: true, items: [] });
+      }
+
+      const exposedIds =
+        user.role === 'STUDENT'
+          ? new Set(getStudentQuestionExposureMap(db, user.id).keys())
+          : null;
+      const allowedIds = exposedIds ? ids.filter((id) => exposedIds.has(id)) : ids;
+      if (allowedIds.length === 0) {
+        return res.json({ ok: true, items: [] });
+      }
+
+      const qMap = getProtectedQuestionsByIds(db, allowedIds);
+      const qRows = Array.from(qMap.values());
+      const items = qRows
+        .filter(
+          (q) =>
+            q.active &&
+            q.question &&
+            Array.isArray(q.choices) &&
+            q.choices.length >= 4 &&
+            typeof q.correctIndex === 'number' &&
+            q.correctIndex >= 0 &&
+            q.correctIndex <= 3
+        )
+        .map((q) => {
+          const subj =
+            q.subject === 'math' ||
+            q.subject === 'science' ||
+            q.subject === 'english' ||
+            q.subject === 'thai' ||
+            q.subject === 'social'
+              ? q.subject
+              : 'math';
+          return {
+            questionId: q.id,
+            subject: subj,
+            topic: q.topic || 'ทบทวนข้อที่เคยผิด',
+            questionText: q.question,
+            choices: [q.choices[0], q.choices[1], q.choices[2], q.choices[3]],
+            correctIndex: q.correctIndex,
+            hints: [
+              q.hint || 'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
+              q.explanation ? `แนวคิดหลัก: ${q.explanation.slice(0, 120)}` : 'ค่อยๆ แทนค่าตรวจคำตอบทีละขั้น',
+            ],
+            explanationTh: q.explanation || 'ทบทวนวิธีคิดจากคำตอบที่ถูกต้อง',
+            source: 'wrong_book' as const,
+            wrongCount: countMap.get(q.id) ?? 1,
+          };
+        })
+        .sort((a, b) => b.wrongCount - a.wrongCount);
+
+      return res.json({ ok: true, items });
+    }
+  );
+
 
   /* ==========================================================================
    * STUDENT: GET /api/learning-suite/assignments/:id/questions
-   * The web app only holds question metadata (blank text/choices), so the
-   * homework set must come from the server bank. Always return exactly
-   * assignment.targetQuestions questions; otherwise a perfect score on a
-   * short set can never pass the totalQuestions >= targetQuestions gate.
+   * Pulls from the FULL active bank (never stuck on page 1 / first 100 rows),
+   * prioritizes unseen questions first, and records exposure globally.
    * ========================================================================== */
   router.get(
     '/learning-suite/assignments/:id/questions',
@@ -993,6 +1367,7 @@ export function createLearningSuiteRouter(
       }
 
       const target = Math.max(1, Math.min(50, Math.round(assignment.targetQuestions || 10)));
+      const exposureMap = getStudentQuestionExposureMap(db, user.id);
       const picked: Array<{
         id: string;
         subject: string;
@@ -1000,38 +1375,51 @@ export function createLearningSuiteRouter(
         questionText: string;
         choices: string[];
       }> = [];
-      const seen = new Set<string>();
+      const seenInBatch = new Set<string>();
+
       const collect = (subject: LearningSubjectFilter, search: string) => {
         if (picked.length >= target) return;
-        const result = queryProtectedQuestionsPaginated(db, {
-          page: 1,
-          limit: 100,
-          subject: subject === 'all' ? 'all' : subject,
-          search,
-          includeAnswerKeys: true,
+        const params: Array<string> = [];
+        let sql = `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
+                          hint, explanation, illustration_type, illustration_data_json
+                   FROM protected_questions
+                   WHERE active = 1`;
+        if (subject !== 'all') {
+          sql += ' AND subject = ?';
+          params.push(subject);
+        }
+        if (search) {
+          const like = `%${search}%`;
+          sql += ' AND (topic LIKE ? OR subtopic LIKE ? OR question_text LIKE ?)';
+          params.push(like, like, like);
+        }
+        const candidates = (db.prepare(sql).all(...params) as RawProtectedRow[]).filter((q) => {
+          if (seenInBatch.has(q.id) || !q.question_text || !q.choices_json) return false;
+          if (typeof q.correct_index !== 'number' || q.correct_index < 0 || q.correct_index > 3) return false;
+          try {
+            const c = JSON.parse(q.choices_json);
+            return Array.isArray(c) && c.length >= 4;
+          } catch {
+            return false;
+          }
         });
-        const items = [...result.items].sort(() => Math.random() - 0.5);
-        for (const q of items) {
+        const { picked: ordered } = pickUnseenFirst(candidates, exposureMap, target - picked.length);
+        for (const q of ordered) {
           if (picked.length >= target) break;
-          if (!q.active || seen.has(q.id)) continue;
-          if (!q.question || !Array.isArray(q.choices) || q.choices.length < 4) continue;
-          if (typeof q.correctIndex !== 'number' || q.correctIndex < 0 || q.correctIndex > 3) continue;
-          if (subject !== 'all' && q.subject !== subject) continue;
-          seen.add(q.id);
-          // Never ship correctIndex/explanation with the question set;
-          // the client reveals one answer at a time via the check endpoint.
+          seenInBatch.add(q.id);
+          const choices = JSON.parse(q.choices_json) as string[];
           picked.push({
             id: q.id,
             subject: q.subject,
             topic: q.topic || assignment.topic || '',
-            questionText: q.question,
-            choices: q.choices.slice(0, 4),
+            questionText: q.question_text,
+            choices: choices.slice(0, 4),
           });
         }
       };
 
       // Topic first, then the assigned subject, then any subject as a last
-      // resort so the set is never shorter than the assignment requires.
+      // resort — always prioritizing unseen questions across the full bank.
       if (assignment.topic.trim()) collect(assignment.subject, assignment.topic.trim());
       collect(assignment.subject, '');
       if (picked.length < target) collect('all', '');
@@ -1043,6 +1431,8 @@ export function createLearningSuiteRouter(
           targetQuestions: target,
         });
       }
+
+      recordStudentSeenQuestions(db, user.id, picked.map((q) => q.id));
       return res.json({ ok: true, assignmentId, targetQuestions: target, questions: picked });
     }
   );

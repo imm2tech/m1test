@@ -2018,6 +2018,46 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 12) Conditional / Syllogism Logic frame (zero conclusion leak)
+  if (has(q.question, 'กำหนดเงื่อนไข', 'หาก "', 'ถ้า "', 'ทุกตัว', 'ถ้าฝนตก', 'ถ้าเรียน', 'ข้อสรุปใด', 'สรุปได้แน่นอน')) {
+    return concept('แผนผังตรรกะเงื่อนไข (เหตุ → ผล)', 'structure_slots_scene', {
+      heading: 'วิเคราะห์ตรรกะ: เหตุ → ผล',
+      count: 2,
+      prefix: 'ขั้น',
+      note: 'แยก “เงื่อนไขที่โจทย์ให้” ออกจาก “ข้อสรุปที่ตามมาแน่นอน” = ?',
+    });
+  }
+
+  // 13) Odd-one-out classification card
+  if (has(q.question, 'ไม่เข้าพวก', 'ต่างจากพวก', 'จัดกลุ่ม')) {
+    return concept('แผนผังจัดหมวดหมู่และหาตัวไม่เข้าพวก', 'structure_slots_scene', {
+      heading: 'เปรียบเทียบคุณสมบัติทั้ง 4 กลุ่ม',
+      count: 4,
+      prefix: 'ข้อที่',
+      note: 'หาคุณลักษณะร่วมที่มีเหมือนกัน 3 ข้อ และตัวที่ต่างออกไป = ?',
+    });
+  }
+
+  // 14) Heads & Legs / Two-variable equation frame
+  if (has(q.question, 'นับขารวม', 'ไก่และกระต่าย', 'หมูและไก่', 'วัวและเป็ด', 'นับหัวรวม')) {
+    return concept('แผนผังตั้งสมการจำนวนหัวและจำนวนขา', 'structure_slots_scene', {
+      heading: 'ความสัมพันธ์จำนวนตัว–หัว–ขา',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'แยกจำนวนตัวรวม จำนวนขารวม และลองสมมติเป็นสัตว์ชนิดเดียวกันก่อนหาส่วนต่าง',
+    });
+  }
+
+  // 15) Systematic counting / Digit cards / Permutations
+  if (has(q.question, 'บัตรเลขโดด', 'สร้างจำนวนเต็ม', 'ไม่ซ้ำกันได้ทั้งหมดกี่', 'จัดเรียง', 'วิธีเลือก', 'กี่วิธี')) {
+    return concept('แผนผังการนับแบบเป็นระบบ (Multiplication Rule)', 'structure_slots_scene', {
+      heading: 'จำนวนทางเลือกในแต่ละตำแหน่ง',
+      count: 3,
+      prefix: 'หลักที่',
+      note: 'คูณจำนวนทางเลือกที่เป็นไปได้ทีละตำแหน่งโดยไม่นับซ้ำ',
+    });
+  }
+
   return null;
 }
 
@@ -2222,6 +2262,46 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
       count: 3,
       prefix: 'ประเด็น',
       note: 'วิเคราะห์วัตถุประสงค์และกิจกรรมหลักของสหกรณ์ที่โจทย์กล่าวถึง',
+    });
+  }
+
+  // 10) Comparison frame (e.g. แผนที่ vs รูปถ่ายทางอากาศ)
+  if (has(q.question, 'ความแตกต่างระหว่าง', 'เปรียบเทียบ', 'ต่างจาก')) {
+    return concept('กรอบเปรียบเทียบประเด็นสำคัญ', 'structure_slots_scene', {
+      heading: 'เปรียบเทียบ 2 แนวคิดจากโจทย์',
+      count: 2,
+      prefix: 'ฝั่งที่',
+      note: 'เทียบลักษณะเด่น จุดต่าง และประโยชน์ของทั้งสองฝั่งก่อนตัดสินใจ',
+    });
+  }
+
+  // 11) Civic / Democracy / Election / Local community frame
+  if (has(q.question, 'เลือกตั้ง', 'ประชาธิปไตย', 'พลเมืองดี', 'พัฒนาท้องถิ่น', 'รัฐธรรมนูญ', 'สิทธิเสรีภาพ', 'กฎหมาย', 'ชุมชน')) {
+    return concept('กรอบวิเคราะห์หน้าที่พลเมืองและประชาธิปไตย', 'structure_slots_scene', {
+      heading: 'หลักปฏิบัติตามวิถีประชาธิปไตย',
+      count: 3,
+      prefix: 'หลัก',
+      note: 'พิจารณาหลักการมีส่วนร่วม สิทธิ หน้าที่ และผลต่อส่วนรวมตามสถานการณ์ในโจทย์',
+    });
+  }
+
+  // 12) Economics: Consumer / Banking / Tax / Supply-Demand frame
+  if (has(q.question, 'ผู้บริโภค', 'ธนาคาร', 'ภาษี', 'ออมเงิน', 'อุปสงค์', 'อุปทาน', 'สินค้าและบริการ', 'เศรษฐกิจ', 'รายได้', 'รายจ่าย')) {
+    return concept('กรอบหลักเศรษฐศาสตร์ในชีวิตประจำวัน', 'structure_slots_scene', {
+      heading: 'เชื่อมโยงบทบาททางเศรษฐศาสตร์',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'พิจารณาความคุ้มค่า ความจำเป็น หน้าที่ และผลกระทบทางเศรษฐกิจตามโจทย์',
+    });
+  }
+
+  // 13) Thai History / Civilization / Religion / ASEAN concept slots
+  if (has(q.question, 'ศาสนา', 'พระพุทธ', 'วัฒนธรรม', 'ประเพณี', 'อาเซียน', 'อารยธรรม', 'ศิลาจารึก', 'กษัตริย์', 'สมัย', 'รัชกาล', 'ประวัติศาสตร์')) {
+    return concept('กรอบเชื่อมโยงความรู้สังคมศึกษา', 'structure_slots_scene', {
+      heading: 'ลำดับเหตุการณ์และสาระสำคัญ',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'เชื่อมโยง “ใคร / สมัยใด / เกิดผลสำคัญอย่างไร” ตามคำถามในโจทย์',
     });
   }
 
@@ -2474,6 +2554,46 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     };
   }
 
+  // 3c) General English Fill-in-the-Blank Sentence Card (conditionals, vocab defs, grammar cloze)
+  if (/_{2,}/.test(q.question) && q.question.trim().length >= 18) {
+    const cleanStem = q.question
+      .replace(/^complete the sentence\s*:\s*/i, '')
+      .replace(/^choose the (?:best|correct) answer\s*:\s*/i, '')
+      .trim();
+    return {
+      type: 'english_scene',
+      data: {
+        title: /\b(if|unless)\b/i.test(cleanStem)
+          ? 'Conditional Sentence Pattern'
+          : /\b(called|means|opposite|synonym|antonym)\b/i.test(cleanStem)
+            ? 'Vocabulary Clue Card'
+            : 'Fill-in-the-Blank Focus',
+        lines: [clip(cleanStem, 175)],
+        footer: /\b(if|unless)\b/i.test(cleanStem)
+          ? 'Match the verb form in the condition clause and the result clause'
+          : 'Check grammar clues and meaning around the blank (____)',
+        caption: 'กรอบประโยคภาษาอังกฤษจากโจทย์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  // 3d) Grammar Rule Focus Card (error ID / S-V agreement / sentence check)
+  if (/(?:grammatically\s+correct|subject-verb\s+agreement|which sentence is|error|incorrect|plural form|comparative|superlative)/i.test(t)) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: 'Grammar Checklist',
+        lines: [
+          '1. Subject – Verb agreement (singular / plural)',
+          '2. Tense & time expression consistency',
+          '3. Articles, prepositions & word form',
+        ],
+        footer: 'Scan each choice carefully against the rule asked in the stem',
+        caption: 'เช็กลิสต์หลักไวยากรณ์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
   return null;
 }
 
@@ -2591,6 +2711,55 @@ function enrichThai(q: Q): EnrichedIllustration | null {
         passage: `“${clip(targetWord, 48)}”`,
         note: 'วิเคราะห์รูปคำ เสียงอ่าน พยางค์ หรือหน้าที่ของคำตามที่โจทย์ถาม',
         caption: 'กรอบคำเป้าหมายภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  // 5) Thai Sound / Triyang / Matra / Word-class / Writing checklist cards (zero answer leak)
+  if (has(t, 'อักษรกลาง', 'อักษรสูง', 'อักษรต่ำ', 'ไตรยางศ์', 'ผันวรรณยุกต์', 'วรรณยุกต์')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์ไตรยางศ์และการผันวรรณยุกต์',
+        passage: 'ขั้นที่ 1: แยกพยัญชนะต้น (สูง / กลาง / ต่ำ)\nขั้นที่ 2: ดูคำเป็น–คำตาย และสระเสียงสั้น–ยาว\nขั้นที่ 3: เทียบรูปวรรณยุกต์กับเสียงที่ออกจริง',
+        note: 'ตรวจสอบทีละพยางค์อย่างเป็นระบบก่อนเลือกคำตอบ',
+        caption: 'เช็กลิสต์วิเคราะห์เสียงภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'มาตรา', 'ตัวสะกด', 'คำเป็น', 'คำตาย', 'ควบกล้ำ', 'อักษรนำ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์มาตราตัวสะกดและลักษณะพยางค์',
+        passage: 'ดูพยัญชนะตัวสะกดท้ายพยางค์ตาม “เสียงอ่านจริง” (ไม่ใช่แค่รูปเขียน)\nตรวจสอบคำควบกล้ำแท้–ไม่แท้ และพยางค์คำเป็น–คำตายให้ครบทุกคำ',
+        note: 'คำตอบที่ถูกต้องตรงตามเงื่อนไขครบทุกคำในตัวเลือก',
+        caption: 'เช็กลิสต์มาตราตัวสะกด (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'คำประสม', 'คำซ้อน', 'คำซ้ำ', 'คำสมาส', 'คำสนธิ', 'คำสันธาน', 'คำบุพบท', 'คำอุทาน', 'คำสรรพนาม', 'คำวิเศษณ์', 'คำราชาศัพท์', 'ชนิดของคำ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์การสร้างคำและชนิดของคำ',
+        passage: 'แยกส่วนประกอบของคำเป็นคำย่อย แล้วดูว่า “ความหมาย” และ “หน้าที่ในประโยค” เปลี่ยนไปอย่างไร\nหากเป็นคำสมาส–สนธิ ให้เช็กรากคำบาลี–สันสกฤตและการเชื่อมเสียง',
+        note: 'เทียบทุกคำในตัวเลือกกับหลักไวยากรณ์ตามที่โจทย์กำหนด',
+        caption: 'กรอบวิเคราะห์โครงสร้างคำไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'เรียงความ', 'จดหมาย', 'ย่อความ', 'การเขียน', 'รายงาน', 'การสื่อสาร')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบโครงสร้างงานเขียนและการสื่อสาร',
+        passage: 'ส่วนที่ 1: เปิดเรื่อง / วัตถุประสงค์\nส่วนที่ 2: เนื้อหาสำคัญตามลำดับ\nส่วนที่ 3: สรุปปิดท้าย / ข้อคิด',
+        note: 'เรียงลำดับส่วนประกอบและเลือกภาษาให้เหมาะกับระดับผู้รับสาร',
+        caption: 'กรอบโครงสร้างงานเขียนภาษาไทย (ไม่เฉลยคำตอบ)',
       },
     };
   }

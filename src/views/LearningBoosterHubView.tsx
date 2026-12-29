@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
   BookOpen,
+  Brain,
   ClipboardList,
+  Landmark,
   RefreshCw,
   Target,
 } from 'lucide-react';
@@ -14,6 +16,8 @@ import type {
 import { StudentAssignmentsPanel } from '../components/learning/StudentAssignmentsPanel';
 import { FormulaAndSprintPanel } from '../components/learning/FormulaAndSprintPanel';
 import { SmartMistakeFixerPanel } from '../components/learning/SmartMistakeFixerPanel';
+import { ThaiSocialFunLabPanel } from '../components/learning/ThaiSocialFunLabPanel';
+import { AptitudeFunLabPanel } from '../components/learning/AptitudeFunLabPanel';
 
 interface LearningBoosterHubViewProps {
   userId: string;
@@ -25,7 +29,12 @@ interface LearningBoosterHubViewProps {
   onRefreshSuite: () => Promise<void>;
 }
 
-type BoosterTab = 'assignments' | 'formulas_sprint' | 'mistake_fixer';
+type BoosterTab =
+  | 'assignments'
+  | 'formulas_sprint'
+  | 'mistake_fixer'
+  | 'thai_social_lab'
+  | 'aptitude_lab';
 
 export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
   userId,
@@ -134,6 +143,30 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
             <Target className="h-4 w-4 text-emerald-700" />
             ติวซ่อมข้อผิดอัตโนมัติ (2x)
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('thai_social_lab')}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              tab === 'thai_social_lab'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Landmark className="h-4 w-4 text-amber-700" />
+            Fun Lab ไทย–สังคม
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('aptitude_lab')}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              tab === 'aptitude_lab'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Brain className="h-4 w-4 text-indigo-700" />
+            Fun Lab เชาวน์ปัญญา
+          </button>
         </div>
       </div>
 
@@ -161,6 +194,14 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
           progress={progress}
           onProgressChange={onProgressChange}
         />
+      )}
+
+      {tab === 'thai_social_lab' && (
+        <ThaiSocialFunLabPanel userId={userId} db={db} />
+      )}
+
+      {tab === 'aptitude_lab' && (
+        <AptitudeFunLabPanel userId={userId} db={db} />
       )}
     </div>
   );

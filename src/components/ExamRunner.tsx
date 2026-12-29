@@ -78,6 +78,7 @@ import {
 } from '../lib/activityMonitorClient';
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
+import { ThaiAudioBar } from './ThaiAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
 import { MathText } from './MathText';
 import { MathScratchpad, ScratchpadToggleButton } from './MathScratchpad';
@@ -3521,13 +3522,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   <MathText text={currentQuestion.question} />
                 </p>
 
-                {currentQuestion.subject === 'english' && (
+                {currentQuestion.subject === 'english' ? (
                   <div className="mt-3">
                     <EnglishAudioBar
                       questionId={currentQuestion.id}
                       promptText={currentQuestion.question}
                       choices={currentQuestion.choices}
                       allowChoiceAudio={isPracticeInstant}
+                    />
+                  </div>
+                ) : (
+                  <div className="mt-2.5">
+                    <ThaiAudioBar
+                      text={currentQuestion.question}
+                      label="ฟังเสียงโจทย์"
                     />
                   </div>
                 )}

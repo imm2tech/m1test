@@ -42,6 +42,15 @@ import {
 import { buildPortableOfflineHtml } from '../src/lib/portableHtmlPackBuilder';
 import { OFFLINE_VAULT_ALG, OFFLINE_VAULT_KDF } from '../src/lib/offlineVaultCrypto';
 import { generateGasIndexHtml } from '../src/lib/gasPackageBuilder';
+import { verbalizeMathForThaiSpeech } from '../src/lib/thaiSpeech';
+import { buildWeeklyReportCardHtml } from '../src/lib/weeklyReportHtml';
+import {
+  EXTRA_FUN_LAB_STAGE_IDS,
+  computeExtraFunLabStars,
+  mergeExtraFunLabRecord,
+  normalizeLearningSuiteProgress,
+} from '../src/lib/learningSuiteTypes';
+import { withMathScienceIllustration } from '../server/questionBank/questionIllustrationEnricher.ts';
 
 function makeQuestion(id: string, subject: Question['subject'], topic: string, recSec = 60): Question {
   return {
@@ -762,6 +771,137 @@ function runClientEngineTests(): void {
   assert.equal(renderGasTokens('12/05/2026 ป.6/2 ข้อ 1/10 3/0'), '12/05/2026 ป.6/2 ข้อ 1/10 3/0');
   assert.equal(renderGasTokens('<img src=x onerror=alert(1)> 3/4'), '<img src=x onerror=alert(1)> [3/4]');
   console.log('  PASS  generateGasIndexHtml uses zero innerHTML, exposes #examError, parses cleanly & formats fractions');
+
+  // 15. Thai TTS math verbalizer & non-fraction guards
+  assert.equal(verbalizeMathForThaiSpeech('5/8'), 'เศษ 5 ส่วน 8');
+  assert.equal(verbalizeMathForThaiSpeech('2 3/4'), '2 เศษ 3 ส่วน 4');
+  assert.equal(verbalizeMathForThaiSpeech('½ + ¼ = ¾'), 'เศษ 1 ส่วน 2 บวก เศษ 1 ส่วน 4 เท่ากับ เศษ 3 ส่วน 4');
+  assert.equal(verbalizeMathForThaiSpeech('3 × 4 = 12'), '3 คูณ 4 เท่ากับ 12');
+  assert.equal(verbalizeMathForThaiSpeech('12 ÷ 3 − 1 = 3'), '12 หาร 3 ลบ 1 เท่ากับ 3');
+  assert.equal(verbalizeMathForThaiSpeech('มุม 90° π r² 50% ____'), 'มุม 90 องศา พาย r ยกกำลังสอง 50 เปอร์เซ็นต์ ช่องว่าง');
+  assert.equal(verbalizeMathForThaiSpeech('วันที่ 12/05/2026'), 'วันที่ 12/05/2026');
+  assert.equal(verbalizeMathForThaiSpeech('ห้อง ป.6/2'), 'ห้อง ป.6/2');
+  assert.equal(verbalizeMathForThaiSpeech('ข้อ 1/10 คะแนน 8/10'), 'ข้อ 1/10 คะแนน 8/10');
+  assert.equal(verbalizeMathForThaiSpeech('หารด้วย 3/0'), 'หารด้วย 3/0');
+  console.log('  PASS  verbalizeMathForThaiSpeech converts fractions/symbols cleanly and preserves dates/labels/divide-by-zero');
+
+  // 16. Weekly Report Card standalone HTML content, print button & XSS escaping
+  const weeklyHtml = buildWeeklyReportCardHtml({
+    studentName: 'น้องต้นกล้า <script>alert(1)</script>',
+    targetSchool: 'สวนกุหลาบ <img src=x onerror=alert(2)>',
+    weeklySummary: {
+      rangeLabel: '22–28 ธ.ค. 2569',
+      totalQuestionsLast7Days: 84,
+      accuracyLast7Days: 78,
+      studyMinutesLast7Days: 125,
+      activeDaysCount: 6,
+      sessionsLast7Days: 7,
+      gradeBreakdown: [
+        { grade: 'P4', label: 'ป.4', fullLabel: 'พื้นฐาน ป.4', bankTotal: 100, attemptedQuestions: 20, correctQuestions: 16, accuracy: 80, sessionsCount: 2, coveragePct: 20 },
+        { grade: 'P5', label: 'ป.5', fullLabel: 'แกนหลัก ป.5', bankTotal: 150, attemptedQuestions: 30, correctQuestions: 24, accuracy: 80, sessionsCount: 3, coveragePct: 20 },
+        { grade: 'P6', label: 'ป.6', fullLabel: 'โค้งสุดท้าย ป.6', bankTotal: 200, attemptedQuestions: 0, correctQuestions: 0, accuracy: 0, sessionsCount: 0, coveragePct: 0 },
+      ],
+      dailyActivity: [
+        { dateKey: '2026-12-22', shortLabel: 'อ. 22', dayNameTh: 'อ.', questionsAttempted: 12, correctCount: 9, accuracy: 75, studyMinutes: 18, sessionsCount: 1 },
+        { dateKey: '2026-12-23', shortLabel: 'พ. 23', dayNameTh: 'พ.', questionsAttempted: 0, correctCount: 0, accuracy: 0, studyMinutes: 0, sessionsCount: 0 },
+        { dateKey: '2026-12-24', shortLabel: 'พฤ. 24', dayNameTh: 'พฤ.', questionsAttempted: 15, correctCount: 12, accuracy: 80, studyMinutes: 22, sessionsCount: 1 },
+        { dateKey: '2026-12-25', shortLabel: 'ศ. 25', dayNameTh: 'ศ.', questionsAttempted: 14, correctCount: 11, accuracy: 79, studyMinutes: 20, sessionsCount: 1 },
+        { dateKey: '2026-12-26', shortLabel: 'ส. 26', dayNameTh: 'ส.', questionsAttempted: 18, correctCount: 14, accuracy: 78, studyMinutes: 28, sessionsCount: 2 },
+        { dateKey: '2026-12-27', shortLabel: 'อา. 27', dayNameTh: 'อา.', questionsAttempted: 10, correctCount: 8, accuracy: 80, studyMinutes: 15, sessionsCount: 1 },
+        { dateKey: '2026-12-28', shortLabel: 'จ. 28', dayNameTh: 'จ.', questionsAttempted: 15, correctCount: 12, accuracy: 80, studyMinutes: 22, sessionsCount: 1 },
+      ],
+      actionPlan: [
+        {
+          priority: 'เร่งด่วน',
+          title: 'ทบทวนเศษส่วน <b>urgent</b>',
+          detail: 'ฝึกวันละ 10 ข้อ <script>bad()</script>',
+        },
+      ],
+      shareableLineSummary: 'summary',
+    },
+    subjectBars: [
+      { subject: 'math', accuracy: 82, attempted: 25 },
+      { subject: 'science', accuracy: 76, attempted: 20 },
+      { subject: 'english', accuracy: 70, attempted: 15 },
+      { subject: 'thai', accuracy: 80, attempted: 10 },
+      { subject: 'social', accuracy: 65, attempted: 8 },
+      { subject: 'aptitude', accuracy: 0, attempted: 0 },
+    ],
+  });
+  assert.ok(weeklyHtml.includes('window.print()'), 'Weekly report card must include print button action');
+  assert.ok(weeklyHtml.includes('6/7 วัน') && weeklyHtml.includes('84 ข้อ') && weeklyHtml.includes('78%') && weeklyHtml.includes('125 นาที'));
+  for (const subjLabel of ['คณิตศาสตร์', 'วิทยาศาสตร์', 'ภาษาอังกฤษ', 'ภาษาไทย', 'สังคมศึกษา']) {
+    assert.ok(weeklyHtml.includes(subjLabel), `Weekly report card must include subject label: ${subjLabel}`);
+  }
+  assert.ok(!weeklyHtml.includes('<script>alert(1)</script>'), 'studentName must be XSS-escaped');
+  assert.ok(!weeklyHtml.includes('<img src=x onerror=alert(2)>'), 'targetSchool must be XSS-escaped');
+  assert.ok(!weeklyHtml.includes('<script>bad()</script>'), 'actionPlan detail must be XSS-escaped');
+  assert.ok(weeklyHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  console.log('  PASS  buildWeeklyReportCardHtml renders 6 subjects, KPIs, print button & escapes XSS payloads');
+
+  // 17. Extra Fun Lab stage record sync, star calculation & allowlist normalization
+  assert.equal(EXTRA_FUN_LAB_STAGE_IDS.length, 12);
+  assert.equal(computeExtraFunLabStars(8, 8), 3);
+  assert.equal(computeExtraFunLabStars(5, 8), 2);
+  assert.equal(computeExtraFunLabStars(3, 8), 1);
+  assert.equal(computeExtraFunLabStars(0, 8), 0);
+  const firstRun = mergeExtraFunLabRecord(undefined, 7, 8, '2026-12-28T10:00:00Z');
+  assert.equal(firstRun.stars, 3);
+  const lowerRun = mergeExtraFunLabRecord(firstRun, 3, 8, '2026-12-28T11:00:00Z');
+  assert.equal(lowerRun.bestScore, 7, 'Lower score must not overwrite higher best score');
+  assert.equal(lowerRun.stars, 3, 'Lower score must not downgrade earned stars');
+  const normSuite = normalizeLearningSuiteProgress('u1', {
+    extraFunLabRecords: {
+      apt_series: { bestScore: 99, total: 8, stars: 5, updatedAt: '2026-12-28T12:00:00Z' },
+      thai_sound: { bestScore: 6, total: 8, stars: 1 },
+      evil_stage: { bestScore: 8, total: 8, stars: 3 },
+    },
+  });
+  assert.equal(normSuite.extraFunLabRecords.apt_series.bestScore, 8, 'Score must clamp to total');
+  assert.equal(normSuite.extraFunLabRecords.apt_series.stars, 3, 'Stars must clamp to 3');
+  assert.equal(normSuite.extraFunLabRecords.thai_sound.stars, 2, 'Stars recomputed from ratio if higher');
+  assert.equal(normSuite.extraFunLabRecords.evil_stage, undefined, 'Unknown stageId must be rejected');
+  console.log('  PASS  extraFunLabRecords merge, star thresholds, clamping & allowlist normalization verified');
+
+  // 18. Expanded illustration enrichment produces leak-free cards across Aptitude/Social/English/Thai
+  const aptLogic = withMathScienceIllustration(
+    makeQuestion('t-apt', 'aptitude', 'ตรรกะ')
+  );
+  assert.ok(aptLogic);
+  const aptCard = withMathScienceIllustration({
+    ...makeQuestion('t-apt-2', 'aptitude', 'ตรรกะ'),
+    question: 'กำหนดเงื่อนไข: "ถ้าฝนตก สนามจะเปียก" ข้อสรุปใดถูกต้องแน่นอน',
+    choices: ['สนามเปียก', 'ฝนไม่ตก', 'แดดออก', 'ลมแรง'],
+    correctIndex: 0,
+  });
+  assert.equal(aptCard.illustration_type, 'concept_diagram');
+  assert.equal((aptCard.illustration_data as { variant?: string })?.variant, 'structure_slots_scene');
+  assert.ok(!JSON.stringify(aptCard.illustration_data).includes('สนามเปียก'), 'Must not leak answer');
+  const engCard = withMathScienceIllustration({
+    ...makeQuestion('t-eng-2', 'english', 'Vocabulary'),
+    question: 'A person who designs buildings and houses is called an _______.',
+    choices: ['architect', 'pilot', 'baker', 'dentist'],
+    correctIndex: 0,
+  });
+  assert.equal(engCard.illustration_type, 'english_scene');
+  assert.ok(!JSON.stringify(engCard.illustration_data).includes('architect'));
+  const thaiCard = withMathScienceIllustration({
+    ...makeQuestion('t-thai-2', 'thai', 'หลักภาษาไทย'),
+    question: 'คำในข้อใดมีพยัญชนะต้นเป็น "อักษรกลาง" ทุกคำ',
+    choices: ['ไก่ จิก เด็ก', 'ไข่ ขวด ถุง', 'ช้าง โซ่ เฌอ', 'ผึ้ง ฝา พาน'],
+    correctIndex: 0,
+  });
+  assert.equal(thaiCard.illustration_type, 'thai_reading');
+  const socCard = withMathScienceIllustration({
+    ...makeQuestion('t-soc-2', 'social', 'หน้าที่พลเมือง'),
+    question: 'ในการเลือกตั้งประธานนักเรียน พลเมืองดีตามวิถีประชาธิปไตยควรปฏิบัติอย่างไร',
+    choices: ['เคารพเสียงส่วนใหญ่', 'ไม่ยอมรับผล', 'โกรธเพื่อน', 'หนีกลับบ้าน'],
+    correctIndex: 0,
+  });
+  assert.equal(socCard.illustration_type, 'concept_diagram');
+  assert.equal((socCard.illustration_data as { variant?: string })?.variant, 'structure_slots_scene');
+  assert.ok(!JSON.stringify(socCard.illustration_data).includes('เคารพเสียงส่วนใหญ่'), 'Must not leak civic answer');
+  console.log('  PASS  expanded illustration enricher generates leak-free frames for Aptitude/Social/English/Thai');
 }
 
 runClientEngineTests();

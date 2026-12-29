@@ -2,11 +2,14 @@ import { getSessionToken } from './sessionToken';
 import type {
   AssignmentSubmissionRecord,
   DailyAssignmentRecord,
+  ExtraFunLabStageRecord,
   LearningSubjectFilter,
+  MistakeFixerItem,
   ScienceVisualLabId,
   StudentAssignmentView,
   UserLearningSuiteProgress,
 } from './learningSuiteTypes';
+import type { Question } from '../types/exam';
 
 export interface MyLearningSuiteResponse {
   progress: UserLearningSuiteProgress;
@@ -124,6 +127,57 @@ export async function completeScienceVisualLab(
   return suiteFetch('/api/learning-suite/science-lab/complete', {
     method: 'POST',
     body: JSON.stringify({ labId, challengesCleared }),
+  });
+}
+
+export async function fetchExtraFunLabRecords(): Promise<{
+  ok: boolean;
+  records: Record<string, ExtraFunLabStageRecord>;
+}> {
+  return suiteFetch('/api/learning-suite/extra-labs/progress', {
+    method: 'GET',
+  });
+}
+
+export async function saveExtraFunLabStageRecord(payload: {
+  stageId: string;
+  score: number;
+  total: number;
+}): Promise<{
+  ok: boolean;
+  records: Record<string, ExtraFunLabStageRecord>;
+}> {
+  return suiteFetch('/api/learning-suite/extra-labs/save', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function drawExtraFunLabQuestions(
+  stageId: string,
+  count = 8
+): Promise<{
+  ok: boolean;
+  stageId: string;
+  poolTotal: number;
+  unseenRemaining: number;
+  questions: Question[];
+}> {
+  return suiteFetch('/api/learning-suite/extra-labs/draw', {
+    method: 'POST',
+    body: JSON.stringify({ stageId, count }),
+  });
+}
+
+export async function hydrateMistakeFixerQuestions(
+  entries: Array<{ questionId: string; wrongCount: number }>
+): Promise<{
+  ok: boolean;
+  items: MistakeFixerItem[];
+}> {
+  return suiteFetch('/api/learning-suite/mistake-fixer/hydrate', {
+    method: 'POST',
+    body: JSON.stringify({ entries }),
   });
 }
 

@@ -819,6 +819,62 @@ export interface ScienceLabStateEntry {
   passedAt: string;
 }
 
+export const EXTRA_FUN_LAB_STAGE_IDS = [
+  'thai_sound',
+  'thai_royal',
+  'thai_idiom',
+  'soc_geo',
+  'soc_hist',
+  'soc_civic',
+  'apt_series',
+  'apt_spatial',
+  'apt_analogy',
+  'apt_logic',
+  'apt_calendar',
+  'apt_quant',
+] as const;
+
+export type ExtraFunLabStageId = (typeof EXTRA_FUN_LAB_STAGE_IDS)[number];
+
+export interface ExtraFunLabStageRecord {
+  bestScore: number;
+  total: number;
+  stars: number;
+  updatedAt?: string;
+}
+
+export function computeExtraFunLabStars(score: number, total: number): number {
+  if (total <= 0) return 0;
+  const pct = Math.round((score / total) * 100);
+  if (pct >= 85) return 3;
+  if (pct >= 60) return 2;
+  if (pct > 0) return 1;
+  return 0;
+}
+
+export function mergeExtraFunLabRecord(
+  prev: ExtraFunLabStageRecord | undefined,
+  score: number,
+  total: number,
+  nowIso?: string
+): ExtraFunLabStageRecord {
+  const safeTotal = Math.max(1, Math.min(50, Math.round(total) || 1));
+  const safeScore = Math.max(0, Math.min(safeTotal, Math.round(score) || 0));
+  const stars = computeExtraFunLabStars(safeScore, safeTotal);
+  const prevStars = prev ? Math.max(0, Math.min(3, Math.round(prev.stars) || 0)) : 0;
+  const prevBest = prev ? Math.max(0, Math.round(prev.bestScore) || 0) : 0;
+  const prevTotal = prev ? Math.max(1, Math.round(prev.total) || safeTotal) : safeTotal;
+  const useNewRatio = prev
+    ? safeScore / safeTotal >= prevBest / prevTotal
+    : true;
+  return {
+    bestScore: useNewRatio ? safeScore : prevBest,
+    total: useNewRatio ? safeTotal : prevTotal,
+    stars: Math.max(prevStars, stars),
+    updatedAt: nowIso ?? prev?.updatedAt ?? '',
+  };
+}
+
 export interface UserLearningSuiteProgress {
   uid: string;
   masteredFlashcardIds: string[];
@@ -831,6 +887,7 @@ export interface UserLearningSuiteProgress {
   graduatedMistakeIds: string[];
   scienceLabs: Record<ScienceVisualLabId, ScienceLabStateEntry>;
   scienceAllCompletedBonusClaimed: boolean;
+  extraFunLabRecords: Record<string, ExtraFunLabStageRecord>;
   updatedAt: string;
 }
 
@@ -851,6 +908,7 @@ export function createDefaultLearningSuiteProgress(uid: string): UserLearningSui
       astronomy_lab: { passed: false, challengesCleared: 0, passedAt: '' },
     },
     scienceAllCompletedBonusClaimed: false,
+    extraFunLabRecords: {},
     updatedAt: '',
   };
 }
@@ -930,6 +988,25 @@ export function normalizeLearningSuiteProgress(
           passedAt: typeof it.passedAt === 'string' ? it.passedAt.slice(0, 40) : '',
         };
       }
+    }
+  }
+
+  if (r.extraFunLabRecords && typeof r.extraFunLabRecords === 'object') {
+    const allowedStageIds = new Set<string>(EXTRA_FUN_LAB_STAGE_IDS);
+    const efr = r.extraFunLabRecords as Record<string, unknown>;
+    for (const [stageId, val] of Object.entries(efr)) {
+      if (!allowedStageIds.has(stageId) || !val || typeof val !== 'object') continue;
+      const v = val as Record<string, unknown>;
+      const total = Math.max(1, Math.min(50, Math.round(Number(v.total) || 8)));
+      const bestScore = Math.max(0, Math.min(total, Math.round(Number(v.bestScore) || 0)));
+      const computedStars = computeExtraFunLabStars(bestScore, total);
+      const rawStars = Math.max(0, Math.min(3, Math.round(Number(v.stars) || 0)));
+      base.extraFunLabRecords[stageId] = {
+        bestScore,
+        total,
+        stars: Math.max(computedStars, rawStars),
+        updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt.slice(0, 40) : '',
+      };
     }
   }
 

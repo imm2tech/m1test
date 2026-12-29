@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -148,8 +148,12 @@ import {
   WeakPointView,
   WrongBookView,
 } from './views/LearningModulesView';
-import { ParentDashboardView } from './views/ParentDashboardView';
-import { AdminCenterView } from './views/AdminCenterView';
+const ParentDashboardView = React.lazy(() =>
+  import('./views/ParentDashboardView').then((m) => ({ default: m.ParentDashboardView }))
+);
+const AdminCenterView = React.lazy(() =>
+  import('./views/AdminCenterView').then((m) => ({ default: m.AdminCenterView }))
+);
 import {
   DailyPretestView,
   LearningResourcesView,
@@ -158,12 +162,21 @@ import {
 } from './views/V30ModulesView';
 import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
-import { GameArenaView } from './views/GameArenaView';
+const GameArenaView = React.lazy(() =>
+  import('./views/GameArenaView').then((m) => ({ default: m.GameArenaView }))
+);
 import { MathFunLabView } from './views/MathFunLabView';
 import { EnglishFunLabView } from './views/EnglishFunLabView';
 import { LearningBoosterHubView } from './views/LearningBoosterHubView';
 import { ScienceFunLabView } from './views/ScienceFunLabView';
-import { OfflinePackView } from './views/OfflinePackView';
+const OfflinePackView = React.lazy(() =>
+  import('./views/OfflinePackView').then((m) => ({ default: m.OfflinePackView }))
+);
+const lazyViewFallback = (
+  <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm font-medium text-slate-600">
+    กำลังโหลดหน้านี้...
+  </div>
+);
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   OfflinePackMeta,
@@ -4212,50 +4225,52 @@ export default function App() {
               })()}
 
               {activeModule === 'game_arena' && isModuleAllowedForRole('game_arena', authUser.role) && (
-                <GameArenaView
-                  userId={authUser.id}
-                  userRole={authUser.role}
-                  studentName={db.profile.name}
-                  currentGrade={normalizeGradeLevel(db.profile.grade)}
-                  liveUserControl={liveUserControl}
-                  liveGlobalControl={liveGlobalControl}
-                  forceCloseSignal={forceCloseSignal}
-                  localExamQuestionsToday={(() => {
-                    const todayKey = getBangkokDateKeyFromIso();
-                    const seenIds = new Set<string>();
-                    let count = 0;
-                    for (const sess of [...db.history, ...db.activeSessions]) {
-                      if (!sess || seenIds.has(sess.id)) continue;
-                      seenIds.add(sess.id);
-                      const title = String(sess.title || '').trim();
-                      if (
-                        title.startsWith('Boss Battle:') ||
-                        title.startsWith('Speed Blitz') ||
-                        title.startsWith('หอคอยนักปราชญ์') ||
-                        title.startsWith('Tower Climb')
-                      ) {
-                        continue;
+                <Suspense fallback={lazyViewFallback}>
+                  <GameArenaView
+                    userId={authUser.id}
+                    userRole={authUser.role}
+                    studentName={db.profile.name}
+                    currentGrade={normalizeGradeLevel(db.profile.grade)}
+                    liveUserControl={liveUserControl}
+                    liveGlobalControl={liveGlobalControl}
+                    forceCloseSignal={forceCloseSignal}
+                    localExamQuestionsToday={(() => {
+                      const todayKey = getBangkokDateKeyFromIso();
+                      const seenIds = new Set<string>();
+                      let count = 0;
+                      for (const sess of [...db.history, ...db.activeSessions]) {
+                        if (!sess || seenIds.has(sess.id)) continue;
+                        seenIds.add(sess.id);
+                        const title = String(sess.title || '').trim();
+                        if (
+                          title.startsWith('Boss Battle:') ||
+                          title.startsWith('Speed Blitz') ||
+                          title.startsWith('หอคอยนักปราชญ์') ||
+                          title.startsWith('Tower Climb')
+                        ) {
+                          continue;
+                        }
+                        const refDate = sess.completedAt || sess.updatedAt || sess.startedAt;
+                        if (refDate && getBangkokDateKeyFromIso(refDate) === todayKey) {
+                          const attemptList = sess.attempts ? Object.values(sess.attempts) : [];
+                          const answeredCount = attemptList.filter(
+                            (a) =>
+                              (typeof a.selectedIndex === 'number' && a.selectedIndex >= 0) ||
+                              (typeof a.textAnswer === 'string' && a.textAnswer.trim().length > 0) ||
+                              (a.structuredAnswer !== null &&
+                                typeof a.structuredAnswer === 'object' &&
+                                Object.keys(a.structuredAnswer).length > 0)
+                          ).length;
+                          count += answeredCount > 0 ? answeredCount : sess.status === 'completed' ? sess.totalQuestions || 0 : 0;
+                        }
                       }
-                      const refDate = sess.completedAt || sess.updatedAt || sess.startedAt;
-                      if (refDate && getBangkokDateKeyFromIso(refDate) === todayKey) {
-                        const attemptList = sess.attempts ? Object.values(sess.attempts) : [];
-                        const answeredCount = attemptList.filter(
-                          (a) =>
-                            (typeof a.selectedIndex === 'number' && a.selectedIndex >= 0) ||
-                            (typeof a.textAnswer === 'string' && a.textAnswer.trim().length > 0) ||
-                            (a.structuredAnswer !== null &&
-                              typeof a.structuredAnswer === 'object' &&
-                              Object.keys(a.structuredAnswer).length > 0)
-                        ).length;
-                        count += answeredCount > 0 ? answeredCount : sess.status === 'completed' ? sess.totalQuestions || 0 : 0;
-                      }
-                    }
-                    return count;
-                  })()}
-                  onExitToDashboard={() => setActiveModule('dashboard')}
-                  onGoToExam={() => setActiveModule('exam_center')}
-                  onStartDailyPretest={() => handleStartDailyPretest(20)}
-                />
+                      return count;
+                    })()}
+                    onExitToDashboard={() => setActiveModule('dashboard')}
+                    onGoToExam={() => setActiveModule('exam_center')}
+                    onStartDailyPretest={() => handleStartDailyPretest(20)}
+                  />
+                </Suspense>
               )}
 
               {activeModule === 'daily_pretest' && isModuleAllowedForRole('daily_pretest', authUser.role) && (
@@ -4303,13 +4318,15 @@ export default function App() {
                 )}
 
               {activeModule === 'offline_pack' && isModuleAllowedForRole('offline_pack', authUser.role) && (
-                <OfflinePackView
-                  userRole={authUser.role}
-                  studentName={db.profile.name || authUser.displayName}
-                  onLaunchOfflineVaultExam={handleLaunchOfflineVaultExam}
-                  onSyncPendingSessions={handleSyncOfflineOutbox}
-                  onPackUpdated={(meta) => setOfflinePackMeta(meta)}
-                />
+                <Suspense fallback={lazyViewFallback}>
+                  <OfflinePackView
+                    userRole={authUser.role}
+                    studentName={db.profile.name || authUser.displayName}
+                    onLaunchOfflineVaultExam={handleLaunchOfflineVaultExam}
+                    onSyncPendingSessions={handleSyncOfflineOutbox}
+                    onPackUpdated={(meta) => setOfflinePackMeta(meta)}
+                  />
+                </Suspense>
               )}
 
               {activeModule === 'question_bank' && isModuleAllowedForRole('question_bank', authUser.role) && (
@@ -4395,45 +4412,49 @@ export default function App() {
               )}
 
               {activeModule === 'parent' && isModuleAllowedForRole('parent', authUser.role) && (
-                <ParentDashboardView
-                  db={db}
-                  authUser={authUser}
-                  onUpdateProfile={handleUpdateProfile}
-                />
+                <Suspense fallback={lazyViewFallback}>
+                  <ParentDashboardView
+                    db={db}
+                    authUser={authUser}
+                    onUpdateProfile={handleUpdateProfile}
+                  />
+                </Suspense>
               )}
 
               {activeModule === 'admin' && isModuleAllowedForRole('admin', authUser.role) && (
-                <AdminCenterView
-                  db={db}
-                  authUser={authUser}
-                  googleUser={googleUser}
-                  accessToken={accessToken}
-                  scopeInspection={scopeInspection}
-                  apiVerification={apiVerification}
-                  isSigningIn={isSigningIn}
-                  onGoogleSignIn={handleGoogleSignIn}
-                  onGoogleReauthorize={handleGoogleReauthorize}
-                  onTokenInvalidated={handleTokenInvalidated}
-                  onGoogleSignOut={handleGoogleSignOut}
-                  onUpdateCloudState={(nextCloud, logMsg) =>
-                    setDb((prev) => ({
-                      ...prev,
-                      cloud: nextCloud,
-                      logs: [
-                        createLogEntry('SUCCESS', 'CloudProvision', 'SYNC_COMPLETE', logMsg),
-                        ...prev.logs,
-                      ].slice(0, 300),
-                    }))
-                  }
-                  onCreateLocalBackup={handleCreateLocalBackup}
-                  onAttachDriveBackupMeta={handleAttachDriveBackupMeta}
-                  onRestoreBackup={handleRestoreBackup}
-                  onRunWatchdog={handleRunWatchdog}
-                  onUpdateAdminSecurity={handleUpdateAdminSecurity}
-                  onQuestionsImported={() => void handleRefreshQuestionMetadata()}
-                  globalLiveControl={liveGlobalControl}
-                  onAddLog={appendLog}
-                />
+                <Suspense fallback={lazyViewFallback}>
+                  <AdminCenterView
+                    db={db}
+                    authUser={authUser}
+                    googleUser={googleUser}
+                    accessToken={accessToken}
+                    scopeInspection={scopeInspection}
+                    apiVerification={apiVerification}
+                    isSigningIn={isSigningIn}
+                    onGoogleSignIn={handleGoogleSignIn}
+                    onGoogleReauthorize={handleGoogleReauthorize}
+                    onTokenInvalidated={handleTokenInvalidated}
+                    onGoogleSignOut={handleGoogleSignOut}
+                    onUpdateCloudState={(nextCloud, logMsg) =>
+                      setDb((prev) => ({
+                        ...prev,
+                        cloud: nextCloud,
+                        logs: [
+                          createLogEntry('SUCCESS', 'CloudProvision', 'SYNC_COMPLETE', logMsg),
+                          ...prev.logs,
+                        ].slice(0, 300),
+                      }))
+                    }
+                    onCreateLocalBackup={handleCreateLocalBackup}
+                    onAttachDriveBackupMeta={handleAttachDriveBackupMeta}
+                    onRestoreBackup={handleRestoreBackup}
+                    onRunWatchdog={handleRunWatchdog}
+                    onUpdateAdminSecurity={handleUpdateAdminSecurity}
+                    onQuestionsImported={() => void handleRefreshQuestionMetadata()}
+                    globalLiveControl={liveGlobalControl}
+                    onAddLog={appendLog}
+                  />
+                </Suspense>
               )}
 
               {activeModule === 'account' && (

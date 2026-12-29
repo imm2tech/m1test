@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   HelpCircle,
   Lightbulb,
   Play,
+  Printer,
   RotateCcw,
   Target,
 } from 'lucide-react';
@@ -15,7 +16,10 @@ import type {
   MistakeFixerItem,
   UserLearningSuiteProgress,
 } from '../../lib/learningSuiteTypes';
-import { recordMistakeFixerResults } from '../../lib/learningSuiteClient';
+import {
+  hydrateMistakeFixerQuestions,
+  recordMistakeFixerResults,
+} from '../../lib/learningSuiteClient';
 import {
   playCorrectChime,
   playVictoryFanfare,
@@ -24,6 +28,7 @@ import {
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 import { MathText } from '../MathText';
+import { PrintableExamModal } from '../PrintableExamModal';
 
 interface SmartMistakeFixerPanelProps {
   userId: string;
@@ -49,6 +54,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
   const [sessionResults, setSessionResults] = useState<Array<{ questionId: string; correct: boolean }>>([]);
   const [saving, setSaving] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
   const [summary, setSummary] = useState<{
     correctCount: number;
     total: number;
@@ -56,12 +62,41 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
     coinsAwarded: number;
   } | null>(null);
 
-  // Build prioritized queue from student's real wrongBook + fallback high-yield traps
+  const [serverWrongItems, setServerWrongItems] = useState<MistakeFixerItem[]>([]);
+
+  useEffect(() => {
+    const entries = Object.values(db.wrongBook ?? {})
+      .filter((e) => !e.mastered && !progress.graduatedMistakeIds.includes(e.questionId))
+      .sort((a, b) => (b.wrongCount || 1) - (a.wrongCount || 1))
+      .slice(0, 25)
+      .map((e) => ({ questionId: e.questionId, wrongCount: e.wrongCount || 1 }));
+    if (entries.length === 0) {
+      setServerWrongItems([]);
+      return;
+    }
+    let cancelled = false;
+    void hydrateMistakeFixerQuestions(entries)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.items)) {
+          setServerWrongItems(res.items);
+        }
+      })
+      .catch(() => {
+        // graceful fallback below
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [db.wrongBook, progress.graduatedMistakeIds]);
+
+  // Build prioritized queue from server-hydrated real wrongBook + fallback high-yield traps
   const candidatePool = useMemo<MistakeFixerItem[]>(() => {
+    const fromWrongBook: MistakeFixerItem[] = [...serverWrongItems];
+    const seen = new Set(fromWrongBook.map((x) => x.questionId));
     const qMap = new Map(db.questions.map((q) => [q.id, q]));
-    const fromWrongBook: MistakeFixerItem[] = [];
 
     for (const entry of Object.values(db.wrongBook ?? {})) {
+      if (seen.has(entry.questionId)) continue;
       const q = qMap.get(entry.questionId);
       if (
         !q ||
@@ -98,6 +133,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
         source: 'wrong_book',
         wrongCount: entry.wrongCount || 1,
       });
+      seen.add(q.id);
     }
 
     // Sort wrongBook by highest wrongCount first
@@ -108,7 +144,6 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
     );
 
     const combined = [...fromWrongBook];
-    const seen = new Set(combined.map((x) => x.questionId));
     for (const trap of ungraduatedTraps) {
       if (!seen.has(trap.questionId)) {
         combined.push(trap);
@@ -121,7 +156,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
       return [...MISTAKE_FIXER_FALLBACK_ITEMS];
     }
     return combined;
-  }, [db.questions, db.wrongBook, progress.graduatedMistakeIds]);
+  }, [serverWrongItems, db.questions, db.wrongBook, progress.graduatedMistakeIds]);
 
   const startMission = () => {
     const batch = candidatePool.slice(0, 5);
@@ -260,7 +295,15 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
             </table>
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPrintOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <Printer className="h-4 w-4 text-[#0F4C81]" />
+              พิมพ์ใบงานข้อที่เคยผิด (A4)
+            </button>
             <button
               type="button"
               onClick={startMission}
@@ -408,6 +451,13 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
           </div>
         </div>
       )}
+
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        db={db}
+        defaultPreset="wrong_book"
+      />
     </div>
   );
 };

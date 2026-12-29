@@ -26,6 +26,7 @@ import {
 } from '../lib/explanationFormatter';
 import type { QuestionTranslationPack, StepTranslation } from '../lib/stepTranslator';
 import { MathText } from './MathText';
+import { ThaiAudioBar } from './ThaiAudioBar';
 
 interface ExplanationModeBoxProps {
   explanation: string;
@@ -225,6 +226,21 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
     ? stepData.steps.slice(0, Math.min(visibleStepsCount, totalSteps))
     : stepData.steps;
 
+  const spokenText = useMemo(() => {
+    if (mode === 'grade1') {
+      const steps = grade1Data.easySteps.map((s) => `ขั้นที่ ${s.stepNumber}. ${s.text}`).join('. ');
+      const ans = grade1Data.answerBox ? ` คำตอบคือ ${grade1Data.answerBox}` : '';
+      return `${grade1Data.storyIntro}. ${steps}.${ans}`;
+    }
+    if (mode === 'detailed') {
+      const ans = detailedData.correctAnswerText ? ` คำตอบที่ถูกต้องคือ ${detailedData.correctAnswerText}` : '';
+      return `${detailedData.fullExplanation}.${ans}`;
+    }
+    const steps = stepData.steps.map((s) => `ขั้นที่ ${s.stepNumber}. ${s.body}`).join('. ');
+    const ans = stepData.answerSummary ? ` คำตอบคือ ${stepData.answerSummary}` : '';
+    return `${steps}.${ans}`;
+  }, [mode, grade1Data, detailedData, stepData]);
+
   return (
     <div
       className={`rounded-lg border border-slate-200 bg-white ${
@@ -249,6 +265,7 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
             <Languages className="h-3 w-3" />
             <span>{showTranslations ? 'แปลทุกขั้น: เปิด' : 'แปลทุกขั้น: ปิด'}</span>
           </button>
+          <ThaiAudioBar text={spokenText} label="ฟังเฉลย" compact />
         </div>
         <div
           className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5"

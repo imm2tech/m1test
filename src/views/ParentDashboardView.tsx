@@ -21,6 +21,7 @@ import {
   Printer,
   GraduationCap,
   KeyRound,
+  Share2,
   Unlock,
 } from 'lucide-react';
 import {
@@ -56,6 +57,10 @@ import {
 } from '../lib/authClient';
 import { downloadParentProgressPdf } from '../lib/parentReportPdf';
 import { computeParentWeeklySummary } from '../lib/parentWeeklySummary';
+import {
+  downloadWeeklyReportCardHtml,
+  shareOrDownloadWeeklyReportCardPng,
+} from '../lib/weeklyReportHtml';
 import { APP_BRAND_NAME, APP_VERSION_TAG } from '../lib/appVersion';
 import {
   fetchGovernanceStatus,
@@ -939,23 +944,65 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyLineSummary()}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap print:hidden"
-                  >
-                    {copiedLineSummary ? (
-                      <>
-                        <Check className="h-4 w-4 text-emerald-600" />
-                        คัดลอกสรุปส่ง LINE แล้ว
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-4 w-4 text-[#0F4C81]" />
-                        คัดลอกสรุปรายสัปดาห์ส่ง LINE
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void shareOrDownloadWeeklyReportCardPng({
+                          studentName: viewDb.profile.name,
+                          targetSchool: viewDb.profile.targetSchool || undefined,
+                          weeklySummary,
+                          subjectBars: analytics.subjectStats.map((s) => ({
+                            subject: s.subject,
+                            accuracy: s.accuracy,
+                            attempted: s.attempted,
+                          })),
+                        });
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <Share2 className="h-4 w-4" />
+                      แชร์รูปส่ง LINE (PNG)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadWeeklyReportCardHtml({
+                          studentName: viewDb.profile.name,
+                          targetSchool: viewDb.profile.targetSchool || undefined,
+                          weeklySummary,
+                          subjectBars: analytics.subjectStats.map((s) => ({
+                            subject: s.subject,
+                            accuracy: s.accuracy,
+                            attempted: s.attempted,
+                          })),
+                        })
+                      }
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                    >
+                      <FileDown className="h-4 w-4" />
+                      การ์ดสรุปสัปดาห์ (1 หน้า)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLineSummary()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {copiedLineSummary ? (
+                        <>
+                          <Check className="h-4 w-4 text-emerald-600" />
+                          คัดลอกสรุปส่ง LINE แล้ว
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-4 w-4 text-[#0F4C81]" />
+                          คัดลอกสรุปรายสัปดาห์ส่ง LINE
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Grade-Level Breakdown (ป.4 / ป.5 / ป.6) */}
