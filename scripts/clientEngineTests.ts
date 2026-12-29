@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
+  SPRINT_30_DAYS,
+  computeSprint30Stars,
+  detectTrapKeywords,
+  mergeSprint30Record,
+  normalizeSprint30Records,
+} from '../src/lib/sprint30Plan';
+import {
   buildSmartRevisionPlan,
   computeTargetSchoolReadiness,
 } from '../src/lib/smartRevisionEngine';
@@ -902,6 +909,32 @@ function runClientEngineTests(): void {
   assert.equal((socCard.illustration_data as { variant?: string })?.variant, 'structure_slots_scene');
   assert.ok(!JSON.stringify(socCard.illustration_data).includes('เคารพเสียงส่วนใหญ่'), 'Must not leak civic answer');
   console.log('  PASS  expanded illustration enricher generates leak-free frames for Aptitude/Social/English/Thai');
+
+  // 19. Sprint 30 M.1 & O-NET campaign plan, trap detector, stars & normalization
+  assert.equal(SPRINT_30_DAYS.length, 30, 'Campaign must have exactly 30 days');
+  assert.equal(SPRINT_30_DAYS[0].day, 1);
+  assert.equal(SPRINT_30_DAYS[29].day, 30);
+  const onetDays = SPRINT_30_DAYS.filter((d) => d.mode === 'onet').length;
+  const m1Days = SPRINT_30_DAYS.filter((d) => d.mode === 'm1').length;
+  const bossDays = SPRINT_30_DAYS.filter((d) => d.isBoss).length;
+  assert.ok(onetDays >= 10 && m1Days >= 10 && bossDays >= 5, 'Campaign must balance O-NET, M.1, and boss days');
+  const thaiTraps = detectTrapKeywords('ข้อใดไม่ใช่ลักษณะของรูปสี่เหลี่ยม และเรียงจากน้อยที่สุดตามลำดับ');
+  assert.ok(thaiTraps.includes('ไม่ใช่') && thaiTraps.includes('น้อยที่สุด'));
+  const engTraps = detectTrapKeywords('Which sentence is NOT grammatically correct?');
+  assert.ok(engTraps.includes('NOT'));
+  assert.equal(computeSprint30Stars(8, 8), 3);
+  assert.equal(computeSprint30Stars(6, 8), 2);
+  assert.equal(computeSprint30Stars(4, 8), 1);
+  assert.equal(computeSprint30Stars(2, 8), 0);
+  const r1 = mergeSprint30Record(undefined, 2, 5, 8, 220, 1, '2026-12-28T00:00:00.000Z');
+  const r2 = mergeSprint30Record(r1, 2, 7, 8, 190, 2, '2026-12-28T01:00:00.000Z');
+  assert.equal(r2.bestScore, 7);
+  assert.equal(r2.stars, 3);
+  assert.equal(r2.attempts, 2);
+  assert.equal(r2.bestTimeSec, 190);
+  const normS30 = normalizeSprint30Records({ '2': r2, '99': { day: 99, bestScore: 10, total: 10 } });
+  assert.ok(normS30['2'] && !normS30['99'], 'Normalization must restrict day keys to 1..30');
+  console.log('  PASS  Sprint 30 M.1 & O-NET campaign plan, trap detector, stars & normalization verified');
 }
 
 runClientEngineTests();

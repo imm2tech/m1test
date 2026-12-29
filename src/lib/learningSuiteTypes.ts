@@ -8,6 +8,9 @@
  * Pure TS with zero DOM/Node imports so both Vite client and Node 22 native ESM server import safely.
  */
 
+import { normalizeSprint30Records } from './sprint30Plan.ts';
+import type { Sprint30DayRecord } from './sprint30Plan.ts';
+
 export type LearningSubjectFilter = 'math' | 'science' | 'english' | 'thai' | 'social' | 'all';
 
 export type ScienceVisualLabId = 'circuit_lab' | 'density_lab' | 'astronomy_lab';
@@ -888,6 +891,7 @@ export interface UserLearningSuiteProgress {
   scienceLabs: Record<ScienceVisualLabId, ScienceLabStateEntry>;
   scienceAllCompletedBonusClaimed: boolean;
   extraFunLabRecords: Record<string, ExtraFunLabStageRecord>;
+  sprint30Records: Record<string, Sprint30DayRecord>;
   updatedAt: string;
 }
 
@@ -909,6 +913,7 @@ export function createDefaultLearningSuiteProgress(uid: string): UserLearningSui
     },
     scienceAllCompletedBonusClaimed: false,
     extraFunLabRecords: {},
+    sprint30Records: {},
     updatedAt: '',
   };
 }
@@ -1010,6 +1015,7 @@ export function normalizeLearningSuiteProgress(
     }
   }
 
+  base.sprint30Records = normalizeSprint30Records(r.sprint30Records);
   base.scienceAllCompletedBonusClaimed = Boolean(r.scienceAllCompletedBonusClaimed);
   base.updatedAt = typeof r.updatedAt === 'string' ? r.updatedAt.slice(0, 40) : '';
   return base;

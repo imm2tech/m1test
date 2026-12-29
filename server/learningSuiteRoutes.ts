@@ -28,6 +28,11 @@ import {
   mergeExtraFunLabRecord,
   normalizeLearningSuiteProgress,
 } from '../src/lib/learningSuiteTypes.ts';
+import {
+  detectTrapKeywords,
+  getSprint30DaySpec,
+  mergeSprint30Record,
+} from '../src/lib/sprint30Plan.ts';
 import type {
   AssignmentSubmissionRecord,
   DailyAssignmentRecord,
@@ -1244,6 +1249,226 @@ export function createLearningSuiteRouter(
         unseenRemaining: Math.max(0, unseenCount - picked.filter((p) => !exposureMap.has(p.id)).length),
         questions,
       });
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: 30-Day M.1 & O-NET Sprint Campaign
+   * GET  /api/learning-suite/sprint30/progress
+   * POST /api/learning-suite/sprint30/draw
+   * POST /api/learning-suite/sprint30/save
+   * ========================================================================== */
+  router.get(
+    '/learning-suite/sprint30/progress',
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const current = getUserSuiteProgress(db, user.id);
+      return res.json({
+        ok: true,
+        records: current.sprint30Records,
+      });
+    }
+  );
+
+  router.post(
+    '/learning-suite/sprint30/draw',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { day?: unknown };
+      const spec = getSprint30DaySpec(Number(body.day));
+      if (!spec) {
+        return res.status(400).json({ error: 'หมายเลขวันที่ภารกิจ 30 วันไม่ถูกต้อง (ต้องอยู่ระหว่าง 1–30)' });
+      }
+
+      const subjectList = spec.subjects;
+      const placeholders = subjectList.map(() => '?').join(', ');
+      const allRows = db
+        .prepare(
+          `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
+                  hint, explanation, illustration_type, illustration_data_json, source_tag
+           FROM protected_questions
+           WHERE active = 1 AND subject IN (${placeholders})`
+        )
+        .all(...subjectList) as Array<RawProtectedRow & { source_tag: string | null }>;
+
+      const validRows = allRows.filter((r) => {
+        if (!r.question_text || !r.choices_json) return false;
+        if (typeof r.correct_index !== 'number' || r.correct_index < 0 || r.correct_index > 3) return false;
+        try {
+          const parsed = JSON.parse(r.choices_json);
+          return Array.isArray(parsed) && parsed.length === 4;
+        } catch {
+          return false;
+        }
+      });
+
+      const isOnetRow = (r: { id: string; source_tag: string | null }) =>
+        r.id.toLowerCase().includes('onet') || String(r.source_tag || '').toLowerCase().includes('onet');
+
+      const exposureMap = getStudentQuestionExposureMap(db, user.id);
+      let selectedRows: typeof validRows = [];
+      let poolTotal = 0;
+      let unseenTotal = 0;
+
+      if (spec.mode === 'onet') {
+        const onetPool = validRows.filter(isOnetRow);
+        const pool = onetPool.length >= spec.questionCount ? onetPool : validRows;
+        poolTotal = pool.length;
+        const { picked, unseenCount } = pickUnseenFirst(pool, exposureMap, spec.questionCount);
+        selectedRows = picked;
+        unseenTotal = unseenCount;
+      } else if (spec.mode === 'm1') {
+        const m1Pool = validRows.filter((r) => !isOnetRow(r));
+        const pool = m1Pool.length >= spec.questionCount ? m1Pool : validRows;
+        poolTotal = pool.length;
+        const { picked, unseenCount } = pickUnseenFirst(pool, exposureMap, spec.questionCount);
+        selectedRows = picked;
+        unseenTotal = unseenCount;
+      } else {
+        // mixed_boss: 50% real O-NET + 50% M.1 entrance unseen-first
+        const halfOnet = Math.floor(spec.questionCount / 2);
+        const halfM1 = spec.questionCount - halfOnet;
+        const onetPool = validRows.filter(isOnetRow);
+        const m1Pool = validRows.filter((r) => !isOnetRow(r));
+        const onetRes = pickUnseenFirst(onetPool, exposureMap, halfOnet);
+        const usedIds = new Set(onetRes.picked.map((p) => p.id));
+        const m1Filtered = m1Pool.filter((r) => !usedIds.has(r.id));
+        const m1Res = pickUnseenFirst(m1Filtered, exposureMap, halfM1);
+        selectedRows = secureShuffle([...onetRes.picked, ...m1Res.picked]);
+        if (selectedRows.length < spec.questionCount) {
+          const pickedSet = new Set(selectedRows.map((p) => p.id));
+          const extra = pickUnseenFirst(validRows.filter((r) => !pickedSet.has(r.id)), exposureMap, spec.questionCount - selectedRows.length);
+          selectedRows = secureShuffle([...selectedRows, ...extra.picked]);
+        }
+        poolTotal = validRows.length;
+        unseenTotal = onetRes.unseenCount + m1Res.unseenCount;
+      }
+
+      if (selectedRows.length === 0) {
+        return res.status(404).json({ error: 'ยังไม่พบข้อสอบในชุดวันนี้' });
+      }
+
+      recordStudentSeenQuestions(db, user.id, selectedRows.map((r) => r.id));
+
+      const questions = selectedRows.map((r) => {
+        const choices = (JSON.parse(r.choices_json) as string[]).slice(0, 4);
+        let illData: Record<string, unknown> | null = null;
+        if (r.illustration_data_json) {
+          try {
+            illData = JSON.parse(r.illustration_data_json) as Record<string, unknown>;
+          } catch {
+            illData = null;
+          }
+        }
+        const enriched = withMathScienceIllustration({
+          id: r.id,
+          subject: r.subject as SubjectKey,
+          topic: r.topic || '',
+          subtopic: r.subtopic || '',
+          question: r.question_text,
+          choices,
+          correctIndex: r.correct_index,
+          illustration_type: (r.illustration_type || 'none') as IllustrationType,
+          illustration_data: illData ?? undefined,
+        });
+        return {
+          id: r.id,
+          subject: r.subject,
+          topic: r.topic || '',
+          subtopic: r.subtopic || '',
+          difficulty: r.difficulty || 'NORMAL',
+          question: r.question_text,
+          choices,
+          correctIndex: r.correct_index,
+          hint: r.hint || '',
+          explanation: r.explanation || '',
+          illustration_type: enriched.illustration_type || 'none',
+          illustration_data: enriched.illustration_data || undefined,
+          sourceTag: isOnetRow(r) ? 'O-NET ป.6' : 'สอบเข้า ม.1',
+          trapKeywords: detectTrapKeywords(r.question_text),
+        };
+      });
+
+      return res.json({
+        ok: true,
+        day: spec.day,
+        poolTotal,
+        unseenRemaining: Math.max(0, unseenTotal - selectedRows.filter((r) => !exposureMap.has(r.id)).length),
+        questions,
+      });
+    }
+  );
+
+  router.post(
+    '/learning-suite/sprint30/save',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        day?: unknown;
+        score?: unknown;
+        total?: unknown;
+        elapsedSec?: unknown;
+        trapsSpotted?: unknown;
+      };
+      const spec = getSprint30DaySpec(Number(body.day));
+      if (!spec) {
+        return res.status(400).json({ error: 'หมายเลขวันที่ภารกิจ 30 วันไม่ถูกต้อง' });
+      }
+      const rawTotal = Number(body.total);
+      const rawScore = Number(body.score);
+      if (!Number.isFinite(rawTotal) || !Number.isFinite(rawScore)) {
+        return res.status(400).json({ error: 'คะแนนหรือจำนวนข้อไม่ถูกต้อง' });
+      }
+      const total = Math.round(rawTotal);
+      const score = Math.round(rawScore);
+      if (total < 1 || total > 30 || score < 0 || score > total) {
+        return res.status(400).json({ error: 'ช่วงคะแนนอยู่นอกขอบเขตที่อนุญาต' });
+      }
+      const elapsedSec = Math.max(1, Math.min(3600, Math.round(Number(body.elapsedSec) || 60)));
+      const trapsSpotted = Math.max(0, Math.min(30, Math.round(Number(body.trapsSpotted) || 0)));
+      const nowIso = new Date().toISOString();
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const current = getUserSuiteProgress(db, user.id);
+        const key = String(spec.day);
+        const merged = mergeSprint30Record(
+          current.sprint30Records[key],
+          spec.day,
+          score,
+          total,
+          elapsedSec,
+          trapsSpotted,
+          nowIso
+        );
+        const nextProgress = saveUserSuiteProgress(db, {
+          ...current,
+          sprint30Records: {
+            ...current.sprint30Records,
+            [key]: merged,
+          },
+        });
+        db.exec('COMMIT');
+        return res.json({
+          ok: true,
+          record: merged,
+          records: nextProgress.sprint30Records,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'บันทึกผลภารกิจ 30 วันไม่สำเร็จ',
+        });
+      }
     }
   );
 

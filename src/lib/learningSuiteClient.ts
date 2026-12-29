@@ -10,6 +10,7 @@ import type {
   UserLearningSuiteProgress,
 } from './learningSuiteTypes';
 import type { Question } from '../types/exam';
+import type { Sprint30DayRecord } from './sprint30Plan';
 
 export interface MyLearningSuiteResponse {
   progress: UserLearningSuiteProgress;
@@ -178,6 +179,50 @@ export async function hydrateMistakeFixerQuestions(
   return suiteFetch('/api/learning-suite/mistake-fixer/hydrate', {
     method: 'POST',
     body: JSON.stringify({ entries }),
+  });
+}
+
+export interface Sprint30DrawnQuestion extends Question {
+  sourceTag?: string;
+  trapKeywords?: string[];
+}
+
+export async function fetchSprint30Records(): Promise<{
+  ok: boolean;
+  records: Record<string, Sprint30DayRecord>;
+}> {
+  return suiteFetch('/api/learning-suite/sprint30/progress', {
+    method: 'GET',
+  });
+}
+
+export async function drawSprint30Questions(day: number): Promise<{
+  ok: boolean;
+  day: number;
+  poolTotal: number;
+  unseenRemaining: number;
+  questions: Sprint30DrawnQuestion[];
+}> {
+  return suiteFetch('/api/learning-suite/sprint30/draw', {
+    method: 'POST',
+    body: JSON.stringify({ day }),
+  });
+}
+
+export async function saveSprint30DayRecord(payload: {
+  day: number;
+  score: number;
+  total: number;
+  elapsedSec: number;
+  trapsSpotted: number;
+}): Promise<{
+  ok: boolean;
+  record: Sprint30DayRecord;
+  records: Record<string, Sprint30DayRecord>;
+}> {
+  return suiteFetch('/api/learning-suite/sprint30/save', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

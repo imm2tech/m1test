@@ -425,6 +425,85 @@ async function main(): Promise<void> {
       assert.equal(seenProbe.items[0].questionId, d1.questions[0].id);
       assert.equal(seenProbe.items[0].wrongCount, 3);
     });
+
+    await runTest('Sprint 30 M.1 & O-NET campaign enforces auth/CSRF, draws real O-NET & boss sets, and persists stars', async () => {
+      const unauth = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+        body: JSON.stringify({ day: 2 }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const noCsrf = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE_NAME}=${studentToken}` },
+        body: JSON.stringify({ day: 2 }),
+      });
+      assert.equal(noCsrf.status, 403);
+
+      // Day 2 = O-NET Thai
+      const day2Res = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ day: 2 }),
+      });
+      assert.equal(day2Res.status, 200);
+      const day2 = (await day2Res.json()) as {
+        ok: boolean;
+        questions: Array<{ id: string; sourceTag: string; choices: string[] }>;
+      };
+      assert.equal(day2.ok, true);
+      assert.equal(day2.questions.length, 8);
+      assert.ok(day2.questions.every((q) => q.sourceTag === 'O-NET ป.6' && q.choices.length === 4));
+
+      // Day 7 = Mixed Boss (12 questions: 50% O-NET + 50% M.1)
+      const day7Res = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ day: 7 }),
+      });
+      assert.equal(day7Res.status, 200);
+      const day7 = (await day7Res.json()) as {
+        ok: boolean;
+        questions: Array<{ id: string; sourceTag: string }>;
+      };
+      assert.equal(day7.questions.length, 12);
+      const onetInBoss = day7.questions.filter((q) => q.sourceTag === 'O-NET ป.6').length;
+      const m1InBoss = day7.questions.filter((q) => q.sourceTag === 'สอบเข้า ม.1').length;
+      assert.ok(onetInBoss >= 4 && m1InBoss >= 4, `Expected mixed O-NET + M.1 in boss day, got ${onetInBoss}/${m1InBoss}`);
+
+      // Save Day 2 result and verify persistence via GET progress
+      const saveRes = await fetch(`${baseUrl}/api/learning-suite/sprint30/save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ day: 2, score: 7, total: 8, elapsedSec: 185, trapsSpotted: 2 }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saved = (await saveRes.json()) as { record: { stars: number; bestScore: number } };
+      assert.equal(saved.record.stars, 3);
+      assert.equal(saved.record.bestScore, 7);
+
+      const progRes = await fetch(`${baseUrl}/api/learning-suite/sprint30/progress`, {
+        method: 'GET',
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${studentToken}` },
+      });
+      assert.equal(progRes.status, 200);
+      const prog = (await progRes.json()) as { records: Record<string, { stars: number; bestScore: number }> };
+      assert.equal(prog.records['2']?.stars, 3);
+      assert.equal(prog.records['2']?.bestScore, 7);
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSingletonDbForTests();

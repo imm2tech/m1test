@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BookOpen,
   Brain,
+  CalendarClock,
   ClipboardList,
   Landmark,
   RefreshCw,
@@ -18,6 +19,7 @@ import { FormulaAndSprintPanel } from '../components/learning/FormulaAndSprintPa
 import { SmartMistakeFixerPanel } from '../components/learning/SmartMistakeFixerPanel';
 import { ThaiSocialFunLabPanel } from '../components/learning/ThaiSocialFunLabPanel';
 import { AptitudeFunLabPanel } from '../components/learning/AptitudeFunLabPanel';
+import { Sprint30CampaignPanel } from '../components/learning/Sprint30CampaignPanel';
 
 interface LearningBoosterHubViewProps {
   userId: string;
@@ -30,6 +32,7 @@ interface LearningBoosterHubViewProps {
 }
 
 type BoosterTab =
+  | 'sprint30'
   | 'assignments'
   | 'formulas_sprint'
   | 'mistake_fixer'
@@ -46,8 +49,9 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
   onRefreshSuite,
 }) => {
   const pendingHwCount = assignments.filter((a) => !a.submission?.passed).length;
+  const sprint30PassedDays = Object.values(progress.sprint30Records || {}).filter((r) => r.stars >= 1).length;
   const [tab, setTab] = useState<BoosterTab>(
-    pendingHwCount > 0 ? 'assignments' : 'formulas_sprint'
+    pendingHwCount > 0 ? 'assignments' : 'sprint30'
   );
 
   return (
@@ -107,6 +111,18 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
 
         {/* Clean Segmented Sub-tabs */}
         <div className="mt-4 flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
+          <button
+            type="button"
+            onClick={() => setTab('sprint30')}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              tab === 'sprint30'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarClock className="h-4 w-4 text-[#0F4C81]" />
+            ภารกิจ 30 วัน ม.1 &amp; O-NET ({sprint30PassedDays}/30)
+          </button>
           <button
             type="button"
             onClick={() => setTab('assignments')}
@@ -169,6 +185,15 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
           </button>
         </div>
       </div>
+
+      {tab === 'sprint30' && (
+        <Sprint30CampaignPanel
+          userId={userId}
+          initialRecords={progress.sprint30Records}
+          progress={progress}
+          onProgressChange={onProgressChange}
+        />
+      )}
 
       {tab === 'assignments' && (
         <StudentAssignmentsPanel
