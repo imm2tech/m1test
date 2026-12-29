@@ -75,16 +75,34 @@ export const SCIENCE_VISUAL_LABS: readonly ScienceVisualLabMeta[] = [
  * 1. DAILY CUSTOM ASSIGNMENTS
  * ============================================================================ */
 
+export type AssignmentGradeTarget = 'ALL' | 'P4' | 'P5' | 'P6';
+
+export const ASSIGNMENT_GRADE_LABELS: Record<AssignmentGradeTarget, string> = {
+  ALL: 'ทุกระดับชั้น (ดึงข้อสอบตามชั้นนักเรียน)',
+  P4: 'ประถมศึกษาปีที่ 4 (ป.4)',
+  P5: 'ประถมศึกษาปีที่ 5 (ป.5)',
+  P6: 'ประถมศึกษาปีที่ 6 (ป.6)',
+};
+
+export const ASSIGNMENT_GRADE_SHORT_LABELS: Record<AssignmentGradeTarget, string> = {
+  ALL: 'ทุกระดับชั้น',
+  P4: 'ป.4',
+  P5: 'ป.5',
+  P6: 'ป.6',
+};
+
 export interface DailyAssignmentRecord {
   id: string;
   title: string;
   subject: LearningSubjectFilter;
   topic: string;
+  targetGradeLevel: AssignmentGradeTarget; // 'ALL' | 'P4' | 'P5' | 'P6'
+  maxAttemptsPerQuestion: number; // default 2 (clamped 1..2)
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
   dueAt: string; // ISO or YYYY-MM-DDTHH:mm
-  targetStudentIds: string[]; // empty array = all active students
+  targetStudentIds: string[]; // empty array = all active students matching targetGradeLevel
   noteTh: string;
   active: boolean;
   createdByUid: string;
@@ -98,6 +116,7 @@ export interface AssignmentSubmissionRecord {
   studentId: string;
   studentName?: string;
   studentUsername?: string;
+  studentGradeLevel?: 'P4' | 'P5' | 'P6';
   score: number;
   totalQuestions: number;
   accuracyPct: number;

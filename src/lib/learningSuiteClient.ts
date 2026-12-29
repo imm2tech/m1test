@@ -1,5 +1,6 @@
 import { getSessionToken } from './sessionToken';
 import type {
+  AssignmentGradeTarget,
   AssignmentSubmissionRecord,
   DailyAssignmentRecord,
   ExtraFunLabStageRecord,
@@ -9,12 +10,13 @@ import type {
   StudentAssignmentView,
   UserLearningSuiteProgress,
 } from './learningSuiteTypes';
-import type { Question } from '../types/exam';
+import type { GradeLevel, Question } from '../types/exam';
 import type { Sprint30DayRecord } from './sprint30Plan';
 
 export interface MyLearningSuiteResponse {
   progress: UserLearningSuiteProgress;
   assignments: StudentAssignmentView[];
+  studentGradeLevel?: GradeLevel;
 }
 
 export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
@@ -22,7 +24,12 @@ export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
   submittedCount: number;
   passedCount: number;
   submissions: AssignmentSubmissionRecord[];
-  pendingStudents: Array<{ id: string; displayName: string; username: string }>;
+  pendingStudents: Array<{
+    id: string;
+    displayName: string;
+    username: string;
+    gradeLevel?: GradeLevel;
+  }>;
 }
 
 export interface AdminAssignmentsOverviewResponse {
@@ -31,6 +38,7 @@ export interface AdminAssignmentsOverviewResponse {
     id: string;
     username: string;
     displayName: string;
+    gradeLevel?: GradeLevel;
     isOnline?: boolean;
     currentLabel?: string;
     lastSeenAt?: string;
@@ -231,6 +239,7 @@ export interface HomeworkQuestionItem {
   id: string;
   subject: string;
   topic: string;
+  gradeLevel?: GradeLevel;
   questionText: string;
   choices: string[];
 }
@@ -240,10 +249,23 @@ export interface HomeworkAnswerInput {
   selectedIndex: number;
 }
 
+export interface HomeworkCheckResponse {
+  ok: boolean;
+  questionId: string;
+  isCorrect: boolean;
+  attemptNumber: number;
+  maxAttempts: number;
+  attemptsRemaining: number;
+  canRetry: boolean;
+  hint?: string;
+  correctIndex?: number;
+  explanation?: string;
+}
+
 export async function checkStudentAssignmentAnswer(
   assignmentId: string,
   answer: HomeworkAnswerInput
-): Promise<{ ok: boolean; questionId: string; isCorrect: boolean; correctIndex: number; explanation: string }> {
+): Promise<HomeworkCheckResponse> {
   return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/check`, {
     method: 'POST',
     body: JSON.stringify(answer),
@@ -252,7 +274,14 @@ export async function checkStudentAssignmentAnswer(
 
 export async function fetchStudentAssignmentQuestions(
   assignmentId: string
-): Promise<{ ok: boolean; targetQuestions: number; questions: HomeworkQuestionItem[] }> {
+): Promise<{
+  ok: boolean;
+  targetQuestions: number;
+  targetGradeLevel?: AssignmentGradeTarget;
+  effectiveGradeLevel?: GradeLevel;
+  maxAttemptsPerQuestion?: number;
+  questions: HomeworkQuestionItem[];
+}> {
   return suiteFetch(
     `/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/questions`,
     { method: 'GET' }
@@ -287,6 +316,8 @@ export async function adminCreateAssignment(payload: {
   title: string;
   subject: LearningSubjectFilter;
   topic: string;
+  targetGradeLevel: AssignmentGradeTarget;
+  maxAttemptsPerQuestion: number;
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;

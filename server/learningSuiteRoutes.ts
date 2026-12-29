@@ -8,6 +8,7 @@ import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermission } from './secondaryAdminService.ts';
+import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
@@ -16,8 +17,9 @@ import {
   recordStudentSeenQuestions,
 } from './secureQuestionStore.ts';
 import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
-import type { IllustrationType, SubjectKey } from '../src/types/exam.ts';
+import type { GradeLevel, IllustrationType, SubjectKey } from '../src/types/exam.ts';
 import {
+  ASSIGNMENT_GRADE_SHORT_LABELS,
   EXTRA_FUN_LAB_STAGE_IDS,
   FORMULA_FLASHCARDS,
   SCIENCE_ALL_LABS_BONUS_COINS,
@@ -34,6 +36,7 @@ import {
   mergeSprint30Record,
 } from '../src/lib/sprint30Plan.ts';
 import type {
+  AssignmentGradeTarget,
   AssignmentSubmissionRecord,
   DailyAssignmentRecord,
   LearningSubjectFilter,
@@ -61,6 +64,53 @@ const ALLOWED_SUBJECTS = new Set<LearningSubjectFilter>([
   'social',
   'all',
 ]);
+const ALLOWED_ASSIGNMENT_GRADES = new Set<AssignmentGradeTarget>(['ALL', 'P4', 'P5', 'P6']);
+
+function normalizeAssignmentGradeTarget(raw: unknown): AssignmentGradeTarget {
+  if (typeof raw !== 'string') return 'ALL';
+  const normalized = raw.trim().toUpperCase() as AssignmentGradeTarget;
+  return ALLOWED_ASSIGNMENT_GRADES.has(normalized) ? normalized : 'ALL';
+}
+
+function normalizeStudentGradeOrDefault(raw: unknown, fallback: GradeLevel = 'P6'): GradeLevel {
+  if (typeof raw === 'string') {
+    const u = raw.trim().toUpperCase();
+    if (u === 'P4' || u === 'P5' || u === 'P6') return u;
+  }
+  return fallback;
+}
+
+function normalizeMaxAttemptsPerQuestion(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 2;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return 2;
+  return Math.max(1, Math.min(2, n));
+}
+
+function resolveStudentEffectiveGrade(db: DatabaseSync, user: VerifiedExamPrincipal): GradeLevel {
+  if (user.gradeLevel === 'P4' || user.gradeLevel === 'P5' || user.gradeLevel === 'P6') {
+    return user.gradeLevel;
+  }
+  return getStudentGradeRecord(db, user.id).effectiveGrade;
+}
+
+function checkStudentAssignmentAccess(
+  assignment: DailyAssignmentRecord,
+  user: VerifiedExamPrincipal,
+  studentGrade: GradeLevel
+): { allowed: true } | { allowed: false; error: string } {
+  if (user.role !== 'STUDENT') return { allowed: true };
+  if (assignment.targetStudentIds.length > 0 && !assignment.targetStudentIds.includes(user.id)) {
+    return { allowed: false, error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' };
+  }
+  if (assignment.targetGradeLevel !== 'ALL' && assignment.targetGradeLevel !== studentGrade) {
+    return {
+      allowed: false,
+      error: `การบ้านนี้สำหรับนักเรียนระดับชั้น ${ASSIGNMENT_GRADE_SHORT_LABELS[assignment.targetGradeLevel]} เท่านั้น`,
+    };
+  }
+  return { allowed: true };
+}
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -202,6 +252,8 @@ interface RawAssignmentRow {
   title: string;
   subject: string;
   topic: string;
+  target_grade_level?: string | null;
+  max_attempts_per_question?: number | null;
   target_questions: number;
   target_min_accuracy_pct: number;
   reward_coins: number;
@@ -232,6 +284,8 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
     title: row.title,
     subject: subj,
     topic: row.topic,
+    targetGradeLevel: normalizeAssignmentGradeTarget(row.target_grade_level),
+    maxAttemptsPerQuestion: normalizeMaxAttemptsPerQuestion(row.max_attempts_per_question),
     targetQuestions: Math.max(
       1,
       Math.min(50, Math.round(Number(row.target_questions)) || 10)
@@ -412,8 +466,8 @@ async function ensureTodayAutoHomework(
   try {
     await tdb.execute({
       sql: `INSERT OR IGNORE INTO daily_assignments
-        (id, title, subject, topic, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 1, 'system_autopilot', 'ระบบ Autopilot รายวัน', ?, ?)`,
+        (id, title, subject, topic, target_grade_level, max_attempts_per_question, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'ALL', 2, ?, ?, ?, ?, '[]', ?, 1, 'system_autopilot', 'ระบบ Autopilot รายวัน', ?, ?)`,
       args: [
         assignmentId,
         title,
@@ -441,6 +495,30 @@ export function createLearningSuiteRouter(
   const router = express.Router();
   const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
   const resolveFbPrincipal = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
+
+  // Server-authoritative per-question homework attempt tracker (prevents attempt-1 answer leaks)
+  interface HomeworkAttemptState {
+    attempts: number;
+    eliminatedChoices: number[];
+    locked: boolean;
+    updatedAt: number;
+  }
+  const homeworkCheckAttempts = new Map<string, HomeworkAttemptState>();
+  const HOMEWORK_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
+  const clearAssignmentAttemptsForUser = (userId: string, assignmentId: string) => {
+    const prefix = `${userId}:${assignmentId}:`;
+    for (const key of homeworkCheckAttempts.keys()) {
+      if (key.startsWith(prefix)) homeworkCheckAttempts.delete(key);
+    }
+  };
+  const pruneHomeworkAttempts = (nowMs: number) => {
+    if (homeworkCheckAttempts.size < 10_000) return;
+    for (const [k, v] of homeworkCheckAttempts) {
+      if (nowMs - v.updatedAt > HOMEWORK_ATTEMPT_TTL_MS) {
+        homeworkCheckAttempts.delete(k);
+      }
+    }
+  };
 
   // Ensure Autopilot Homework config table exists (enabled by default for zero-touch daily operation)
   db.exec(`
@@ -608,15 +686,12 @@ export function createLearningSuiteRouter(
       ])
     );
 
+    const studentGrade = resolveStudentEffectiveGrade(db, user);
     const assignments: StudentAssignmentView[] = [];
     for (const row of assignmentRows) {
       const a = rowToAssignment(row);
-      const appliesToUser =
-        a.targetStudentIds.length === 0 ||
-        a.targetStudentIds.includes(user.id) ||
-        user.role === 'ADMIN' ||
-        user.role === 'SUPER_ADMIN';
-      if (!appliesToUser) continue;
+      const access = checkStudentAssignmentAccess(a, user, studentGrade);
+      if (!access.allowed) continue;
       assignments.push({
         ...a,
         submission: subMap.get(a.id) ?? null,
@@ -626,6 +701,7 @@ export function createLearningSuiteRouter(
     return res.json({
       progress,
       assignments,
+      studentGradeLevel: studentGrade,
     });
   });
 
@@ -1583,13 +1659,20 @@ export function createLearningSuiteRouter(
         return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
       }
       const assignment = rowToAssignment(row);
-      if (
-        assignment.targetStudentIds.length > 0 &&
-        !assignment.targetStudentIds.includes(user.id) &&
-        user.role === 'STUDENT'
-      ) {
-        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
+      if (!access.allowed) {
+        return res.status(403).json({ error: access.error });
       }
+
+      const requestedPreviewGrade =
+        user.role !== 'STUDENT' && typeof req.query.grade === 'string'
+          ? normalizeStudentGradeOrDefault(req.query.grade, 'P6')
+          : null;
+      const effectiveQuestionGrade: GradeLevel =
+        assignment.targetGradeLevel !== 'ALL'
+          ? assignment.targetGradeLevel
+          : requestedPreviewGrade ?? studentGrade;
 
       const target = Math.max(1, Math.min(50, Math.round(assignment.targetQuestions || 10)));
       const exposureMap = getStudentQuestionExposureMap(db, user.id);
@@ -1597,6 +1680,7 @@ export function createLearningSuiteRouter(
         id: string;
         subject: string;
         topic: string;
+        gradeLevel: GradeLevel;
         questionText: string;
         choices: string[];
       }> = [];
@@ -1604,11 +1688,11 @@ export function createLearningSuiteRouter(
 
       const collect = (subject: LearningSubjectFilter, search: string) => {
         if (picked.length >= target) return;
-        const params: Array<string> = [];
+        const params: Array<string> = [effectiveQuestionGrade];
         let sql = `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
                           hint, explanation, illustration_type, illustration_data_json
                    FROM protected_questions
-                   WHERE active = 1`;
+                   WHERE active = 1 AND grade_level = ?`;
         if (subject !== 'all') {
           sql += ' AND subject = ?';
           params.push(subject);
@@ -1637,35 +1721,47 @@ export function createLearningSuiteRouter(
             id: q.id,
             subject: q.subject,
             topic: q.topic || assignment.topic || '',
+            gradeLevel: effectiveQuestionGrade,
             questionText: q.question_text,
             choices: choices.slice(0, 4),
           });
         }
       };
 
-      // Topic first, then the assigned subject, then any subject as a last
-      // resort — always prioritizing unseen questions across the full bank.
+      // Topic first, then the assigned subject, then any subject within the same grade level —
+      // always prioritizing unseen questions across the grade-matched active bank.
       if (assignment.topic.trim()) collect(assignment.subject, assignment.topic.trim());
       collect(assignment.subject, '');
       if (picked.length < target) collect('all', '');
 
       if (picked.length < target) {
         return res.status(409).json({
-          error: `คลังข้อสอบมีข้อพร้อมใช้เพียง ${picked.length}/${target} ข้อ กรุณาแจ้งผู้ดูแลระบบ`,
+          error: `คลังข้อสอบระดับชั้น ${ASSIGNMENT_GRADE_SHORT_LABELS[effectiveQuestionGrade]} มีข้อพร้อมใช้เพียง ${picked.length}/${target} ข้อ กรุณาแจ้งผู้ดูแลระบบ`,
           availableQuestions: picked.length,
           targetQuestions: target,
         });
       }
 
+      clearAssignmentAttemptsForUser(user.id, assignmentId);
       recordStudentSeenQuestions(db, user.id, picked.map((q) => q.id));
-      return res.json({ ok: true, assignmentId, targetQuestions: target, questions: picked });
+      return res.json({
+        ok: true,
+        assignmentId,
+        targetQuestions: target,
+        targetGradeLevel: assignment.targetGradeLevel,
+        effectiveGradeLevel: effectiveQuestionGrade,
+        maxAttemptsPerQuestion: assignment.maxAttemptsPerQuestion,
+        questions: picked,
+      });
     }
   );
 
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/check
-   * Reveal a single homework answer after the student has answered it.
+   * Supports up to assignment.maxAttemptsPerQuestion (default 2) chances per question.
+   * On wrong attempt 1, withholds correctIndex & explanation and returns a hint
+   * so the student gets a fair second chance without answer leakage.
    * ========================================================================== */
   router.post(
     '/learning-suite/assignments/:id/check',
@@ -1692,23 +1788,94 @@ export function createLearningSuiteRouter(
       ).rows[0] as unknown as RawAssignmentRow | undefined;
       if (!row) return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
       const assignment = rowToAssignment(row);
-      if (
-        assignment.targetStudentIds.length > 0 &&
-        !assignment.targetStudentIds.includes(user.id) &&
-        user.role === 'STUDENT'
-      ) {
-        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
+      if (!access.allowed) {
+        return res.status(403).json({ error: access.error });
       }
       const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-      if (!q || !q.active || (assignment.subject !== 'all' && q.subject !== assignment.subject)) {
+      const requiredGrade: GradeLevel | null =
+        assignment.targetGradeLevel !== 'ALL'
+          ? assignment.targetGradeLevel
+          : user.role === 'STUDENT'
+            ? studentGrade
+            : null;
+      if (
+        !q ||
+        !q.active ||
+        (assignment.subject !== 'all' && q.subject !== assignment.subject) ||
+        (requiredGrade && q.gradeLevel !== requiredGrade)
+      ) {
         return res.status(404).json({ error: 'ไม่พบข้อนี้ในชุดการบ้าน' });
       }
+
+      const nowMs = Date.now();
+      pruneHomeworkAttempts(nowMs);
+      const maxAttempts = assignment.maxAttemptsPerQuestion;
+      const attemptKey = `${user.id}:${assignmentId}:${questionId}`;
+      const existing = homeworkCheckAttempts.get(attemptKey);
+      const isCorrect = selectedIndex === q.correctIndex;
+
+      if (existing?.locked) {
+        return res.json({
+          ok: true,
+          questionId,
+          isCorrect,
+          attemptNumber: existing.attempts,
+          maxAttempts,
+          attemptsRemaining: 0,
+          canRetry: false,
+          correctIndex: q.correctIndex,
+          explanation: q.explanation || '',
+        });
+      }
+
+      if (existing && existing.eliminatedChoices.includes(selectedIndex)) {
+        return res.status(400).json({
+          error: 'คุณเลือกตัวเลือกนี้ไปแล้วในครั้งที่ 1 กรุณาเลือกคำตอบอื่น',
+        });
+      }
+
+      const nextAttempt = (existing?.attempts ?? 0) + 1;
+      const nextEliminated = isCorrect
+        ? existing?.eliminatedChoices ?? []
+        : Array.from(new Set([...(existing?.eliminatedChoices ?? []), selectedIndex]));
+
+      if (isCorrect || nextAttempt >= maxAttempts) {
+        homeworkCheckAttempts.set(attemptKey, {
+          attempts: nextAttempt,
+          eliminatedChoices: nextEliminated,
+          locked: true,
+          updatedAt: nowMs,
+        });
+        return res.json({
+          ok: true,
+          questionId,
+          isCorrect,
+          attemptNumber: nextAttempt,
+          maxAttempts,
+          attemptsRemaining: 0,
+          canRetry: false,
+          correctIndex: q.correctIndex,
+          explanation: q.explanation || '',
+        });
+      }
+
+      homeworkCheckAttempts.set(attemptKey, {
+        attempts: nextAttempt,
+        eliminatedChoices: nextEliminated,
+        locked: false,
+        updatedAt: nowMs,
+      });
       return res.json({
         ok: true,
         questionId,
-        isCorrect: selectedIndex === q.correctIndex,
-        correctIndex: q.correctIndex,
-        explanation: q.explanation || '',
+        isCorrect: false,
+        attemptNumber: nextAttempt,
+        maxAttempts,
+        attemptsRemaining: maxAttempts - nextAttempt,
+        canRetry: true,
+        hint: q.hint || '',
       });
     }
   );
@@ -1741,12 +1908,10 @@ export function createLearningSuiteRouter(
       }
 
       const assignment = rowToAssignment(row);
-      if (
-        assignment.targetStudentIds.length > 0 &&
-        !assignment.targetStudentIds.includes(user.id) &&
-        user.role === 'STUDENT'
-      ) {
-        return res.status(403).json({ error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' });
+      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
+      if (!access.allowed) {
+        return res.status(403).json({ error: access.error });
       }
 
       const body = (req.body ?? {}) as { answers?: unknown };
@@ -1763,18 +1928,26 @@ export function createLearningSuiteRouter(
         if (!answerByQuestion.has(qid)) answerByQuestion.set(qid, sel);
       }
       const bank = getProtectedQuestionsByIds(db, Array.from(answerByQuestion.keys()));
+      const requiredGrade: GradeLevel | null =
+        assignment.targetGradeLevel !== 'ALL'
+          ? assignment.targetGradeLevel
+          : user.role === 'STUDENT'
+            ? studentGrade
+            : null;
       let score = 0;
       let totalQuestions = 0;
       for (const [qid, sel] of answerByQuestion) {
         const q = bank.get(qid);
         if (!q || !q.active) continue;
         if (assignment.subject !== 'all' && q.subject !== assignment.subject) continue;
+        if (requiredGrade && q.gradeLevel !== requiredGrade) continue;
         totalQuestions += 1;
         if (sel === q.correctIndex) score += 1;
       }
       if (totalQuestions === 0) {
         return res.status(400).json({ error: 'ไม่พบข้อสอบที่ตรวจได้ในคำตอบที่ส่งมา' });
       }
+      clearAssignmentAttemptsForUser(user.id, assignmentId);
       const accuracyPct = Math.round((score / totalQuestions) * 1000) / 10;
       const passed =
         totalQuestions >= assignment.targetQuestions &&
@@ -1885,10 +2058,15 @@ export function createLearningSuiteRouter(
     // Students live in Turso now; legacy SQLite users table is empty after deploy.
     const sqliteStudents = (
       await tdb.execute(
-        `SELECT uid AS id, username, display_name FROM users
+        `SELECT uid AS id, username, display_name, grade_level FROM users
          WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`
       )
-    ).rows as unknown as Array<{ id: string; username: string; display_name: string }>;
+    ).rows as unknown as Array<{
+      id: string;
+      username: string;
+      display_name: string;
+      grade_level?: string | null;
+    }>;
 
     const presenceRows = db
       .prepare(
@@ -1916,6 +2094,7 @@ export function createLearningSuiteRouter(
         id: string;
         username: string;
         display_name: string;
+        gradeLevel: GradeLevel;
         isOnline: boolean;
         currentLabel?: string;
         lastSeenAt?: string;
@@ -1926,10 +2105,14 @@ export function createLearningSuiteRouter(
       const p = presenceByUid.get(s.id);
       const lastSeenMs = p?.last_seen_at ? Date.parse(p.last_seen_at) : NaN;
       const isOnline = Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ONLINE_WINDOW_MS;
+      const resolvedGrade = s.grade_level
+        ? normalizeStudentGradeOrDefault(s.grade_level, 'P6')
+        : getStudentGradeRecord(db, s.id).effectiveGrade;
       studentMap.set(s.id, {
         id: s.id,
         username: s.username,
         display_name: s.display_name,
+        gradeLevel: resolvedGrade,
         isOnline,
         currentLabel: p?.current_label || undefined,
         lastSeenAt: p?.last_seen_at || undefined,
@@ -1948,6 +2131,7 @@ export function createLearningSuiteRouter(
         id: p.user_id,
         username: emailLocal,
         display_name: (p.display_name || '').trim() || emailLocal,
+        gradeLevel: getStudentGradeRecord(db, p.user_id).effectiveGrade,
         isOnline,
         currentLabel: p.current_label || undefined,
         lastSeenAt: p.last_seen_at || undefined,
@@ -1963,7 +2147,8 @@ export function createLearningSuiteRouter(
       await tdb.execute(
         `SELECT s.*,
                 COALESCE(u.display_name, s.student_id) AS resolved_display_name,
-                COALESCE(u.username, s.student_id) AS resolved_username
+                COALESCE(u.username, s.student_id) AS resolved_username,
+                u.grade_level AS resolved_grade_level
          FROM assignment_submissions s
          LEFT JOIN users u ON u.uid = s.student_id
          ORDER BY s.submitted_at DESC`
@@ -1974,6 +2159,7 @@ export function createLearningSuiteRouter(
       student_id: string;
       resolved_display_name: string;
       resolved_username: string;
+      resolved_grade_level?: string | null;
       score: number;
       total_questions: number;
       accuracy_pct: number;
@@ -1991,6 +2177,9 @@ export function createLearningSuiteRouter(
         studentId: s.student_id,
         studentName: s.resolved_display_name,
         studentUsername: s.resolved_username,
+        studentGradeLevel: s.resolved_grade_level
+          ? normalizeStudentGradeOrDefault(s.resolved_grade_level, 'P6')
+          : studentMap.get(s.student_id)?.gradeLevel,
         score: Number(s.score || 0),
         totalQuestions: Number(s.total_questions || 0),
         accuracyPct: Number(s.accuracy_pct || 0),
@@ -2003,15 +2192,24 @@ export function createLearningSuiteRouter(
 
     const assignments = rows.map((r) => {
       const a = rowToAssignment(r);
+      const gradeFilteredPool =
+        a.targetGradeLevel === 'ALL'
+          ? activeStudents
+          : activeStudents.filter((st) => st.gradeLevel === a.targetGradeLevel);
       const targetPool =
         a.targetStudentIds.length > 0
-          ? activeStudents.filter((st) => a.targetStudentIds.includes(st.id))
-          : activeStudents;
+          ? gradeFilteredPool.filter((st) => a.targetStudentIds.includes(st.id))
+          : gradeFilteredPool;
       const submissions = subsByAssignment.get(a.id) ?? [];
       const submittedIdSet = new Set(submissions.map((s) => s.studentId));
       const pendingStudents = targetPool
         .filter((st) => !submittedIdSet.has(st.id))
-        .map((st) => ({ id: st.id, displayName: st.display_name, username: st.username }));
+        .map((st) => ({
+          id: st.id,
+          displayName: st.display_name,
+          username: st.username,
+          gradeLevel: st.gradeLevel,
+        }));
 
       return {
         ...a,
@@ -2029,6 +2227,7 @@ export function createLearningSuiteRouter(
         id: s.id,
         username: s.username,
         displayName: s.display_name,
+        gradeLevel: s.gradeLevel,
         isOnline: s.isOnline,
         currentLabel: s.currentLabel,
         lastSeenAt: s.lastSeenAt,
@@ -2189,6 +2388,8 @@ export function createLearningSuiteRouter(
         title?: unknown;
         subject?: unknown;
         topic?: unknown;
+        targetGradeLevel?: unknown;
+        maxAttemptsPerQuestion?: unknown;
         targetQuestions?: unknown;
         targetMinAccuracyPct?: unknown;
         rewardCoins?: unknown;
@@ -2207,6 +2408,17 @@ export function createLearningSuiteRouter(
         ? (subjectRaw as LearningSubjectFilter)
         : 'math';
       const topic = sanitizeText(typeof body.topic === 'string' ? body.topic : '', 100).trim();
+      if (
+        body.targetGradeLevel !== undefined &&
+        (typeof body.targetGradeLevel !== 'string' ||
+          !ALLOWED_ASSIGNMENT_GRADES.has(
+            body.targetGradeLevel.trim().toUpperCase() as AssignmentGradeTarget
+          ))
+      ) {
+        return res.status(400).json({ error: 'ระดับชั้นเป้าหมายไม่ถูกต้อง (รองรับ ALL, P4, P5, P6)' });
+      }
+      const targetGradeLevel = normalizeAssignmentGradeTarget(body.targetGradeLevel);
+      const maxAttemptsPerQuestion = normalizeMaxAttemptsPerQuestion(body.maxAttemptsPerQuestion);
       const targetQuestions = Math.max(3, Math.min(30, Math.round(Number(body.targetQuestions) || 10)));
       const targetMinAccuracyPct = Math.max(
         50,
@@ -2241,13 +2453,15 @@ export function createLearningSuiteRouter(
       const tdb = await turso();
       await tdb.execute({
         sql: `INSERT INTO daily_assignments
-          (id, title, subject, topic, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+          (id, title, subject, topic, target_grade_level, max_attempts_per_question, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
         args: [
           id,
           title,
           subject,
           topic,
+          targetGradeLevel,
+          maxAttemptsPerQuestion,
           targetQuestions,
           targetMinAccuracyPct,
           rewardCoins,
@@ -2268,7 +2482,7 @@ export function createLearningSuiteRouter(
         targetId: id,
         status: 'SUCCESS',
         ipAddress: getClientIp(req),
-        detail: `Created daily assignment "${title}" (${subject}, ${targetQuestions}Q, +${rewardCoins} coins)`,
+        detail: `Created daily assignment "${title}" (${subject}, grade=${targetGradeLevel}, attempts=${maxAttemptsPerQuestion}, ${targetQuestions}Q, +${rewardCoins} coins)`,
       });
 
       return res.status(201).json({
@@ -2278,6 +2492,8 @@ export function createLearningSuiteRouter(
           title,
           subject,
           topic,
+          targetGradeLevel,
+          maxAttemptsPerQuestion,
           targetQuestions,
           targetMinAccuracyPct,
           rewardCoins,

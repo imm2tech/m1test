@@ -558,6 +558,8 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       title TEXT NOT NULL,
       subject TEXT NOT NULL DEFAULT 'math',
       topic TEXT NOT NULL DEFAULT '',
+      target_grade_level TEXT NOT NULL DEFAULT 'ALL',
+      max_attempts_per_question INTEGER NOT NULL DEFAULT 2,
       target_questions INTEGER NOT NULL DEFAULT 10,
       target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
       reward_coins INTEGER NOT NULL DEFAULT 40,
@@ -657,6 +659,18 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!userColNames.has('grade_locked')) {
     db.exec('ALTER TABLE users ADD COLUMN grade_locked INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  // Idempotent non-destructive migration for grade level and max attempts on daily_assignments
+  const assignmentCols = db
+    .prepare('PRAGMA table_info(daily_assignments)')
+    .all() as Array<{ name: string }>;
+  const assignmentColNames = new Set(assignmentCols.map((c) => c.name));
+  if (!assignmentColNames.has('target_grade_level')) {
+    db.exec("ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL';");
+  }
+  if (!assignmentColNames.has('max_attempts_per_question')) {
+    db.exec('ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2;');
   }
 
   if (!customPath) {

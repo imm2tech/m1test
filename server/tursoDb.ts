@@ -150,6 +150,8 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     title TEXT NOT NULL,
     subject TEXT NOT NULL DEFAULT 'math',
     topic TEXT NOT NULL DEFAULT '',
+    target_grade_level TEXT NOT NULL DEFAULT 'ALL',
+    max_attempts_per_question INTEGER NOT NULL DEFAULT 2,
     target_questions INTEGER NOT NULL DEFAULT 10,
     target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
     reward_coins INTEGER NOT NULL DEFAULT 40,
@@ -289,6 +291,8 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
           'ALTER TABLE users ADD COLUMN password_salt TEXT',
           'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
           'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
+          "ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL'",
+          'ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2',
         ].map(async (sql) => {
           try {
             await db.execute(sql);

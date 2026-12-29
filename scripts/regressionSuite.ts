@@ -36,17 +36,34 @@ async function runTest(name: string, fn: () => Promise<void> | void): Promise<vo
 
 function seedTestUserWithSession(
   db: ReturnType<typeof getAuthDatabase>,
-  opts: { id: string; username: string; email: string; role: 'STUDENT' | 'PARENT' | 'SUPER_ADMIN' }
+  opts: {
+    id: string;
+    username: string;
+    email: string;
+    role: 'STUDENT' | 'PARENT' | 'SUPER_ADMIN';
+    gradeLevel?: 'P4' | 'P5' | 'P6';
+  }
 ): string {
   const now = new Date().toISOString();
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const rawToken = `tok_${crypto.randomBytes(16).toString('hex')}`;
   const tokenHash = sha256Hex(rawToken);
+  const academicYear = new Date().getFullYear() + 543;
 
   db.prepare(
-    `INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, password_salt, role, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'test_hash', 'test_salt', ?, 'ACTIVE', ?, ?)`
-  ).run(opts.id, opts.username, opts.email, opts.username, opts.role, now, now);
+    `INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, password_salt, role, status, grade_level, grade_academic_year, grade_locked, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'test_hash', 'test_salt', ?, 'ACTIVE', ?, ?, 1, ?, ?)`
+  ).run(
+    opts.id,
+    opts.username,
+    opts.email,
+    opts.username,
+    opts.role,
+    opts.gradeLevel ?? null,
+    opts.gradeLevel ? academicYear : null,
+    now,
+    now
+  );
 
   db.prepare(
     `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at)
@@ -503,6 +520,224 @@ async function main(): Promise<void> {
       const prog = (await progRes.json()) as { records: Record<string, { stars: number; bestScore: number }> };
       assert.equal(prog.records['2']?.stars, 3);
       assert.equal(prog.records['2']?.bestScore, 7);
+    });
+
+    await runTest('Homework enforces grade-level separation (P4/P5/P6) and 2-chance checking without attempt-1 answer leaks', async () => {
+      const p4Token = seedTestUserWithSession(db, {
+        id: 'reg_student_p4',
+        username: 'reg_student_p4',
+        email: 'reg_student_p4@example.com',
+        role: 'STUDENT',
+        gradeLevel: 'P4',
+      });
+
+      const createRes = await fetch(`${baseUrl}/api/admin/assignments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
+        body: JSON.stringify({
+          title: 'การบ้านทดสอบ ป.4 (ตอบได้ 2 ครั้ง)',
+          subject: 'math',
+          topic: '',
+          targetGradeLevel: 'P4',
+          maxAttemptsPerQuestion: 2,
+          targetQuestions: 4,
+          targetMinAccuracyPct: 75,
+          rewardCoins: 30,
+          dueAt: '',
+          targetStudentIds: [],
+          noteTh: 'ทดสอบแยกระดับชั้น ป.4',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        ok: boolean;
+        assignment: { id: string; targetGradeLevel: string; maxAttemptsPerQuestion: number };
+      };
+      assert.equal(created.ok, true);
+      assert.equal(created.assignment.targetGradeLevel, 'P4');
+      assert.equal(created.assignment.maxAttemptsPerQuestion, 2);
+      const hwId = created.assignment.id;
+
+      try {
+        // P6 student must not see P4-only assignment and must be blocked (403)
+        const p6MeRes = await fetch(`${baseUrl}/api/learning-suite/me`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${studentToken}` },
+        });
+        assert.equal(p6MeRes.status, 200);
+        const p6Me = (await p6MeRes.json()) as { assignments: Array<{ id: string }> };
+        assert.ok(!p6Me.assignments.some((a) => a.id === hwId), 'P6 student should not see P4 assignment');
+
+        const p6DrawRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/questions`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${studentToken}` },
+        });
+        assert.equal(p6DrawRes.status, 403);
+
+        // P4 student sees assignment and receives strictly P4 questions
+        const p4MeRes = await fetch(`${baseUrl}/api/learning-suite/me`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${p4Token}` },
+        });
+        assert.equal(p4MeRes.status, 200);
+        const p4Me = (await p4MeRes.json()) as {
+          studentGradeLevel: string;
+          assignments: Array<{ id: string; targetGradeLevel: string; maxAttemptsPerQuestion: number }>;
+        };
+        assert.equal(p4Me.studentGradeLevel, 'P4');
+        const foundHw = p4Me.assignments.find((a) => a.id === hwId);
+        assert.ok(foundHw, 'P4 student must see P4 assignment');
+        assert.equal(foundHw.maxAttemptsPerQuestion, 2);
+
+        const drawRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/questions`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${p4Token}` },
+        });
+        assert.equal(drawRes.status, 200);
+        const drawn = (await drawRes.json()) as {
+          ok: boolean;
+          effectiveGradeLevel: string;
+          maxAttemptsPerQuestion: number;
+          questions: Array<{ id: string; gradeLevel: string; choices: string[] }>;
+        };
+        assert.equal(drawn.ok, true);
+        assert.equal(drawn.effectiveGradeLevel, 'P4');
+        assert.equal(drawn.maxAttemptsPerQuestion, 2);
+        assert.equal(drawn.questions.length, 4);
+        assert.ok(drawn.questions.every((q) => q.gradeLevel === 'P4'));
+
+        // Verify 2-chance /check behavior on Q0 (wrong attempt 1 -> correct attempt 2)
+        const bank = getProtectedQuestionsByIds(db, drawn.questions.map((q) => q.id));
+        const q0 = bank.get(drawn.questions[0].id)!;
+        const wrongChoice0 = (q0.correctIndex + 1) % 4;
+
+        const attempt1Res = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/check`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+          },
+          body: JSON.stringify({ questionId: q0.id, selectedIndex: wrongChoice0 }),
+        });
+        assert.equal(attempt1Res.status, 200);
+        const att1 = (await attempt1Res.json()) as {
+          isCorrect: boolean;
+          canRetry: boolean;
+          attemptNumber: number;
+          attemptsRemaining: number;
+          correctIndex?: number;
+          explanation?: string;
+        };
+        assert.equal(att1.isCorrect, false);
+        assert.equal(att1.canRetry, true);
+        assert.equal(att1.attemptNumber, 1);
+        assert.equal(att1.attemptsRemaining, 1);
+        assert.equal(att1.correctIndex, undefined, 'Attempt 1 must not leak correctIndex');
+        assert.equal(att1.explanation, undefined, 'Attempt 1 must not leak explanation');
+
+        // Re-submitting the same eliminated choice must be rejected with 400
+        const dupRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/check`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+          },
+          body: JSON.stringify({ questionId: q0.id, selectedIndex: wrongChoice0 }),
+        });
+        assert.equal(dupRes.status, 400);
+
+        // Attempt 2 with correct choice reveals answer and locks
+        const attempt2Res = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/check`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+          },
+          body: JSON.stringify({ questionId: q0.id, selectedIndex: q0.correctIndex }),
+        });
+        assert.equal(attempt2Res.status, 200);
+        const att2 = (await attempt2Res.json()) as {
+          isCorrect: boolean;
+          canRetry: boolean;
+          attemptNumber: number;
+          attemptsRemaining: number;
+          correctIndex?: number;
+        };
+        assert.equal(att2.isCorrect, true);
+        assert.equal(att2.canRetry, false);
+        assert.equal(att2.attemptNumber, 2);
+        assert.equal(att2.attemptsRemaining, 0);
+        assert.equal(att2.correctIndex, q0.correctIndex);
+
+        // Verify Q1 wrong twice reveals answer on attempt 2
+        const q1 = bank.get(drawn.questions[1].id)!;
+        const q1WrongA = (q1.correctIndex + 1) % 4;
+        const q1WrongB = (q1.correctIndex + 2) % 4;
+        const q1Att1 = (await (
+          await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/check`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'SmartM1Client',
+              Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+            },
+            body: JSON.stringify({ questionId: q1.id, selectedIndex: q1WrongA }),
+          })
+        ).json()) as { canRetry: boolean; correctIndex?: number };
+        assert.equal(q1Att1.canRetry, true);
+        assert.equal(q1Att1.correctIndex, undefined);
+
+        const q1Att2 = (await (
+          await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/check`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'SmartM1Client',
+              Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+            },
+            body: JSON.stringify({ questionId: q1.id, selectedIndex: q1WrongB }),
+          })
+        ).json()) as { isCorrect: boolean; canRetry: boolean; correctIndex?: number };
+        assert.equal(q1Att2.isCorrect, false);
+        assert.equal(q1Att2.canRetry, false);
+        assert.equal(q1Att2.correctIndex, q1.correctIndex);
+
+        // Submit final answers (3/4 correct = 75% -> passed)
+        const submitRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+          },
+          body: JSON.stringify({
+            answers: drawn.questions.map((q, idx) => {
+              const rec = bank.get(q.id)!;
+              return {
+                questionId: q.id,
+                selectedIndex: idx === 1 ? q1WrongB : rec.correctIndex,
+              };
+            }),
+          }),
+        });
+        assert.equal(submitRes.status, 200);
+        const sub = (await submitRes.json()) as { score: number; totalQuestions: number; passed: boolean };
+        assert.equal(sub.score, 3);
+        assert.equal(sub.totalQuestions, 4);
+        assert.equal(sub.passed, true);
+      } finally {
+        // Archive test assignment so local test DB stays clean
+        await fetch(`${baseUrl}/api/admin/assignments/${hwId}`, {
+          method: 'DELETE',
+          headers: {
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+          },
+        });
+      }
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

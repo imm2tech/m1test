@@ -20,8 +20,14 @@ import {
   adminUpdateAutopilotHomeworkConfig,
 } from '../lib/learningSuiteClient';
 import { adminFetchAllUserControls } from '../lib/userControlClient';
-import type { LearningSubjectFilter } from '../lib/learningSuiteTypes';
+import {
+  ASSIGNMENT_GRADE_LABELS,
+  ASSIGNMENT_GRADE_SHORT_LABELS,
+  type AssignmentGradeTarget,
+  type LearningSubjectFilter,
+} from '../lib/learningSuiteTypes';
 import type { AuthUser } from '../types/auth';
+import type { GradeLevel } from '../types/exam';
 import { formatDateTimeTh } from '../lib/storageEngine';
 import { getBangkokDateKey } from '../lib/dateUtils';
 
@@ -33,6 +39,15 @@ const SUBJECT_LABELS: Record<LearningSubjectFilter, string> = {
   social: 'สังคมศึกษา',
   all: 'รวม 5 วิชา',
 };
+
+const GRADE_BADGE_STYLES: Record<AssignmentGradeTarget, string> = {
+  ALL: 'border-slate-200 bg-slate-100 text-slate-700',
+  P4: 'border-sky-200 bg-sky-50 text-sky-800',
+  P5: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+  P6: 'border-amber-200 bg-amber-50 text-amber-900',
+};
+
+const GRADE_TARGETS: readonly AssignmentGradeTarget[] = ['ALL', 'P4', 'P5', 'P6'] as const;
 
 const QUICK_PRESETS: Array<{
   label: string;
@@ -94,6 +109,7 @@ interface MergedStudentItem {
   id: string;
   username: string;
   displayName: string;
+  gradeLevel: GradeLevel;
   isOnline: boolean;
   currentLabel?: string;
   lastSeenAt?: string;
@@ -111,13 +127,16 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [title, setTitle] = useState('การบ้านคณิตประจำวัน: ฝึกโจทย์พื้นฐาน 10 ข้อ');
   const [subject, setSubject] = useState<LearningSubjectFilter>('math');
   const [topic, setTopic] = useState('');
+  const [targetGradeLevel, setTargetGradeLevel] = useState<AssignmentGradeTarget>('ALL');
+  const [maxAttemptsPerQuestion, setMaxAttemptsPerQuestion] = useState<number>(2);
   const [targetQuestions, setTargetQuestions] = useState('10');
   const [targetMinAccuracyPct, setTargetMinAccuracyPct] = useState('70');
   const [rewardCoins, setRewardCoins] = useState('45');
   const [dueAt, setDueAt] = useState(() => `${getBangkokDateKey()}T20:00`);
   const [targetMode, setTargetMode] = useState<'all' | 'selected'>('all');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
-  const [noteTh, setNoteTh] = useState('ตั้งใจทำทีละข้อ ไม่ต้องรีบ ถ้าผ่านเกณฑ์รับเหรียญทันที');
+  const [noteTh, setNoteTh] = useState('ตั้งใจทำทีละข้อ มีโอกาสตอบได้ 2 ครั้งต่อข้อ ถ้าผ่านเกณฑ์รับเหรียญทันที');
+  const [trackerGradeFilter, setTrackerGradeFilter] = useState<'ANY' | AssignmentGradeTarget>('ANY');
 
   // Autopilot daily homework state
   const [autopilot, setAutopilot] = useState<AutopilotHomeworkResponse | null>(null);
@@ -177,6 +196,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         id: s.id,
         username: s.username || s.id.slice(0, 10),
         displayName: s.displayName || s.username || s.id,
+        gradeLevel: s.gradeLevel ?? 'P6',
         isOnline: Boolean(s.isOnline || sseSet.has(s.id)),
         currentLabel: s.currentLabel,
         lastSeenAt: s.lastSeenAt,
@@ -193,6 +213,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         id: u.id,
         username: existing?.username || fallbackUsername,
         displayName: (u.displayName || '').trim() || existing?.displayName || fallbackUsername,
+        gradeLevel: u.gradeLevel ?? existing?.gradeLevel ?? 'P6',
         isOnline: Boolean(existing?.isOnline || sseSet.has(u.id)),
         currentLabel: existing?.currentLabel,
         lastSeenAt: existing?.lastSeenAt,
@@ -205,9 +226,17 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     });
   }, [data?.students, sseOnlineIds, users]);
 
+  const gradeScopedStudents = useMemo(
+    () =>
+      targetGradeLevel === 'ALL'
+        ? mergedStudents
+        : mergedStudents.filter((s) => s.gradeLevel === targetGradeLevel),
+    [mergedStudents, targetGradeLevel]
+  );
+
   const onlineStudents = useMemo(
-    () => mergedStudents.filter((s) => s.isOnline),
-    [mergedStudents]
+    () => gradeScopedStudents.filter((s) => s.isOnline),
+    [gradeScopedStudents]
   );
 
   const studentLookup = useMemo(
@@ -219,6 +248,11 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const enrichedAssignments = useMemo(() => {
     if (!data?.assignments) return [];
     return data.assignments.map((hw) => {
+      const gradeTag: AssignmentGradeTarget = hw.targetGradeLevel ?? 'ALL';
+      const gradePool =
+        gradeTag === 'ALL'
+          ? mergedStudents
+          : mergedStudents.filter((s) => s.gradeLevel === gradeTag);
       const targetPool =
         hw.targetStudentIds.length > 0
           ? hw.targetStudentIds.map((id) => {
@@ -228,11 +262,12 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                   id,
                   displayName: id,
                   username: id.slice(0, 10),
+                  gradeLevel: (gradeTag === 'ALL' ? 'P6' : gradeTag) as GradeLevel,
                   isOnline: false,
                 }
               );
             })
-          : mergedStudents;
+          : gradePool;
 
       const submittedIdSet = new Set(hw.submissions.map((s) => s.studentId));
       const enrichedSubmissions = hw.submissions.map((sub) => {
@@ -241,6 +276,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           ...sub,
           studentName: known?.displayName || sub.studentName || sub.studentId,
           studentUsername: known?.username || sub.studentUsername || sub.studentId,
+          studentGradeLevel: known?.gradeLevel ?? sub.studentGradeLevel,
         };
       });
 
@@ -250,17 +286,25 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           id: st.id,
           displayName: st.displayName,
           username: st.username,
+          gradeLevel: st.gradeLevel,
           isOnline: st.isOnline,
         }));
 
       return {
         ...hw,
+        targetGradeLevel: gradeTag,
+        maxAttemptsPerQuestion: hw.maxAttemptsPerQuestion ?? 2,
         totalAssigned: targetPool.length,
         submissions: enrichedSubmissions,
         pendingStudents,
       };
     });
   }, [data?.assignments, mergedStudents, studentLookup]);
+
+  const filteredAssignments = useMemo(() => {
+    if (trackerGradeFilter === 'ANY') return enrichedAssignments;
+    return enrichedAssignments.filter((hw) => hw.targetGradeLevel === trackerGradeFilter);
+  }, [enrichedAssignments, trackerGradeFilter]);
 
   const handleToggleStudent = (uid: string) => {
     setSelectedStudentIds((prev) =>
@@ -297,18 +341,31 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     setError(null);
     setMessage(null);
     try {
+      const allowedSelectedIds =
+        targetMode === 'selected'
+          ? selectedStudentIds.filter((id) => gradeScopedStudents.some((s) => s.id === id))
+          : [];
+      if (targetMode === 'selected' && allowedSelectedIds.length === 0) {
+        setError('กรุณาเลือกนักเรียนอย่างน้อย 1 คนในระดับชั้นที่กำหนด');
+        setBusy(false);
+        return;
+      }
       await adminCreateAssignment({
         title: title.trim(),
         subject,
         topic: topic.trim(),
+        targetGradeLevel,
+        maxAttemptsPerQuestion,
         targetQuestions: tq,
         targetMinAccuracyPct: acc,
         rewardCoins: coins,
         dueAt,
-        targetStudentIds: targetMode === 'selected' ? selectedStudentIds : [],
+        targetStudentIds: allowedSelectedIds,
         noteTh: noteTh.trim(),
       });
-      setMessage(`สั่งการบ้าน "${title.trim()}" เรียบร้อยแล้ว นักเรียนจะเห็นงานนี้ทันทีในเมนูการบ้าน`);
+      setMessage(
+        `สั่งการบ้าน "${title.trim()}" (${ASSIGNMENT_GRADE_SHORT_LABELS[targetGradeLevel]} · ตอบได้ ${maxAttemptsPerQuestion} ครั้ง/ข้อ) เรียบร้อยแล้ว`
+      );
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'สร้างการบ้านไม่สำเร็จ');
@@ -393,7 +450,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               )}
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนทุกคนอัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา (กำหนดส่ง 21:00 น.)
+              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนทุกคนอัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา โดยดึงข้อสอบตรงตามระดับชั้นของนักเรียนแต่ละคน (ป.4 / ป.5 / ป.6) และให้โอกาสตอบได้ 2 ครั้งต่อข้อ (กำหนดส่ง 21:00 น.)
             </p>
             <div className="mt-2 text-[11px] text-slate-500">
               ตารางหมุนเวียน: จันทร์ คณิต · อังคาร วิทย์ · พุธ อังกฤษ · พฤหัส ไทย · ศุกร์ สังคม · เสาร์–อาทิตย์ รวม 5 วิชา
@@ -519,7 +576,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         )}
 
         <form onSubmit={handleCreate} className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-12">
-          <div className="md:col-span-6">
+          <div className="md:col-span-4">
             <label className="block text-xs font-semibold text-slate-700">ชื่อการบ้าน</label>
             <input
               type="text"
@@ -532,6 +589,29 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           </div>
 
           <div className="md:col-span-3">
+            <label className="block text-xs font-semibold text-slate-700">ระดับชั้นเป้าหมาย</label>
+            <select
+              value={targetGradeLevel}
+              onChange={(e) => {
+                const nextGrade = e.target.value as AssignmentGradeTarget;
+                setTargetGradeLevel(nextGrade);
+                if (nextGrade !== 'ALL') {
+                  setSelectedStudentIds((prev) =>
+                    prev.filter((id) => studentLookup.get(id)?.gradeLevel === nextGrade)
+                  );
+                }
+              }}
+              className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F4C81]"
+            >
+              {GRADE_TARGETS.map((g) => (
+                <option key={g} value={g}>
+                  {ASSIGNMENT_GRADE_LABELS[g]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
             <label className="block text-xs font-semibold text-slate-700">วิชา</label>
             <select
               value={subject}
@@ -558,7 +638,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <label className="block text-xs font-semibold text-slate-700">จำนวนข้อ (3–30)</label>
             <input
               type="number"
@@ -570,7 +650,19 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700">โอกาสตอบต่อข้อ</label>
+            <select
+              value={maxAttemptsPerQuestion}
+              onChange={(e) => setMaxAttemptsPerQuestion(Number(e.target.value) === 1 ? 1 : 2)}
+              className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F4C81]"
+            >
+              <option value={2}>2 ครั้ง/ข้อ (แนะนำ)</option>
+              <option value={1}>1 ครั้ง/ข้อ</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
             <label className="block text-xs font-semibold text-slate-700">เกณฑ์ผ่านขั้นต่ำ (%)</label>
             <input
               type="number"
@@ -629,7 +721,11 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                     checked={targetMode === 'all'}
                     onChange={() => setTargetMode('all')}
                   />
-                  <span>นักเรียนทุกคนที่ใช้งานอยู่ ({mergedStudents.length} คน)</span>
+                  <span>
+                    {targetGradeLevel === 'ALL'
+                      ? `นักเรียนทุกคนที่ใช้งานอยู่ (${gradeScopedStudents.length} คน)`
+                      : `นักเรียนระดับ ${ASSIGNMENT_GRADE_SHORT_LABELS[targetGradeLevel]} ทุกคน (${gradeScopedStudents.length} คน)`}
+                  </span>
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -673,12 +769,12 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
             {targetMode === 'selected' && (
               <div className="flex flex-wrap gap-2">
-                {mergedStudents.length === 0 ? (
+                {gradeScopedStudents.length === 0 ? (
                   <div className="text-xs text-slate-500">
-                    ยังไม่พบบัญชีนักเรียนที่อนุมัติแล้วในระบบ
+                    ยังไม่พบบัญชีนักเรียนในระดับชั้นที่เลือก
                   </div>
                 ) : (
-                  mergedStudents.map((st) => {
+                  gradeScopedStudents.map((st) => {
                     const checked = selectedStudentIds.includes(st.id);
                     return (
                       <button
@@ -700,6 +796,11 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                           title={st.isOnline ? 'กำลังออนไลน์' : 'ออฟไลน์'}
                         />
                         {checked ? '✓ ' : ''}
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${GRADE_BADGE_STYLES[st.gradeLevel]}`}
+                        >
+                          {ASSIGNMENT_GRADE_SHORT_LABELS[st.gradeLevel]}
+                        </span>
                         <span>{st.displayName}</span>
                         <span className="text-[11px] text-slate-500">(@{st.username})</span>
                         {st.isOnline && (
@@ -730,20 +831,48 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
       {/* Assignment Submission Tracker */}
       <div className="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 className="text-base font-bold text-slate-900">
-          ติดตามสถานะการส่งการบ้าน ({enrichedAssignments.length} รายการ)
-        </h3>
-        <p className="mt-0.5 text-xs text-slate-500">
-          ดูทันทีว่านักเรียนคนไหนส่งแล้ว ได้คะแนนเท่าไร และคนไหนยังไม่ส่ง
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              ติดตามสถานะการส่งการบ้าน ({filteredAssignments.length} รายการ)
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              ดูทันทีว่านักเรียนแต่ละระดับชั้นส่งแล้วหรือยัง ได้คะแนนเท่าไร และใครยังไม่ส่ง
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {(
+              [
+                { id: 'ANY', label: 'ทั้งหมด' },
+                { id: 'ALL', label: 'ทุกระดับชั้น' },
+                { id: 'P4', label: 'ป.4' },
+                { id: 'P5', label: 'ป.5' },
+                { id: 'P6', label: 'ป.6' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTrackerGradeFilter(tab.id)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  trackerGradeFilter === tab.id
+                    ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
-        {enrichedAssignments.length === 0 ? (
+        {filteredAssignments.length === 0 ? (
           <div className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
-            ยังไม่มีการบ้านที่สั่งไว้ ใช้ฟอร์มด้านบนเพื่อสั่งการบ้านชุดแรกได้เลยครับ
+            ยังไม่มีการบ้านในกลุ่มระดับชั้นที่เลือก ใช้ฟอร์มด้านบนเพื่อสั่งการบ้านได้เลยครับ
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            {enrichedAssignments.map((hw) => (
+            {filteredAssignments.map((hw) => (
               <div
                 key={hw.id}
                 className={`rounded-xl border p-4 ${
@@ -752,13 +881,19 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold ${GRADE_BADGE_STYLES[hw.targetGradeLevel]}`}
+                      >
+                        {ASSIGNMENT_GRADE_SHORT_LABELS[hw.targetGradeLevel]}
+                      </span>
                       <strong className="text-[#0F4C81]">{SUBJECT_LABELS[hw.subject]}</strong> ·{' '}
-                      {hw.targetQuestions} ข้อ · ผ่าน {hw.targetMinAccuracyPct}% ·{' '}
+                      {hw.targetQuestions} ข้อ · ตอบได้ {hw.maxAttemptsPerQuestion} ครั้ง/ข้อ · ผ่าน{' '}
+                      {hw.targetMinAccuracyPct}% ·{' '}
                       <span className="inline-flex items-center gap-1 font-mono text-amber-700 tabular-nums">
                         <Coins className="h-3 w-3" />+{hw.rewardCoins} เหรียญ
                       </span>{' '}
-                      · {!hw.active && <strong className="text-slate-600">[ปิดรับแล้ว]</strong>}
+                      {!hw.active && <strong className="text-slate-600">· [ปิดรับแล้ว]</strong>}
                     </div>
                     <h4 className="mt-0.5 text-sm font-bold text-slate-900">{hw.title}</h4>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
@@ -794,12 +929,19 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                             key={sub.id}
                             className="flex items-center justify-between text-[11px] text-slate-700"
                           >
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1.5">
                               <CheckCircle2
                                 className={`h-3.5 w-3.5 ${
                                   sub.passed ? 'text-emerald-600' : 'text-amber-600'
                                 }`}
                               />
+                              {sub.studentGradeLevel && (
+                                <span
+                                  className={`rounded border px-1 py-0.2 text-[10px] font-bold ${GRADE_BADGE_STYLES[sub.studentGradeLevel]}`}
+                                >
+                                  {ASSIGNMENT_GRADE_SHORT_LABELS[sub.studentGradeLevel]}
+                                </span>
+                              )}
                               {sub.studentName || sub.studentId}
                             </span>
                             <span className="font-mono font-semibold tabular-nums">
@@ -828,7 +970,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                                 title="ออนไลน์"
                               />
                             )}
-                            {st.displayName} (@{st.username})
+                            [{ASSIGNMENT_GRADE_SHORT_LABELS[st.gradeLevel]}] {st.displayName} (@{st.username})
                           </span>
                         ))}
                       </div>
