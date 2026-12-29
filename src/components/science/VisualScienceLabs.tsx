@@ -327,8 +327,14 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
       playVictoryFanfare();
       void onCompleteLab('circuit_lab', nextCleared.length);
     } else if (missionIdx < CIRCUIT_MISSIONS.length - 1) {
+      const nextIdx = Math.min(CIRCUIT_MISSIONS.length - 1, missionIdx + 1);
       setTimeout(() => {
-        setMissionIdx((prev) => Math.min(CIRCUIT_MISSIONS.length - 1, prev + 1));
+        setMissionIdx(nextIdx);
+        setSwitchClosed(false);
+        setBulb1Present(true);
+        setBulb2Present(true);
+        setMode(nextIdx % 2 === 0 ? 'series' : 'parallel');
+        setVoltage(nextIdx % 3 === 0 ? 3 : nextIdx % 3 === 1 ? 6 : 9);
       }, 900);
     }
   };
@@ -352,6 +358,11 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
                   type="button"
                   onClick={() => {
                     setMissionIdx(idx);
+                    setSwitchClosed(false);
+                    setBulb1Present(true);
+                    setBulb2Present(true);
+                    setMode(idx % 2 === 0 ? 'series' : 'parallel');
+                    setVoltage(idx % 3 === 0 ? 3 : idx % 3 === 1 ? 6 : 9);
                     setFeedback(null);
                   }}
                   className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
@@ -401,22 +412,19 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
                 stroke={physics.totalCurrentA > 0 ? '#38BDF8' : '#475569'}
                 strokeWidth="4"
               />
-              {/* Parallel middle branch */}
+              {/* Parallel middle branch connected cleanly to outer right wire (x=405) */}
               {mode === 'parallel' && (
                 <line
                   x1="150"
                   y1="125"
-                  x2="395"
+                  x2="405"
                   y2="125"
                   stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'}
                   strokeWidth="4"
                 />
               )}
               {mode === 'parallel' && (
-                <>
-                  <line x1="150" y1="40" x2="150" y2="125" stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'} strokeWidth="4" />
-                  <line x1="395" y1="40" x2="395" y2="125" stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'} strokeWidth="4" />
-                </>
+                <line x1="150" y1="40" x2="150" y2="125" stroke={physics.bulb2Lit ? '#38BDF8' : '#475569'} strokeWidth="4" />
               )}
 
               {/* Battery on left */}
@@ -752,8 +760,12 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
       playVictoryFanfare();
       void onCompleteLab('density_lab', nextCleared.length);
     } else if (missionIdx < DENSITY_MISSIONS.length - 1) {
+      const nextIdx = Math.min(DENSITY_MISSIONS.length - 1, missionIdx + 1);
       setTimeout(() => {
-        setMissionIdx((prev) => Math.min(DENSITY_MISSIONS.length - 1, prev + 1));
+        setMissionIdx(nextIdx);
+        setLiquidId(nextIdx % 3 === 0 ? 'water' : nextIdx % 3 === 1 ? 'oil' : 'saltwater');
+        setMassG(100);
+        setVolumeCm3(nextIdx % 2 === 0 ? 100 : 80);
       }, 900);
     }
   };
@@ -776,6 +788,9 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
                   type="button"
                   onClick={() => {
                     setMissionIdx(idx);
+                    setLiquidId(idx % 3 === 0 ? 'water' : idx % 3 === 1 ? 'oil' : 'saltwater');
+                    setMassG(100);
+                    setVolumeCm3(idx % 2 === 0 ? 100 : 80);
                     setFeedback(null);
                   }}
                   className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
@@ -1087,8 +1102,12 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
       playVictoryFanfare();
       void onCompleteLab('astronomy_lab', nextCleared.length);
     } else if (missionIdx < ASTRO_MISSIONS.length - 1) {
+      const nextIdx = Math.min(ASTRO_MISSIONS.length - 1, missionIdx + 1);
+      const nextMission = ASTRO_MISSIONS[nextIdx];
+      const freshAngle = (nextMission.targetAngle + 120) % 360;
       setTimeout(() => {
-        setMissionIdx((prev) => Math.min(ASTRO_MISSIONS.length - 1, prev + 1));
+        setMissionIdx(nextIdx);
+        setAngleDeg(freshAngle);
       }, 900);
     }
   };
@@ -1111,6 +1130,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
                   type="button"
                   onClick={() => {
                     setMissionIdx(idx);
+                    setAngleDeg((m.targetAngle + 120) % 360);
                     setFeedback(null);
                   }}
                   className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
@@ -1144,44 +1164,52 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
           </div>
 
           <div className="mt-3 flex items-center justify-center">
-            <svg viewBox="0 0 430 250" className="w-full max-w-[480px] h-auto" role="img" aria-label="แบบจำลองวงโคจรดวงจันทร์รอบโลก">
+            <svg viewBox="0 0 460 270" className="w-full max-w-[500px] h-auto" role="img" aria-label="แบบจำลองวงโคจรดวงจันทร์รอบโลก">
               {/* Sun Rays */}
-              {[50, 90, 125, 160, 200].map((y) => (
-                <line key={y} x1="78" y1={y} x2="155" y2={y} stroke="#FDE047" strokeWidth="1" strokeDasharray="4 4" opacity="0.4" />
+              {[58, 96, 135, 174, 212].map((y) => (
+                <line key={y} x1="88" y1={y} x2="164" y2={y} stroke="#FDE047" strokeWidth="1" strokeDasharray="4 4" opacity="0.4" />
               ))}
               {/* Sun */}
-              <circle cx="38" cy="125" r="34" fill="#F59E0B" />
-              <circle cx="38" cy="125" r="28" fill="#FDE047" />
-              <text x="38" y="129" textAnchor="middle" fill="#451A03" fontSize="11" fontWeight="700">
+              <circle cx="46" cy="135" r="38" fill="#F59E0B" />
+              <circle cx="46" cy="135" r="32" fill="#FDE047" />
+              <text x="46" y="139" textAnchor="middle" fill="#451A03" fontSize="10.5" fontWeight="700">
                 ดวงอาทิตย์
               </text>
 
               {/* Orbit Circle */}
-              <circle cx="270" cy="125" r="78" fill="none" stroke="#334155" strokeWidth="1.5" strokeDasharray="5 5" />
+              <circle cx="285" cy="135" r="78" fill="none" stroke="#334155" strokeWidth="1.5" strokeDasharray="5 5" />
 
               {/* Earth */}
-              <circle cx="270" cy="125" r="22" fill="#0284C7" stroke="#38BDF8" strokeWidth="1.5" />
+              <circle cx="285" cy="135" r="22" fill="#0284C7" stroke="#38BDF8" strokeWidth="1.5" />
               {/* Earth Night Hemisphere (right half) */}
-              <path d="M 270 103 A 22 22 0 0 1 270 147 Z" fill="#0F172A" opacity="0.72" />
-              <text x="270" y="160" textAnchor="middle" fill="#CBD5E1" fontSize="10" fontWeight="600">
+              <path d="M 285 113 A 22 22 0 0 1 285 157 Z" fill="#0F172A" opacity="0.72" />
+              <text x="285" y="172" textAnchor="middle" fill="#CBD5E1" fontSize="10" fontWeight="600">
                 โลก
               </text>
 
-              {/* Moon */}
-              <g transform={`translate(${moonX}, ${moonY})`}>
-                <circle cx="0" cy="0" r="13" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1.5" />
-                {/* Dark side of Moon always faces away from Sun (right half) */}
-                <path d="M 0 -13 A 13 13 0 0 1 0 13 Z" fill="#1E293B" />
-                <text x="0" y="-18" textAnchor="middle" fill="#FDE047" fontSize="10" fontWeight="700">
-                  จันทร์
-                </text>
-              </g>
+              {/* Moon (offset +15, +10 from old center) */}
+              {(() => {
+                const mx = moonX + 15;
+                const my = moonY + 10;
+                const rad = Math.atan2(my - 135, mx - 285);
+                const lx = Math.cos(rad) * 28;
+                const ly = Math.sin(rad) * 24 + 4;
+                return (
+                  <g transform={`translate(${mx}, ${my})`}>
+                    <circle cx="0" cy="0" r="13" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1.5" />
+                    <path d="M 0 -13 A 13 13 0 0 1 0 13 Z" fill="#1E293B" />
+                    <text x={lx} y={ly} textAnchor="middle" fill="#FDE047" fontSize="9.5" fontWeight="700">
+                      จันทร์
+                    </text>
+                  </g>
+                );
+              })()}
 
-              {/* Key Angle Markers */}
-              <text x="172" y="129" textAnchor="end" fill="#94A3B8" fontSize="9" fontFamily="monospace">0°</text>
-              <text x="270" y="38" textAnchor="middle" fill="#94A3B8" fontSize="9" fontFamily="monospace">90°</text>
-              <text x="364" y="129" textAnchor="start" fill="#94A3B8" fontSize="9" fontFamily="monospace">180°</text>
-              <text x="270" y="220" textAnchor="middle" fill="#94A3B8" fontSize="9" fontFamily="monospace">270°</text>
+              {/* Key Angle Markers (placed cleanly outside Moon label radius) */}
+              <text x="166" y="139" textAnchor="end" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">0°</text>
+              <text x="285" y="20" textAnchor="middle" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">90°</text>
+              <text x="408" y="139" textAnchor="start" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">180°</text>
+              <text x="285" y="256" textAnchor="middle" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">270°</text>
             </svg>
           </div>
 

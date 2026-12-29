@@ -210,15 +210,14 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
             aria-label={`ตาชั่งสมการแสดง ${formatEq(xCount, leftConst, rightConst)}`}
           >
             {/* Base & Fulcrum */}
-            <rect x="210" y="218" width="140" height="16" rx="6" fill="#334155" />
-            <polygon points="280,126 248,218 312,218" fill="#475569" />
-            <circle cx="280" cy="126" r="10" fill="#0F4C81" stroke="#FFFFFF" strokeWidth="3" />
+            <rect x="210" y="222" width="140" height="16" rx="6" fill="#334155" />
+            <polygon points="280,174 248,222 312,222" fill="#475569" />
 
-            {/* Equal sign indicator */}
-            <rect x="256" y="74" width="48" height="32" rx="8" fill={isSolvedNow ? '#059669' : '#0F4C81'} />
+            {/* Equal sign indicator (well above beam & pans) */}
+            <rect x="256" y="42" width="48" height="32" rx="8" fill={isSolvedNow ? '#059669' : '#0F4C81'} />
             <text
               x="280"
-              y="96"
+              y="64"
               textAnchor="middle"
               fill="#FFFFFF"
               fontSize="20"
@@ -228,79 +227,95 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
               =
             </text>
 
-            {/* Balance Beam */}
-            <rect x="76" y="120" width="408" height="12" rx="6" fill="#1E293B" />
+            {/* Balance Beam (sits cleanly BELOW the pan plates — zero box overlap) */}
+            <rect x="76" y="168" width="408" height="12" rx="6" fill="#1E293B" />
+            <circle cx="280" cy="174" r="10" fill="#0F4C81" stroke="#FFFFFF" strokeWidth="3" />
 
-            {/* Left Pan Support & Pan */}
-            <line x1="140" y1="126" x2="140" y2="152" stroke="#64748B" strokeWidth="4" />
-            <rect x="52" y="152" width="176" height="12" rx="6" fill="#0F4C81" />
+            {/* Left Pan Support & Pan Plate */}
+            <line x1="145" y1="154" x2="145" y2="170" stroke="#64748B" strokeWidth="6" />
+            <rect x="44" y="144" width="202" height="12" rx="6" fill="#0F4C81" />
 
-            {/* Right Pan Support & Pan */}
-            <line x1="420" y1="126" x2="420" y2="152" stroke="#64748B" strokeWidth="4" />
-            <rect x="332" y="152" width="176" height="12" rx="6" fill="#0F4C81" />
+            {/* Right Pan Support & Pan Plate */}
+            <line x1="415" y1="154" x2="415" y2="170" stroke="#64748B" strokeWidth="6" />
+            <rect x="314" y="144" width="202" height="12" rx="6" fill="#0F4C81" />
 
-            {/* Left Pan Items: x boxes */}
-            {Array.from({ length: xCount }).map((_, idx) => {
-              const bx = 66 + idx * 44;
+            {/* Left Pan Items: dynamically sized x boxes + optional +leftConst (never overlap) */}
+            {(() => {
+              const hasConst = leftConst > 0;
+              const gap = 6;
+              const constW = hasConst ? 48 : 0;
+              const availW = 190 - (hasConst ? constW + gap : 0);
+              const maxBoxW = 40;
+              const boxW = Math.max(24, Math.min(maxBoxW, Math.floor((availW - gap * Math.max(0, xCount - 1)) / Math.max(1, xCount))));
+              const totalContentW = xCount * boxW + Math.max(0, xCount - 1) * gap + (hasConst ? gap + constW : 0);
+              const startX = 145 - totalContentW / 2;
               return (
-                <g key={`x-${idx}`}>
-                  <rect
-                    x={bx}
-                    y={104}
-                    width="38"
-                    height="44"
-                    rx="8"
-                    fill={isSolvedNow ? '#059669' : '#0284C7'}
-                    stroke="#FFFFFF"
-                    strokeWidth="2"
-                  />
-                  <text
-                    x={bx + 19}
-                    y={132}
-                    textAnchor="middle"
-                    fill="#FFFFFF"
-                    fontSize="18"
-                    fontWeight="700"
-                    fontFamily="monospace"
-                  >
-                    x
-                  </text>
-                </g>
+                <>
+                  {Array.from({ length: xCount }).map((_, idx) => {
+                    const bx = startX + idx * (boxW + gap);
+                    return (
+                      <g key={`x-${idx}`}>
+                        <rect
+                          x={bx}
+                          y={96}
+                          width={boxW}
+                          height="46"
+                          rx="8"
+                          fill={isSolvedNow ? '#059669' : '#0284C7'}
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                        />
+                        <text
+                          x={bx + boxW / 2}
+                          y={125}
+                          textAnchor="middle"
+                          fill="#FFFFFF"
+                          fontSize={boxW >= 32 ? 18 : 14}
+                          fontWeight="700"
+                          fontFamily="monospace"
+                        >
+                          x
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {hasConst && (() => {
+                    const cx = startX + xCount * (boxW + gap);
+                    return (
+                      <g>
+                        <rect
+                          x={cx}
+                          y={104}
+                          width={constW}
+                          height="38"
+                          rx="7"
+                          fill="#D97706"
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                        />
+                        <text
+                          x={cx + constW / 2}
+                          y={129}
+                          textAnchor="middle"
+                          fill="#FFFFFF"
+                          fontSize="14"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                        >
+                          +{leftConst}
+                        </text>
+                      </g>
+                    );
+                  })()}
+                </>
               );
-            })}
+            })()}
 
-            {/* Left Pan Items: unit weights */}
-            {leftConst > 0 && (
-              <g>
-                <rect
-                  x={Math.min(182, 70 + xCount * 44)}
-                  y={114}
-                  width="44"
-                  height="34"
-                  rx="7"
-                  fill="#D97706"
-                  stroke="#FFFFFF"
-                  strokeWidth="2"
-                />
-                <text
-                  x={Math.min(182, 70 + xCount * 44) + 22}
-                  y={136}
-                  textAnchor="middle"
-                  fill="#FFFFFF"
-                  fontSize="15"
-                  fontWeight="700"
-                  fontFamily="monospace"
-                >
-                  +{leftConst}
-                </text>
-              </g>
-            )}
-
-            {/* Right Pan Items: numeric blocks grouped in 5s and 1s */}
+            {/* Right Pan Items: numeric block resting cleanly on top of right pan */}
             <g>
               <rect
-                x="366"
-                y={96}
+                x="361"
+                y={90}
                 width="108"
                 height="52"
                 rx="10"
@@ -309,8 +324,8 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
                 strokeWidth="2.5"
               />
               <text
-                x="420"
-                y="129"
+                x="415"
+                y="124"
                 textAnchor="middle"
                 fill="#FFFFFF"
                 fontSize="24"
@@ -321,11 +336,11 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
               </text>
             </g>
 
-            {/* Labels */}
-            <text x="140" y="185" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
+            {/* Labels (cleanly below the beam at y=168..180) */}
+            <text x="145" y="206" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
               ฝั่งซ้าย ({leftConst > 0 ? `${xCount === 1 ? 'x' : `${xCount}x`} + ${leftConst}` : xCount === 1 ? 'x' : `${xCount}x`})
             </text>
-            <text x="420" y="185" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
+            <text x="415" y="206" textAnchor="middle" fill="#475569" fontSize="13" fontWeight="600">
               ฝั่งขวา ({rightConst} หน่วย)
             </text>
           </svg>
@@ -596,8 +611,8 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
       const x2 = cx + r * Math.cos(endAngle);
       const y2 = cy + r * Math.sin(endAngle);
       const midAngle = (startAngle + endAngle) / 2;
-      const lx = cx + r * 0.62 * Math.cos(midAngle);
-      const ly = cy + r * 0.62 * Math.sin(midAngle);
+      const lx = cx + r * 0.72 * Math.cos(midAngle);
+      const ly = cy + r * 0.72 * Math.sin(midAngle);
       const px = cx + r * 0.42 * Math.cos(midAngle);
       const py = cy + r * 0.42 * Math.sin(midAngle);
       const d = `M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z`;
@@ -663,14 +678,14 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
                     strokeWidth="2.5"
                   />
                   {active && (
-                    <circle cx={s.px} cy={s.py} r="8" fill="#FEF3C7" opacity="0.9" />
+                    <circle cx={s.px} cy={s.py} r={Math.max(4, Math.min(8, Math.round(64 / order.totalSlices)))} fill="#FEF3C7" opacity="0.9" />
                   )}
                   <text
                     x={s.lx}
                     y={s.ly + 4}
                     textAnchor="middle"
                     fill={active ? '#FFFFFF' : '#92400E'}
-                    fontSize="13"
+                    fontSize={order.totalSlices >= 12 ? 11 : 13}
                     fontWeight="700"
                     fontFamily="monospace"
                   >

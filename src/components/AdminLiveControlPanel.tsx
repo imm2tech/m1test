@@ -1555,7 +1555,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                                   >
                                     คณิตปูพื้นฐาน:{' '}
                                     {mg.isPassed
-                                      ? `ผ่านครบ ${mg.totalPassedUnits}/${mg.totalRequiredUnits} ✓`
+                                      ? `ผ่านครบถาวร ${mg.totalPassedUnits}/${mg.totalRequiredUnits} ✓ (ไม่รีเซ็ตตามวัน)`
                                       : mp.adminBypassed
                                         ? `ปลดล็อกพิเศษ (${mg.totalPassedUnits}/${mg.totalRequiredUnits})`
                                         : `กำลังเรียน ${mg.totalPassedUnits}/${mg.totalRequiredUnits} (แล็บ ${mg.labsPassedCount}/3 · ด่าน ${mg.stagesPassedCount}/5)`}
@@ -1584,7 +1584,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                                   >
                                     อังกฤษปูพื้นฐาน:{' '}
                                     {eg.isPassed
-                                      ? `ผ่านครบ ${eg.totalPassedUnits}/${eg.totalRequiredUnits} ✓`
+                                      ? `ผ่านครบถาวร ${eg.totalPassedUnits}/${eg.totalRequiredUnits} ✓ (ไม่รีเซ็ตตามวัน)`
                                       : ep.adminBypassed
                                         ? `ปลดล็อกพิเศษ (${eg.totalPassedUnits}/${eg.totalRequiredUnits})`
                                         : `กำลังเรียน ${eg.totalPassedUnits}/${eg.totalRequiredUnits} (แล็บ ${eg.labsPassedCount}/3 · ด่าน ${eg.stagesPassedCount}/5)`}
@@ -1613,7 +1613,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                                   >
                                     วิทย์ปูพื้นฐาน:{' '}
                                     {sg.isPassed
-                                      ? `ผ่านครบ ${sg.totalPassedUnits}/${sg.totalRequiredUnits} ✓`
+                                      ? `ผ่านครบถาวร ${sg.totalPassedUnits}/${sg.totalRequiredUnits} ✓ (ไม่รีเซ็ตตามวัน)`
                                       : sp.adminBypassed
                                         ? `ปลดล็อกพิเศษ (${sg.totalPassedUnits}/${sg.totalRequiredUnits})`
                                         : `กำลังเรียน ${sg.totalPassedUnits}/${sg.totalRequiredUnits} (แล็บ ${sg.labsPassedCount}/3 · ด่าน ${sg.stagesPassedCount}/5)`}
