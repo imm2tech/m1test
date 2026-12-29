@@ -155,6 +155,11 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   };
   const recommendations =
     isP6 ? recommendPretestTracks(subjectStats ?? []) : [];
+  // โหมด compact (หน้าเกม): โชว์เฉพาะเมื่อต้องลงมือทำจริง
+  // ผ่านแล้วหรือยังไม่ถึงเวลา ไม่ต้องเตือนซ้ำทุกหน้าให้เด็กชินจนไม่สนใจ
+  if (compact && (passedToday || !gate.pretest.requiredNow) && gate.allowed) {
+    return null;
+  }
   const bangkokTimeLabel = `${String(gate.bangkokHour).padStart(2, '0')}:${String(gate.bangkokMinute).padStart(2, '0')} น.`;
 
   return (

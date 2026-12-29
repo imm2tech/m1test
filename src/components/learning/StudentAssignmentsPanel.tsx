@@ -494,6 +494,8 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
             const isPassed = Boolean(sub?.passed);
             const gradeTag: AssignmentGradeTarget = hw.targetGradeLevel ?? 'ALL';
             const attemptsAllowed = hw.maxAttemptsPerQuestion ?? 2;
+            const dueMs = hw.dueAt ? Date.parse(`${hw.dueAt}+07:00`) : NaN;
+            const isOverdue = Number.isFinite(dueMs) && Date.now() > dueMs && !isPassed;
             return (
               <div
                 key={hw.id}
@@ -528,6 +530,12 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
                   </div>
                   <h3 className="mt-1 text-base font-bold text-slate-900">{hw.title}</h3>
                   {hw.noteTh && <p className="mt-0.5 text-xs text-slate-600">{hw.noteTh}</p>}
+                  {isOverdue && (
+                    <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                      เลยกำหนดส่งแล้ว แต่ยังทำและส่งได้ตามปกติ คะแนนยังบันทึกและผ่านเกณฑ์ได้
+                      เพียงแต่จะไม่ได้รับโบนัสเหรียญของการบ้านชุดนี้ ทำตอนนี้ได้เลยไม่ต้องขอปลดล็อก
+                    </p>
+                  )}
                   <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
                     {hw.dueAt && (
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums">

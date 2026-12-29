@@ -2279,6 +2279,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const notYetLearnedTopics = Array.from(needStudyTopicMap.values()).sort(
       (a, b) => b.count - a.count
     );
+    // สรุปภาษาเด็ก: วิชาที่ตอบผิดมากสุดในชุดนี้คือเรื่องที่ควรฝึกต่อก่อน
+    const wrongBySubject = new Map<string, number>();
+    for (const qId of session.questionIds) {
+      const att = session.attempts[qId];
+      const qObj = questionMap.get(qId);
+      if (att && att.isCorrect === false && qObj) {
+        const name = SUBJECT_MAP[qObj.subject].nameTh;
+        wrongBySubject.set(name, (wrongBySubject.get(name) ?? 0) + 1);
+      }
+    }
+    const weakestSubject = Array.from(wrongBySubject.entries()).sort((a, b) => b[1] - a[1])[0];
+    const kidSummaryTh =
+      session.accuracy >= 90
+        ? 'เก่งมาก ชุดนี้ทำได้ยอดเยี่ยม รักษาจังหวะนี้ไว้แล้วลองชุดที่ยากขึ้นได้เลย'
+        : weakestSubject
+          ? `ทำได้ดีแล้ว เรื่องที่ควรฝึกต่อก่อนคือวิชา${weakestSubject[0]} (พลาด ${weakestSubject[1]} ข้อในชุดนี้) ลองทบทวนข้อที่ผิดในสมุดข้อผิดก่อน แล้วทำชุดสั้น ๆ วิชานี้อีกครั้งจะเห็นพัฒนาการชัดเลย`
+          : 'ทำครบชุดแล้ว ลองดูเฉลยข้อที่ยังไม่แน่ใจ แล้วฝึกชุดต่อไปได้เลย';
     const grayCount = session.questionIds.filter((id) => {
       const a = session.attempts[id];
       return (
@@ -2311,6 +2328,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>{' '}
                 ({session.accuracy}%)
               </h2>
+              <p className="mt-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm font-semibold text-sky-950">
+                {kidSummaryTh}
+              </p>
               <p className="mt-1 text-sm text-slate-600">
                 {passThreshold
                   ? `ผ่านเกณฑ์เป้าหมาย ${targetThreshold}% — ผลการทำข้อสอบถูกบันทึกลงประวัติและระบบวิเคราะห์จุดอ่อนแล้ว`
@@ -3786,7 +3806,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           isFirstWrongGuidedChoice
                         }
                         onClick={() => handleSelectChoice(idx)}
-                        className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors sm:text-base disabled:cursor-default ${buttonClasses}`}
+                        className={`flex min-h-[56px] w-full items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-left text-sm transition-colors sm:text-base disabled:cursor-default ${buttonClasses}`}
                       >
                         <div className="flex items-start gap-3">
                           <span

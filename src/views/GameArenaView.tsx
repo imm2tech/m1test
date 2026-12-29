@@ -358,24 +358,20 @@ const BossArtwork: React.FC<{
         <rect width="120" height="120" fill={`url(#bg-${boss.id})`} />
         {boss.emblemType === 'thai' && (
           <g>
-            <path
-              d="M60 18 L88 34 L82 76 L60 98 L38 76 L32 34 Z"
-              fill="#FEF3C7"
-              stroke="#B45309"
-              strokeWidth="4"
-            />
-            <path d="M60 28 L76 40 L72 72 L60 86 L48 72 L44 40 Z" fill="#F59E0B" />
-            <circle cx="60" cy="56" r="14" fill="#FFFBEB" stroke="#92400E" strokeWidth="3" />
-            <text
-              x="60"
-              y="62"
-              textAnchor="middle"
-              fontSize="18"
-              fontWeight="800"
-              fill="#78350F"
-            >
-              ก
-            </text>
+            {/* อัศวินอักษรศิลป์: หมวกเกราะทอง โล่ตัว ก ดาบปากกา และม้วนคัมภีร์ */}
+            <circle cx="60" cy="58" r="44" fill="#451A03" opacity="0.35" />
+            <path d="M60 10 L66 24 L54 24 Z" fill="#F59E0B" />
+            <path d="M38 44 Q38 22 60 20 Q82 22 82 44 L78 58 L42 58 Z" fill="#D97706" stroke="#92400E" strokeWidth="3" />
+            <rect x="44" y="40" width="32" height="7" rx="3.5" fill="#451A03" />
+            <circle cx="53" cy="43.5" r="2.4" fill="#FDE68A" />
+            <circle cx="67" cy="43.5" r="2.4" fill="#FDE68A" />
+            <path d="M60 56 L86 66 L81 94 Q70 106 60 110 Q50 106 39 94 L34 66 Z" fill="#FEF3C7" stroke="#B45309" strokeWidth="4" />
+            <path d="M60 63 L78 70 L75 90 Q68 99 60 102 Q52 99 45 90 L42 70 Z" fill="#F59E0B" />
+            <text x="60" y="94" textAnchor="middle" fontSize="30" fontWeight="800" fill="#78350F">ก</text>
+            <path d="M88 30 L98 16 L101 19 L93 36 Z" fill="#E7E5E4" stroke="#78716C" strokeWidth="2" />
+            <rect x="84" y="34" width="12" height="5" rx="2" transform="rotate(38 90 36)" fill="#92400E" />
+            <path d="M14 88 Q26 80 34 88 L34 104 Q26 97 14 104 Z" fill="#FFFBEB" stroke="#B45309" strokeWidth="2.5" />
+            <path d="M18 92 Q25 87 31 91 M18 98 Q25 93 31 97" stroke="#D97706" strokeWidth="2" fill="none" />
           </g>
         )}
         {boss.emblemType === 'english' && (
@@ -389,23 +385,24 @@ const BossArtwork: React.FC<{
         )}
         {boss.emblemType === 'grand' && (
           <g>
-            <polygon
-              points="60,14 72,44 104,44 78,64 88,96 60,76 32,96 42,64 16,44 48,44"
-              fill="#EDE9FE"
-              stroke="#7C3AED"
-              strokeWidth="4"
-            />
-            <circle cx="60" cy="58" r="15" fill="#7C3AED" />
-            <text
-              x="60"
-              y="64"
-              textAnchor="middle"
-              fontSize="14"
-              fontWeight="800"
-              fill="#FFFFFF"
-            >
-              ม.1
-            </text>
+            {/* จอมเวทหอคอย ม.1: หมวกแหลม เครา คทาดาว และหอคอยด้านหลัง */}
+            <rect x="14" y="52" width="18" height="56" fill="#312E81" />
+            <polygon points="10,54 23,38 36,54" fill="#7C3AED" />
+            <rect x="88" y="52" width="18" height="56" fill="#312E81" />
+            <polygon points="84,54 97,38 110,54" fill="#7C3AED" />
+            <rect x="20" y="64" width="6" height="9" fill="#FDE68A" />
+            <rect x="94" y="64" width="6" height="9" fill="#FDE68A" />
+            <path d="M60 6 L78 44 L42 44 Z" fill="#6D28D9" stroke="#4C1D95" strokeWidth="3" />
+            <polygon points="60,14 63,22 71,22 65,27 67,35 60,30 53,35 55,27 49,22 57,22" fill="#FDE68A" />
+            <ellipse cx="60" cy="46" rx="26" ry="7" fill="#4C1D95" />
+            <circle cx="60" cy="58" r="15" fill="#FDE68A" />
+            <circle cx="54" cy="56" r="2.4" fill="#312E81" />
+            <circle cx="66" cy="56" r="2.4" fill="#312E81" />
+            <path d="M45 64 Q60 78 75 64 L70 104 Q60 112 50 104 Z" fill="#EDE9FE" stroke="#C4B5FD" strokeWidth="2" />
+            <path d="M40 108 Q60 96 80 108 L84 118 L36 118 Z" fill="#5B21B6" />
+            <line x1="90" y1="108" x2="98" y2="52" stroke="#92400E" strokeWidth="4" strokeLinecap="round" />
+            <polygon points="99,34 103,45 114,45 105,52 108,63 99,56 90,63 93,52 84,45 95,45" fill="#F59E0B" stroke="#B45309" strokeWidth="2" />
+            <text x="60" y="116" textAnchor="middle" fontSize="11" fontWeight="800" fill="#FFFFFF">ม.1</text>
           </g>
         )}
         {(boss.emblemType === 'owl' || boss.emblemType === 'dragon' || boss.emblemType === 'octopus') && (

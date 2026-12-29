@@ -640,6 +640,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {/* ภารกิจวันนี้: ปุ่มหลักเดียว เด็กเปิดมาแล้วรู้ว่าต้องทำอะไรก่อน */}
+      {!isAdminRole && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4">
+          <div className="min-w-0">
+            <div className="text-base font-bold text-slate-900">ภารกิจวันนี้</div>
+            <div className="text-sm text-slate-600">
+              {db.activeSessions.length > 0
+                ? `ทำชุดที่ค้างไว้ต่อ: ${db.activeSessions[0].title}`
+                : 'เริ่ม Daily Pretest วันนี้ เก็บเหรียญและ XP'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              db.activeSessions.length > 0
+                ? onResumeSession(db.activeSessions[0])
+                : onStartOfficialDailyPretest
+                  ? onStartOfficialDailyPretest()
+                  : onStartQuickExam('practice', 'all', 10)
+            }
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-amber-600 px-6 py-3 text-base font-bold text-white transition hover:bg-amber-700 active:scale-[0.99]"
+          >
+            <Play className="h-5 w-5" />
+            {db.activeSessions.length > 0 ? 'ทำต่อเลย' : 'เริ่มเลย'}
+          </button>
+        </div>
+      )}
+
       {/* Kid-Friendly Bright Hero + Animated Daily Goal Progress Ring */}
       <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/80 via-white to-emerald-50/40 p-6">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
@@ -664,7 +692,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span className="font-mono font-bold text-[#0F4C81] tabular-nums">
                     {planOverview.daysRemaining}
                   </span>{' '}
-                  วัน เก็บทีละนิดทุกวันก็พร้อมสอบแน่นอน
+                  วัน (นับถึงวันสอบเข้า ม.1) เก็บทีละนิดทุกวันก็พร้อมสอบแน่นอน
                 </>
               ) : (
                 <>

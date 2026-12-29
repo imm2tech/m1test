@@ -39,7 +39,22 @@
     />
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-sky-100 selection:text-sky-900">
-    <div id="root"></div>
+    <div id="root">
+      <!-- โครงรอโหลด: แสดงทันทีก่อน JS มาถึง กันจอขาวบนเน็ตช้า React จะแทนที่เองเมื่อพร้อม -->
+      <div style="min-height:100vh;background:#f8fafc;padding:24px;font-family:system-ui,sans-serif" aria-label="กำลังโหลด">
+        <div style="max-width:960px;margin:0 auto">
+          <div style="height:28px;width:280px;border-radius:8px;background:#e2e8f0"></div>
+          <div style="margin-top:10px;height:16px;width:200px;border-radius:8px;background:#e2e8f0"></div>
+          <div style="margin-top:28px;height:120px;border-radius:16px;background:#e0f2fe"></div>
+          <div style="margin-top:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px">
+            <div style="height:96px;border-radius:16px;background:#e2e8f0"></div>
+            <div style="height:96px;border-radius:16px;background:#e2e8f0"></div>
+            <div style="height:96px;border-radius:16px;background:#e2e8f0"></div>
+          </div>
+          <p style="margin-top:24px;color:#64748b;font-size:14px">กำลังโหลด SMART M.1 EXAM MASTER รอสักครู่...</p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
