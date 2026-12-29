@@ -1293,102 +1293,12 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   });
 
   /* ==================== STUDENT ISOLATED DATA ==================== */
-  router.get('/student/state', requireAuth, (req: AuthenticatedRequest, res) => {
-    const user = req.authUser!;
-    // Reject explicit cross-account query attempts (IDOR prevention)
-    if (req.query.ownerUserId && String(req.query.ownerUserId) !== user.id) {
-      logAudit({
-        actorUserId: user.id,
-        actorRole: user.role,
-        eventType: 'IDOR_BLOCKED',
-        targetId: String(req.query.ownerUserId),
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: 'Blocked cross-user student state read attempt',
-      });
-      return res.status(403).json({ error: 'Cross-user data access is strictly forbidden' });
-    }
-
-    ensureStudentStateRow(user.id, user.display_name);
-    const row = db
-      .prepare('SELECT * FROM student_states WHERE owner_user_id = ?')
-      .get(user.id) as {
-      owner_user_id: string;
-      profile_json: string;
-      active_sessions_json: string;
-      history_json: string;
-      wrong_book_json: string;
-      daily_pretest_json: string;
-      study_plan_json: string;
-      target_schools_json: string;
-      legacy_claimed_at: string | null;
-      updated_at: string;
-    };
-
-    res.json({
-      ownerUserId: row.owner_user_id,
-      profile: JSON.parse(row.profile_json),
-      activeSessions: JSON.parse(row.active_sessions_json),
-      history: JSON.parse(row.history_json),
-      wrongBook: JSON.parse(row.wrong_book_json),
-      dailyPretest: JSON.parse(row.daily_pretest_json),
-      studyPlan: JSON.parse(row.study_plan_json),
-      targetSchools: JSON.parse(row.target_schools_json),
-      legacyClaimedAt: row.legacy_claimed_at,
-      updatedAt: row.updated_at,
-    });
-  });
-
-  router.put('/student/state', requireAuth, (req: AuthenticatedRequest, res) => {
-    const user = req.authUser!;
-    // Prevent IDOR overwrite of another user's state
-    if (req.body?.ownerUserId && String(req.body.ownerUserId) !== user.id) {
-      logAudit({
-        actorUserId: user.id,
-        actorRole: user.role,
-        eventType: 'IDOR_WRITE_BLOCKED',
-        targetId: String(req.body.ownerUserId),
-        status: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        detail: 'Blocked cross-user student state write attempt',
-      });
-      return res.status(403).json({ error: 'Cannot modify another user’s student records' });
-    }
-
-    ensureStudentStateRow(user.id, user.display_name);
-    const nowIso = new Date().toISOString();
-    const profileJson = JSON.stringify(req.body?.profile ?? { name: user.display_name, grade: 'ป.6', targetSchool: 'โรงเรียนเป้าหมาย ม.1', dailyGoalQuestions: 20 });
-    const activeSessionsJson = JSON.stringify(Array.isArray(req.body?.activeSessions) ? req.body.activeSessions.slice(0, 20) : []);
-    const historyJson = JSON.stringify(Array.isArray(req.body?.history) ? req.body.history.slice(0, 500) : []);
-    const wrongBookJson = JSON.stringify(req.body?.wrongBook && typeof req.body.wrongBook === 'object' ? req.body.wrongBook : {});
-    const dailyPretestJson = JSON.stringify(req.body?.dailyPretest && typeof req.body.dailyPretest === 'object' ? req.body.dailyPretest : {});
-    const studyPlanJson = JSON.stringify(req.body?.studyPlan && typeof req.body.studyPlan === 'object' ? req.body.studyPlan : {});
-    const targetSchoolsJson = JSON.stringify(Array.isArray(req.body?.targetSchools) ? req.body.targetSchools.slice(0, 30) : []);
-
-    db.prepare(`
-      UPDATE student_states
-      SET profile_json = ?, active_sessions_json = ?, history_json = ?,
-          wrong_book_json = ?, daily_pretest_json = ?, study_plan_json = ?,
-          target_schools_json = ?, updated_at = ?
-      WHERE owner_user_id = ?
-    `).run(
-      profileJson,
-      activeSessionsJson,
-      historyJson,
-      wrongBookJson,
-      dailyPretestJson,
-      studyPlanJson,
-      targetSchoolsJson,
-      nowIso,
-      user.id
-    );
-
-    res.json({ ok: true, ownerUserId: user.id, updatedAt: nowIso });
-  });
-
-  /**
-   * Verified Legacy Record Claim & Migration (with pre-migration server backup).
-   */
+  // Legacy student-state path (pre-Turso). No client uses it any more;
+  // answer 410 instead of touching the local mirror tables.
+  const legacyStudentStateGone = (_req: AuthenticatedRequest, res: Response) =>
+    res.status(410).json({ error: 'เส้นทางนี้เลิกใช้แล้ว กรุณาใช้ /api/student-state' });
+  router.get('/student/state', requireAuth, legacyStudentStateGone);
+  router.put('/student/state', requireAuth, legacyStudentStateGone);
   router.post('/student/legacy-claim', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     if (req.body?.ownershipConfirmed !== true) {
