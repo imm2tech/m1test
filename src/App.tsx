@@ -199,11 +199,14 @@ import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOve
 import { AppUpdateOverlay } from './components/AppUpdateOverlay';
 import {
   PendingAppRefreshRequest,
+  buildUpdateFingerprint,
   canAutoReloadNow,
   checkForServerAppUpdate,
   getHandledForceRefreshSeq,
+  getOrCreateUpdateDeadlineMs,
   isRecentForceRefresh,
   performHardAppRefresh,
+  subscribeServiceWorkerUpdateReady,
 } from './lib/appUpdater';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
@@ -471,11 +474,13 @@ export default function App() {
   const [forceCloseNotice, setForceCloseNotice] = useState<{ seq: number; reason: string } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
   const [pendingAppRefresh, setPendingAppRefresh] = useState<PendingAppRefreshRequest | null>(null);
+  const [updateModalDeferred, setUpdateModalDeferred] = useState(false);
   const seenUserForceSeqRef = useRef<number | null>(null);
   const seenGlobalForceSeqRef = useRef<number | null>(null);
   const seenGlobalForceRefreshSeqRef = useRef<number | null>(null);
-  const autoUpdateSnoozedUntilRef = useRef<number>(0);
   const lastVersionCheckMsRef = useRef<number>(0);
+  const prevActiveModuleForUpdateRef = useRef<ModuleKey>(activeModule);
+  const prevRunningSessionForUpdateRef = useRef<string | null>(runningSessionId);
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
   const [offlinePackMeta, setOfflinePackMeta] = useState<OfflinePackMeta | null>(() =>
@@ -764,36 +769,46 @@ export default function App() {
       const incomingRefreshSeq = globalControl.forceRefreshSeq || 0;
       const handledRefreshSeq = getHandledForceRefreshSeq();
       const prevSeenRefreshSeq = seenGlobalForceRefreshSeqRef.current;
+      const attachAdminRefresh = (reasonText: string) => {
+        const nowMs = Date.now();
+        const fp = buildUpdateFingerprint({ source: 'admin_force', seq: incomingRefreshSeq });
+        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
+        setPendingAppRefresh((prev) => {
+          if (prev?.source === 'admin_force' && (prev.seq ?? 0) >= incomingRefreshSeq) {
+            return prev;
+          }
+          setUpdateModalDeferred(false);
+          return {
+            source: 'admin_force',
+            mode: globalControl.forceRefreshMode,
+            seq: incomingRefreshSeq,
+            reason: reasonText,
+            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
+            triggeredAt: globalControl.forceRefreshTriggeredAt,
+            detectedAtMs: nowMs,
+            deadlineAtMs,
+          };
+        });
+      };
+
       if (prevSeenRefreshSeq === null) {
         seenGlobalForceRefreshSeqRef.current = incomingRefreshSeq;
         if (
           incomingRefreshSeq > handledRefreshSeq &&
           isRecentForceRefresh(globalControl.forceRefreshTriggeredAt)
         ) {
-          setPendingAppRefresh({
-            source: 'admin_force',
-            mode: globalControl.forceRefreshMode,
-            seq: incomingRefreshSeq,
-            reason:
-              globalControl.forceRefreshReason ||
-              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
-            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
-            triggeredAt: globalControl.forceRefreshTriggeredAt,
-          });
+          attachAdminRefresh(
+            globalControl.forceRefreshReason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ'
+          );
         }
       } else if (incomingRefreshSeq > prevSeenRefreshSeq) {
         seenGlobalForceRefreshSeqRef.current = incomingRefreshSeq;
         if (incomingRefreshSeq > handledRefreshSeq) {
-          setPendingAppRefresh({
-            source: 'admin_force',
-            mode: globalControl.forceRefreshMode,
-            seq: incomingRefreshSeq,
-            reason:
-              globalControl.forceRefreshReason ||
-              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
-            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
-            triggeredAt: globalControl.forceRefreshTriggeredAt,
-          });
+          attachAdminRefresh(
+            globalControl.forceRefreshReason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ'
+          );
         }
       }
     });
@@ -803,9 +818,31 @@ export default function App() {
     };
   }, [authUser?.id, authUser?.role]);
 
+  // Listen to VitePWA Service Worker "onNeedRefresh" events so SW never reloads silently
+  useEffect(() => {
+    const unsubSw = subscribeServiceWorkerUpdateReady(() => {
+      if (!canAutoReloadNow()) return;
+      const nowMs = Date.now();
+      const fp = buildUpdateFingerprint({ source: 'sw_update' });
+      const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
+      setPendingAppRefresh((prev) => {
+        if (prev) return prev;
+        setUpdateModalDeferred(false);
+        return {
+          source: 'sw_update',
+          mode: 'safe_after_exam',
+          reason:
+            'พบไฟล์แอปเวอร์ชันใหม่พร้อมใช้งานแล้ว กรุณารีเฟรชหน้าจอเพื่อรับอัปเดตล่าสุดครับ',
+          detectedAtMs: nowMs,
+          deadlineAtMs,
+        };
+      });
+    });
+    return unsubSw;
+  }, []);
+
   // Automatic Version Detection + fallback Force-Refresh polling (focus + every 3 minutes)
   useEffect(() => {
-    if (isAdminRole) return;
     let cancelled = false;
 
     const runCheck = async (forceCheck = false) => {
@@ -819,41 +856,63 @@ export default function App() {
 
       const srvForce = result.serverForceRefresh;
       if (
+        !isAdminRole &&
         srvForce &&
         srvForce.seq > getHandledForceRefreshSeq() &&
         isRecentForceRefresh(srvForce.triggeredAt)
       ) {
+        const nowMs = Date.now();
+        const fp = buildUpdateFingerprint({
+          source: 'admin_force',
+          seq: srvForce.seq,
+          versionTag: result.serverVersionTag,
+        });
+        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
         setPendingAppRefresh((prev) => {
           if (prev?.source === 'admin_force' && (prev.seq ?? 0) >= srvForce.seq) {
             return prev;
           }
+          setUpdateModalDeferred(false);
           return {
             source: 'admin_force',
             mode: srvForce.mode,
             seq: srvForce.seq,
             reason:
               srvForce.reason ||
-              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กำลังรีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
             triggeredBy: srvForce.byName || 'ผู้ดูแลระบบ',
             triggeredAt: srvForce.triggeredAt,
             versionTag: result.serverVersionTag,
+            detectedAtMs: nowMs,
+            deadlineAtMs,
           };
         });
         return;
       }
 
-      if (
-        result.updateAvailable &&
-        canAutoReloadNow() &&
-        Date.now() >= autoUpdateSnoozedUntilRef.current
-      ) {
+      if (result.updateAvailable && canAutoReloadNow()) {
+        const nowMs = Date.now();
+        const fp = buildUpdateFingerprint({
+          source: 'auto_version',
+          versionTag: result.serverVersionTag,
+        });
+        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
         setPendingAppRefresh((prev) => {
           if (prev?.source === 'admin_force') return prev;
+          if (
+            prev &&
+            buildUpdateFingerprint(prev) === fp
+          ) {
+            return prev;
+          }
+          setUpdateModalDeferred(false);
           return {
             source: 'auto_version',
             mode: 'safe_after_exam',
             reason: result.reason,
             versionTag: result.serverVersionTag,
+            detectedAtMs: nowMs,
+            deadlineAtMs,
           };
         });
       }
@@ -887,13 +946,43 @@ export default function App() {
     };
   }, [isAdminRole]);
 
+  // Re-open the update notification modal EVERY TIME the user switches pages/modules
+  // or exits an active exam while an update is still pending.
+  useEffect(() => {
+    const moduleChanged = prevActiveModuleForUpdateRef.current !== activeModule;
+    const examExited =
+      prevRunningSessionForUpdateRef.current !== null && runningSessionId === null;
+    prevActiveModuleForUpdateRef.current = activeModule;
+    prevRunningSessionForUpdateRef.current = runningSessionId;
+
+    if (pendingAppRefresh && (moduleChanged || examExited)) {
+      setUpdateModalDeferred(false);
+    }
+  }, [activeModule, runningSessionId, pendingAppRefresh]);
+
+  useEffect(() => {
+    if (!pendingAppRefresh) return;
+    const onRouteChange = () => {
+      setUpdateModalDeferred(false);
+    };
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+    return () => {
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+    };
+  }, [pendingAppRefresh]);
+
   const handleExecuteAppRefresh = useCallback(() => {
     void performHardAppRefresh({ handledForceRefreshSeq: pendingAppRefresh?.seq });
   }, [pendingAppRefresh?.seq]);
 
-  const handleSnoozeAutoUpdate = useCallback(() => {
-    autoUpdateSnoozedUntilRef.current = Date.now() + 10 * 60 * 1000;
-    setPendingAppRefresh((prev) => (prev?.source === 'auto_version' ? null : prev));
+  const handleDeferAppUpdate = useCallback(() => {
+    setUpdateModalDeferred(true);
+  }, []);
+
+  const handleReopenUpdateModal = useCallback(() => {
+    setUpdateModalDeferred(false);
   }, []);
 
   const activeLiveAlert = useMemo<ActiveLiveAlert | null>(() => {
@@ -3418,8 +3507,10 @@ export default function App() {
         <AppUpdateOverlay
           request={pendingAppRefresh}
           isInActiveExam={false}
+          isDeferredByUser={updateModalDeferred}
           onExecuteRefresh={handleExecuteAppRefresh}
-          onSnoozeAutoUpdate={handleSnoozeAutoUpdate}
+          onDeferUpdate={handleDeferAppUpdate}
+          onReopenModal={handleReopenUpdateModal}
         />
         <OfflineIndicator packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0} />
       </>
@@ -4499,10 +4590,12 @@ export default function App() {
       />
 
       <AppUpdateOverlay
-        request={isAdminRole ? null : pendingAppRefresh}
+        request={pendingAppRefresh}
         isInActiveExam={Boolean(runningSessionId)}
+        isDeferredByUser={updateModalDeferred}
         onExecuteRefresh={handleExecuteAppRefresh}
-        onSnoozeAutoUpdate={handleSnoozeAutoUpdate}
+        onDeferUpdate={handleDeferAppUpdate}
+        onReopenModal={handleReopenUpdateModal}
       />
 
       <OfflineIndicator

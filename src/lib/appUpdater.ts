@@ -16,17 +16,27 @@ import type { ForceRefreshMode } from './userControlTypes';
 
 export const HANDLED_FORCE_REFRESH_SEQ_KEY = 'smart_m1_handled_force_refresh_seq_v1';
 export const LAST_AUTO_RELOAD_MS_KEY = 'smart_m1_last_auto_reload_ms_v1';
+export const UPDATE_DEADLINE_STORAGE_KEY = 'smart_m1_update_deadline_v1';
 export const AUTO_RELOAD_COOLDOWN_MS = 90_000;
 export const FORCE_REFRESH_RECENT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours
+/**
+ * Maximum grace period (15 minutes) a user may defer an available update via
+ * "ไว้ภายหลัง" before the app enforces an automatic refresh (still respecting
+ * active timed exams until submission unless immediate_all is triggered).
+ */
+export const UPDATE_MANDATORY_DEADLINE_MS = 15 * 60 * 1000;
+export const FINAL_AUTO_RELOAD_COUNTDOWN_SEC = 10;
 
 export interface PendingAppRefreshRequest {
-  source: 'admin_force' | 'auto_version';
+  source: 'admin_force' | 'auto_version' | 'sw_update';
   mode: ForceRefreshMode;
   seq?: number;
   reason: string;
   triggeredBy?: string;
   triggeredAt?: string;
   versionTag?: string;
+  detectedAtMs?: number;
+  deadlineAtMs?: number;
 }
 
 export interface ServerUpdateCheckResult {
@@ -102,6 +112,109 @@ export function isRecentForceRefresh(
   const ts = Date.parse(triggeredAt);
   if (!Number.isFinite(ts)) return false;
   return nowMs - ts >= -60_000 && nowMs - ts <= maxAgeMs;
+}
+
+export function buildUpdateFingerprint(
+  req: Pick<PendingAppRefreshRequest, 'source' | 'seq' | 'versionTag'>
+): string {
+  if (req.source === 'admin_force' && req.seq) return `admin_${req.seq}`;
+  if (req.versionTag && req.versionTag.trim()) return `ver_${req.versionTag.trim()}`;
+  return `src_${req.source}`;
+}
+
+/**
+ * Returns a stable deadline timestamp for the current pending update so that
+ * clicking "ไว้ภายหลัง" or switching pages never resets the 15-minute limit.
+ */
+export function getOrCreateUpdateDeadlineMs(
+  fingerprint: string,
+  nowMs: number = Date.now(),
+  deadlineWindowMs: number = UPDATE_MANDATORY_DEADLINE_MS
+): number {
+  const fallback = nowMs + deadlineWindowMs;
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.sessionStorage.getItem(UPDATE_DEADLINE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { fingerprint?: string; deadlineAtMs?: number };
+      if (
+        parsed.fingerprint === fingerprint &&
+        typeof parsed.deadlineAtMs === 'number' &&
+        Number.isFinite(parsed.deadlineAtMs)
+      ) {
+        return parsed.deadlineAtMs;
+      }
+    }
+    window.sessionStorage.setItem(
+      UPDATE_DEADLINE_STORAGE_KEY,
+      JSON.stringify({ fingerprint, deadlineAtMs: fallback })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  return fallback;
+}
+
+export function clearStoredUpdateDeadline(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(UPDATE_DEADLINE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getRemainingUpdateDeadlineMs(
+  deadlineAtMs: number | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (typeof deadlineAtMs !== 'number' || !Number.isFinite(deadlineAtMs)) {
+    return UPDATE_MANDATORY_DEADLINE_MS;
+  }
+  return Math.max(0, deadlineAtMs - nowMs);
+}
+
+export function isUpdateDeadlineExpired(
+  deadlineAtMs: number | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (typeof deadlineAtMs !== 'number' || !Number.isFinite(deadlineAtMs)) return false;
+  return nowMs >= deadlineAtMs;
+}
+
+export function formatRemainingDeadlineTh(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} นาที`;
+}
+
+let swUpdatePending = false;
+const swUpdateListeners = new Set<() => void>();
+
+export function notifyServiceWorkerUpdateReady(): void {
+  swUpdatePending = true;
+  for (const cb of swUpdateListeners) {
+    try {
+      cb();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function subscribeServiceWorkerUpdateReady(cb: () => void): () => void {
+  swUpdateListeners.add(cb);
+  if (swUpdatePending) {
+    try {
+      cb();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+  return () => {
+    swUpdateListeners.delete(cb);
+  };
 }
 
 let cachedDomBundleHashPromise: Promise<string> | null = null;
@@ -279,6 +392,7 @@ export async function performHardAppRefresh(options?: {
   if (options?.handledForceRefreshSeq && options.handledForceRefreshSeq > 0) {
     markForceRefreshSeqHandled(options.handledForceRefreshSeq);
   }
+  clearStoredUpdateDeadline();
   markAutoReloadTriggered(Date.now());
 
   try {

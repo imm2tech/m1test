@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
+  UPDATE_MANDATORY_DEADLINE_MS,
+  buildUpdateFingerprint,
+  formatRemainingDeadlineTh,
+  getRemainingUpdateDeadlineMs,
+  isUpdateDeadlineExpired,
+  notifyServiceWorkerUpdateReady,
+  subscribeServiceWorkerUpdateReady,
+} from '../src/lib/appUpdater';
+import {
   SPRINT_30_DAYS,
   computeSprint30BossDamage,
   computeSprint30Stars,
@@ -947,6 +956,26 @@ function runClientEngineTests(): void {
   assert.equal(computeSprint30BossDamage(false, 5, true, 12), 0);
   assert.ok(computeSprint30BossDamage(true, 3, true, 12) > computeSprint30BossDamage(true, 1, false, 12));
   console.log('  PASS  Sprint 30 M.1 & O-NET campaign plan, rank, track summary, boss damage, trap detector & stars verified');
+
+  // 20. App Update prompt 15-minute mandatory deadline & SW prompt bus
+  assert.equal(UPDATE_MANDATORY_DEADLINE_MS, 15 * 60 * 1000, 'Mandatory update deadline should be 15 minutes');
+  const baseNow = 1_700_000_000_000;
+  const deadline = baseNow + UPDATE_MANDATORY_DEADLINE_MS;
+  assert.equal(getRemainingUpdateDeadlineMs(deadline, baseNow + 60_000), 14 * 60 * 1000);
+  assert.equal(isUpdateDeadlineExpired(deadline, baseNow + 14 * 60 * 1000), false);
+  assert.equal(isUpdateDeadlineExpired(deadline, deadline), true);
+  assert.equal(formatRemainingDeadlineTh(14 * 60 * 1000 + 5_000), '14:05 นาที');
+  assert.equal(formatRemainingDeadlineTh(0), '00:00 นาที');
+  assert.equal(buildUpdateFingerprint({ source: 'admin_force', seq: 7 }), 'admin_7');
+  assert.equal(buildUpdateFingerprint({ source: 'auto_version', versionTag: 'v.3.3.1' }), 'ver_v.3.3.1');
+  let swNotifiedCount = 0;
+  const unsubSwTest = subscribeServiceWorkerUpdateReady(() => {
+    swNotifiedCount += 1;
+  });
+  notifyServiceWorkerUpdateReady();
+  assert.equal(swNotifiedCount, 1, 'SW prompt listener should receive update signal');
+  unsubSwTest();
+  console.log('  PASS  appUpdater 15-minute mandatory deadline, formatting & SW prompt bus verified');
 }
 
 runClientEngineTests();
