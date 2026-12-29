@@ -150,10 +150,12 @@ export async function fetchExtraFunLabRecords(): Promise<{
 
 export async function saveExtraFunLabStageRecord(payload: {
   stageId: string;
-  score: number;
-  total: number;
+  drawSessionId: string;
 }): Promise<{
   ok: boolean;
+  score: number;
+  total: number;
+  alreadySaved?: boolean;
   records: Record<string, ExtraFunLabStageRecord>;
 }> {
   return suiteFetch('/api/learning-suite/extra-labs/save', {
@@ -167,6 +169,8 @@ export async function drawExtraFunLabQuestions(
   count = 8
 ): Promise<{
   ok: boolean;
+  drawSessionId: string;
+  drawSessionExpiresAt?: string;
   stageId: string;
   poolTotal: number;
   unseenRemaining: number;
@@ -206,6 +210,8 @@ export async function fetchSprint30Records(): Promise<{
 
 export async function drawSprint30Questions(day: number): Promise<{
   ok: boolean;
+  drawSessionId: string;
+  drawSessionExpiresAt?: string;
   day: number;
   poolTotal: number;
   unseenRemaining: number;
@@ -217,14 +223,55 @@ export async function drawSprint30Questions(day: number): Promise<{
   });
 }
 
+export interface DrawSessionCheckResult {
+  ok: boolean;
+  questionId: string;
+  selectedIndex: number;
+  isCorrect: boolean;
+  correctIndex: number;
+  explanation: string;
+  alreadyAnswered?: boolean;
+}
+
+/** Reveal the key for one question in a server-issued set, after the first
+ *  answer has been recorded server-side. */
+export async function checkDrawSessionAnswer(
+  drawSessionId: string,
+  answer: HomeworkAnswerInput
+): Promise<DrawSessionCheckResult> {
+  return suiteFetch(
+    `/api/learning-suite/draw-sessions/${encodeURIComponent(drawSessionId)}/check`,
+    {
+      method: 'POST',
+      body: JSON.stringify(answer),
+    }
+  );
+}
+
+/** Sprint 30 50/50 lifeline: once per draw session, unanswered questions only. */
+export async function useDrawSessionLifeline(
+  drawSessionId: string,
+  questionId: string
+): Promise<{ ok: boolean; questionId: string; eliminatedIndices: number[]; alreadyUsed?: boolean }> {
+  return suiteFetch(
+    `/api/learning-suite/draw-sessions/${encodeURIComponent(drawSessionId)}/lifeline`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ questionId }),
+    }
+  );
+}
+
 export async function saveSprint30DayRecord(payload: {
   day: number;
-  score: number;
-  total: number;
+  drawSessionId: string;
   elapsedSec: number;
   trapsSpotted: number;
 }): Promise<{
   ok: boolean;
+  score: number;
+  total: number;
+  alreadySaved?: boolean;
   record: Sprint30DayRecord;
   records: Record<string, Sprint30DayRecord>;
 }> {
@@ -260,15 +307,18 @@ export interface HomeworkCheckResponse {
   hint?: string;
   correctIndex?: number;
   explanation?: string;
+  selectedIndex?: number;
+  alreadyAnswered?: boolean;
 }
 
 export async function checkStudentAssignmentAnswer(
   assignmentId: string,
+  drawSessionId: string,
   answer: HomeworkAnswerInput
 ): Promise<HomeworkCheckResponse> {
   return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/check`, {
     method: 'POST',
-    body: JSON.stringify(answer),
+    body: JSON.stringify({ drawSessionId, ...answer }),
   });
 }
 
@@ -276,6 +326,8 @@ export async function fetchStudentAssignmentQuestions(
   assignmentId: string
 ): Promise<{
   ok: boolean;
+  drawSessionId: string;
+  drawSessionExpiresAt?: string;
   targetQuestions: number;
   targetGradeLevel?: AssignmentGradeTarget;
   effectiveGradeLevel?: GradeLevel;
@@ -290,7 +342,7 @@ export async function fetchStudentAssignmentQuestions(
 
 export async function submitStudentAssignment(
   assignmentId: string,
-  payload: { answers: HomeworkAnswerInput[] }
+  payload: { drawSessionId: string; answers: HomeworkAnswerInput[] }
 ): Promise<{
   ok: boolean;
   score: number;
@@ -323,6 +375,7 @@ export async function adminCreateAssignment(payload: {
   rewardCoins: number;
   dueAt: string;
   targetStudentIds: string[];
+  targetGradeLevels?: string[];
   noteTh: string;
 }): Promise<{ ok: boolean; assignment: DailyAssignmentRecord }> {
   return suiteFetch('/api/admin/assignments', {
@@ -339,6 +392,7 @@ export async function adminArchiveAssignment(id: string): Promise<{ ok: boolean 
 
 export interface AutopilotHomeworkConfig {
   enabled: boolean;
+  targetGradeLevels?: string[];
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
@@ -367,6 +421,7 @@ export async function adminFetchAutopilotHomeworkConfig(): Promise<AutopilotHome
 
 export async function adminUpdateAutopilotHomeworkConfig(payload: {
   enabled: boolean;
+  targetGradeLevels?: string[];
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;

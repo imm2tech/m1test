@@ -78,11 +78,13 @@ export default defineConfig(() => {
           // starved request handling (intermittent 502s). These load on
           // demand and are runtime-cached by the browser instead.
           globIgnores: [
-            '**/feature-admin-*.js',
-            '**/feature-game-arena-*.js',
-            '**/feature-parent-*.js',
+            // precache เฉพาะ app shell: chunk โหลดตามต้องการ + runtime cache
+            '**/feature-*.js',
             '**/vendor-firebase-*.js',
             '**/vendor-charts-*.js',
+            '**/question-data-*.js',
+            // รูป Game Arena (WebP) โหลดเมื่อเข้าลานเกม + runtime cache ด้านล่าง
+            '**/src/assets/images/**',
           ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
@@ -109,6 +111,21 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 30,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              // chunk ที่มี hash ในชื่อไฟล์: โหลดครั้งแรกแล้ว cache ใช้ซ้ำ/offline ได้
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'smart-m1-lazy-chunks-v1',
+                expiration: {
+                  maxEntries: 40,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -156,6 +173,17 @@ export default defineConfig(() => {
       },
     ],
     build: {
+      // ไม่ preload chunk โหลดตามต้องการ (แอดมิน/ลานเกม/ผู้ปกครอง/สอบ/Firebase/กราฟ)
+      // นักเรียนโหลดครั้งแรกเฉพาะ app shell จริง ๆ
+      modulePreload: {
+        resolveDependencies: (_filename, deps) =>
+          deps.filter(
+            (dep) =>
+              !/feature-(admin|game-arena|parent|exam)-/.test(dep) &&
+              !dep.includes('vendor-firebase-') &&
+              !dep.includes('vendor-charts-')
+          ),
+      },
       sourcemap: false,
       chunkSizeWarningLimit: 1200,
       rolldownOptions: {

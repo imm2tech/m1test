@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { NextFunction, Request, Response } from 'express';
 import {
   DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
   SECONDARY_ADMIN_PERMISSION_META,
@@ -254,24 +255,74 @@ export function getEffectivePermissionsForPrincipal(
   };
 }
 
-export function checkAdminPermission(
+/**
+ * Authoritative, fail-closed permission check for ADMIN principals.
+ *
+ * Turso is the durable store, so it is read on every check instead of
+ * trusting the local SQLite copy (hydrated once per process and therefore
+ * potentially stale). The local record is still consulted and the most
+ * restrictive result wins: if a restriction was saved locally but its
+ * write-through to Turso failed, the restriction still applies. If the
+ * Turso lookup itself fails, the ADMIN is denied (503) rather than let
+ * through — a restriction must never silently evaporate because the
+ * permission store hiccuped. SUPER_ADMIN always passes; an ADMIN with no
+ * record in either store keeps the legacy all-true defaults.
+ */
+export async function checkAdminPermissionAsync(
   db: DatabaseSync,
   principal: { id: string; role: string },
   permissionKey: SecondaryAdminPermissionKey
-): { allowed: true } | { allowed: false; error: string } {
+): Promise<{ allowed: true } | { allowed: false; status: number; error: string }> {
   if (principal.role === 'SUPER_ADMIN') {
     return { allowed: true };
   }
   if (principal.role !== 'ADMIN') {
-    return { allowed: false, error: 'ต้องมีสิทธิ์ผู้ดูแลระบบเท่านั้น' };
+    return { allowed: false, status: 403, error: 'ต้องมีสิทธิ์ผู้ดูแลระบบเท่านั้น' };
   }
-  const { permissions } = getEffectivePermissionsForPrincipal(db, principal);
-  if (permissions[permissionKey]) {
+  let tursoPerms: SecondaryAdminPermissions | null;
+  try {
+    tursoPerms = await getSecondaryAdminPermissionsFromTurso(principal.id);
+  } catch {
+    return {
+      allowed: false,
+      status: 503,
+      error: 'ไม่สามารถยืนยันสิทธิ์แอดมินรองได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+    };
+  }
+  const localPerms = getSecondaryAdminRecord(db, principal.id)?.permissions ?? null;
+  const denied =
+    (tursoPerms !== null && !tursoPerms[permissionKey]) ||
+    (localPerms !== null && !localPerms[permissionKey]);
+  if (!denied) {
     return { allowed: true };
   }
   const meta = SECONDARY_ADMIN_PERMISSION_META.find((m) => m.key === permissionKey);
   return {
     allowed: false,
+    status: 403,
     error: `บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "${meta?.labelTh ?? permissionKey}" จากแอดมินหลัก`,
+  };
+}
+
+/**
+ * Express middleware factory enforcing one secondary-admin permission.
+ * Mount AFTER the router's own authentication + admin-role guard;
+ * `getPrincipal` extracts that router's principal shape from the request.
+ */
+export function requireSecondaryPermission<Req extends Request>(
+  db: DatabaseSync,
+  permissionKey: SecondaryAdminPermissionKey,
+  getPrincipal: (req: Req) => { id: string; role: string } | undefined
+) {
+  return async (req: Req, res: Response, next: NextFunction) => {
+    const principal = getPrincipal(req);
+    if (!principal) {
+      return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อน' });
+    }
+    const check = await checkAdminPermissionAsync(db, principal, permissionKey);
+    if (!check.allowed) {
+      return res.status(check.status).json({ error: check.error });
+    }
+    return next();
   };
 }

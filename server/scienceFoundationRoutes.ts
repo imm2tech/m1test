@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { requireSecondaryPermission } from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -36,6 +38,13 @@ import {
 } from '../src/lib/funLabQuestionExpander.ts';
 import { resolveFunLabGradeLevel } from './funLabGradeResolver.ts';
 import { checkFunLabSubmitIntegrity } from './funLabIntegrity.ts';
+import { serverErrorMessage } from './publicError.ts';
+import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import {
+  checkFunLabStageAnswer,
+  createFunLabStageSession,
+  scoreFunLabStageSession,
+} from './funLabStageSessions.ts';
 
 interface ScienceReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -127,6 +136,7 @@ function getScienceFoundationFromLegacyDb(
               passed: true,
               challengesCleared: Math.max(3, Number(entry.challengesCleared) || 3),
               passedAt: typeof entry.passedAt === 'string' ? entry.passedAt.slice(0, 64) : '',
+              lastDailyPassedDate: '',
             };
           }
         }
@@ -246,6 +256,8 @@ export function createScienceFoundationRouter(
   options: ScienceFoundationRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: ScienceReq) => req.verifiedPrincipal);
   const resolveFirebasePrincipal =
     options.firebasePrincipalResolver ??
     ((token: string, opts?: { bypassCache?: boolean }) =>
@@ -398,6 +410,7 @@ export function createScienceFoundationRouter(
       unitId: labId,
       unitTitleTh: labMeta.titleTh,
       integrity: (body as { integrity?: unknown }).integrity,
+      role: p.role,
     });
     if (labIntegrityVerdict.cancel) {
       return res.status(409).json({
@@ -419,6 +432,7 @@ export function createScienceFoundationRouter(
               passed: true,
               challengesCleared: Math.max(current.labs[labId].challengesCleared, challengesCleared),
               passedAt: current.labs[labId].passedAt || nowIso,
+            lastDailyPassedDate: getBangkokDateKey(),
             },
           },
         };
@@ -477,11 +491,60 @@ export function createScienceFoundationRouter(
         });
       } catch (err) {
         return res.status(500).json({
-          error: err instanceof Error ? err.message : 'บันทึกผลการทดลองวิทยาศาสตร์ไม่สำเร็จ',
+          error: serverErrorMessage(err, 'บันทึกผลการทดลองวิทยาศาสตร์ไม่สำเร็จ'),
         });
       }
     }
   );
+
+
+  // ชุดข้อที่เซิร์ฟเวอร์ออกให้: ข้อประจำด่าน + ข้อจริงจากคลังหลัก (ไม่มีเฉลยใน payload)
+  router.post('/science-foundation/stage-draw', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as { stageId?: string; questionCount?: number; gradeLevel?: string };
+    const stageId = String(body.stageId || '').trim() as ScienceQuestStageId;
+    if (!SCIENCE_QUEST_STAGE_IDS.includes(stageId)) {
+      return res.status(400).json({ error: 'Invalid science quest stage ID' });
+    }
+    try {
+      const gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
+      const draw = createFunLabStageSession(db, {
+        userId: p.id,
+        subject: 'science',
+        stageId,
+        count: body.questionCount,
+        gradeLevel,
+      });
+      return res.json({ ok: true, stageId, ...draw });
+    } catch (err) {
+      return res.status(500).json({ error: serverErrorMessage(err, 'สร้างชุดข้อวิทยาศาสตร์ไม่สำเร็จ') });
+    }
+  });
+
+  // ตรวจทีละข้อฝั่งเซิร์ฟเวอร์: ผิดครั้งแรกยังไม่เฉลย (ลองใหม่ได้ 1 ครั้ง) ครั้งสุดท้ายจึงเปิดเฉลย
+  router.post('/science-foundation/stage-check', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as {
+      stageId?: string;
+      drawSessionId?: string;
+      questionId?: string;
+      selectedIndex?: number;
+    };
+    const stageId = String(body.stageId || '').trim() as ScienceQuestStageId;
+    if (!SCIENCE_QUEST_STAGE_IDS.includes(stageId)) {
+      return res.status(400).json({ error: 'Invalid science quest stage ID' });
+    }
+    const result = checkFunLabStageAnswer(db, {
+      userId: p.id,
+      subject: 'science',
+      stageId,
+      sessionId: body.drawSessionId,
+      questionId: body.questionId,
+      selectedIndex: body.selectedIndex,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    return res.json(result);
+  });
 
   router.post(
     '/science-foundation/stage-complete',
@@ -495,6 +558,7 @@ export function createScienceFoundationRouter(
         hintsUsed?: number;
         questionCount?: number;
         sessionSeed?: number;
+      drawSessionId?: string;
         gradeLevel?: string;
       };
       const stageId = String(body.stageId || '').trim() as ScienceQuestStageId;
@@ -510,6 +574,7 @@ export function createScienceFoundationRouter(
       unitId: stageId,
       unitTitleTh: stageMeta.titleTh,
       integrity: (body as { integrity?: unknown }).integrity,
+      role: p.role,
     });
     if (stageIntegrityVerdict.cancel) {
       return res.status(409).json({
@@ -523,8 +588,32 @@ export function createScienceFoundationRouter(
       const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
       const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
-      // ชั้นจริงตัดสินฝั่งเซิร์ฟเวอร์: ป.4 ตรวจด้วยชุดข้อระดับ ป.4 ชุดเดียวกับที่เด็กเห็น
-      const gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
+    // ชุดใหม่: คะแนนจาก session ที่เซิร์ฟเวอร์ออกให้เท่านั้น (ข้อจากคลังหลักรวมอยู่ด้วย)
+    // ชุดเก่า (client รุ่นก่อน): ตรวจแบบ deterministic เดิมเฉพาะชุดไม่เกิน 10 ข้อ
+    let gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
+    let correctCount = 0;
+    let totalQuestions = 0;
+    let passMinCorrect = 0;
+    let questionResults: Record<string, boolean> = {};
+    if (body.drawSessionId) {
+      const scored = scoreFunLabStageSession(db, {
+        userId: p.id,
+        subject: 'science',
+        stageId,
+        sessionId: body.drawSessionId,
+      });
+      if (!scored.ok) return res.status(scored.status).json({ error: scored.error });
+      correctCount = scored.score.correctCount;
+      totalQuestions = scored.score.totalQuestions;
+      passMinCorrect = scored.score.passMinCorrect;
+      questionResults = scored.score.questionResults;
+      gradeLevel = scored.score.gradeLevel;
+    } else {
+      if (normalizeFunLabQuestionCount(body.questionCount) > 10) {
+        return res.status(400).json({
+          error: 'ชุดข้อมากกว่า 10 ข้อต้องเริ่มจากชุดที่เซิร์ฟเวอร์ออกให้ กรุณารีเฟรชหน้าเว็บแล้วเริ่มด่านใหม่',
+        });
+      }
       const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
       const activeQuestions =
         useExpanded || gradeLevel === 'P4'
@@ -535,23 +624,19 @@ export function createScienceFoundationRouter(
               gradeLevel
             )
           : stageMeta.questions;
-      const passMinCorrect =
+      passMinCorrect =
         useExpanded || gradeLevel === 'P4'
           ? computeFunLabPassMinCorrect(activeQuestions.length)
           : stageMeta.passMinCorrect;
-
-      // Server-authoritative grading against deterministic canonical curriculum answer key
-      let correctCount = 0;
-      const questionResults: Record<string, boolean> = {};
       for (const q of activeQuestions) {
         const submitted = Number(rawAnswers[q.id]);
         const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
         questionResults[q.id] = isCorrect;
         if (isCorrect) correctCount += 1;
       }
-
-      const totalQuestions = activeQuestions.length;
-      const passedNow = correctCount >= passMinCorrect;
+      totalQuestions = activeQuestions.length;
+    }
+    const passedNow = correctCount >= passMinCorrect;
       const nowIso = new Date().toISOString();
       try {
         const current = await getScienceFoundationProgress(db, p.id);
@@ -577,6 +662,7 @@ export function createScienceFoundationRouter(
               attempts: Math.min(999, prevStage.attempts + 1),
               hintsUsedTotal: Math.min(9999, prevStage.hintsUsedTotal + hintsUsed),
               passedAt: prevStage.passedAt || (passedNow ? nowIso : ''),
+            lastDailyPassedDate: passedNow ? getBangkokDateKey() : prevStage.lastDailyPassedDate,
             },
           },
         };
@@ -644,7 +730,7 @@ export function createScienceFoundationRouter(
         });
       } catch (err) {
         return res.status(500).json({
-          error: err instanceof Error ? err.message : 'ตรวจและบันทึกผลด่านวิทยาศาสตร์ไม่สำเร็จ',
+          error: serverErrorMessage(err, 'ตรวจและบันทึกผลด่านวิทยาศาสตร์ไม่สำเร็จ'),
         });
       }
     }
@@ -655,7 +741,7 @@ export function createScienceFoundationRouter(
   router.get(
     '/admin/science-foundation/overview',
     requireVerifiedUser,
-    requireAdmin,
+    requireAdmin, requirePerm('canManageLiveControl'),
     async (_req: ScienceReq, res) => {
       const rows = await listFunLabProgressRows('science');
       const progressByUid: Record<string, UserScienceFoundationProgress> = {};
@@ -677,7 +763,7 @@ export function createScienceFoundationRouter(
     '/admin/science-foundation/:targetUid/action',
     requireCsrfHeader,
     requireVerifiedUser,
-    requireAdmin,
+    requireAdmin, requirePerm('canManageLiveControl'),
     async (req: ScienceReq, res) => {
       const actor = req.verifiedPrincipal!;
       const targetUid = sanitizeText(String(req.params.targetUid || ''), 128);

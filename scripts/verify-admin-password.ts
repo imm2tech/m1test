@@ -19,7 +19,7 @@ import {
   SelfPasswordPanel,
 } from '../src/components/AdminPasswordModals.tsx';
 
-function seedUser(
+async function seedUser(
   db: ReturnType<typeof getAuthDatabase>,
   opts: {
     id: string;
@@ -32,7 +32,7 @@ function seedUser(
   }
 ) {
   const now = new Date().toISOString();
-  const { hash, salt } = hashPassword(opts.password);
+  const { hash, salt } = await hashPassword(opts.password);
   db.prepare(
     `INSERT INTO users (
       id, username, email, display_name, role, status, auth_provider,
@@ -114,7 +114,7 @@ async function run() {
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    seedUser(db, {
+    await seedUser(db, {
       id: 'usr_super_1',
       username: 'superadmin1',
       email: 'super1@example.com',
@@ -122,7 +122,7 @@ async function run() {
       role: 'SUPER_ADMIN',
       password: 'SuperInit#2026',
     });
-    seedUser(db, {
+    await seedUser(db, {
       id: 'usr_admin_1',
       username: 'admin1',
       email: 'admin1@example.com',
@@ -130,7 +130,7 @@ async function run() {
       role: 'ADMIN',
       password: 'AdminInit#2026',
     });
-    seedUser(db, {
+    await seedUser(db, {
       id: 'usr_admin_2',
       username: 'admin2',
       email: 'admin2@example.com',
@@ -138,7 +138,7 @@ async function run() {
       role: 'ADMIN',
       password: 'AdminTwo#2026',
     });
-    seedUser(db, {
+    await seedUser(db, {
       id: 'usr_student_1',
       username: 'student1',
       email: 'student1@example.com',
@@ -149,15 +149,15 @@ async function run() {
 
     const superLogin = await login(baseUrl, 'superadmin1', 'SuperInit#2026');
     assert.equal(superLogin.status, 200);
-    const superToken = String(superLogin.data.sessionToken);
+    const superToken = String(superLogin.data.token);
 
     const adminLogin = await login(baseUrl, 'admin1', 'AdminInit#2026');
     assert.equal(adminLogin.status, 200);
-    const adminToken = String(adminLogin.data.sessionToken);
+    const adminToken = String(adminLogin.data.token);
 
     const studentLogin = await login(baseUrl, 'student1', 'StudentOld#2026');
     assert.equal(studentLogin.status, 200);
-    const studentToken = String(studentLogin.data.sessionToken);
+    const studentToken = String(studentLogin.data.token);
 
     // 1. Unauthenticated and non-admin requests blocked
     await check('Unauthenticated & STUDENT blocked on POST /api/admin/users and PATCH password', async () => {
@@ -355,7 +355,7 @@ async function run() {
       // SUPER_ADMIN updates ADMIN 2 password and revokes ADMIN 2 session
       const admin2Login = await login(baseUrl, 'admin2', 'AdminTwo#2026');
       assert.equal(admin2Login.status, 200);
-      const admin2Token = String(admin2Login.data.sessionToken);
+      const admin2Token = String(admin2Login.data.token);
 
       const superPatch = await apiJson(baseUrl, 'PATCH', '/api/admin/users/usr_admin_2/password', {
         token: superToken,

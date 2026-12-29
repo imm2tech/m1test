@@ -52,6 +52,8 @@ export interface PrintableExamRequest {
   count: number;
   includeAnswerKey: boolean;
   questionIds?: string[];
+  /** Parent only: linked student the answer key is for. */
+  studentId?: string;
 }
 
 export async function generatePrintableExamSheet(

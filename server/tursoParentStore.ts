@@ -52,11 +52,23 @@ export async function createStudentInviteCode(
   for (let i = 0; i < 8; i += 1) code += alphabet[crypto.randomInt(alphabet.length)];
   const inviteId = newId('invite');
   const expiresAt = new Date(Date.now() + INVITE_TTL_MINUTES * 60_000).toISOString();
-  await db.execute({
-    sql: `INSERT INTO parent_invites (code_hash, student_uid, created_by_uid, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)`,
-    args: [sha256Hex(code), actor.id, actor.id, expiresAt, nowIso()],
-  });
+  // Only the newest code stays valid: revoke every still-unused code
+  // for this student in the same batch, so old codes a student shared
+  // (or an attacker harvested) cannot be redeemed later.
+  await db.batch(
+    [
+      {
+        sql: 'DELETE FROM parent_invites WHERE student_uid = ? AND used_at IS NULL',
+        args: [actor.id],
+      },
+      {
+        sql: `INSERT INTO parent_invites (code_hash, student_uid, created_by_uid, expires_at, created_at)
+              VALUES (?, ?, ?, ?, ?)`,
+        args: [sha256Hex(code), actor.id, actor.id, expiresAt, nowIso()],
+      },
+    ],
+    'write'
+  );
   await writeAudit(db, actor, 'PARENT_INVITE_CREATE', inviteId, 'Created parent invite code');
   return { inviteId, code, expiresAt, ttlMinutes: INVITE_TTL_MINUTES };
 }
@@ -127,24 +139,39 @@ export async function linkParentWithCode(
 
   const linkId = newId('link');
   const ts = nowIso();
-  await db.batch(
-    [
-      {
-        sql: `INSERT INTO parent_links
-              (link_id, parent_uid, parent_name, parent_email, student_uid, student_name, student_username, status, linked_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
-        args: [
-          linkId, actor.id, actor.displayName, actor.email,
-          student.id, student.displayName, student.username, ts, ts,
-        ],
-      },
-      {
-        sql: 'UPDATE parent_invites SET used_by_uid = ?, used_at = ? WHERE code_hash = ?',
-        args: [actor.id, ts, sha256Hex(code)],
-      },
-    ],
-    'write'
-  );
+  // Claim the code and create the link in one transaction. The claim
+  // is conditional (used_at IS NULL, not expired) and its row count is
+  // checked, so two parents redeeming the same code concurrently
+  // cannot both succeed — the loser rolls back with no link created.
+  const tx = await db.transaction('write');
+  try {
+    const claim = await tx.execute({
+      sql: `UPDATE parent_invites SET used_by_uid = ?, used_at = ?
+            WHERE code_hash = ? AND used_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)`,
+      args: [actor.id, ts, sha256Hex(code), ts],
+    });
+    if (Number(claim.rowsAffected || 0) === 0) {
+      throw new Error('ไม่พบรหัสเชิญนี้ หรือรหัสถูกใช้ไปแล้ว');
+    }
+    await tx.execute({
+      sql: `INSERT INTO parent_links
+            (link_id, parent_uid, parent_name, parent_email, student_uid, student_name, student_username, status, linked_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+      args: [
+        linkId, actor.id, actor.displayName, actor.email,
+        student.id, student.displayName, student.username, ts, ts,
+      ],
+    });
+    await tx.commit();
+  } catch (err) {
+    try {
+      await tx.rollback();
+    } catch {
+      // transaction already closed
+    }
+    throw err;
+  }
   await writeAudit(db, actor, 'PARENT_LINK_CREATE', linkId, `Linked to student ${student.username}`);
   return {
     ok: true,
@@ -321,7 +348,7 @@ export async function deleteMyAccount(
   });
   const hash = cred.rows[0]?.password_hash;
   if (hash) {
-    const ok = verifyPassword(
+    const ok = await verifyPassword(
       String(payload.password || ''),
       String(hash),
       String(cred.rows[0].password_salt || '')

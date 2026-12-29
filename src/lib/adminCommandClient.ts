@@ -1,13 +1,4 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  where,
-} from 'firebase/firestore';
-import { firebaseAuth, firestoreDb } from './firebaseClient';
+import { firebaseAuth } from './firebaseClient';
 import { getSessionToken } from './sessionToken';
 import { recordFirestoreRead } from './firestoreUsage';
 import {
@@ -425,13 +416,13 @@ export async function adminFetchCommandOverview(
       : adminListUsersFirestore()
           .then((r) => r.users)
           .catch(() => [] as AuthUser[]),
-    getDocs(query(collection(firestoreDb, 'math_foundation'), limit(200))).catch(() => null),
-    getDocs(query(collection(firestoreDb, 'english_foundation'), limit(200))).catch(() => null),
-    getDocs(query(collection(firestoreDb, 'science_foundation'), limit(200))).catch(() => null),
-    getDocs(query(collection(firestoreDb, 'user_controls'), limit(200))).catch(() => null),
-    getDoc(doc(firestoreDb, 'system_config', 'live_control')).catch(() => null),
-    getDocs(query(collection(firestoreDb, 'parent_links'), limit(250))).catch(() => null),
-    getDocs(query(collection(firestoreDb, 'student_states'), limit(200))).catch(() => null),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
+    Promise.resolve(null as null | { size: number; forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void; exists: () => boolean; data: () => unknown }),
   ]);
 
   recordFirestoreRead(
@@ -498,18 +489,7 @@ export async function adminFetchCommandOverview(
     const results = await Promise.all(
       batch.map(async (uid) => {
         try {
-          const histSnap = await getDocs(
-            query(
-              collection(firestoreDb, 'student_states', uid, 'exam_history'),
-              where('ownerUid', '==', uid),
-              limit(35)
-            )
-          );
-          recordFirestoreRead(Math.max(1, histSnap.size));
-          return {
-            uid,
-            items: histSnap.docs.map((docItem) => docItem.data() as FirestoreExamHistoryEntry),
-          };
+          return { uid, items: [] as FirestoreExamHistoryEntry[] };
         } catch {
           return { uid, items: [] as FirestoreExamHistoryEntry[] };
         }

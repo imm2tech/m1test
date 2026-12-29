@@ -50,6 +50,8 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'user_controls' },
   // Learning progress
   { table: 'user_learning_suite' },
+  { table: 'learning_draw_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
+  { table: 'funlab_stage_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
   { table: 'student_seen_questions', orderBy: 'last_seen_at DESC', maxRows: 50000 },
   // Activity monitor (screenshots are large: keep the latest 100 rows total)
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },

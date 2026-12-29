@@ -94,6 +94,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [startingId, setStartingId] = useState<string | null>(null);
+  const [drawSessionId, setDrawSessionId] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [resultBanner, setResultBanner] = useState<{
@@ -125,6 +126,11 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
       // returns exactly targetQuestions or an explicit error. A locally
       // invented/repeated fallback set must never earn homework coins.
       const res = await fetchStudentAssignmentQuestions(hw.id);
+      if (!res.drawSessionId) {
+        setStartError('เซิร์ฟเวอร์ยังไม่ออกชุดการบ้านให้ กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
+      setDrawSessionId(res.drawSessionId);
       const built: HomeworkQuizQuestion[] = (res.questions || []).map((q) => ({
         id: q.id,
         subject: q.subject,
@@ -163,11 +169,11 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 
   const handleCheck = async () => {
     const q = questions[qIdx];
-    if (!q || !activeHomework || selectedChoice === null || checked || checking) return;
+    if (!q || !activeHomework || !drawSessionId || selectedChoice === null || checked || checking) return;
     setChecking(true);
     setSubmitError(null);
     try {
-      const res = await checkStudentAssignmentAnswer(activeHomework.id, {
+      const res = await checkStudentAssignmentAnswer(activeHomework.id, drawSessionId, {
         questionId: q.id,
         selectedIndex: selectedChoice,
       });
@@ -187,6 +193,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
       }
 
       setRetryFeedback(null);
+      setSelectedChoice(res.selectedIndex ?? selectedChoice);
       setRevealed({
         correctIndex: typeof res.correctIndex === 'number' ? res.correctIndex : -1,
         explanation: res.explanation || '',
@@ -213,7 +220,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   };
 
   const handleNextOrSubmit = async () => {
-    if (!activeHomework) return;
+    if (!activeHomework || !drawSessionId) return;
     if (qIdx < questions.length - 1) {
       setQIdx((i) => i + 1);
       resetQuestionTurnState();
@@ -223,7 +230,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const res = await submitStudentAssignment(activeHomework.id, { answers });
+      const res = await submitStudentAssignment(activeHomework.id, { drawSessionId, answers });
       if (res.coinsAwarded > 0) {
         try {
           const cur = loadArenaProfile(userId);

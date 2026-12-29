@@ -103,6 +103,8 @@ export interface DailyAssignmentRecord {
   rewardCoins: number;
   dueAt: string; // ISO or YYYY-MM-DDTHH:mm
   targetStudentIds: string[]; // empty array = all active students matching targetGradeLevel
+  /** ชั้นเป้าหมายหลายชั้น (autopilot/ข้อมูลเดิม) รายชื่อผู้รับถูกคัดตามชั้นจริงตอนสร้าง */
+  targetGradeLevels?: string[];
   noteTh: string;
   active: boolean;
   createdByUid: string;

@@ -1161,6 +1161,8 @@ export interface MathLabProgressEntry {
   passed: boolean;
   challengesCleared: number;
   passedAt: string;
+  /** วันที่ (Asia/Bangkok YYYY-MM-DD) ที่ทำผ่านล่าสุด ใช้รีเซ็ตภารกิจรายวันโดยไม่แตะปลดล็อกถาวร */
+  lastDailyPassedDate: string;
 }
 
 export interface MathStageProgressEntry {
@@ -1170,6 +1172,8 @@ export interface MathStageProgressEntry {
   attempts: number;
   hintsUsedTotal: number;
   passedAt: string;
+  /** วันที่ (Asia/Bangkok YYYY-MM-DD) ที่ทำผ่านล่าสุด ใช้รีเซ็ตภารกิจรายวันโดยไม่แตะปลดล็อกถาวร */
+  lastDailyPassedDate: string;
 }
 
 export interface UserMathFoundationProgress {
@@ -1207,21 +1211,21 @@ export function createDefaultMathFoundationProgress(uid: string): UserMathFounda
   return {
     uid,
     labs: {
-      balance_scale: { passed: false, challengesCleared: 0, passedAt: '' },
-      pizza_fraction: { passed: false, challengesCleared: 0, passedAt: '' },
-      geometry_grid: { passed: false, challengesCleared: 0, passedAt: '' },
+      balance_scale: { passed: false, challengesCleared: 0, passedAt: '', lastDailyPassedDate: '' },
+      pizza_fraction: { passed: false, challengesCleared: 0, passedAt: '', lastDailyPassedDate: '' },
+      geometry_grid: { passed: false, challengesCleared: 0, passedAt: '', lastDailyPassedDate: '' },
     },
     stages: {
-      stage_1: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_2: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_3: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_4: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_5: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_6: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_7: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_8: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_9: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
-      stage_10: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '' },
+      stage_1: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_2: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_3: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_4: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_5: { passed: false, bestScore: 0, totalQuestions: 5, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_6: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_7: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_8: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_9: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
+      stage_10: { passed: false, bestScore: 0, totalQuestions: 10, attempts: 0, hintsUsedTotal: 0, passedAt: '', lastDailyPassedDate: '' },
     },
     completed: false,
     completedAt: '',
@@ -1244,6 +1248,20 @@ function clampNonNegInt(v: unknown, max: number): number {
   return Math.max(0, Math.min(max, Math.floor(n)));
 }
 
+/** วันที่ผ่านล่าสุดแบบรายวัน: ข้อมูลเก่าไม่มี field นี้ ให้อนุมานจาก passedAt (เวลาไทย) */
+function normalizeDailyPassedDate(raw: unknown, passedAtRaw: unknown): string {
+  const direct = safeStr(raw, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
+  const passedAt = safeStr(passedAtRaw, 64);
+  const t = Date.parse(passedAt);
+  if (!Number.isFinite(t)) return '';
+  const shifted = new Date(t + 7 * 60 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function normalizeMathFoundationProgress(
   uid: string,
   raw: unknown
@@ -1260,8 +1278,9 @@ export function normalizeMathFoundationProgress(
       const e = entry as Record<string, unknown>;
       base.labs[labId] = {
         passed: Boolean(e.passed),
-        challengesCleared: clampNonNegInt(e.challengesCleared, 20),
+        challengesCleared: clampNonNegInt(e.challengesCleared, 50),
         passedAt: safeStr(e.passedAt, 64),
+        lastDailyPassedDate: normalizeDailyPassedDate(e.lastDailyPassedDate, e.passedAt),
       };
     }
   }
@@ -1270,15 +1289,16 @@ export function normalizeMathFoundationProgress(
     const entry = rawStages[stageId];
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const e = entry as Record<string, unknown>;
-      const rawTotal = clampNonNegInt(e.totalQuestions, 40);
+      const rawTotal = clampNonNegInt(e.totalQuestions, 50);
       const totalQuestions = rawTotal >= 5 ? rawTotal : 5;
       base.stages[stageId] = {
         passed: Boolean(e.passed),
-        bestScore: Math.min(totalQuestions, clampNonNegInt(e.bestScore, 40)),
+        bestScore: Math.min(totalQuestions, clampNonNegInt(e.bestScore, 50)),
         totalQuestions,
         attempts: clampNonNegInt(e.attempts, 999),
         hintsUsedTotal: clampNonNegInt(e.hintsUsedTotal, 9999),
         passedAt: safeStr(e.passedAt, 64),
+        lastDailyPassedDate: normalizeDailyPassedDate(e.lastDailyPassedDate, e.passedAt),
       };
     }
   }

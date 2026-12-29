@@ -83,7 +83,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // Login form
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(true);
+  // Remember-me is opt-in: unchecked by default so a shared/family
+  // computer does not silently keep a 30-day session.
+  const [rememberMe, setRememberMe] = useState(false);
 
   // Register form (strictly STUDENT or PARENT — ADMIN/SUPER_ADMIN cannot self-register)
   const [regRole, setRegRole] = useState<'STUDENT' | 'PARENT'>('STUDENT');

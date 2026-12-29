@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { createClient } from '@libsql/client';
 import type { Client } from '@libsql/client';
 
@@ -19,6 +21,11 @@ export function getTursoClient(): Client {
     client = createClient(authToken ? { url, authToken } : { url });
   } else {
     const localPath = (process.env.TURSO_LOCAL_PATH || 'data/turso-local.db').trim();
+    if (localPath !== ':memory:') {
+      // First local run has no data/ directory yet; libSQL cannot create
+      // the file (or its parent) by itself.
+      fs.mkdirSync(path.dirname(path.resolve(process.cwd(), localPath)), { recursive: true });
+    }
     client = createClient({ url: `file:${localPath}` });
   }
   return client;
@@ -157,6 +164,7 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     reward_coins INTEGER NOT NULL DEFAULT 40,
     due_at TEXT NOT NULL DEFAULT '',
     target_student_ids_json TEXT NOT NULL DEFAULT '[]',
+    target_grade_levels_json TEXT NOT NULL DEFAULT '[]',
     note_th TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
     created_by_uid TEXT NOT NULL,
@@ -270,6 +278,17 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     used_at TEXT,
     created_at TEXT
   )`,
+  // Durable rate-limit buckets (server/rateLimiter.ts). bucket_key is a
+  // SHA-256 of the logical bucket name, so no raw IP / username / uid is
+  // stored. Timestamps are epoch milliseconds.
+  `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    bucket_key TEXT PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_updated ON auth_rate_limits(updated_at)`,
 ];
 
 /** Idempotent schema creation; safe to call on every server start. */
@@ -293,6 +312,7 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
           'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
           "ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL'",
           'ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2',
+          "ALTER TABLE daily_assignments ADD COLUMN target_grade_levels_json TEXT NOT NULL DEFAULT '[]'",
         ].map(async (sql) => {
           try {
             await db.execute(sql);

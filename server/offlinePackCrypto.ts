@@ -3,7 +3,10 @@ import type { Question } from '../src/types/exam.ts';
 
 export const OFFLINE_VAULT_ALG = 'PBKDF2-SHA256+AES-256-CTR+HMAC-SHA256' as const;
 export const OFFLINE_VAULT_KDF = 'PBKDF2-SHA256' as const;
-export const OFFLINE_VAULT_ITERATIONS = 100_000;
+// OWASP-recommended PBKDF2-HMAC-SHA256 work factor for new bundles.
+// The iteration count travels inside each bundle, so older bundles
+// (100_000) keep opening with their recorded count.
+export const OFFLINE_VAULT_ITERATIONS = 600_000;
 const MAC_DOMAIN_PREFIX = 'SMARTM1-OFFLINE-VAULT-V1|';
 
 export interface OfflineAnswerKeyEntry {
@@ -66,16 +69,16 @@ export function sanitizePinHint(rawHint: unknown): string | undefined {
  *  1) Sanitized client-safe questions with ZERO plaintext answers/explanations/hints
  *  2) AES-256-CTR + HMAC-SHA256 authenticated encrypted answer vault keyed via PBKDF2-SHA256(pin, salt)
  */
-export function encryptOfflineAnswerVaultServer(params: {
+export async function encryptOfflineAnswerVaultServer(params: {
   questions: Question[];
   pin: string;
   pinHint?: string;
   lockedBy: string;
   lockedByRole: string;
-}): {
+}): Promise<{
   sanitizedQuestions: SanitizedOfflineQuestion[];
   encryptedAnswerVault: EncryptedAnswerVault;
-} {
+}> {
   const answerMap: OfflineAnswerKeyMap = {};
   const sanitizedQuestions: SanitizedOfflineQuestion[] = params.questions.map((q) => {
     const rawCorrect = Number(q.correctIndex);
@@ -110,13 +113,18 @@ export function encryptOfflineAnswerVaultServer(params: {
 
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(16);
-  const derived = crypto.pbkdf2Sync(
-    Buffer.from(params.pin, 'utf8'),
-    salt,
-    OFFLINE_VAULT_ITERATIONS,
-    64,
-    'sha256'
-  );
+  // Async PBKDF2: 600k iterations must not block the event loop
+  // while a bundle is being built.
+  const derived = await new Promise<Buffer>((resolve, reject) => {
+    crypto.pbkdf2(
+      Buffer.from(params.pin, 'utf8'),
+      salt,
+      OFFLINE_VAULT_ITERATIONS,
+      64,
+      'sha256',
+      (err, key) => (err ? reject(err) : resolve(key))
+    );
+  });
   const encKey = derived.subarray(0, 32);
   const macKey = derived.subarray(32, 64);
 

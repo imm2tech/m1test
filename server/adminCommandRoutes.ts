@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { requireSecondaryPermission } from './secondaryAdminService.ts';
+import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -12,6 +14,7 @@ import {
   normalizeMathFoundationProgress,
 } from '../src/lib/mathFunLabTypes.ts';
 import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
+import { serverErrorMessage } from './publicError.ts';
 import {
   getGlobalLiveControlFromDb,
   getUserControlFromDb,
@@ -616,6 +619,8 @@ export function createAdminCommandRouter(
   options: AdminCommandRouterOptions
 ): Router {
   const router = express.Router();
+  const requirePerm = (key: SecondaryAdminPermissionKey) =>
+    requireSecondaryPermission(db, key, (req: AdminCmdReq) => req.verifiedPrincipal);
   const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
   const resolveFbPrincipal = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
 
@@ -725,13 +730,13 @@ export function createAdminCommandRouter(
   };
 
   // GET /api/admin/command/overview
-  router.get('/admin/command/overview', requireVerifiedAdmin, async (req: AdminCmdReq, res: Response) => {
+  router.get('/admin/command/overview', requireVerifiedAdmin, requirePerm('canManageUsers'), async (req: AdminCmdReq, res: Response) => {
     try {
       const snapshot = await computeCohortSnapshot(db, req.authSessionId);
       return res.json(snapshot);
     } catch (err) {
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถโหลดภาพรวมผู้ดูแลระบบได้',
+        error: serverErrorMessage(err, 'ไม่สามารถโหลดภาพรวมผู้ดูแลระบบได้'),
       });
     }
   });
@@ -740,7 +745,7 @@ export function createAdminCommandRouter(
   router.post(
     '/admin/command/grant-coins',
     requireCsrfHeader,
-    requireVerifiedAdmin,
+    requireVerifiedAdmin, requirePerm('canManageGovernance'),
     (req: AdminCmdReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
@@ -889,7 +894,7 @@ export function createAdminCommandRouter(
           // ignore
         }
         return res.status(500).json({
-          error: err instanceof Error ? err.message : 'มอบเหรียญรางวัลไม่สำเร็จ',
+          error: serverErrorMessage(err, 'มอบเหรียญรางวัลไม่สำเร็จ'),
         });
       }
 
@@ -917,7 +922,7 @@ export function createAdminCommandRouter(
   router.post(
     '/admin/command/batch-approve',
     requireCsrfHeader,
-    requireVerifiedAdmin,
+    requireVerifiedAdmin, requirePerm('canManageUsers'),
     (req: AdminCmdReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as { userIds?: unknown };
@@ -969,7 +974,7 @@ export function createAdminCommandRouter(
           // ignore
         }
         return res.status(500).json({
-          error: err instanceof Error ? err.message : 'อนุมัติบัญชีแบบกลุ่มไม่สำเร็จ',
+          error: serverErrorMessage(err, 'อนุมัติบัญชีแบบกลุ่มไม่สำเร็จ'),
         });
       }
 
@@ -995,7 +1000,7 @@ export function createAdminCommandRouter(
   router.post(
     '/admin/command/parent-link',
     requireCsrfHeader,
-    requireVerifiedAdmin,
+    requireVerifiedAdmin, requirePerm('canManageUsers'),
     (req: AdminCmdReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as { parentId?: unknown; studentId?: unknown };
@@ -1076,7 +1081,7 @@ export function createAdminCommandRouter(
   router.post(
     '/admin/command/revoke-session',
     requireCsrfHeader,
-    requireVerifiedAdmin,
+    requireVerifiedAdmin, requirePerm('canManageUsers'),
     (req: AdminCmdReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as { sessionId?: unknown; targetUserId?: unknown };
@@ -1159,7 +1164,7 @@ export function createAdminCommandRouter(
   );
 
   // GET /api/admin/command/export-csv
-  router.get('/admin/command/export-csv', requireVerifiedAdmin, async (req: AdminCmdReq, res: Response) => {
+  router.get('/admin/command/export-csv', requireVerifiedAdmin, requirePerm('canManageUsers'), async (req: AdminCmdReq, res: Response) => {
     try {
       const snapshot = await computeCohortSnapshot(db, req.authSessionId);
       const headers = [
@@ -1223,7 +1228,7 @@ export function createAdminCommandRouter(
       return res.send('\uFEFF' + lines.join('\r\n'));
     } catch (err) {
       return res.status(500).json({
-        error: err instanceof Error ? err.message : 'ไม่สามารถส่งออกรายงาน CSV ได้',
+        error: serverErrorMessage(err, 'ไม่สามารถส่งออกรายงาน CSV ได้'),
       });
     }
   });

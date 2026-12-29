@@ -50,13 +50,17 @@ import { MathText } from '../components/MathText';
 import {
   DEFAULT_FUN_LAB_QUESTION_COUNT,
   FUN_LAB_QUESTION_COUNT_OPTIONS,
-  buildScienceStageQuestions,
   computeFunLabPassMinCorrect,
   getFunLabP4StageTitle,
   normalizeFunLabGradeLevel,
-  normalizeFunLabSessionSeed,
 } from '../lib/funLabQuestionExpander';
 import type { FunLabQuestionCount } from '../lib/funLabQuestionExpander';
+import {
+  checkFunLabStageAnswer,
+  drawFunLabStage,
+} from '../lib/funLabStageClient';
+import type { PublicFunLabStageQuestion } from '../lib/funLabStageClient';
+import { getBangkokDateKey } from '../lib/dateUtils';
 import {
   FunLabIntegrityAlert,
   FunLabIntegrityCancelledPanel,
@@ -120,7 +124,13 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   const [activeQuestionCount, setActiveQuestionCount] = useState<FunLabQuestionCount>(
     DEFAULT_FUN_LAB_QUESTION_COUNT
   );
-  const [stageSessionSeed, setStageSessionSeed] = useState<number>(1);
+  const [drawSessionId, setDrawSessionId] = useState<string>('');
+  const [activeQuestions, setActiveQuestions] = useState<PublicFunLabStageQuestion[]>([]);
+  const [revealedAnswers, setRevealedAnswers] = useState<
+    Record<string, { correctIndex: number; explanationTh: string }>
+  >({});
+  const [loadingStage, setLoadingStage] = useState(false);
+  const [checkingAnswer, setCheckingAnswer] = useState(false);
   const [qIndex, setQIndex] = useState(0);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [hintStep, setHintStep] = useState<number>(0);
@@ -159,13 +169,6 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     [activeStageId]
   );
 
-  const activeQuestions = useMemo(
-    () =>
-      activeStageId
-        ? buildScienceStageQuestions(activeStageId, activeQuestionCount, stageSessionSeed, studentGradeLevel)
-        : [],
-    [activeStageId, activeQuestionCount, stageSessionSeed, studentGradeLevel]
-  );
 
   const selectedPassMinCorrect = useMemo(
     () => computeFunLabPassMinCorrect(questQuestionCount),
@@ -223,11 +226,12 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     active: integrityContext !== null,
     attemptKey: integrityContext
       ? integrityContext.kind === 'stage'
-        ? `stage:${integrityContext.unitId}:${stageSessionSeed}:${stageAttemptNonce}`
+        ? `stage:${integrityContext.unitId}:${drawSessionId || 'pending'}:${stageAttemptNonce}`
         : `lab:${integrityContext.unitId}:${labResetNonce}`
       : 'none',
     context: integrityContext,
     armOnFirstInteraction: integrityContext?.kind === 'visual_lab',
+    userRole,
   });
 
   useEffect(() => {
@@ -278,21 +282,39 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     }
   };
 
-  const startStage = (stageId: ScienceQuestStageId, countOverride?: FunLabQuestionCount) => {
+  const startStage = async (stageId: ScienceQuestStageId, countOverride?: FunLabQuestionCount) => {
     const countToUse = countOverride ?? questQuestionCount;
-    const freshSeed = normalizeFunLabSessionSeed((Date.now() % 900_000_000) + Math.floor(Math.random() * 90_000) + 1);
-    setActiveStageId(stageId);
-    setActiveQuestionCount(countToUse);
-    setStageSessionSeed(freshSeed);
-    setStageAttemptNonce((prev) => prev + 1);
-    setQIndex(0);
-    setSelectedChoice(null);
-    setHintStep(0);
-    setHintsUsedCount(0);
-    setCheckedState('IDLE');
-    setStageAnswers({});
-    setStageResult(null);
+    setLoadingStage(true);
     setBannerMsg(null);
+    try {
+      // ชุดข้อจากเซิร์ฟเวอร์: ข้อประจำด่าน + ข้อจริงจากคลังหลัก ไม่มีเฉลยติดมา
+      const draw = await drawFunLabStage({
+        subject: 'science',
+        stageId,
+        questionCount: countToUse,
+        gradeLevel: studentGradeLevel,
+      });
+      setActiveStageId(stageId);
+      setActiveQuestionCount(countToUse);
+      setDrawSessionId(draw.sessionId);
+      setActiveQuestions(draw.questions);
+      setRevealedAnswers({});
+      setStageAttemptNonce((prev) => prev + 1);
+      setQIndex(0);
+      setSelectedChoice(null);
+      setHintStep(0);
+      setHintsUsedCount(0);
+      setCheckedState('IDLE');
+      setStageAnswers({});
+      setStageResult(null);
+    } catch (err) {
+      setBannerMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'สร้างชุดข้อไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+      });
+    } finally {
+      setLoadingStage(false);
+    }
   };
 
   const handleRevealNextHint = () => {
@@ -301,36 +323,62 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     setHintsUsedCount((prev) => prev + 1);
   };
 
-  const handleCheckCurrentQuestion = () => {
-    if (!activeStage || selectedChoice === null) return;
+  const handleCheckCurrentQuestion = async () => {
+    if (!activeStage || selectedChoice === null || checkingAnswer) return;
     const q = activeQuestions[qIndex];
-    if (!q) return;
+    if (!q || !drawSessionId) return;
     if (checkedState === 'IDLE') {
       integrityGuard.noteAnswerChecked(q.promptTh, qIndex + 1);
       if (integrityGuard.isCancelled()) return;
     }
-    const isCorrect = selectedChoice === q.correctIndex;
-
-    if (isCorrect) {
-      playCorrectAnswer();
-      setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
-      setCheckedState('CONFIRMED');
-      return;
-    }
-
-    playWrongAnswer();
-    if (checkedState === 'IDLE') {
-      setCheckedState('RETRY_HINT');
-      setHintStep((prev) => {
-        const next = Math.min(3, prev + 1);
-        if (next > prev) setHintsUsedCount((c) => c + 1);
-        return next;
+    setCheckingAnswer(true);
+    try {
+      const result = await checkFunLabStageAnswer({
+        subject: 'science',
+        stageId: activeStage.id,
+        sessionId: drawSessionId,
+        questionId: q.id,
+        selectedIndex: selectedChoice,
       });
-      return;
+      if (result.isCorrect) {
+        playCorrectAnswer();
+        setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
+        if (result.correctIndex !== undefined) {
+          setRevealedAnswers((prev) => ({
+            ...prev,
+            [q.id]: { correctIndex: result.correctIndex!, explanationTh: result.explanationTh ?? '' },
+          }));
+        }
+        setCheckedState('CONFIRMED');
+        return;
+      }
+      playWrongAnswer();
+      if (result.canRetry) {
+        // ผิดครั้งแรก: เซิร์ฟเวอร์ยังไม่เฉลย ให้ลองใหม่ 1 ครั้ง + เปิดคำใบ้เพิ่ม
+        setCheckedState('RETRY_HINT');
+        setHintStep((prev) => {
+          const next = Math.min(3, prev + 1);
+          if (next > prev) setHintsUsedCount((c) => c + 1);
+          return next;
+        });
+        return;
+      }
+      setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
+      if (result.correctIndex !== undefined) {
+        setRevealedAnswers((prev) => ({
+          ...prev,
+          [q.id]: { correctIndex: result.correctIndex!, explanationTh: result.explanationTh ?? '' },
+        }));
+      }
+      setCheckedState('CONFIRMED');
+    } catch (err) {
+      setBannerMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'ตรวจคำตอบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+      });
+    } finally {
+      setCheckingAnswer(false);
     }
-
-    setStageAnswers((prev) => ({ ...prev, [q.id]: selectedChoice }));
-    setCheckedState('CONFIRMED');
   };
 
   const handleNextQuestionOrFinish = async () => {
@@ -360,7 +408,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
         hintsUsedCount,
         {
           questionCount: activeQuestionCount,
-          sessionSeed: stageSessionSeed,
+          drawSessionId,
           gradeLevel: studentGradeLevel,
           integrity: integrityGuard.getSubmitPayload(),
         }
@@ -640,7 +688,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                         passed ? 'text-emerald-700' : 'text-slate-500'
                       }`}
                     >
-                      {passed ? 'ผ่านแล้ว ✓' : `+${lab.rewardCoins} เหรียญ`}
+                      {passed ? (progress.labs[lab.id]?.lastDailyPassedDate === getBangkokDateKey() ? 'วันนี้ผ่านแล้ว ✓' : 'ปลดล็อกแล้ว · ทำชุดวันนี้ได้') : `+${lab.rewardCoins} เหรียญ`}
                     </span>
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
@@ -753,7 +801,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                       <span
                         className={`font-bold ${passed ? 'text-emerald-700' : 'text-amber-700'}`}
                       >
-                        {passed ? 'ผ่านด่านแล้ว ✓' : `รางวัล +${st.rewardCoins} เหรียญ`}
+                        {passed ? (rec?.lastDailyPassedDate === getBangkokDateKey() ? 'วันนี้ผ่านแล้ว ✓' : 'ปลดล็อกแล้ว · ทำชุดใหม่วันนี้') : `รางวัล +${st.rewardCoins} เหรียญ`}
                       </span>
                     </div>
 
@@ -774,7 +822,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => startStage(st.id)}
+                    disabled={loadingStage}
+                    onClick={() => void startStage(st.id)}
                     className={`mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
                       passed
                         ? 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
@@ -783,7 +832,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   >
                     <Play className="h-3.5 w-3.5" />
                     {passed
-                      ? `ฝึกทบทวนชุดใหม่ (${questQuestionCount} ข้อ)`
+                      ? (rec?.lastDailyPassedDate === getBangkokDateKey() ? `ฝึกทบทวนอีกชุด (${questQuestionCount} ข้อ)` : `ทำชุดใหม่ของวันนี้ (${questQuestionCount} ข้อ)`)
                       : `เริ่มทำด่านนี้ (${questQuestionCount} ข้อ)`}
                   </button>
                 </div>
@@ -809,7 +858,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           {(() => {
             const q = activeQuestions[qIndex];
             if (!q) return null;
-            const isCorrectChoice = selectedChoice === q.correctIndex;
+            const revealed = revealedAnswers[q.id];
+            const isCorrectChoice = revealed !== undefined && selectedChoice === revealed.correctIndex;
             const passMinNeeded = computeFunLabPassMinCorrect(activeQuestions.length);
             const progressPct = Math.round(((qIndex + 1) / Math.max(1, activeQuestions.length)) * 100);
             return (
@@ -914,9 +964,9 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {q.choices.map((choiceText, idx) => {
                     const isSelected = selectedChoice === idx;
-                    const showCorrect = checkedState === 'CONFIRMED' && idx === q.correctIndex;
+                    const showCorrect = checkedState === 'CONFIRMED' && revealed !== undefined && idx === revealed.correctIndex;
                     const showWrong =
-                      checkedState === 'CONFIRMED' && isSelected && idx !== q.correctIndex;
+                      checkedState === 'CONFIRMED' && isSelected && revealed !== undefined && idx !== revealed.correctIndex;
                     return (
                       <button
                         key={idx}
@@ -972,12 +1022,12 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                         ? 'ถูกต้อง เก่งมากครับ!'
                         : (
                           <>
-                            {`คำตอบที่ถูกต้องคือข้อ ${CHOICE_LETTERS[q.correctIndex]}. `}
-                            <MathText text={q.choices[q.correctIndex]} />
+                            {`คำตอบที่ถูกต้องคือข้อ ${CHOICE_LETTERS[revealed?.correctIndex ?? 0]}. `}
+                            <MathText text={q.choices[revealed?.correctIndex ?? 0]} />
                           </>
                         )}
                     </div>
-                    <p><MathText text={q.explanationTh} /></p>
+                    <p><MathText text={revealed?.explanationTh ?? ''} /></p>
                   </div>
                 )}
 
@@ -986,8 +1036,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   {checkedState !== 'CONFIRMED' ? (
                     <button
                       type="button"
-                      disabled={selectedChoice === null}
-                      onClick={handleCheckCurrentQuestion}
+                      disabled={selectedChoice === null || checkingAnswer}
+                      onClick={() => void handleCheckCurrentQuestion()}
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap"
                     >
                       ตรวจคำตอบ

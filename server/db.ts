@@ -565,6 +565,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       reward_coins INTEGER NOT NULL DEFAULT 40,
       due_at TEXT NOT NULL DEFAULT '',
       target_student_ids_json TEXT NOT NULL DEFAULT '[]',
+      target_grade_levels_json TEXT NOT NULL DEFAULT '[]',
       note_th TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1,
       created_by_uid TEXT NOT NULL,
@@ -592,6 +593,25 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- Server-issued question sets for practice modes (extra Fun Lab,
+    -- Sprint 30, homework). The draw response never carries answer keys;
+    -- the first answer per question is recorded here and only then is the
+    -- correct answer revealed, so scores are computed server-side.
+    CREATE TABLE IF NOT EXISTS learning_draw_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('extra_lab', 'sprint30', 'assignment')),
+      context_key TEXT NOT NULL,
+      question_ids_json TEXT NOT NULL,
+      answers_json TEXT NOT NULL DEFAULT '{}',
+      lifeline_used INTEGER NOT NULL DEFAULT 0,
+      lifeline_question_id TEXT,
+      lifeline_eliminated_json TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_links_parent ON parent_student_links(parent_id, status);
@@ -617,6 +637,29 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_assignment_subs_assignment ON assignment_submissions(assignment_id);
     CREATE INDEX IF NOT EXISTS idx_assignment_subs_student ON assignment_submissions(student_id);
     CREATE INDEX IF NOT EXISTS idx_user_presence_seen ON user_presence(last_seen_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_learning_draw_user ON learning_draw_sessions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_learning_draw_expires ON learning_draw_sessions(expires_at);
+
+    -- Server-issued Fun Lab (math/science/english foundation) stage sets.
+    -- items_json holds the full snapshot incl. answer keys server-side only;
+    -- the draw response strips correctIndex/explanation. answers_json keeps
+    -- per-question attempts (first miss may retry once, then final answer).
+    CREATE TABLE IF NOT EXISTS funlab_stage_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      subject TEXT NOT NULL CHECK (subject IN ('math', 'science', 'english')),
+      stage_id TEXT NOT NULL,
+      grade_level TEXT NOT NULL,
+      question_count INTEGER NOT NULL,
+      date_key TEXT NOT NULL,
+      items_json TEXT NOT NULL,
+      answers_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_funlab_stage_user ON funlab_stage_sessions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_funlab_stage_expires ON funlab_stage_sessions(expires_at);
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables
@@ -671,6 +714,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!assignmentColNames.has('max_attempts_per_question')) {
     db.exec('ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2;');
+  }
+  if (!assignmentColNames.has('target_grade_levels_json')) {
+    db.exec("ALTER TABLE daily_assignments ADD COLUMN target_grade_levels_json TEXT NOT NULL DEFAULT '[]';");
   }
 
   if (!customPath) {

@@ -127,7 +127,7 @@ export async function submitEnglishQuestStageAnswers(
   stageId: EnglishQuestStageId,
   answers: Record<string, number>,
   hintsUsed: number,
-  options?: { questionCount?: number; sessionSeed?: number; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
+  options?: { questionCount?: number; sessionSeed?: number; drawSessionId?: string; gradeLevel?: string; integrity?: FunLabIntegritySubmitPayload }
 ): Promise<CompleteEnglishStageResponse> {
   const res = await apiJson<CompleteEnglishStageResponse>('/api/english-foundation/stage-complete', {
     method: 'POST',
@@ -137,6 +137,7 @@ export async function submitEnglishQuestStageAnswers(
       hintsUsed,
       ...(options?.questionCount !== undefined ? { questionCount: options.questionCount } : {}),
       ...(options?.sessionSeed !== undefined ? { sessionSeed: options.sessionSeed } : {}),
+        ...(options?.drawSessionId ? { drawSessionId: options.drawSessionId } : {}),
       ...(options?.integrity ? { integrity: options.integrity } : {}),
       ...(options?.gradeLevel !== undefined ? { gradeLevel: options.gradeLevel } : {}),
     }),

@@ -28,6 +28,25 @@ export const INTEGRITY_LIMITS = {
   concurrentMax: 2,
 } as const;
 
+/**
+ * เด้งกล่องยืนยันของเบราว์เซอร์ก่อนรีเฟรช/ปิดแท็บเฉพาะเมื่อเหลือสิทธิ์ครั้งสุดท้าย
+ * คือ refreshCount = refreshMax - 1 (รีเฟรชอีกครั้งเดียวครบเกณฑ์ ชุดถูกยกเลิก)
+ * ยังเหลือมากกว่านั้นหรือครบเกณฑ์ไปแล้ว ไม่เด้ง
+ */
+export function isIntegrityAdminRole(role: string | null | undefined): boolean {
+  return role === 'ADMIN' || role === 'SUPER_ADMIN';
+}
+
+export function shouldWarnBeforeUnloadOnLastRefresh(
+  refreshCount: number | null | undefined,
+  refreshMax: number = INTEGRITY_LIMITS.refreshMax,
+  role?: string | null
+): boolean {
+  // แอดมินต้องรีเฟรชตรวจระบบได้ ไม่เด้งกล่องยืนยัน
+  if (isIntegrityAdminRole(role)) return false;
+  return (refreshCount ?? 0) === refreshMax - 1;
+}
+
 export interface IntegrityVerdict {
   cancel: boolean;
   reasonCode: string | null;
@@ -49,8 +68,10 @@ export function minReadingSec(promptText: string): number {
 
 export function evaluateIntegrity(
   integrity: Partial<ExamIntegritySummary> | null | undefined,
-  opts?: { latestAwaySec?: number; rapidStreak?: number }
+  opts?: { latestAwaySec?: number; rapidStreak?: number; exemptRefresh?: boolean; exemptAll?: boolean }
 ): IntegrityVerdict {
+  // แอดมินตรวจระบบ: ยกเว้นกฎกันทุจริตทุกข้อ ไม่ยกเลิกชุดจาก integrity summary
+  if (opts?.exemptAll) return OK;
   if (!integrity) return OK;
   if (integrity.cancelled) {
     return verdict(
@@ -91,7 +112,7 @@ export function evaluateIntegrity(
   if ((integrity.rapidClickCount ?? 0) >= INTEGRITY_LIMITS.rapidClickMax) {
     return verdict('rapid_click_limit', `กดเลือกคำตอบรัวเปลี่ยนไปมา ${integrity.rapidClickCount} ครั้ง เกินเกณฑ์`);
   }
-  if ((integrity.refreshCount ?? 0) >= INTEGRITY_LIMITS.refreshMax) {
+  if (!opts?.exemptRefresh && (integrity.refreshCount ?? 0) >= INTEGRITY_LIMITS.refreshMax) {
     return verdict('refresh_limit', `รีเฟรชหน้าระหว่างสอบ ${integrity.refreshCount} ครั้ง เกินเกณฑ์`);
   }
   if ((integrity.concurrentCount ?? 0) >= INTEGRITY_LIMITS.concurrentMax) {

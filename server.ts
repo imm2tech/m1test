@@ -16,12 +16,24 @@ import {
   captureQuestionBaseline,
 } from './server/tursoQuestionQcStore.ts';
 
+import { createSecurityHeadersMiddleware } from './server/securityHeaders.ts';
+import { createJsonBodyParser } from './server/bodyLimits.ts';
+
 import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '16mb' }));
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distDir));
+  // Security headers first so static files, the SPA shell and API
+  // responses (including errors) all carry them.
+  app.use(createSecurityHeadersMiddleware({ production: isProd }));
+  // Per-route body limits: 16 MB only for import/upload routes.
+  app.use(createJsonBodyParser());
   app.get('/favicon.ico', (_req, res) => {
     res.status(204).end();
   });
@@ -61,11 +73,6 @@ async function startServer() {
       },
     })
   );
-
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const isProd =
-    process.env.NODE_ENV === 'production' ||
-    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distDir));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
