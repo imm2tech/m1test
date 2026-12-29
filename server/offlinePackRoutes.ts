@@ -22,6 +22,7 @@ import { sha256Hex } from './authCrypto.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getQuestionBankAggregateStats,
+  getStudentQuestionExposureMap,
 } from './secureQuestionStore.ts';
 import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
 import {
@@ -437,6 +438,7 @@ export function createOfflinePackRouter(
         )
         .all(...sqlParams) as unknown as RawProtectedQuestionRow[];
 
+      const exposureMap = getStudentQuestionExposureMap(db, principal.id);
       let selectedRows: RawProtectedQuestionRow[];
       if (preset === 'full' || rows.length <= targetCap) {
         selectedRows = rows;
@@ -446,6 +448,23 @@ export function createOfflinePackRouter(
         for (const r of rows) {
           const list = buckets.get(r.subject);
           if (list) list.push(r);
+        }
+        // Unseen-first per subject bucket (keeping curated order as tiebreaker)
+        for (const list of buckets.values()) {
+          list.sort((a, b) => {
+            const ea = exposureMap.get(a.id);
+            const eb = exposureMap.get(b.id);
+            const aSeen = ea ? 1 : 0;
+            const bSeen = eb ? 1 : 0;
+            if (aSeen !== bSeen) return aSeen - bSeen;
+            if (ea && eb) {
+              const cntDiff = ea.seenCount - eb.seenCount;
+              if (cntDiff !== 0) return cntDiff;
+              const orderDiff = ea.lastSeenOrder - eb.lastSeenOrder;
+              if (orderDiff !== 0) return orderDiff;
+            }
+            return 0; // preserve SQL curated + id order
+          });
         }
         selectedRows = [];
         let idx = 0;

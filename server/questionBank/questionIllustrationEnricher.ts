@@ -2058,6 +2058,116 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
+  // 16) Three mislabeled boxes logic puzzle
+  if (has(q.question, 'กล่องปิดสนิท', 'ติดป้ายผิด')) {
+    return concept('แผนผังปริศนากล่องติดป้ายผิด 3 ใบ', 'structure_slots_scene', {
+      heading: 'กล่องทั้ง 3 ใบ (ป้ายทุกใบผิด)',
+      count: 3,
+      prefix: 'กล่อง',
+      note: 'ใช้ข้อมูลจากป้ายที่ผิดทุกใบ เพื่อตัดความเป็นไปได้ทีละกล่อง = ?',
+    });
+  }
+
+  // 17) Travel / Clock arrival duration problem
+  if (has(q.question, 'ออกจากสถานี', 'ใช้เวลาเดินทาง', 'ถึงปลายทางเวลา', 'ออกเดินทางเวลา')) {
+    return concept('แผนผังคำนวณเวลาเดินทาง', 'structure_slots_scene', {
+      heading: 'เวลาออก → +ระยะเวลา → เวลาถึง',
+      count: 3,
+      prefix: 'ช่วง',
+      note: 'บวกชั่วโมงและนาทีแยกกัน หากนาทีครบ 60 นาทีให้ทดเป็น 1 ชั่วโมง',
+    });
+  }
+
+  // 18) Snail climbing well / net gain per day-night cycle
+  if (has(q.question, 'หอยทาก', 'ไต่ขึ้น', 'ลื่นลง')) {
+    return concept('แผนผังการไต่ขึ้น–ลื่นลง (ระวังวันสุดท้าย)', 'structure_slots_scene', {
+      heading: 'แยกช่วงกลางวัน / กลางคืน / วันสุดท้าย',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'ระวังวันที่ไต่ถึงขอบปากบ่อแล้วจะไม่ลื่นกลับลงมาอีก!',
+    });
+  }
+
+  // 19) Family / Kinship relation puzzle
+  if (has(q.question, 'ลูกสาวของ', 'ลูกชายของ', 'พี่สาว', 'น้องสาว', 'พ่อของ', 'แม่ของ', 'คุณตา', 'คุณยาย')) {
+    return concept('แผนผังลำดับเครือญาติ', 'structure_slots_scene', {
+      heading: 'แยกสายสัมพันธ์ตามรุ่นในครอบครัว',
+      count: 3,
+      prefix: 'รุ่นที่',
+      note: 'วาดแผนผังความสัมพันธ์จากโจทย์ทีละคนแล้วตรวจสอบเพศและลำดับพี่น้อง',
+    });
+  }
+
+  // 20) Round-trip average speed
+  if (has(q.question, 'อัตราเร็ว', 'กม./ชม.', 'ปั่นกลับ', 'เดินทางไปกลับ')) {
+    return concept('แผนผังอัตราเร็วเฉลี่ยไป–กลับ', 'structure_slots_scene', {
+      heading: 'ระยะทางรวม ÷ เวลารวม',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'หาเวลาขาไปและขากลับแยกกันก่อน แล้วค่อยนำระยะทางรวมหารด้วยเวลารวม = ?',
+    });
+  }
+
+  // 21) Custom operator / symbol math rule
+  if (has(q.question, 'ตัวดำเนินการ', '✦', '★', '◆', '◎', '⊗', '⊕', 'Δ', 'ตามกฎเดียวกัน')) {
+    return concept('แผนผังตัวดำเนินการเฉพาะจากโจทย์', 'structure_slots_scene', {
+      heading: 'แทนค่า a และ b ลงในกฎเดียวกัน',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'ขั้นที่ 1: หาความสัมพันธ์จากคู่ตัวอย่าง • ขั้นที่ 2: ตรวจยืนยันกับอีกคู่ • ขั้นที่ 3: แทนค่าเพื่อหาคำตอบ = ?',
+    });
+  }
+
+  // 22) Letter-shift / Cipher / Coding
+  if (has(q.question, 'รหัสลับ', 'เลื่อนตัวอักษร', 'เข้ารหัส', 'ถอดรหัส', 'A→', 'แทนตัวอักษร')) {
+    return concept('แผนผังการเลื่อนรหัสตัวอักษร', 'structure_slots_scene', {
+      heading: 'A → B → C → ... → Z (ตรวจทีละตัว)',
+      count: 4,
+      prefix: 'ตำแหน่ง',
+      note: 'เขียนลำดับตัวอักษรหรือระยะเลื่อนของแต่ละตัวให้ตรงกัน แล้วถอดทีละตำแหน่ง = ?',
+    });
+  }
+
+  // 23) Ordered row / seating / house arrangement
+  if (has(q.question, 'เรียงจากซ้ายไปขวา', 'อยู่ซ้ายสุด', 'อยู่ขวาสุด', 'ติดกับ', 'ลำดับที่', 'เข้าแถว', 'ยืนเรียง')) {
+    return concept('แผนผังจัดลำดับตำแหน่งซ้าย → ขวา', 'structure_slots_scene', {
+      heading: 'ซ้ายสุด  [ ? ]  [ ? ]  [ ? ]  ขวาสุด',
+      count: 3,
+      prefix: 'ช่อง',
+      note: 'วางเงื่อนไขที่ตำแหน่งแน่นอนลงช่องก่อน แล้วค่อยเติมเงื่อนไข “ติดกับ / ระหว่าง / ซ้าย–ขวา”',
+    });
+  }
+
+  // 24) Truth-teller / Liar / Labeled box deduction
+  if (has(q.question, 'ป้ายเขียนว่า', 'พูดจริง', 'พูดโกหก', 'พูดเท็จ', 'ความจริงเพียง', 'ทองคำ', 'จริงแค่')) {
+    return concept('ตารางสมมติกรณีจริง–เท็จ (Logic Check)', 'structure_slots_scene', {
+      heading: 'ทดลองสมมติทีละกรณีแล้วเช็กความขัดแย้ง',
+      count: 3,
+      prefix: 'กรณี',
+      note: 'สมมติให้คำตอบอยู่ที่แต่ละตัวเลือก แล้วนับจำนวนข้อความที่เป็นจริงให้ตรงกับเงื่อนไขโจทย์',
+    });
+  }
+
+  // 25) Two-group overlap / Venn diagram reasoning
+  if (has(q.question, 'ชมรม', 'ไม่เข้าชมรม', 'ทั้งสอง', 'อย่างน้อยหนึ่ง', 'ชอบทั้ง', 'เล่นกีฬา', 'สอบผ่าน')) {
+    return concept('แผนผัง 2 กลุ่มซ้อนทับ (Venn Diagram)', 'structure_slots_scene', {
+      heading: 'รวม = กลุ่ม A + กลุ่ม B − ซ้อนทับ + นอกวง',
+      count: 3,
+      prefix: 'ส่วน',
+      note: 'แยกจำนวนทั้งหมดเป็น: เฉพาะ A, ทั้ง A และ B, เฉพาะ B และไม่อยู่ในวงใดเลย = ?',
+    });
+  }
+
+  // 26) General Aptitude reasoning checklist (fallback for ป.4/ป.5 logical puzzles)
+  if (has(q.topic, 'เชาวน์ปัญญา', 'ตรรกะ', 'การให้เหตุผล', 'การนับ', 'การแก้ปัญหา')) {
+    return concept('กรอบวิเคราะห์โจทย์เชาวน์และตรรกะ', 'structure_slots_scene', {
+      heading: 'อ่านเงื่อนไข → จัดรูปข้อมูล → ตรวจคำตอบ',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'แยกข้อมูลที่โจทย์กำหนดกับสิ่งที่ถาม ขีดเส้นใต้คำสำคัญเช่น “ไม่”, “ทั้งหมด”, “อย่างน้อย”, “เท่านั้น”',
+    });
+  }
+
   return null;
 }
 
@@ -2302,6 +2412,96 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
       count: 3,
       prefix: 'ประเด็น',
       note: 'เชื่อมโยง “ใคร / สมัยใด / เกิดผลสำคัญอย่างไร” ตามคำถามในโจทย์',
+    });
+  }
+
+  // 14) Leadership / Group teamwork civic card
+  if (has(q.question, 'ผู้นำกลุ่ม', 'ทำงานกลุ่ม', 'โครงงาน', 'จิตอาสา', 'ส่วนรวม')) {
+    return concept('กรอบคุณลักษณะการทำงานร่วมกัน', 'structure_slots_scene', {
+      heading: 'ทักษะการทำงานเป็นทีมและจิตสาธารณะ',
+      count: 3,
+      prefix: 'ด้านที่',
+      note: 'พิจารณาความยุติธรรม การรับฟัง และความรับผิดชอบต่อกลุ่มในสถานการณ์โจทย์',
+    });
+  }
+
+  // 15) Thai Regions / Mountains / Settlement geography card
+  if (has(q.question, 'ภูมิประเทศ', 'ตั้งถิ่นฐาน', 'ทิวเขา', 'แม่น้ำ', 'ภาคตะวันตก', 'ภาคเหนือ', 'ภาคกลาง', 'ภาคใต้', 'ภาคอีสาน')) {
+    return concept('กรอบความเชื่อมโยงภูมิศาสตร์ไทย', 'structure_slots_scene', {
+      heading: 'ภูมิประเทศ → อาชีพ / ลักษณะเด่น',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'เชื่อมโยงลักษณะภูมิประเทศ พรมแดน และวิถีชีวิตของภูมิภาคที่โจทย์ถาม',
+    });
+  }
+
+  // 16) Consumer product certification labels (อย., มอก.)
+  if (has(q.question, 'อย.', 'มอก.', 'บรรจุภัณฑ์', 'ฉลาก', 'รับรองความปลอดภัย')) {
+    return concept('กรอบอ่านเครื่องหมายรับรองมาตรฐานสินค้า', 'structure_slots_scene', {
+      heading: 'แยกประเภทสินค้าตามหน่วยงานรับรอง',
+      count: 2,
+      prefix: 'เครื่องหมาย',
+      note: 'สังเกตว่าสินค้าในโจทย์เป็นกลุ่มอาหาร/ยา หรือกลุ่มสินค้าอุตสาหกรรมทั่วไป',
+    });
+  }
+
+  // 17) Buddhism / Important days / Moral principles
+  if (has(q.question, 'จาตุรงคสันนิบาต', 'วันสำคัญ', 'หลักธรรม', 'ศีล', 'สังคหวัตถุ', 'พรหมวิหาร', 'อริยสัจ', 'โอวาทปาติโมกข์')) {
+    return concept('กรอบทบทวนหลักธรรมและวันสำคัญทางศาสนา', 'structure_slots_scene', {
+      heading: 'เหตุการณ์สำคัญ & หลักคำสอน',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'เชื่อมโยงวันขึ้น/แรม เดือนสำคัญ และเหตุการณ์หลักในประวัติพระพุทธศาสนา',
+    });
+  }
+
+  // 18) Natural resources / Environment / Disasters
+  if (has(q.question, 'ทรัพยากร', 'ภัยพิบัติ', 'สิ่งแวดล้อม', 'พลังงาน', 'น้ำท่วม', 'แผ่นดินไหว', 'โลกร้อน', 'มลพิษ')) {
+    return concept('กรอบจำแนกทรัพยากรธรรมชาติและสิ่งแวดล้อม', 'structure_slots_scene', {
+      heading: 'ใช้แล้วไม่หมด • ทดแทนได้ • ใช้แล้วหมดไป',
+      count: 3,
+      prefix: 'ประเภท',
+      note: 'แยกประเภททรัพยากรหรือสาเหตุ–ผลกระทบของปัญหาสิ่งแวดล้อมก่อนเลือกคำตอบ',
+    });
+  }
+
+  // 19) Thai governance / Flag / Constitution / Rights & Duties
+  if (has(q.question, 'องค์กรปกครองส่วนท้องถิ่น', 'ธงชาติ', 'ธงไตรรงค์', 'รัฐธรรมนูญ', 'ประชาธิปไตย', 'สิทธิ', 'หน้าที่', 'กฎหมาย', 'เลือกตั้ง', 'อบต.', 'เทศบาล', 'กทม.')) {
+    return concept('กรอบทบทวนหน้าที่พลเมืองและสถาบันหลัก', 'structure_slots_scene', {
+      heading: 'โครงสร้างการปกครอง & บทบาทพลเมือง',
+      count: 3,
+      prefix: 'องค์ประกอบ',
+      note: 'ตรวจสอบหน้าที่ของหน่วยงาน ระดับการปกครอง และความหมายของสัญลักษณ์ตามโจทย์',
+    });
+  }
+
+  // 20) Globe / Latitude / Longitude / Climate & Time zones
+  if (has(q.question, 'เส้นสมมติ', 'ละติจูด', 'ลองจิจูด', 'เส้นศูนย์สูตร', 'เมอริเดียน', 'เขตภูมิอากาศ', 'เวลาของโลก', 'เข็มทิศ', 'แผนที่')) {
+    return concept('แผนผังเส้นสมมติบนลูกโลกและแผนที่', 'structure_slots_scene', {
+      heading: 'แนวนอน (ละติจูด) • แนวตั้ง (ลองจิจูด)',
+      count: 3,
+      prefix: 'ประเด็น',
+      note: 'แยกให้ออกว่าเส้นใดแบ่งซีกโลก/ภูมิอากาศ และเส้นใดใช้คำนวณเวลาโลกที่ต่างกัน',
+    });
+  }
+
+  // 21) Economics: opportunity cost / supply-demand / sufficiency economy / trade
+  if (has(q.topic, 'เศรษฐศาสตร์') || has(q.question, 'ค่าเสียโอกาส', 'ทางเลือก', 'อุปสงค์', 'อุปทาน', 'เงินออม', 'รายรับ', 'รายจ่าย', 'เศรษฐกิจพอเพียง', 'สหกรณ์', 'ธนาคาร', 'ภาษี')) {
+    return concept('กรอบวิเคราะห์แนวคิดเศรษฐศาสตร์เบื้องต้น', 'structure_slots_scene', {
+      heading: 'ทางเลือก → ประโยชน์ → สิ่งที่ต้องสละ',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'พิจารณาทรัพยากรที่มีจำกัด เทียบต้นทุน–ผลประโยชน์ และแยกความต้องการกับความจำเป็น',
+    });
+  }
+
+  // 22) Social Studies topic-level review frame (geography/civics/history/religion)
+  if (has(q.topic, 'ภูมิศาสตร์', 'หน้าที่พลเมือง', 'ประวัติศาสตร์', 'ศาสนา')) {
+    return concept('กรอบวิเคราะห์บริบทสังคมศึกษา', 'structure_slots_scene', {
+      heading: 'ข้อเท็จจริงสำคัญ • สาเหตุ • ผลที่ตามมา',
+      count: 3,
+      prefix: 'ด้าน',
+      note: 'เชื่อมโยงสถานที่ ช่วงเวลา บุคคล หรือหลักสำคัญกับคำถามที่โจทย์กำหนด',
     });
   }
 
@@ -2594,6 +2794,75 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     };
   }
 
+  // 3e) Reading passage / Idiom / Survey / Culture focus card
+  const engPassageM = q.question.match(
+    /(?:read(?: the passage)?|survey[^:]*|idiom[^?]*\?)\s*:\s*[“"]?([^”"]{25,260})/i
+  );
+  if (engPassageM) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: /survey/i.test(q.question)
+          ? 'Survey Data Summary'
+          : /idiom/i.test(q.question)
+            ? 'Idiom in Context'
+            : 'Reading Excerpt',
+        lines: [clip(engPassageM[1].trim(), 200)],
+        footer: 'Read the key clue carefully before choosing the best answer',
+        caption: 'ข้อความประกอบการอ่านจากโจทย์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (/(?:halloween|october 31|songkran|christmas|new year|loy krathong|thanksgiving|festival|tradition|costumes|valentine)/i.test(t)) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: 'Culture & Festival Clue Card',
+        lines: [clip(q.question.trim(), 190)],
+        footer: 'Match the date, activity, or symbol in the clue with the right festival',
+        caption: 'บริบทเทศกาลและวัฒนธรรมจากโจทย์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  // 3f) Idioms / Conversation / Grammar / Vocabulary in Context cards (zero answer leak)
+  if (has(t, 'Idiom', 'idiom', 'Proverb', 'meaning of', 'phrase')) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: 'Idiom & Context Clue Card',
+        lines: [clip(q.question.trim(), 190)],
+        footer: 'Look at the situation and surrounding words—not just the literal meaning',
+        caption: 'บริบทสำนวนภาษาอังกฤษจากโจทย์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'Conversation', 'Dialogue', 'Greeting', 'Request', 'Apology', 'Response', 'What should you say', 'polite')) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: 'Everyday Conversation Frame',
+        lines: [clip(q.question.trim(), 190)],
+        footer: 'Check the speaker relationship, setting, and polite tone before choosing',
+        caption: 'สถานการณ์บทสนทนาภาษาอังกฤษ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'Grammar', 'Sentence', 'Tense', 'Adverb', 'Pronoun', 'Preposition', 'Conjunction', 'Vocabulary', 'Antonym', 'Synonym', 'Reference')) {
+    return {
+      type: 'english_scene',
+      data: {
+        title: 'Grammar & Word-Choice Check',
+        lines: [clip(q.question.trim(), 190)],
+        footer: 'Check subject–verb agreement, tense time clues, word order, and meaning in context',
+        caption: 'กรอบตรวจสอบไวยากรณ์และคำศัพท์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
   return null;
 }
 
@@ -2760,6 +3029,104 @@ function enrichThai(q: Q): EnrichedIllustration | null {
         passage: 'ส่วนที่ 1: เปิดเรื่อง / วัตถุประสงค์\nส่วนที่ 2: เนื้อหาสำคัญตามลำดับ\nส่วนที่ 3: สรุปปิดท้าย / ข้อคิด',
         note: 'เรียงลำดับส่วนประกอบและเลือกภาษาให้เหมาะกับระดับผู้รับสาร',
         caption: 'กรอบโครงสร้างงานเขียนภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  // 6) Thai Vowel / Loanword / Fact-vs-Opinion / Literature analysis frames (zero answer leak)
+  if (has(t, 'สระประสม', 'สระเดี่ยว', 'สระเกิน', 'สระเสียงสั้น', 'สระเสียงยาว', 'สระ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์ระบบเสียงสระภาษาไทย',
+        passage: 'ขั้นที่ 1: แยกเสียงพยัญชนะต้น–สระ–ตัวสะกดตามเสียงพูดจริง\nขั้นที่ 2: สังเกตความสั้น–ยาวของเสียง และลักษณะการเลื่อนของรูปปาก\nขั้นที่ 3: ตรวจสอบพยัญชนะแฝงในสระพิเศษทุกพยางค์',
+        note: 'ออกเสียงคำในใจอย่างช้า ๆ แล้วเทียบเงื่อนไขที่โจทย์ถามให้ครบ',
+        caption: 'เช็กลิสต์วิเคราะห์เสียงสระ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'คำยืม', 'บาลี', 'สันสกฤต', 'เขมร', 'คำไทยแท้', 'รากคำ', 'คำต่างประเทศ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์ที่มาและลักษณะคำยืม',
+        passage: 'ดูจำนวนพยางค์ ตัวสะกด การันต์ รูปสระ และอักษรนำของแต่ละคำ\nเทียบว่าคำใดมีลักษณะเฉพาะของภาษาต้นทาง หรือตรงกับเกณฑ์ที่โจทย์กำหนด',
+        note: 'พิจารณาจากโครงสร้างคำและความหมายประกอบกันทุกตัวเลือก',
+        caption: 'เช็กลิสต์วิเคราะห์ที่มาของคำ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'ข้อเท็จจริง', 'ข้อคิดเห็น', 'โฆษณา', 'โน้มน้าว', 'เจตนา', 'ผู้เขียน', 'ตีความ', 'อนุมาน', 'ใจความ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์สารและเจตนาผู้เขียน',
+        passage: 'แยกให้ชัดระหว่าง: (1) ข้อมูลที่ตรวจสอบยืนยันได้ (2) มุมมอง/ความรู้สึกของผู้พูด\nสังเกตคำแสดงน้ำเสียง เงื่อนไข และบริบททั้งประโยคก่อนตัดสินใจ',
+        note: 'ยึดหลักฐานจากข้อความในโจทย์เป็นสำคัญ ไม่เติมความรู้สึกส่วนตัว',
+        caption: 'กรอบการอ่านคิดวิเคราะห์ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'วรรณคดี', 'พระอภัยมณี', 'สุนทรภู่', 'รามเกียรติ์', 'นิราศ', 'บทละคร', 'กาพย์', 'ฉันท์', 'กลอน', 'ร้อยกรอง', 'ร้อยแก้ว')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์วรรณคดีและฉันทลักษณ์',
+        passage: 'ขั้นที่ 1: ดูโครงสร้างคำประพันธ์ (จำนวนคำต่อวรรค / สัมผัส / เสียงวรรณยุกต์)\nขั้นที่ 2: จับอารมณ์ น้ำเสียง และความหมายของบท\nขั้นที่ 3: เชื่อมโยงตัวละคร ฉาก และข้อคิดจากเรื่อง',
+        note: 'ตรวจสอบทั้งฉันทลักษณ์และเนื้อความให้ตรงกับคำถาม',
+        caption: 'กรอบวิเคราะห์วรรณคดีไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  // 7) Thai Spelling / Idioms / Synonyms / Classifiers / Language conventions (zero answer leak)
+  if (has(t, 'สะกดคำ', 'พจนานุกรม', 'เขียนถูกต้อง', 'เขียนผิด', 'การันต์', 'ทัณฑฆาต', 'ไม้ไต่คู้', 'คำพ้องรูป', 'คำพ้องเสียง')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบตรวจสอบการสะกดคำตามพจนานุกรม',
+        passage: 'ขั้นที่ 1: ดูพยัญชนะต้น สระ ตัวสะกด และรูปวรรณยุกต์ทีละพยางค์\nขั้นที่ 2: ตรวจตัวการันต์ (ไม้ทัณฑฆาต) และคำพ้องรูป–พ้องเสียง\nขั้นที่ 3: เช็กความถูกต้องให้ครบ “ทุกคำ” ในตัวเลือกเดียวกัน',
+        note: 'อย่าข้ามตัวเลือกที่มีหลายคำ—ผิดเพียงคำเดียวก็ตัดทิ้งได้ทันที',
+        caption: 'เช็กลิสต์การสะกดคำภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'สำนวน', 'สุภาษิต', 'คำพังเพย', 'อุปมา')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์สำนวน สุภาษิต และคำพังเพย',
+        passage: 'ขั้นที่ 1: แยกความหมายตรงกับ “ความหมายโดยนัย / เปรียบเทียบ”\nขั้นที่ 2: ตรวจว่าสำนวนใช้กับการกระทำหรือสถานการณ์ในประโยคเข้ากันหรือไม่\nขั้นที่ 3: แยกหน้าที่ระหว่างสำนวน (เปรียบเปรย) คำพังเพย (เสียดสี/สะท้อน) และสุภาษิต (สั่งสอน)',
+        note: 'ดูบริบททั้งประโยคว่าใช้ถูกความหมายและอารมณ์ของเรื่องหรือไม่',
+        caption: 'กรอบวิเคราะห์สำนวนไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'คำไวพจน์', 'ลักษณนาม', 'คำพ้องความหมาย', 'ความหมายตรง', 'ความหมายแฝง', 'ราชาศัพท์')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์ความหมายของคำและลักษณนาม',
+        passage: 'ตรวจสอบกลุ่มความหมายเดียวกัน ชนิด/ลักษณะของคำนามที่ใช้คู่กัน\nหากโจทย์ถามคำที่ “ไม่ใช่” หรือ “ตามลำดับ” ให้ขีดเส้นใต้เงื่อนไขก่อนตอบ',
+        note: 'ทบทวนคำเป้าหมายทุกคู่ในโจทย์ตามลำดับก่อน–หลังให้แม่นยำ',
+        caption: 'กรอบวิเคราะห์คลังคำภาษาไทย (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
+  if (has(t, 'หลักภาษา', 'ภาษาไทย', 'ประโยค', 'วลี', 'พยางค์', 'คำ')) {
+    return {
+      type: 'thai_reading',
+      data: {
+        title: 'กรอบวิเคราะห์หลักภาษาไทย',
+        passage: 'ขั้นที่ 1: จับคำสำคัญและเงื่อนไขในคำถาม (ถูกต้อง / ไม่ถูกต้อง / ตามลำดับ)\nขั้นที่ 2: แยกโครงสร้างคำ พยางค์ หรือส่วนประกอบของประโยค\nขั้นที่ 3: ตัดตัวเลือกที่ไม่ตรงเกณฑ์ออกทีละข้อ',
+        note: 'อ่านทวนทุกตัวเลือกอย่างละเอียดก่อนยืนยันคำตอบ',
+        caption: 'เช็กลิสต์วิเคราะห์หลักภาษา (ไม่เฉลยคำตอบ)',
       },
     };
   }
