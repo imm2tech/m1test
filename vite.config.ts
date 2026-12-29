@@ -133,7 +133,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/src\/assets\/images\/.*/i,
+              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/gh\/imm2tech\/m1test@[^/]+\/src\/assets\/images\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'smart-m1-offline-media-v1',
