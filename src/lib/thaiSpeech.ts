@@ -80,14 +80,70 @@ export function verbalizeMathForThaiSpeech(raw: string): string {
     .trim();
 }
 
-function pickThaiVoice(): SpeechSynthesisVoice | null {
+let voicesListenerAttached = false;
+let voicesCache: SpeechSynthesisVoice[] = [];
+const voiceListeners = new Set<() => void>();
+
+function refreshVoicesCache(): SpeechSynthesisVoice[] {
+  if (!isThaiSpeechSupported()) return [];
+  try {
+    const list = window.speechSynthesis.getVoices();
+    if (Array.isArray(list)) voicesCache = list;
+  } catch {
+    // ignore restricted iframe errors
+  }
+  return voicesCache;
+}
+
+function ensureVoicesListener(): void {
+  if (voicesListenerAttached || !isThaiSpeechSupported()) return;
+  voicesListenerAttached = true;
+  refreshVoicesCache();
+  try {
+    window.speechSynthesis.addEventListener?.('voiceschanged', () => {
+      refreshVoicesCache();
+      for (const cb of voiceListeners) cb();
+    });
+  } catch {
+    // ignore listener errors
+  }
+}
+
+ensureVoicesListener();
+
+export function subscribeThaiVoicesChange(cb: () => void): () => void {
+  ensureVoicesListener();
+  voiceListeners.add(cb);
+  return () => {
+    voiceListeners.delete(cb);
+  };
+}
+
+function isThaiVoice(v: SpeechSynthesisVoice): boolean {
+  const lang = (v.lang || '').toLowerCase().replace('_', '-');
+  if (lang === 'th' || lang === 'th-th' || lang.startsWith('th-')) return true;
+  const name = (v.name || '').toLowerCase();
+  return /thai|ไทย|pattara|premwadee|niwat|achara|kanya|narisa/.test(name);
+}
+
+export function pickThaiVoice(): SpeechSynthesisVoice | null {
   if (!isThaiSpeechSupported()) return null;
-  const voices = window.speechSynthesis.getVoices();
-  return (
-    voices.find((v) => v.lang.toLowerCase() === 'th-th') ||
-    voices.find((v) => v.lang.toLowerCase().startsWith('th')) ||
-    null
-  );
+  ensureVoicesListener();
+  const voices = refreshVoicesCache();
+  const exact = voices.find((v) => (v.lang || '').toLowerCase().replace('_', '-') === 'th-th');
+  if (exact) return exact;
+  return voices.find((v) => isThaiVoice(v)) || null;
+}
+
+export type ThaiVoiceAvailability = 'ready' | 'missing' | 'unknown' | 'unsupported';
+
+export function getThaiVoiceAvailability(): ThaiVoiceAvailability {
+  if (!isThaiSpeechSupported()) return 'unsupported';
+  ensureVoicesListener();
+  const voices = refreshVoicesCache();
+  if (voices.some((v) => isThaiVoice(v))) return 'ready';
+  if (voices.length === 0) return 'unknown';
+  return 'missing';
 }
 
 export function stopThaiSpeech(): void {
@@ -105,6 +161,7 @@ export function speakThaiText(
     rate?: number;
     onEnd?: () => void;
     onError?: () => void;
+    onMissingVoice?: () => void;
   }
 ): boolean {
   if (!isThaiSpeechSupported()) {
@@ -114,6 +171,13 @@ export function speakThaiText(
   const spoken = verbalizeMathForThaiSpeech(rawText);
   if (!spoken) {
     options?.onEnd?.();
+    return false;
+  }
+  const availability = getThaiVoiceAvailability();
+  if (availability === 'missing') {
+    // Prevent an English-only voice (e.g. Brave / OS without Thai pack) from
+    // silently skipping Thai script and reading only ASCII digits.
+    options?.onMissingVoice?.();
     return false;
   }
   try {

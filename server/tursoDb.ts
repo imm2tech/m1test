@@ -274,23 +274,29 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
 export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
-      for (const sql of TURSO_SCHEMA_STATEMENTS) {
-        await db.execute(sql);
-      }
-      // Phase 3 own-auth columns; ALTER is not idempotent in SQLite, so
-      // ignore duplicate-column errors on already-migrated databases.
-      for (const sql of [
-        'ALTER TABLE users ADD COLUMN password_hash TEXT',
-        'ALTER TABLE users ADD COLUMN password_salt TEXT',
-        'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
-        'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
-      ]) {
-        try {
+      if (typeof db.batch === 'function') {
+        await db.batch(TURSO_SCHEMA_STATEMENTS, 'write');
+      } else {
+        for (const sql of TURSO_SCHEMA_STATEMENTS) {
           await db.execute(sql);
-        } catch (err) {
-          if (!/duplicate column/i.test(err instanceof Error ? err.message : '')) throw err;
         }
       }
+      // Phase 3 own-auth columns; ALTER is not idempotent in SQLite, so run
+      // concurrently and ignore duplicate-column errors on migrated databases.
+      await Promise.all(
+        [
+          'ALTER TABLE users ADD COLUMN password_hash TEXT',
+          'ALTER TABLE users ADD COLUMN password_salt TEXT',
+          'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
+          'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
+        ].map(async (sql) => {
+          try {
+            await db.execute(sql);
+          } catch (err) {
+            if (!/duplicate column/i.test(err instanceof Error ? err.message : '')) throw err;
+          }
+        })
+      );
     })().catch((err) => {
       schemaReady = null;
       throw err;

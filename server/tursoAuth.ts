@@ -168,7 +168,7 @@ export async function resolveSessionUser(
   const ip = String(device.ipAddress || '').slice(0, 64);
   const needDevice = (ua && ua !== String(row.user_agent || '')) || (ip && ip !== String(row.ip_address || ''));
   if (Date.now() - lastSeenMs > 60_000 || needDevice) {
-    await db.execute({
+    void db.execute({
       sql: "UPDATE auth_sessions SET last_seen_at = ?, user_agent = COALESCE(NULLIF(?, ''), user_agent), ip_address = COALESCE(NULLIF(?, ''), ip_address) WHERE id = ?",
       args: [nowIso(), ua, ip, payload.sid],
     }).catch(() => undefined);

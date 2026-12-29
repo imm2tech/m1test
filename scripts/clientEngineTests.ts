@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
   SPRINT_30_DAYS,
+  computeSprint30BossDamage,
   computeSprint30Stars,
+  computeSprint30TrackSummary,
   detectTrapKeywords,
+  getSprint30Rank,
   mergeSprint30Record,
   normalizeSprint30Records,
 } from '../src/lib/sprint30Plan';
@@ -934,7 +937,16 @@ function runClientEngineTests(): void {
   assert.equal(r2.bestTimeSec, 190);
   const normS30 = normalizeSprint30Records({ '2': r2, '99': { day: 99, bestScore: 10, total: 10 } });
   assert.ok(normS30['2'] && !normS30['99'], 'Normalization must restrict day keys to 1..30');
-  console.log('  PASS  Sprint 30 M.1 & O-NET campaign plan, trap detector, stars & normalization verified');
+  assert.equal(getSprint30Rank(0).tier, 1);
+  assert.equal(getSprint30Rank(30).tier, 3);
+  assert.equal(getSprint30Rank(80).tier, 5);
+  const s30Summary = computeSprint30TrackSummary(normS30);
+  assert.equal(s30Summary.onetCleared, 1);
+  assert.equal(s30Summary.bossTotal, 6);
+  assert.equal(s30Summary.totalStars, 3);
+  assert.equal(computeSprint30BossDamage(false, 5, true, 12), 0);
+  assert.ok(computeSprint30BossDamage(true, 3, true, 12) > computeSprint30BossDamage(true, 1, false, 12));
+  console.log('  PASS  Sprint 30 M.1 & O-NET campaign plan, rank, track summary, boss damage, trap detector & stars verified');
 }
 
 runClientEngineTests();

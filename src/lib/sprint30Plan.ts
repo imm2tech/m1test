@@ -194,3 +194,94 @@ export function normalizeSprint30Records(raw: unknown): Record<string, Sprint30D
   }
   return out;
 }
+
+export interface Sprint30RankInfo {
+  tier: number;
+  titleTh: string;
+  minStars: number;
+  nextStars: number | null;
+}
+
+const SPRINT_30_RANKS: readonly Sprint30RankInfo[] = [
+  { tier: 1, titleTh: 'นักสำรวจปูฐาน ป.6', minStars: 0, nextStars: 12 },
+  { tier: 2, titleTh: 'นักล่าจุดลวง', minStars: 12, nextStars: 30 },
+  { tier: 3, titleTh: 'ผู้พิทักษ์ O-NET', minStars: 30, nextStars: 54 },
+  { tier: 4, titleTh: 'จอมยุทธ์สอบเข้า ม.1', minStars: 54, nextStars: 78 },
+  { tier: 5, titleTh: 'แชมป์สองสนาม ม.1 & O-NET', minStars: 78, nextStars: null },
+];
+
+export function getSprint30Rank(totalStars: number): Sprint30RankInfo {
+  const safe = Math.max(0, Math.round(totalStars || 0));
+  let current = SPRINT_30_RANKS[0];
+  for (const r of SPRINT_30_RANKS) {
+    if (safe >= r.minStars) current = r;
+  }
+  return current;
+}
+
+export interface Sprint30TrackSummary {
+  m1Cleared: number;
+  m1Total: number;
+  onetCleared: number;
+  onetTotal: number;
+  bossCleared: number;
+  bossTotal: number;
+  totalStars: number;
+  totalTrapsSpotted: number;
+}
+
+export function computeSprint30TrackSummary(
+  records: Record<string, Sprint30DayRecord>
+): Sprint30TrackSummary {
+  let m1Cleared = 0;
+  let m1Total = 0;
+  let onetCleared = 0;
+  let onetTotal = 0;
+  let bossCleared = 0;
+  let bossTotal = 0;
+  let totalStars = 0;
+  let totalTrapsSpotted = 0;
+
+  for (const d of SPRINT_30_DAYS) {
+    const rec = records[String(d.day)];
+    const stars = rec?.stars ?? 0;
+    const cleared = stars >= 1;
+    totalStars += stars;
+    totalTrapsSpotted += rec?.trapsSpotted ?? 0;
+    if (d.isBoss) {
+      bossTotal += 1;
+      if (cleared) bossCleared += 1;
+    } else if (d.mode === 'onet') {
+      onetTotal += 1;
+      if (cleared) onetCleared += 1;
+    } else {
+      m1Total += 1;
+      if (cleared) m1Cleared += 1;
+    }
+  }
+
+  return {
+    m1Cleared,
+    m1Total,
+    onetCleared,
+    onetTotal,
+    bossCleared,
+    bossTotal,
+    totalStars,
+    totalTrapsSpotted,
+  };
+}
+
+export function computeSprint30BossDamage(
+  isCorrect: boolean,
+  combo: number,
+  trapSpotted: boolean,
+  totalQuestions: number
+): number {
+  if (!isCorrect) return 0;
+  const base = Math.ceil(100 / Math.max(1, totalQuestions));
+  const comboBonus = combo >= 3 ? 6 : combo === 2 ? 3 : 0;
+  const trapBonus = trapSpotted ? 5 : 0;
+  return base + comboBonus + trapBonus;
+}
+

@@ -87,13 +87,20 @@ export async function mirrorExamSessionFromSqlite(
   await saveExamSessionRow(row, db);
 }
 
-/** Hydrate all Turso exam sessions into ephemeral SQLite. Newer updated_at wins. */
+/**
+ * Hydrate active in-progress and recent (30-day) Turso exam sessions into
+ * ephemeral SQLite inside a single transaction. Newer updated_at wins.
+ */
 export async function hydrateExamSessionsIntoSqlite(
   sqlite: DatabaseSync,
   db: Client = getTursoClient()
 ): Promise<number> {
   await ensureTursoSchema(db);
-  const res = await db.execute('SELECT data_json FROM exam_sessions');
+  const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const res = await db.execute({
+    sql: "SELECT data_json FROM exam_sessions WHERE status = 'in_progress' OR updated_at >= ?",
+    args: [cutoffIso],
+  });
   let count = 0;
   const placeholders = COLUMNS.map(() => '?').join(', ');
   const updates = COLUMNS.filter((c) => c !== 'id')
@@ -104,14 +111,25 @@ export async function hydrateExamSessionsIntoSqlite(
      ON CONFLICT(id) DO UPDATE SET ${updates}
      WHERE excluded.updated_at >= secure_exam_sessions.updated_at`
   );
-  for (const r of res.rows) {
-    try {
-      const row = JSON.parse(String((r as Record<string, unknown>).data_json)) as ExamSessionRow;
-      stmt.run(...COLUMNS.map((c) => (row[c] ?? null) as never));
-      count += 1;
-    } catch {
-      /* skip corrupt row */
+  sqlite.exec('BEGIN IMMEDIATE');
+  try {
+    for (const r of res.rows) {
+      try {
+        const row = JSON.parse(String((r as Record<string, unknown>).data_json)) as ExamSessionRow;
+        stmt.run(...COLUMNS.map((c) => (row[c] ?? null) as never));
+        count += 1;
+      } catch {
+        /* skip corrupt row */
+      }
     }
+    sqlite.exec('COMMIT');
+  } catch (err) {
+    try {
+      sqlite.exec('ROLLBACK');
+    } catch {
+      /* ignore rollback error */
+    }
+    throw err;
   }
   return count;
 }

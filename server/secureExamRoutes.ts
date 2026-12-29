@@ -1249,19 +1249,25 @@ export function createSecureExamRouter(
 ): Router {
   const router = express.Router();
   // Exam sessions live on Turso so in-progress answers survive deploy/restart.
-  // Hydrate once before first request; mirror every mutation back to Turso.
+  // Warm up eagerly at startup and mirror every mutation back to Turso.
   let examHydration: Promise<void> | null = null;
+  let lastHydrationFailAtMs = 0;
+  const ensureExamHydration = (): Promise<void> => {
+    if (!examHydration && Date.now() - lastHydrationFailAtMs > 30_000) {
+      examHydration = hydrateExamSessionsIntoSqlite(db)
+        .then(() => undefined)
+        .catch((err) => {
+          examHydration = null;
+          lastHydrationFailAtMs = Date.now();
+          console.error('[exam-sessions] hydrate failed', err);
+        });
+    }
+    return examHydration ?? Promise.resolve();
+  };
+  void ensureExamHydration();
   router.use(async (req, res, next) => {
     try {
-      if (!examHydration) {
-        examHydration = hydrateExamSessionsIntoSqlite(db)
-          .then(() => undefined)
-          .catch((err) => {
-            examHydration = null;
-            console.error('[exam-sessions] hydrate failed', err);
-          });
-      }
-      await examHydration;
+      await ensureExamHydration();
     } catch { /* fall through to SQLite-only behaviour */ }
     if (req.method !== 'GET') {
       res.on('finish', () => {

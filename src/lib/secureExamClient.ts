@@ -146,17 +146,41 @@ async function buildAuthHeaders(isMutation: boolean): Promise<Record<string, str
 
 async function apiJson<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {}
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    body?: unknown;
+    timeoutMs?: number;
+  } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
   const isMutation = method !== 'GET';
+  const timeoutMs = options.timeoutMs ?? 15000;
   const headers = await buildAuthHeaders(isMutation);
-  const res = await fetch(path, {
-    method,
-    headers,
-    credentials: 'include',
-    body: isMutation && options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      credentials: 'include',
+      body: isMutation && options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const timeoutErr = new Error('เซิร์ฟเวอร์ตอบสนองช้ากว่ากำหนด กรุณาลองอีกครั้ง') as Error & {
+        status?: number;
+        code?: string;
+      };
+      timeoutErr.status = 504;
+      timeoutErr.code = 'REQUEST_TIMEOUT';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const errMsg =
@@ -363,6 +387,7 @@ export async function extractAdminQuestionsFromMedia(payload: {
   return apiJson('/api/questions/admin/extract-media', {
     method: 'POST',
     body: payload,
+    timeoutMs: 90000,
   });
 }
 
@@ -391,6 +416,7 @@ export async function createSecureExamSession(payload: {
   return apiJson('/api/exam/sessions', {
     method: 'POST',
     body: payload,
+    timeoutMs: 12000,
   });
 }
 

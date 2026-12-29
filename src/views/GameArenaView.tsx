@@ -127,6 +127,7 @@ import {
 import { fetchGovernanceSettingsApi } from '../lib/governanceClient';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { MultiplayerArenaPanel } from '../components/game/MultiplayerArenaPanel';
+import { Sprint30CampaignPanel } from '../components/learning/Sprint30CampaignPanel';
 import { canUseCrossGradeInvite } from '../lib/crossGradeDuel';
 import { clampGameReward, reconcileBreakdownToGranted } from '../lib/gameRewardBalance';
 import { ConfettiBurst } from '../components/ConfettiBurst';
@@ -264,6 +265,7 @@ type ArenaPhase =
   | 'SUMMARY';
 type HubTab =
   | GameModeToggleKey
+  | 'sprint30'
   | 'quests'
   | 'pet_shop'
   | 'history';
@@ -489,7 +491,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [soundOn, setSoundOn] = useState<boolean>(() => isGameSoundEnabled());
   const [soundVolume, setSoundVolume] = useState<number>(() => getGameSoundVolume());
   const [phase, setPhase] = useState<ArenaPhase>('HUB');
-  const [hubTab, setHubTab] = useState<HubTab>('bosses');
+  const [hubTab, setHubTab] = useState<HubTab>('sprint30');
   const [confettiKey, setConfettiKey] = useState<number>(0);
 
   // Pet rename UI
@@ -499,6 +501,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   // Active battle / blitz state
   const [loadingRun, setLoadingRun] = useState(false);
+  const [loadingBossId, setLoadingBossId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeBoss, setActiveBoss] = useState<ArenaBossConfig | null>(null);
   const [blitzSubject, setBlitzSubject] = useState<SubjectKey | 'all' | 'onet'>('onet');
@@ -1330,6 +1333,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const startBossBattle = useCallback(
     async (boss: ArenaBossConfig) => {
       setLoadingRun(true);
+      setLoadingBossId(boss.id);
       setLoadError(null);
       setRevealed(null);
       setEliminatedIndices([]);
@@ -1389,6 +1393,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setPhase('BOSS_BATTLE');
       } finally {
         setLoadingRun(false);
+        setLoadingBossId(null);
         void logUserActivityEvent({
           category: 'GAME',
           eventType: 'GAME_STARTED',
@@ -4587,6 +4592,18 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <div className="space-y-2 rounded-xl bg-slate-100 p-1.5">
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setHubTab('sprint30')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                hubTab === 'sprint30'
+                  ? 'bg-[#0F4C81] text-white shadow-sm'
+                  : 'border border-sky-200 bg-sky-50 text-[#0F4C81] hover:bg-sky-100'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5" />
+              ภารกิจ 30 วัน ม.1 &amp; O-NET
+            </button>
             {(
               [
                 { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
@@ -4689,6 +4706,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
+      {/* TAB 0: 30-DAY M.1 & O-NET SPRINT CAMPAIGN */}
+      {hubTab === 'sprint30' && GAME_MODE_TOGGLE_KEYS.some((k) => enabledGameModes[k]) && (
+        <Sprint30CampaignPanel userId={userId} />
+      )}
+
       {/* TAB 1: BOSS BATTLES WITH 1-3 STAR MASTERY */}
       {hubTab === 'bosses' && enabledGameModes.bosses && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -4753,7 +4775,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Swords className="h-4 w-4" />
-                  {loadingRun ? 'กำลังจัดเตรียมด่าน...' : 'เริ่มสู้บอส'}
+                  {loadingBossId === boss.id ? 'กำลังจัดเตรียมด่าน...' : 'เริ่มสู้บอส'}
                 </button>
               </div>
             );
