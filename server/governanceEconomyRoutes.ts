@@ -37,6 +37,8 @@ import {
 } from './governanceService.ts';
 import {
   getProtectedQuestionsByIds,
+  getStudentQuestionExposureMap,
+  recordStudentSeenQuestions,
   selectQuestionsForExam,
   toSanitizedPublicQuestion,
 } from './secureQuestionStore.ts';
@@ -710,14 +712,19 @@ export function createGovernanceEconomyRouter(
     const count = Math.min(30, Math.max(5, Number(body.count ?? 12)));
     const grade = getStudentGradeRecord(db, p.id);
 
+    const exposureMap = getStudentQuestionExposureMap(db, p.id);
+    const seenQuestionIds = new Set(exposureMap.keys());
     const selected = selectQuestionsForExam(db, {
       subject: subjectFilter,
       gradeLevel: grade.effectiveGrade,
       count,
+      seenQuestionIds,
+      exposureMap,
     });
     if (selected.length === 0) {
       return res.status(404).json({ error: 'ไม่พบข้อสอบสำหรับโหมดเกมนี้' });
     }
+    recordStudentSeenQuestions(db, p.id, selected.map((q) => q.id));
 
     const sessionId = `gs_${crypto.randomUUID()}`;
     const nowMs = Date.now();

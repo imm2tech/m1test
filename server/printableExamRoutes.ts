@@ -16,6 +16,8 @@ import { sha256Hex } from './authCrypto.ts';
 import {
   ensureProtectedQuestionBankSeeded,
   getProtectedQuestionsByIds,
+  getStudentQuestionExposureMap,
+  recordStudentSeenQuestions,
   selectQuestionsWithShortfallAnalysis,
 } from './secureQuestionStore.ts';
 import {
@@ -311,6 +313,8 @@ export function createPrintableExamRouter(
         const effectiveTrack =
           preset === 'gifted_smte' ? 'gifted' : examTrack;
 
+        const exposureMap =
+          principal.role === 'STUDENT' ? getStudentQuestionExposureMap(db, principal.id) : undefined;
         const result = selectQuestionsWithShortfallAnalysis(db, {
           mode: 'exam',
           subject: subjectsFilter && subjectsFilter.length === 1 ? subjectsFilter[0] : 'all',
@@ -320,10 +324,14 @@ export function createPrintableExamRouter(
           examTrack: effectiveTrack,
           count,
           subjectQuotas: quotas,
-          seenQuestionIds: new Set<string>(),
+          seenQuestionIds: exposureMap ? new Set(exposureMap.keys()) : new Set<string>(),
+          exposureMap,
           shortfallResolution: 'include_review_repeats',
         });
         selected = result.selected;
+        if (principal.role === 'STUDENT' && selected.length > 0) {
+          recordStudentSeenQuestions(db, principal.id, selected.map((q) => q.id));
+        }
       }
 
       if (selected.length === 0) {

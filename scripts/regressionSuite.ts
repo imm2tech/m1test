@@ -350,6 +350,81 @@ async function main(): Promise<void> {
       assert.ok(data.activeQuestions >= 4000, `Expected >= 4000 activeQuestions, got ${data.activeQuestions}`);
       assert.ok(typeof data.uptimeSec === 'number' && data.uptimeSec >= 0);
     });
+
+    await runTest('Extra Fun Lab draw enforces auth/CSRF & returns zero overlapping questions across consecutive draws', async () => {
+      const unauth = await fetch(`${baseUrl}/api/learning-suite/extra-labs/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+        body: JSON.stringify({ stageId: 'apt_series', count: 8 }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const noCsrf = await fetch(`${baseUrl}/api/learning-suite/extra-labs/draw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE_NAME}=${studentToken}` },
+        body: JSON.stringify({ stageId: 'apt_series', count: 8 }),
+      });
+      assert.equal(noCsrf.status, 403);
+
+      const draw1Res = await fetch(`${baseUrl}/api/learning-suite/extra-labs/draw`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ stageId: 'apt_series', count: 8 }),
+      });
+      assert.equal(draw1Res.status, 200);
+      const d1 = (await draw1Res.json()) as { ok: boolean; questions: Array<{ id: string; question: string; choices: string[] }> };
+      assert.equal(d1.ok, true);
+      assert.equal(d1.questions.length, 8);
+      assert.ok(d1.questions.every((q) => q.question.length > 0 && q.choices.length === 4));
+
+      const draw2Res = await fetch(`${baseUrl}/api/learning-suite/extra-labs/draw`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ stageId: 'apt_series', count: 8 }),
+      });
+      assert.equal(draw2Res.status, 200);
+      const d2 = (await draw2Res.json()) as { ok: boolean; questions: Array<{ id: string }> };
+      const ids1 = new Set(d1.questions.map((q) => q.id));
+      const overlap = d2.questions.filter((q) => ids1.has(q.id));
+      assert.equal(overlap.length, 0, 'Consecutive Fun Lab draws must not repeat seen questions');
+
+      // Mistake Fixer hydrate: must block unseen ID for STUDENT, allow seen ID from draw1
+      const unseenProbeRes = await fetch(`${baseUrl}/api/learning-suite/mistake-fixer/hydrate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ entries: [{ questionId: 'q-mat-001', wrongCount: 2 }] }),
+      });
+      assert.equal(unseenProbeRes.status, 200);
+      const unseenProbe = (await unseenProbeRes.json()) as { items: Array<{ questionId: string }> };
+      assert.equal(unseenProbe.items.length, 0, 'STUDENT must not hydrate answer keys for unseen questions');
+
+      const seenProbeRes = await fetch(`${baseUrl}/api/learning-suite/mistake-fixer/hydrate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${studentToken}`,
+        },
+        body: JSON.stringify({ entries: [{ questionId: d1.questions[0].id, wrongCount: 3 }] }),
+      });
+      assert.equal(seenProbeRes.status, 200);
+      const seenProbe = (await seenProbeRes.json()) as { items: Array<{ questionId: string; wrongCount: number }> };
+      assert.equal(seenProbe.items.length, 1);
+      assert.equal(seenProbe.items[0].questionId, d1.questions[0].id);
+      assert.equal(seenProbe.items[0].wrongCount, 3);
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     resetSingletonDbForTests();

@@ -2977,8 +2977,11 @@ export function selectQuestionsForExam(
     examTrack?: ExamTrackCategory;
     count: number;
     requestedQuestionIds?: string[];
+    seenQuestionIds?: ReadonlySet<string>;
+    exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
   }
 ): ProtectedQuestion[] {
+  const hasExposure = Boolean(params.seenQuestionIds || params.exposureMap);
   const analysis = selectQuestionsWithShortfallAnalysis(db, {
     mode: 'exam',
     subject: params.subject,
@@ -2987,8 +2990,9 @@ export function selectQuestionsForExam(
     examTrack: params.examTrack,
     count: params.count,
     requestedQuestionIds: params.requestedQuestionIds,
-    seenQuestionIds: new Set<string>(),
-    shortfallResolution: 'use_unseen_only',
+    seenQuestionIds: params.seenQuestionIds ?? new Set<string>(),
+    exposureMap: params.exposureMap,
+    shortfallResolution: hasExposure ? 'include_review_repeats' : 'use_unseen_only',
   });
   return analysis.selected;
 }
