@@ -24,6 +24,17 @@ import { getTursoClient } from './tursoDb.ts';
 
 const TABLE = 'protected_questions';
 const DEBOUNCE_MS = 1200;
+/**
+ * Cap on persisted auto-generated questions (latest first). Generation is
+ * on-demand and unbounded over time; without a cap the override table and
+ * every boot-time apply would grow forever. Admin-created questions are
+ * never capped.
+ */
+const MAX_PERSISTED_DYNAMIC_QUESTIONS = 3000;
+
+function isDynamicQuestion(row: Row): boolean {
+  return String(row.source_tag ?? '').startsWith('DYNAMIC');
+}
 /** Volatile timestamps never count as an admin edit. */
 const IGNORED_COLUMNS = new Set(['created_at', 'updated_at']);
 
@@ -223,9 +234,10 @@ export async function applyQuestionOverrides(
 function diffAgainstBaseline(row: Row): OverridePayload | null {
   const seed = baseline?.get(String(row.id));
   if (!seed) {
-    // Auto-generated filler questions are recreated on demand; only
-    // admin-created questions need to survive a deploy.
-    if (String(row.source_tag ?? '').startsWith('DYNAMIC')) return null;
+    // Admin-created and auto-generated (DYNAMIC_*) questions both persist:
+    // generated questions students have already seen must survive a deploy,
+    // otherwise the bank shrinks back to the seed and seen-question history
+    // points at questions that no longer exist.
     const full: Row = {};
     for (const [key, value] of Object.entries(row)) full[key] = value ?? null;
     return { full };
@@ -245,9 +257,33 @@ async function syncOverridesNow(db: DatabaseSync): Promise<void> {
   const statements: Array<{ sql: string; args: unknown[] }> = [];
   const seen = new Set<string>();
 
-  for (const row of readAllQuestions(db)) {
+  const allRows = readAllQuestions(db);
+  const persistedDynamicIds = new Set(
+    allRows
+      .filter((row) => !baseline?.has(String(row.id)) && isDynamicQuestion(row))
+      .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+      .slice(0, MAX_PERSISTED_DYNAMIC_QUESTIONS)
+      .map((row) => String(row.id))
+  );
+
+  for (const row of allRows) {
     const questionId = String(row.id);
     seen.add(questionId);
+    if (
+      !baseline?.has(questionId) &&
+      isDynamicQuestion(row) &&
+      !persistedDynamicIds.has(questionId)
+    ) {
+      // Beyond the cap: stop persisting the oldest generated questions.
+      // The local row stays usable until the next restart.
+      if (existing.has(questionId) && baselineTrusted && overridesApplied) {
+        statements.push({
+          sql: 'DELETE FROM protected_question_overrides WHERE question_id = ?',
+          args: [questionId],
+        });
+      }
+      continue;
+    }
     const payload = diffAgainstBaseline(row);
     if (!payload) {
       // Back to pure seed: drop the override, but only when this boot both
