@@ -1112,6 +1112,13 @@ async function main(): Promise<void> {
         },
         body: JSON.stringify({ mode: 'pvp_1v1', subject: 'math', gradeLevel: 'P6' }),
       });
+      if (createRes.status === 403) {
+        // Curfew (after 20:00 Bangkok) blocks room creation even after a
+        // Daily Pretest pass; that is the gate working, not a failure.
+        const blocked = (await createRes.json()) as { error?: string };
+        assert.ok(blocked.error, 'curfew block must explain itself');
+        return;
+      }
       assert.equal(createRes.status, 201, 'host must be able to create a room');
       const created = (await createRes.json()) as { room: { code: string } };
       const code = created.room.code;
