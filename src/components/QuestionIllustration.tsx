@@ -1027,9 +1027,9 @@ function renderGeometrySvg(data: Record<string, unknown>): React.ReactNode {
   }
 
   if (shape === 'cuboid') {
-    const w = str(data.w, 'W');
-    const l = str(data.l, 'L');
-    const h = str(data.h, 'H');
+    const w = str(data.w ?? data.width, 'กว้าง');
+    const l = str(data.l ?? data.depth, 'ยาว');
+    const h = str(data.h ?? data.height, 'สูง');
     const fillRatio = Math.max(0, Math.min(1, num(data.fillRatio, 0)));
     const waterHeight = Math.round(78 * fillRatio);
     return (
@@ -3256,10 +3256,8 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
       <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
         <rect width="440" height={H} fill="#F8FAFC" rx="8" />
         <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
-        <rect x="90" y="36" width="260" height="26" rx="13" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.4" />
-        <text x="220" y="53" textAnchor="middle" fill="#0C4A6E" fontSize="11.5" fontWeight="800">
-          {heading}
-        </text>
+        <rect x="24" y="36" width="392" height="28" rx="14" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.4" />
+        <WrappedText x={220} y={53} maxWidth={372} fontSize={11} fill="#0C4A6E" fontWeight="800" text={heading} />
         {Array.from({ length: count }).map((_, i) => {
           const r = Math.floor(i / cols);
           const c = i % cols;

@@ -1031,10 +1031,20 @@ function enrichMath(q: Q): EnrichedIllustration {
     };
   }
   if (has(t, 'คางหมู')) {
-    const tw = numberAfter(t, 'ด้านคู่ขนานยาว', 'ฐานบน', 'ด้านบน');
-    const bw = numberAfter(t, 'ฐานล่าง', 'ด้านล่าง');
-    const th = numberAfter(t, 'สูง');
-    return { type: 'geometry', data: { shape: 'trapezoid', title: 'แผนภาพรูปสี่เหลี่ยมคางหมู', top: tw ? `ด้านขนาน ${fmt(tw)}` : 'ด้านขนาน 1', bottom: bw ? `ด้านขนาน ${fmt(bw)}` : 'ด้านขนาน 2', height: th ? `สูง ${fmt(th)}` : 'สูง = ?' } };
+    const pairM = t.match(/ด้านคู่ขนาน[^\d]{0,30}(\d+(?:\.\d+)?)[^\d]{1,35}(?:และ|กับ)[^\d]{0,20}(\d+(?:\.\d+)?)/);
+    const tw = pairM ? Number(pairM[1]) : numberAfter(t, 'ฐานบน', 'ด้านบน');
+    const bw = pairM ? Number(pairM[2]) : numberAfter(t, 'ฐานล่าง', 'ด้านล่าง');
+    const th = numberAfter(t, 'สูง', 'ระยะห่างระหว่างด้านคู่ขนาน');
+    return {
+      type: 'geometry',
+      data: {
+        shape: 'trapezoid',
+        title: 'แผนภาพรูปสี่เหลี่ยมคางหมู',
+        top: tw != null && !Number.isNaN(tw) ? `ด้านขนาน ${fmt(tw)}` : 'ด้านขนานบน (?)',
+        bottom: bw != null && !Number.isNaN(bw) ? `ด้านขนาน ${fmt(bw)}` : 'ด้านขนานล่าง (?)',
+        height: th != null && !Number.isNaN(th) ? `สูง ${fmt(th)}` : 'สูง = ?',
+      },
+    };
   }
   if (has(t, 'กล่อง', 'ทรงสี่เหลี่ยมมุมฉาก', 'ปริซึมสี่เหลี่ยม', 'ตู้ปลา', 'ถังน้ำทรงสี่เหลี่ยม', 'ลูกบาศก์')) {
     const w = numberAfter(t, 'กว้าง');
@@ -1086,14 +1096,33 @@ function enrichMath(q: Q): EnrichedIllustration {
     const h = numberAfter(t, 'สูง');
     return { type: 'geometry', data: { shape: 'triangle', title: 'แผนภาพรูปสามเหลี่ยม', base: base ? `ฐาน ${fmt(base)}` : 'ฐาน = ?', height: h ? `สูง ${fmt(h)}` : 'สูง = ?' } };
   }
-  if (((has(head2, 'มุม') && !has(head2, 'สี่เหลี่ยมมุมฉาก')) || has(t, 'มุมแหลม', 'มุมป้าน', 'มุมตรง', 'มุมกลับ', 'มุมประชิด', 'ขนาดของมุม', 'วัดมุม', 'เส้นสมมาตร', 'รังสี', 'เข็มสั้นกับเข็มยาว')) && !has(t, 'พื้นที่', 'เส้นรอบรูป')) {
+  if (has(t, 'เส้นสมมาตร')) {
+    return compare('แนวคิดเรื่องเส้นสมมาตร (Symmetry)', [
+      { heading: 'พับครึ่งทับสนิท', lines: ['สองฝั่งเท่ากันทุกจุด'] },
+      { heading: 'นับทุกแนวพับ', lines: ['แนวตั้ง แนวนอน ทแยงมุม'] },
+      { heading: 'ตรวจรูปที่ถาม', lines: ['เทียบจำนวนเส้นของแต่ละตัวเลือก'] },
+    ]);
+  }
+  if (has(t, 'รังสี') && !has(t, 'รังสีอัลตรา', 'รังสีแกมมา', 'รังสียูวี', 'รังสีความร้อน')) {
+    return compare('แยกเส้นทางเรขาคณิตพื้นฐาน', [
+      { heading: 'ส่วนของเส้นตรง', lines: ['มีจุดปลาย 2 จุด', 'วัดความยาวได้'] },
+      { heading: 'รังสี', lines: ['มีจุดปลาย 1 จุด', 'ต่ออีกด้านไม่สิ้นสุด'] },
+      { heading: 'เส้นตรง', lines: ['ไม่มีจุดปลาย', 'ต่อได้ทั้งสองด้าน'] },
+    ]);
+  }
+  if (((has(head2, 'มุม') && !has(head2, 'สี่เหลี่ยมมุมฉาก')) || has(t, 'มุมแหลม', 'มุมป้าน', 'มุมตรง', 'มุมกลับ', 'มุมประชิด', 'ขนาดของมุม', 'วัดมุม', 'เข็มสั้นกับเข็มยาว')) && !has(t, 'พื้นที่', 'เส้นรอบรูป')) {
     const clockHourM = q.question.match(/เวลา\s*(\d{1,2})\s*นาฬิกา/);
     const degM = q.question.match(/(\d+(?:\.\d+)?)\s*(?:องศา|°)/);
+    if (!clockHourM && !degM) {
+      return compare('เกณฑ์จำแนกชนิดของมุม', [
+        { heading: 'แหลม / ฉาก', lines: ['< 90° / = 90°'] },
+        { heading: 'ป้าน / ตรง', lines: ['90°–180° / = 180°'] },
+        { heading: 'มุมกลับ', lines: ['มากกว่า 180° แต่น้อยกว่า 360°'] },
+      ]);
+    }
     const visualDeg = clockHourM
       ? ((Number(clockHourM[1]) % 12) * 30 || 90)
-      : degM
-        ? Number(degM[1])
-        : 120;
+      : Number(degM![1]);
     const isAskingDeg = has(q.question, 'กี่องศา', 'ขนาดกี่องศา', 'มุมกันกี่องศา');
     return concept(
       clockHourM ? `มุมระหว่างเข็มนาฬิกาเวลา ${clockHourM[1]}:00 น.` : 'แผนภาพแสดงขนาดของมุมจากโจทย์',
@@ -1678,14 +1707,14 @@ function enrichScience(q: Q): EnrichedIllustration {
 /* ------------------------------------------- APTITUDE / SOCIAL / ENG / THAI */
 
 function extractQuotedNoticeLines(text: string): string[] {
-  const quoteMatch = text.match(/[“"]([^”"]{16,320})[”"]/);
+  const quoteMatch = text.match(/[“"]([^”"]{16,640})[”"]/);
   if (!quoteMatch) return [];
   const raw = quoteMatch[1].trim();
   const split = raw
     .split(/\n|(?:\s*[—–|]\s*)|(?:\.\s+)/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 2);
-  return split.slice(0, 5).map((s) => clip(s, 58));
+  return split.slice(0, 8).map((s) => (s.length > 160 ? clip(s, 160) : s));
 }
 
 function enrichAptitude(q: Q): EnrichedIllustration | null {
@@ -1868,22 +1897,41 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     );
   }
 
-  // 2) 3D Painted Cube / Grid Cube (e.g. "ลูกบาศก์ขนาด 3×3×3") — require explicit 3D cube wording
+  // 2) 3D Painted Cube / Cuboid Box (match explicit dimensions only, use w/l/h props matching renderer)
   const hasCubeWord = has(q.question, 'ลูกบาศก์', 'ทรงสี่เหลี่ยมมุมฉาก', 'กล่องสี่เหลี่ยม', 'ลูกเต๋า');
   const cubeM = hasCubeWord ? q.question.match(/(\d+)\s*[×xX*]\s*(\d+)\s*[×xX*]\s*(\d+)/) : null;
-  if (cubeM || has(q.question, 'ลูกบาศก์ขนาด', 'ลูกบาศก์เล็ก', 'ลูกบาศก์ใหญ่')) {
-    const a = cubeM ? Number(cubeM[1]) : 3;
-    const b = cubeM ? Number(cubeM[2]) : a;
-    const c = cubeM ? Number(cubeM[3]) : a;
+  const lwhW = hasCubeWord ? numberAfter(q.question, 'กว้าง') : undefined;
+  const lwhL = hasCubeWord ? numberAfter(q.question, 'ยาว') : undefined;
+  const lwhH = hasCubeWord ? numberAfter(q.question, 'สูง', 'ลึก') : undefined;
+  if (cubeM || (lwhW != null && lwhL != null && lwhH != null)) {
+    const w = cubeM ? `${Number(cubeM[1])} หน่วย` : `กว้าง ${fmt(lwhW!)}`;
+    const l = cubeM ? `${Number(cubeM[2])} หน่วย` : `ยาว ${fmt(lwhL!)}`;
+    const h = cubeM ? `${Number(cubeM[3])} หน่วย` : `สูง ${fmt(lwhH!)}`;
     return {
       type: 'geometry',
       data: {
         shape: 'cuboid',
-        title: `ลูกบาศก์ขนาด ${a} × ${b} × ${c} หน่วย`,
-        width: `${a} หน่วย`,
-        depth: `${b} หน่วย`,
-        height: `${c} หน่วย`,
-        note: 'แยกพิจารณาตำแหน่งมุม ขอบ หน้า และแกนกลาง → จำนวนที่ถาม = ?',
+        title: cubeM
+          ? `ลูกบาศก์ขนาด ${Number(cubeM[1])} × ${Number(cubeM[2])} × ${Number(cubeM[3])} หน่วย`
+          : 'แผนภาพกล่องทรงสี่เหลี่ยมมุมฉาก',
+        w,
+        l,
+        h,
+        note: 'แยกพิจารณาด้าน มุม ขอบ หน้า หรือรูปคลี่ตามเงื่อนไขโจทย์ → จำนวนที่ถาม = ?',
+        caption: 'แผนภาพทรง 3 มิติ (แตะเพื่อขยาย)',
+      },
+    };
+  }
+  if (has(q.question, 'ลูกบาศก์ขนาด', 'ลูกบาศก์เล็ก', 'ลูกบาศก์ใหญ่')) {
+    return {
+      type: 'geometry',
+      data: {
+        shape: 'cuboid',
+        title: 'แผนภาพลูกบาศก์ / การต่อลูกบาศก์',
+        w: 'ด้าน = ?',
+        l: 'ด้าน = ?',
+        h: 'ด้าน = ?',
+        note: 'นับหน้า ด้าน มุม หรือขอบที่มองเห็นจริงตามเงื่อนไขในโจทย์',
         caption: 'แผนภาพลูกบาศก์ 3 มิติ (แตะเพื่อขยาย)',
       },
     };
@@ -2108,13 +2156,33 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     });
   }
 
-  // 21) Custom operator / symbol math rule
-  if (has(q.question, 'ตัวดำเนินการ', '✦', '★', '◆', '◎', '⊗', '⊕', 'Δ', 'ตามกฎเดียวกัน')) {
+  // 21) Custom binary operator vs repeating symbol pattern vs symbol algebra
+  const hasBinaryOp =
+    has(q.question, 'ตัวดำเนินการ') ||
+    /[a-zA-Z]\s*[✦★◆◎⊗⊕Δ]\s*[a-zA-Z]/.test(q.question) ||
+    (has(q.question, 'ตามกฎเดียวกัน') && q.question.includes('='));
+  if (hasBinaryOp) {
     return concept('แผนผังตัวดำเนินการเฉพาะจากโจทย์', 'structure_slots_scene', {
       heading: 'แทนค่า a และ b ลงในกฎเดียวกัน',
       count: 3,
       prefix: 'ขั้น',
       note: 'ขั้นที่ 1: หาความสัมพันธ์จากคู่ตัวอย่าง • ขั้นที่ 2: ตรวจยืนยันกับอีกคู่ • ขั้นที่ 3: แทนค่าเพื่อหาคำตอบ = ?',
+    });
+  }
+  if (has(q.question, 'แบบรูปชุดสัญลักษณ์', 'ซ้ำต่อเนื่อง', 'ตำแหน่งที่') && /[▲●■★✦◆]/.test(q.question)) {
+    return concept('แผนผังแบบรูปสัญลักษณ์วนซ้ำ', 'structure_slots_scene', {
+      heading: 'หาความยาวรอบซ้ำ → หารเอาเศษ',
+      count: 4,
+      prefix: 'ลำดับ',
+      note: 'นับจำนวนสัญลักษณ์ใน 1 ชุดที่ซ้ำ แล้วนำตำแหน่งที่ถามหารด้วยความยาวรอบเพื่อดูเศษ = ?',
+    });
+  }
+  if (/[✦★◆◎●▲■]\s*[=+−×÷]/.test(q.question)) {
+    return concept('แผนผังแทนค่าสมการสัญลักษณ์', 'structure_slots_scene', {
+      heading: 'หาค่าสัญลักษณ์ทีละตัวแล้วแทนคืน',
+      count: 3,
+      prefix: 'ขั้น',
+      note: 'เริ่มจากสมการที่มีสัญลักษณ์ชนิดเดียวก่อน แล้วนำค่าที่ได้ไปแทนในสมการถัดไป = ?',
     });
   }
 
@@ -2258,12 +2326,21 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
   }
 
   // 9) Thai Historical Era Timeline (Sukhothai -> Ayutthaya -> Thonburi -> Rattanakosin)
-  if (has(q.question, 'สุโขทัย', 'อยุธยา', 'ธนบุรี', 'รัตนโกสินทร์', 'ราชธานี')) {
+  if (
+    has(q.question, 'สุโขทัย', 'อยุธยา', 'ธนบุรี', 'รัตนโกสินทร์', 'ราชธานี') &&
+    !has(q.question, 'บุญบั้งไฟ', 'แห่เทียนพรรษา', 'ประเพณี', 'วัฒนธรรมสำคัญของภูมิภาคใด')
+  ) {
     const asksEra = has(q.question, 'สมัยใด', 'ยุคใด', 'ราชธานีใด', 'อาณาจักรใด');
     return concept('เส้นเวลาประวัติศาสตร์ไทย 4 สมัย', 'thai_era_timeline', {
       maskEras: asksEra,
       focusLabel: 'วิเคราะห์เหตุการณ์หรือพัฒนาการตามโจทย์ = ?',
       note: 'เรียงลำดับเหตุการณ์สำคัญตามเส้นเวลาประวัติศาสตร์ไทย',
+    });
+  }
+  if (has(q.question, 'บุญบั้งไฟ', 'แห่เทียนพรรษา', 'ลากพระ', 'ชักพระ', 'ยี่เป็ง', 'ผีตาโขน')) {
+    return concept('แผนผังภูมิภาคและประเพณีท้องถิ่นไทย', 'thai_region_map', {
+      maskRegions: has(q.question, 'ภาคใด', 'ภูมิภาคใด'),
+      note: 'เชื่อมโยงประเพณีท้องถิ่นกับภูมิภาคและวิถีชีวิตในโจทย์ = ?',
     });
   }
 
@@ -2476,12 +2553,20 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
   }
 
   // 20) Globe / Latitude / Longitude / Climate & Time zones
-  if (has(q.question, 'เส้นสมมติ', 'ละติจูด', 'ลองจิจูด', 'เส้นศูนย์สูตร', 'เมอริเดียน', 'เขตภูมิอากาศ', 'เวลาของโลก', 'เข็มทิศ', 'แผนที่')) {
+  if (has(q.question, 'เส้นสมมติ', 'ละติจูด', 'ลองจิจูด', 'เส้นศูนย์สูตร', 'เมอริเดียน', 'เขตภูมิอากาศ', 'เวลาของโลก')) {
     return concept('แผนผังเส้นสมมติบนลูกโลกและแผนที่', 'structure_slots_scene', {
       heading: 'แนวนอน (ละติจูด) • แนวตั้ง (ลองจิจูด)',
       count: 3,
       prefix: 'ประเด็น',
       note: 'แยกให้ออกว่าเส้นใดแบ่งซีกโลก/ภูมิอากาศ และเส้นใดใช้คำนวณเวลาโลกที่ต่างกัน',
+    });
+  }
+  if (has(q.question, 'สัญลักษณ์', 'แผนที่ท่องเที่ยว', 'แผนที่นำทาง', 'แอปพลิเคชันแผนที่')) {
+    return concept('องค์ประกอบและการอ่านแผนที่เบื้องต้น', 'structure_slots_scene', {
+      heading: 'ทิศทาง • คำอธิบายสัญลักษณ์ • มาตราส่วน',
+      count: 3,
+      prefix: 'องค์ประกอบ',
+      note: 'ตรวจสอบความหมายสัญลักษณ์ ทิศทาง และเส้นทางบนแผนที่ให้ตรงกับสิ่งที่โจทย์ถาม',
     });
   }
 
@@ -2796,7 +2881,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
 
   // 3e) Reading passage / Idiom / Survey / Culture focus card
   const engPassageM = q.question.match(
-    /(?:read(?: the passage)?|survey[^:]*|idiom[^?]*\?)\s*:\s*[“"]?([^”"]{25,260})/i
+    /(?:read(?: the passage)?|survey[^:]*|idiom[^?]*\?)\s*:\s*[“"]?([^”"]{25,480})/i
   );
   if (engPassageM) {
     return {
@@ -2807,7 +2892,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
           : /idiom/i.test(q.question)
             ? 'Idiom in Context'
             : 'Reading Excerpt',
-        lines: [clip(engPassageM[1].trim(), 200)],
+        lines: [clip(engPassageM[1].trim(), 360)],
         footer: 'Read the key clue carefully before choosing the best answer',
         caption: 'ข้อความประกอบการอ่านจากโจทย์ (ไม่เฉลยคำตอบ)',
       },
@@ -2819,7 +2904,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
       type: 'english_scene',
       data: {
         title: 'Culture & Festival Clue Card',
-        lines: [clip(q.question.trim(), 190)],
+        lines: [clip(q.question.trim(), 320)],
         footer: 'Match the date, activity, or symbol in the clue with the right festival',
         caption: 'บริบทเทศกาลและวัฒนธรรมจากโจทย์ (ไม่เฉลยคำตอบ)',
       },
@@ -2832,7 +2917,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
       type: 'english_scene',
       data: {
         title: 'Idiom & Context Clue Card',
-        lines: [clip(q.question.trim(), 190)],
+        lines: [clip(q.question.trim(), 320)],
         footer: 'Look at the situation and surrounding words—not just the literal meaning',
         caption: 'บริบทสำนวนภาษาอังกฤษจากโจทย์ (ไม่เฉลยคำตอบ)',
       },
@@ -2844,7 +2929,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
       type: 'english_scene',
       data: {
         title: 'Everyday Conversation Frame',
-        lines: [clip(q.question.trim(), 190)],
+        lines: [clip(q.question.trim(), 320)],
         footer: 'Check the speaker relationship, setting, and polite tone before choosing',
         caption: 'สถานการณ์บทสนทนาภาษาอังกฤษ (ไม่เฉลยคำตอบ)',
       },
@@ -2856,7 +2941,7 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
       type: 'english_scene',
       data: {
         title: 'Grammar & Word-Choice Check',
-        lines: [clip(q.question.trim(), 190)],
+        lines: [clip(q.question.trim(), 320)],
         footer: 'Check subject–verb agreement, tense time clues, word order, and meaning in context',
         caption: 'กรอบตรวจสอบไวยากรณ์และคำศัพท์ (ไม่เฉลยคำตอบ)',
       },
@@ -2946,7 +3031,7 @@ function enrichThai(q: Q): EnrichedIllustration | null {
     'ภาพพจน์'
   );
   if (isThaiQuoteCard) {
-    const quoteMatch = q.question.match(/[“"']([^”"']{18,360})[”"']/);
+    const quoteMatch = q.question.match(/[“"']([^”"']{18,520})[”"']/);
     if (quoteMatch) {
       const quoted = quoteMatch[1].trim();
       return {
@@ -2959,7 +3044,7 @@ function enrichThai(q: Q): EnrichedIllustration | null {
               : has(t, 'ภาพพจน์')
                 ? 'ข้อความสำหรับวิเคราะห์ภาพพจน์'
                 : 'ข้อความสำหรับอ่านวิเคราะห์',
-          passage: clip(quoted, 220),
+          passage: clip(quoted, 420),
           note: 'อ่านใจความสำคัญและบริบทในกรอบข้อความให้ครบก่อนตอบ',
           caption: 'กรอบข้อความจากโจทย์ (แตะเพื่อขยาย)',
         },
