@@ -1475,6 +1475,26 @@ export default function App() {
         markAllOfflineSyncItemsSynced();
         return true;
       } catch (err) {
+        // Right after login the first flush can race session setup and fail
+        // with "Invalid or expired session"; retry once silently before
+        // alarming the user with the sync banner.
+        try {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          await saveStudentState({
+            profile: target.profile,
+            activeSessions: target.activeSessions,
+            history: target.history,
+            wrongBook: target.wrongBook,
+            dailyPretest: target.dailyPretest,
+            studyPlan: target.studyPlan,
+            targetSchools: target.targetSchools,
+          });
+          setCloudSyncError(null);
+          markAllOfflineSyncItemsSynced();
+          return true;
+        } catch {
+          // fall through to the banner below
+        }
         console.error('[Firestore Sync] Failed to save student state/history:', err);
         const detail = err instanceof Error ? err.message : '';
         setCloudSyncError(
@@ -4180,6 +4200,7 @@ export default function App() {
                     db={db}
                     userId={authUser.id}
                     isAdminRole={isAdminRole}
+                    displayName={authUser.displayName || authUser.username}
                     onNavigate={handleNavigate}
                     onStartOfficialDailyPretest={() => handleStartDailyPretest(20)}
                     additionalLockMessageTh={
