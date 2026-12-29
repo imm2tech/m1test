@@ -81,6 +81,7 @@ interface DashboardViewProps {
   db: AppDatabase;
   userId?: string;
   isAdminRole?: boolean;
+  displayName?: string;
   onNavigate: (mod: ModuleKey) => void;
   onStartOfficialDailyPretest?: () => void;
   additionalLockMessageTh?: string | null;
@@ -131,6 +132,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   db,
   userId = 'guest',
   isAdminRole = false,
+  displayName,
   onNavigate,
   onStartOfficialDailyPretest,
   additionalLockMessageTh = null,
@@ -644,7 +646,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="lg:col-span-8">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-800">
               <span>
-                {db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย: {db.profile.targetSchool}
+                {isAdminRole && displayName ? displayName : db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย: {db.profile.targetSchool}
               </span>
               <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-700" title="ระดับชั้นกำหนดโดยผู้ดูแลระบบ หากชั้นไม่ถูกต้อง กรุณาติดต่อผู้ดูแลระบบ">
                 ชั้น {GRADE_LEVEL_LABELS[currentGrade]} · ติดต่อผู้ดูแลระบบหากชั้นไม่ถูกต้อง
@@ -652,8 +654,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
               {currentGrade === 'P6'
-                ? `สวัสดี ${db.profile.name}! พร้อมลุยเตรียมสอบเข้า ม.1 กันไหม?`
-                : `สวัสดี ${db.profile.name}! พร้อมปูพื้นฐาน ${GRADE_LEVEL_FULL_LABELS[currentGrade]} กันไหม?`}
+                ? `สวัสดี ${isAdminRole && displayName ? displayName : db.profile.name}! พร้อมลุยเตรียมสอบเข้า ม.1 กันไหม?`
+                : `สวัสดี ${isAdminRole && displayName ? displayName : db.profile.name}! พร้อมปูพื้นฐาน ${GRADE_LEVEL_FULL_LABELS[currentGrade]} กันไหม?`}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
               {currentGrade === 'P6' ? (

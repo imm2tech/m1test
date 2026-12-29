@@ -595,7 +595,10 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
         total: stats.total,
         activeCount: stats.activeCount,
         retiredCount,
-        publishedCount: stats.byQcStatus.PUBLISHED ?? 0,
+        publishedCount:
+          (stats.byQcStatus.PUBLISHED ?? 0) +
+          (stats.byQcStatus.APPROVED ?? 0) +
+          (stats.byQcStatus.AUTO_VALIDATED ?? 0),
         draftCount: stats.byQcStatus.DRAFT ?? 0,
         reviewRequiredCount: stats.byQcStatus.REVIEW_REQUIRED ?? 0,
         approvedCount: stats.byQcStatus.APPROVED ?? 0,
