@@ -290,8 +290,10 @@ export interface AdminUserActivityDetailResponse {
   coinAdjustments?: CoinAdjustmentRecord[];
 }
 
-// ~1.05 MB binary cap: high-res snapshot (1600px wide, JPEG q0.85) so admin can zoom and read text.
-const MAX_UPLOAD_DATA_URL_CHARS = 1_400_000;
+// ~195 KB binary cap: 1024px-wide JPEG q0.70 snapshot. Enough for admin to
+// see which screen a student is on and read headings/main text, at roughly
+// a third of the bytes of the old 1600px q0.85 capture (Render bandwidth).
+const MAX_UPLOAD_DATA_URL_CHARS = 260_000;
 let isCapturingSnapshot = false;
 let lastSnapshotUploadedAtMs = 0;
 
@@ -523,7 +525,7 @@ export async function captureAndUploadScreenSnapshot(params: {
   if (hasVisiblePasswordInput()) return false;
 
   const nowMs = Date.now();
-  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 6_000) {
+  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 15_000) {
     return false;
   }
 
@@ -532,14 +534,15 @@ export async function captureAndUploadScreenSnapshot(params: {
     const targetNode = document.getElementById('root') || document.body;
     const vw = Math.max(320, Math.min(2560, window.innerWidth || 1280));
     const vh = Math.max(320, Math.min(1440, window.innerHeight || 720));
-    // Target ~1600px-wide image so text stays readable when the admin zooms in.
-    // Small screens render at up to 2x (DOM is vector, so this adds real detail);
-    // large screens scale down to 1600px instead of the old 840px cap.
-    const targetWidth = Math.min(1600, vw * 2);
+    // Target ~1024px-wide image: headings and main text stay readable while
+    // each upload/download is far smaller than the old 1600px capture.
+    // Small screens still render at up to 2x (DOM is vector, so this adds
+    // real detail) but never beyond the 1024px cap.
+    const targetWidth = Math.min(1024, vw * 2);
     const scale = targetWidth / vw;
 
     let dataUrl = await domToJpeg(targetNode, {
-      quality: 0.85,
+      quality: 0.7,
       scale,
       width: vw,
       height: vh,
@@ -558,16 +561,13 @@ export async function captureAndUploadScreenSnapshot(params: {
       },
     });
 
-    // Only step down if the high-res JPEG is unusually large (photo-heavy screens);
-    // keep each step as sharp as possible instead of dropping straight to a blur.
-    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 1280, 0.8);
-    }
-    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 1024, 0.72);
-    }
+    // Only step down further if the JPEG is unusually large (photo-heavy
+    // screens); keep each step as sharp as possible.
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
       dataUrl = await shrinkJpegDataUrl(dataUrl, 840, 0.6);
+    }
+    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 720, 0.52);
     }
     if (!dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
       return false;

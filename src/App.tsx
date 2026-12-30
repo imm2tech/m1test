@@ -1780,7 +1780,7 @@ export default function App() {
     return () => window.clearTimeout(snapTimer);
   }, [authUser?.id, activeModule, runningSession?.id, runningSession?.status]);
 
-  // 15s active/paused heartbeat, visibility pause/resume tracking, and periodic screen snapshot (~30s)
+  // 15s active/paused heartbeat, visibility pause/resume tracking, and periodic screen snapshot (~60s)
   useEffect(() => {
     if (!authUser) return;
     const userId = authUser.id;
@@ -1878,7 +1878,7 @@ export default function App() {
         gameProfile: getCompactGameProfile(),
       });
 
-      if (!isPausedNow && tickCount % 2 === 0) {
+      if (!isPausedNow && tickCount % 4 === 0) {
         void captureAndUploadScreenSnapshot({
           moduleKey: ctx.moduleKey,
           screenLabel: ctx.screenLabel,

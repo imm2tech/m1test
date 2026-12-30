@@ -109,7 +109,7 @@ const VALID_RESET_MODES = new Set(['RECALCULATE_LEGIT', 'RESET_TO_BASE', 'CUSTOM
 const BASE_STARTING_COINS = 90;
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
-const MAX_SNAPSHOT_CHARS = 1_500_000; // ~1.12 MB cap: 1600px-wide JPEG q0.85 snapshot, readable when zoomed
+const MAX_SNAPSHOT_CHARS = 400_000; // ~300 KB cap: client sends 1024px-wide JPEG q0.70 snapshots; headroom for photo-heavy screens
 const MAX_SNAPSHOTS_PER_USER = 20;
 const MAX_EVENTS_PER_USER = 500;
 const MAX_LEDGER_PER_USER = 500;
