@@ -18,7 +18,16 @@ export function getTursoClient(): Client {
   const url = (process.env.TURSO_DATABASE_URL || '').trim();
   const authToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
   if (url) {
-    client = createClient(authToken ? { url, authToken } : { url });
+    // Force a fresh socket per request: the pooled Turso socket dies after
+    // ~1.9 MB read, which broke boot-time override restore (3,000 rows).
+    const closeFetch = (input: never, init?: RequestInit) =>
+      fetch(input, {
+        ...init,
+        headers: { ...(init?.headers as Record<string, string>), connection: 'close' },
+      });
+    client = createClient(
+      authToken ? { url, authToken, fetch: closeFetch } : { url, fetch: closeFetch }
+    );
   } else {
     const localPath = (process.env.TURSO_LOCAL_PATH || 'data/turso-local.db').trim();
     if (localPath !== ':memory:') {
