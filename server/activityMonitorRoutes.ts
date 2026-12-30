@@ -1422,34 +1422,33 @@ export function createActivityMonitorRouter(
         examAggMap.set(String(r.owner_user_id), r);
       }
 
-      // Compute paused sec & integrity alert counts from secure_exam_sessions integrity_json
+      // Aggregate paused sec & integrity alerts inside SQLite. Loading
+      // every integrity_json into JS on each 15s admin poll blocked the
+      // event loop and spiked memory on the 512 MB Render instance
+      // (intermittent 502s once cookie auth made this endpoint reachable).
       const examIntegrityRows = db
-        .prepare('SELECT owner_user_id, integrity_json FROM secure_exam_sessions WHERE integrity_json IS NOT NULL')
-        .all() as Array<{ owner_user_id: string; integrity_json: string }>;
+        .prepare(
+          `SELECT owner_user_id,
+                  SUM(MIN(MAX(COALESCE(
+                    CAST(json_extract(integrity_json, '$.__pausedDurationSec') AS INTEGER),
+                    CAST(json_extract(integrity_json, '$.pausedDurationSec') AS INTEGER),
+                    0), 0), 864000)) AS paused_sec,
+                  SUM(MAX(
+                    COALESCE(CAST(json_extract(integrity_json, '$.totalViolations') AS INTEGER), 0),
+                    COALESCE(json_array_length(integrity_json, '$.evidenceLog'), 0),
+                    COALESCE(json_array_length(integrity_json, '$.events'), 0)
+                  )) AS integrity_alerts
+           FROM secure_exam_sessions
+           WHERE integrity_json IS NOT NULL AND json_valid(integrity_json)
+           GROUP BY owner_user_id`
+        )
+        .all() as Array<{ owner_user_id: string; paused_sec: number; integrity_alerts: number }>;
       const examMetaMap = new Map<string, { pausedSec: number; integrityAlerts: number }>();
       for (const row of examIntegrityRows) {
-        const parsed = safeJsonParse<{
-          __pausedDurationSec?: number;
-          pausedDurationSec?: number;
-          totalViolations?: number;
-          evidenceLog?: unknown[];
-          events?: unknown[];
-        }>(row.integrity_json, {});
-        const cur = examMetaMap.get(row.owner_user_id) ?? { pausedSec: 0, integrityAlerts: 0 };
-        cur.pausedSec += clampNonNegativeInt(
-          parsed.__pausedDurationSec ?? parsed.pausedDurationSec,
-          864_000
-        );
-        const logLen = Array.isArray(parsed.evidenceLog)
-          ? parsed.evidenceLog.length
-          : Array.isArray(parsed.events)
-          ? parsed.events.length
-          : 0;
-        cur.integrityAlerts +=
-          typeof parsed.totalViolations === 'number'
-            ? Math.max(parsed.totalViolations, logLen)
-            : logLen;
-        examMetaMap.set(row.owner_user_id, cur);
+        examMetaMap.set(row.owner_user_id, {
+          pausedSec: clampNonNegativeInt(row.paused_sec, 864_000_000),
+          integrityAlerts: clampNonNegativeInt(row.integrity_alerts, 1_000_000),
+        });
       }
 
       const gameAggRows = db
@@ -1738,7 +1737,10 @@ export function createActivityMonitorRouter(
           startedAt: String(row.started_at),
           updatedAt: String(row.updated_at),
           completedAt: row.completed_at ? String(row.completed_at) : null,
-          integritySummary: integrity,
+          // Do not ship the full evidence log on every inspector poll.
+          integritySummary: integrity
+            ? { ...integrity, evidenceLog: undefined, events: undefined }
+            : null,
           integrityAlertCount:
             typeof integrity?.totalViolations === 'number'
               ? Math.max(Number(integrity.totalViolations), evidenceArr.length)
