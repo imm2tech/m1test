@@ -125,7 +125,7 @@ function ensureOverrideTable(): Promise<void> {
   return tableReady;
 }
 
-const OVERRIDE_PAGE_SIZE = 250;
+const OVERRIDE_PAGE_SIZE = 50;
 
 async function readOverrides(): Promise<Map<string, { payload: OverridePayload; hash: string }>> {
   await ensureOverrideTable();
