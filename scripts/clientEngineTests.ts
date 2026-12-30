@@ -35,6 +35,11 @@ import {
   type PrintableExamSheetResponse,
 } from '../src/lib/printableExamBuilder';
 import { buildDailyAutopilotPlan } from '../src/lib/dailyAutopilotEngine';
+import {
+  getVisibleActiveSessions,
+  hasPassedDailyPretestToday,
+  selectTodayMission,
+} from '../src/lib/dailyMission';
 import { buildReadinessCoachSummary } from '../src/lib/readinessCoachEngine';
 import {
   formatDetailedExplanation,
@@ -1036,6 +1041,60 @@ function runClientEngineTests(): void {
   assert.notEqual(acked.globalAlertAckId, 'galert_2', 'A new global alert id must not count as acked');
   assert.equal(createDefaultUserControl('u1').globalAlertAckId, '', 'Default global-alert ack must be empty');
   console.log('  PASS  global-alert ack persists per user; new alert id still shows');
+
+  // Passed Daily today must not invite a Daily redo: stale unfinished Daily
+  // sets are hidden from resume lists, other unfinished sets stay, and a
+  // submitted-but-failed Daily still invites a retry.
+  const missionToday = '2026-12-30';
+  const staleDaily = {
+    id: 'daily-stale', mode: 'daily_pretest', title: 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ)',
+    status: 'in_progress',
+  } as unknown as ExamSession;
+  const mockActive = {
+    id: 'mock-active', mode: 'exam', title: 'จำลองสอบด่วน [ป.6] (25 ข้อ)',
+    status: 'in_progress',
+  } as unknown as ExamSession;
+  const passedDb = {
+    profile: { grade: 'ป.6' },
+    dailyPretest: {
+      passTokenDate: missionToday,
+      records: [{ date: missionToday, sessionId: 'daily-done', questionCount: 20, score: 16, accuracy: 80, completedAt: '2026-12-30T03:00:00.000Z' }],
+    },
+    history: [],
+  } as unknown as Pick<AppDatabase, 'dailyPretest' | 'history' | 'profile'>;
+  assert.equal(hasPassedDailyPretestToday(passedDb, missionToday), true, 'Pass token today counts as passed');
+  const visibleAfterPass = getVisibleActiveSessions([staleDaily, mockActive], true);
+  assert.deepEqual(visibleAfterPass.map((x) => x.id), ['mock-active'], 'Stale Daily hidden after pass, other set stays');
+  const missionAfterPass = selectTodayMission([staleDaily, mockActive], true);
+  assert.equal(missionAfterPass.kind, 'resume', 'Mission moves to the other unfinished set');
+  assert.equal(
+    missionAfterPass.kind === 'resume' ? missionAfterPass.session.id : '',
+    'mock-active',
+    'Mission resumes the mock, not the stale Daily'
+  );
+  assert.equal(selectTodayMission([staleDaily], true).kind, 'daily_done', 'Only stale Daily left: mission is done/next');
+  assert.equal(selectTodayMission([], false).kind, 'daily', 'Not passed and nothing active: start Daily');
+  const failedDb = {
+    profile: { grade: 'ป.6' },
+    dailyPretest: {
+      passTokenDate: null,
+      lastCompletedDate: missionToday,
+      records: [{ date: missionToday, sessionId: 'daily-failed', questionCount: 20, score: 9, accuracy: 45, completedAt: '2026-12-30T03:00:00.000Z' }],
+    },
+    history: [],
+  } as unknown as Pick<AppDatabase, 'dailyPretest' | 'history' | 'profile'>;
+  assert.equal(hasPassedDailyPretestToday(failedDb, missionToday), false, 'Submitted but failed is not passed');
+  assert.equal(selectTodayMission([staleDaily], false).kind, 'resume', 'Failed today: unfinished Daily retry stays resumable');
+  const historyPassDb = {
+    profile: { grade: 'ป.6' },
+    dailyPretest: { passTokenDate: null, records: [] },
+    history: [{
+      id: 'daily-history', mode: 'daily_pretest', status: 'completed',
+      completedAt: '2026-12-30T03:00:00.000Z', score: 14, totalQuestions: 20,
+    }],
+  } as unknown as Pick<AppDatabase, 'dailyPretest' | 'history' | 'profile'>;
+  assert.equal(hasPassedDailyPretestToday(historyPassDb, missionToday), true, 'History pass at the mark counts');
+  console.log('  PASS  passed Daily hides stale Daily set; mission moves on; failed Daily still retries');
 }
 
 runClientEngineTests();

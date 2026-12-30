@@ -2,7 +2,7 @@
   "name": "react-example",
   "private": true,
   "version": "3.3.2",
-  "revision": "rev.04",
+  "revision": "rev.05",
   "type": "module",
   "engines": {
     "node": ">=22"

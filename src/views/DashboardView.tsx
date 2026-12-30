@@ -65,6 +65,11 @@ import { computeP3MasteryReport } from '../lib/masteryEngine';
 import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
+import {
+  getVisibleActiveSessions,
+  hasPassedDailyPretestToday,
+  selectTodayMission,
+} from '../lib/dailyMission';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
@@ -199,6 +204,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         typeof h.completedAt === 'string' &&
         getBangkokDateKey(new Date(h.completedAt)) === today
     );
+  // Passed (not merely submitted) Daily today: stale unfinished Daily sets
+  // must disappear from resume lists and the mission card must move on.
+  const dailyPassedToday = hasPassedDailyPretestToday(db, today);
+  const visibleActiveSessions = getVisibleActiveSessions(
+    db.activeSessions,
+    dailyPassedToday
+  );
+  const todayMission = selectTodayMission(db.activeSessions, dailyPassedToday);
   const dueReviewCount = getDueReviewEntries(db.wrongBook).length;
   const unmasteredWrongCount = Object.values(db.wrongBook).filter((w) => !w.mastered).length;
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
@@ -255,7 +268,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
 
-    for (const active of db.activeSessions) {
+    for (const active of visibleActiveSessions) {
       const iso = active.updatedAt;
       const ans = countAnsweredInSession(active);
       if (getDateKeyFromIso(iso) === today) {
@@ -272,7 +285,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       weeklyAnsweredCount: weekTotal,
       weekDaysRemaining: daysRemaining,
     };
-  }, [db.history, db.activeSessions, today]);
+  }, [db.history, visibleActiveSessions, today]);
 
   const dailyGoalPct = Math.min(100, Math.round((todayAnsweredCount / dailyGoalTarget) * 100));
   const dailyGoalReached = todayAnsweredCount >= dailyGoalTarget;
@@ -552,12 +565,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Interrupted / In-Progress Exams Banner (Shows ALL cloud-saved active sessions) */}
-      {db.activeSessions.length > 0 && (
+      {visibleActiveSessions.length > 0 && (
         <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-5 transition-all duration-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold text-sky-900">
-                พบข้อสอบที่ทำค้างไว้ / บันทึกอัตโนมัติ ({db.activeSessions.length} ชุด)
+                พบข้อสอบที่ทำค้างไว้ / บันทึกอัตโนมัติ ({visibleActiveSessions.length} ชุด)
               </div>
               <p className="mt-0.5 text-xs text-slate-600">
                 คำตอบถูกบันทึกบนคลาวด์ไว้ให้แล้ว กดทำต่อจากข้อเดิมหรือส่งตรวจเท่าที่ทำได้เลย
@@ -573,7 +586,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="mt-3 divide-y divide-sky-200/70 rounded-xl border border-sky-200/80 bg-white">
-            {db.activeSessions.slice(0, 3).map((sess) => {
+            {visibleActiveSessions.slice(0, 3).map((sess) => {
               const answeredCount = countAnsweredInSession(sess);
               const pct =
                 sess.totalQuestions > 0
@@ -640,30 +653,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* ภารกิจวันนี้: ปุ่มหลักเดียว เด็กเปิดมาแล้วรู้ว่าต้องทำอะไรก่อน */}
+      {/* ภารกิจวันนี้: ปุ่มหลักเดียว เด็กเปิดมาแล้วรู้ว่าต้องทำอะไรก่อน
+          ผ่าน Daily วันนี้แล้วต้องไม่ชวนทำ Daily ต่อ ชุด Daily ค้างเก่าถูกซ่อน
+          เหลือชุดอื่นที่ค้างจริง หรือภารกิจถัดไปแทน */}
       {!isAdminRole && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 ${
+            todayMission.kind === 'daily_done'
+              ? 'border-emerald-200 bg-emerald-50'
+              : 'border-amber-200 bg-amber-50'
+          }`}
+        >
           <div className="min-w-0">
             <div className="text-base font-bold text-slate-900">ภารกิจวันนี้</div>
             <div className="text-sm text-slate-600">
-              {db.activeSessions.length > 0
-                ? `ทำชุดที่ค้างไว้ต่อ: ${db.activeSessions[0].title}`
-                : 'เริ่ม Daily Pretest วันนี้ เก็บเหรียญและ XP'}
+              {todayMission.kind === 'resume'
+                ? `ทำชุดที่ค้างไว้ต่อ: ${todayMission.session.title}`
+                : todayMission.kind === 'daily_done'
+                  ? 'Daily Pretest วันนี้ผ่านแล้ว 🎉 ภารกิจถัดไป: ฝึกต่ออีก 10 ข้อ'
+                  : 'เริ่ม Daily Pretest วันนี้ เก็บเหรียญและ XP'}
             </div>
           </div>
           <button
             type="button"
             onClick={() =>
-              db.activeSessions.length > 0
-                ? onResumeSession(db.activeSessions[0])
-                : onStartOfficialDailyPretest
-                  ? onStartOfficialDailyPretest()
-                  : onStartQuickExam('practice', 'all', 10)
+              todayMission.kind === 'resume'
+                ? onResumeSession(todayMission.session)
+                : todayMission.kind === 'daily_done'
+                  ? onStartQuickExam('practice', 'all', 10)
+                  : onStartOfficialDailyPretest
+                    ? onStartOfficialDailyPretest()
+                    : onStartQuickExam('practice', 'all', 10)
             }
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-amber-600 px-6 py-3 text-base font-bold text-white transition hover:bg-amber-700 active:scale-[0.99]"
+            className={`inline-flex min-h-[48px] items-center gap-2 rounded-xl px-6 py-3 text-base font-bold text-white transition active:scale-[0.99] ${
+              todayMission.kind === 'daily_done'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-amber-600 hover:bg-amber-700'
+            }`}
           >
             <Play className="h-5 w-5" />
-            {db.activeSessions.length > 0 ? 'ทำต่อเลย' : 'เริ่มเลย'}
+            {todayMission.kind === 'resume'
+              ? 'ทำต่อเลย'
+              : todayMission.kind === 'daily_done'
+                ? 'ฝึกต่อเลย'
+                : 'เริ่มเลย'}
           </button>
         </div>
       )}
@@ -1598,25 +1631,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="mt-5 rounded-xl border border-dashed border-sky-200 bg-sky-50/40 p-6 text-center">
                 <Clock className="mx-auto h-6 w-6 text-sky-600" />
                 <p className="mt-2 text-sm font-semibold text-slate-800">
-                  {db.activeSessions.length > 0
-                    ? `มีข้อสอบทำค้างไว้ ${db.activeSessions.length} ชุด (ยังไม่ได้ส่งตรวจ)`
+                  {visibleActiveSessions.length > 0
+                    ? `มีข้อสอบทำค้างไว้ ${visibleActiveSessions.length} ชุด (ยังไม่ได้ส่งตรวจ)`
                     : 'ยังไม่มีประวัติการสอบที่ส่งตรวจแล้ว'}
                 </p>
                 <p className="mt-1 text-xs text-slate-600">
-                  {db.activeSessions.length > 0
+                  {visibleActiveSessions.length > 0
                     ? 'กดทำต่อหรือส่งตรวจจากแถบด้านบนเพื่อบันทึกคะแนนและดูตารางวิเคราะห์ 5 คอลัมน์'
                     : 'เริ่มทำแบบฝึกหัดชุดแรก 5 ข้อเพื่อเก็บคะแนนและปลดล็อกกราฟวิเคราะห์'}
                 </p>
                 <button
                   type="button"
                   onClick={() =>
-                    db.activeSessions[0]
-                      ? onResumeSession(db.activeSessions[0])
+                    visibleActiveSessions[0]
+                      ? onResumeSession(visibleActiveSessions[0])
                       : onStartQuickExam('practice', 'all', 5)
                   }
                   className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#0B3A63]"
                 >
-                  {db.activeSessions[0] ? 'ทำชุดที่ค้างไว้ต่อ' : 'ลองทำชุดทดสอบ 5 ข้อ'}
+                  {visibleActiveSessions[0] ? 'ทำชุดที่ค้างไว้ต่อ' : 'ลองทำชุดทดสอบ 5 ข้อ'}
                 </button>
               </div>
             ) : (

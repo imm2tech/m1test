@@ -214,6 +214,10 @@ import {
   subscribeServiceWorkerUpdateReady,
 } from './lib/appUpdater';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
+import {
+  getVisibleActiveSessions,
+  hasPassedDailyPretestToday,
+} from './lib/dailyMission';
 import { getBangkokDateKeyFromIso } from './lib/userControlTypes';
 import type { GlobalLiveControlRecord, UserControlRecord } from './lib/userControlTypes';
 import { fetchMyMathFoundationProgress } from './lib/mathFunLabClient';
@@ -1118,6 +1122,13 @@ export default function App() {
         freshBase.targetSchools = localBackup.targetSchools;
       }
 
+      // Passed Daily today: stale unfinished Daily sets (e.g. resurrected
+      // from a backup merge) are closed out of the resume list. Submitted
+      // history/scores are never touched.
+      freshBase.activeSessions = getVisibleActiveSessions(
+        freshBase.activeSessions,
+        hasPassedDailyPretestToday(freshBase)
+      );
       setCloudSyncError(null);
       setDb(freshBase);
       setHydratedUserId(user.id);
@@ -1313,6 +1324,13 @@ export default function App() {
         needsHistoryBackfill = true;
       }
     }
+
+    // Same stale-Daily cleanup for the cloud/server merge: a Daily set the
+    // server already superseded can reappear via the student-state backup.
+    freshBase.activeSessions = getVisibleActiveSessions(
+      freshBase.activeSessions,
+      hasPassedDailyPretestToday(freshBase)
+    );
 
     saveLocalOfflineStudentState(user.id, freshBase);
 
