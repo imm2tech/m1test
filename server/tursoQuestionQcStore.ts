@@ -125,13 +125,36 @@ function ensureOverrideTable(): Promise<void> {
   return tableReady;
 }
 
+const OVERRIDE_PAGE_SIZE = 250;
+
 async function readOverrides(): Promise<Map<string, { payload: OverridePayload; hash: string }>> {
   await ensureOverrideTable();
-  const rs = await getTursoClient().execute(
-    'SELECT question_id, override_json, override_hash FROM protected_question_overrides'
-  );
+  // Page through overrides: with 3,000 persisted dynamic questions the
+  // single-query payload is several MB and the Turso socket repeatedly
+  // closed mid-read at boot, leaving the bank at seed size. Small pages
+  // with a per-page retry keep each response well under that failure.
+  const rows: Row[] = [];
+  for (let offset = 0; ; offset += OVERRIDE_PAGE_SIZE) {
+    let page: Row[] | null = null;
+    for (let attempt = 0; attempt < 3 && !page; attempt += 1) {
+      try {
+        const rs = await getTursoClient().execute({
+          sql: `SELECT question_id, override_json, override_hash
+                FROM protected_question_overrides
+                ORDER BY question_id LIMIT ? OFFSET ?`,
+          args: [OVERRIDE_PAGE_SIZE, offset],
+        });
+        page = rs.rows as unknown as Row[];
+      } catch (err) {
+        if (attempt === 2) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+    rows.push(...(page ?? []));
+    if (!page || page.length < OVERRIDE_PAGE_SIZE) break;
+  }
   const map = new Map<string, { payload: OverridePayload; hash: string }>();
-  for (const row of rs.rows as unknown as Row[]) {
+  for (const row of rows) {
     try {
       map.set(String(row.question_id), {
         payload: JSON.parse(String(row.override_json)) as OverridePayload,
