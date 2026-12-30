@@ -350,7 +350,7 @@ export function subscribeLiveUserControl(
   };
 }
 
-export async function acknowledgeLiveAlert(uid: string, alertId: string): Promise<void> {
+export async function acknowledgeLiveAlert(uid: string, alertId: string, scope: 'user' | 'global' = 'user'): Promise<void> {
   if (!alertId) return;
   const nowIso = new Date().toISOString();
   const tasks: Promise<unknown>[] = [
@@ -363,8 +363,9 @@ export async function acknowledgeLiveAlert(uid: string, alertId: string): Promis
   if (firebaseAuth.currentUser && firebaseAuth.currentUser.uid === uid) {
     tasks.push(
       updateDoc(doc(firestoreDb, 'user_controls', uid), {
-        alertAckId: alertId,
-        alertAckAt: nowIso,
+        ...(scope === 'global'
+          ? { globalAlertAckId: alertId, globalAlertAckAt: nowIso }
+          : { alertAckId: alertId, alertAckAt: nowIso }),
         updatedAt: serverTimestamp(),
       })
         .then(() => {

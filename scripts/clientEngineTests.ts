@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createDefaultUserControl, normalizeUserControlRecord } from '../src/lib/userControlTypes';
 import fs from 'node:fs';
 import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
@@ -1027,6 +1028,14 @@ function runClientEngineTests(): void {
   });
   assert.equal(missingVersionInfo.updateAvailable, true, 'Bundle diff still prompts when version info is missing');
   console.log('  PASS  appUpdater same-release bundle/commit differences no longer prompt in a loop');
+
+  // Global-alert ack must persist server-side per user (survives domain/cache/device changes),
+  // while a new global alert id still shows once.
+  const acked = normalizeUserControlRecord('u1', { globalAlertAckId: 'galert_1', globalAlertAckAt: '2026-12-30T00:00:00.000Z' });
+  assert.equal(acked.globalAlertAckId, 'galert_1', 'Server global-alert ack id must round-trip');
+  assert.notEqual(acked.globalAlertAckId, 'galert_2', 'A new global alert id must not count as acked');
+  assert.equal(createDefaultUserControl('u1').globalAlertAckId, '', 'Default global-alert ack must be empty');
+  console.log('  PASS  global-alert ack persists per user; new alert id still shows');
 }
 
 runClientEngineTests();

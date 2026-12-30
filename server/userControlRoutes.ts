@@ -546,6 +546,23 @@ export function createUserControlRouter(
       return res.status(400).json({ error: 'alertId is required' });
     }
     const current = getUserControlFromDb(db, p.id);
+    const globalControl = getGlobalLiveControlFromDb(db);
+    if (globalControl.globalAlertId && globalControl.globalAlertId === alertId) {
+      if (current.globalAlertAckId === alertId) {
+        return res.json({ ok: true, userControl: current });
+      }
+      const updated = saveUserControlToDb(
+        db,
+        {
+          ...current,
+          globalAlertAckId: alertId,
+          globalAlertAckAt: new Date().toISOString(),
+        },
+        current.updatedByUid || p.id
+      );
+      pushUserControlUpdate(p.id, updated);
+      return res.json({ ok: true, userControl: updated });
+    }
     if (current.activeAlertId && current.activeAlertId === alertId) {
       const updated = saveUserControlToDb(
         db,

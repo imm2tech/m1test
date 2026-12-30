@@ -971,6 +971,21 @@ export default function App() {
     setUpdateModalDeferred(false);
   }, []);
 
+  // Migrate a legacy localStorage-only global-alert ack to the server once,
+  // so it survives domain moves / cache clears / device changes.
+  useEffect(() => {
+    if (!authUser || isAdminRole) return;
+    const gid = liveGlobalControl?.globalAlertId;
+    if (!gid || liveUserControl?.globalAlertAckId === gid) return;
+    try {
+      if (localStorage.getItem(`smart_m1_ack_galert_${authUser.id}`) === gid) {
+        void acknowledgeLiveAlert(authUser.id, gid, 'global');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [authUser, isAdminRole, liveGlobalControl?.globalAlertId, liveUserControl?.globalAlertAckId]);
+
   const activeLiveAlert = useMemo<ActiveLiveAlert | null>(() => {
     if (!authUser || isAdminRole) return null;
     if (
@@ -989,12 +1004,16 @@ export default function App() {
       };
     }
     if (liveGlobalControl?.globalAlertId && !dismissedAlertIds[liveGlobalControl.globalAlertId]) {
-      let alreadyAckGlobal = false;
-      try {
-        alreadyAckGlobal =
-          localStorage.getItem(`smart_m1_ack_galert_${authUser.id}`) === liveGlobalControl.globalAlertId;
-      } catch {
-        alreadyAckGlobal = false;
+      let alreadyAckGlobal =
+        liveUserControl?.globalAlertAckId === liveGlobalControl.globalAlertId;
+      if (!alreadyAckGlobal) {
+        try {
+          alreadyAckGlobal =
+            localStorage.getItem(`smart_m1_ack_galert_${authUser.id}`) ===
+            liveGlobalControl.globalAlertId;
+        } catch {
+          alreadyAckGlobal = false;
+        }
       }
       if (!alreadyAckGlobal) {
         return {
@@ -1021,6 +1040,7 @@ export default function App() {
         } catch {
           // ignore storage quota
         }
+        void acknowledgeLiveAlert(authUser.id, alert.id, 'global');
       } else {
         void acknowledgeLiveAlert(authUser.id, alert.id);
       }

@@ -102,6 +102,8 @@ export interface UserControlRecord {
   activeAlertSentByName: string;
   alertAckId: string;
   alertAckAt: string;
+  globalAlertAckId: string;
+  globalAlertAckAt: string;
   updatedByUid: string;
   updatedAt: string;
 }
@@ -190,6 +192,8 @@ export function createDefaultUserControl(uid: string): UserControlRecord {
     activeAlertSentByName: '',
     alertAckId: '',
     alertAckAt: '',
+    globalAlertAckId: '',
+    globalAlertAckAt: '',
     updatedByUid: '',
     updatedAt: '',
   };
@@ -274,6 +278,8 @@ export function normalizeUserControlRecord(uid: string, raw: unknown): UserContr
     activeAlertSentByName: sanitizeControlText(d.activeAlertSentByName, 80),
     alertAckId: sanitizeControlText(d.alertAckId, 80),
     alertAckAt: sanitizeControlText(d.alertAckAt, 64),
+    globalAlertAckId: sanitizeControlText(d.globalAlertAckId, 80),
+    globalAlertAckAt: sanitizeControlText(d.globalAlertAckAt, 64),
     updatedByUid: sanitizeControlText(d.updatedByUid, 128),
     updatedAt: sanitizeControlText(d.updatedAt, 64),
   };
