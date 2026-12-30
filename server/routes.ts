@@ -59,7 +59,7 @@ import {
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
 import { createSecurityHeadersMiddleware } from './securityHeaders.ts';
 import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
-import { publicErrorMessage } from './publicError.ts';
+import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -2636,6 +2636,18 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       firebasePrincipalResolver: options.firebasePrincipalResolver,
     })
   );
+
+  // Catch-all JSON error handler for /api/* so unhandled route errors log
+  // server-side and return a safe Thai JSON error instead of raw HTML 500.
+  router.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    console.error(`[api] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+    return res.status(500).json({
+      error: serverErrorMessage(err, 'เซิร์ฟเวอร์ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'),
+    });
+  });
 
   return router;
 }

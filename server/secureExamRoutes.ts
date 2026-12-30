@@ -4461,6 +4461,13 @@ export function createSecureExamRouter(
         if (row.mode === 'daily_pretest') {
           // Close any duplicate unfinished Daily sets left from before the
           // start-time supersede rule, so the autosave list has no 0/N set.
+          const supersededRows = db
+            .prepare(
+              `SELECT id FROM secure_exam_sessions
+               WHERE owner_user_id = ? AND mode = 'daily_pretest'
+                 AND status = 'in_progress' AND id != ?`
+            )
+            .all(principal.id, sessionId) as Array<{ id: string }>;
           db.prepare(
             `UPDATE secure_exam_sessions
              SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
@@ -4468,6 +4475,9 @@ export function createSecureExamRouter(
              WHERE owner_user_id = ? AND mode = 'daily_pretest'
                AND status = 'in_progress' AND id != ?`
           ).run(nowIso, nowIso, principal.id, sessionId);
+          for (const superseded of supersededRows) {
+            mirrorExamSessionFromSqlite(db, superseded.id).catch(() => undefined);
+          }
           pretestResult = recordDailyPretestCompletion(db, {
             studentUserId: principal.id,
             displayName: principal.displayName,

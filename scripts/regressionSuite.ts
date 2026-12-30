@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import WebSocket from 'ws';
 import type { MultiplayerHub } from '../server/multiplayerRoutes.ts';
@@ -2331,6 +2335,124 @@ async function main(): Promise<void> {
             Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
           },
         });
+      }
+    });
+
+    await runTest('Daily Pretest supersedes in-progress session with cancelled status & migrates legacy CHECK constraint', async () => {
+      const dailyStudentToken = seedTestUserWithSession(db, {
+        id: 'reg_student_daily_cancel',
+        username: 'reg_student_daily_cancel',
+        email: 'reg_student_daily_cancel@example.com',
+        role: 'STUDENT',
+        gradeLevel: 'P6',
+      });
+
+      const firstRes = await fetch(`${baseUrl}/api/exam/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${dailyStudentToken}`,
+        },
+        body: JSON.stringify({
+          mode: 'daily_pretest',
+          title: 'Daily Pretest Attempt 1',
+          subject: 'all',
+          count: 20,
+        }),
+      });
+      assert.equal(firstRes.status, 201, `First Daily Pretest must return 201, got ${firstRes.status}`);
+      const firstBody = (await firstRes.json()) as { session: { id: string; status: string } };
+      assert.ok(firstBody.session?.id);
+      assert.equal(firstBody.session.status, 'in_progress');
+
+      // Starting a second Daily Pretest while the first is still in_progress
+      // must cleanly cancel the first session without a SQLite CHECK 500 error.
+      const secondRes = await fetch(`${baseUrl}/api/exam/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${dailyStudentToken}`,
+        },
+        body: JSON.stringify({
+          mode: 'daily_pretest',
+          title: 'Daily Pretest Attempt 2',
+          subject: 'all',
+          count: 20,
+        }),
+      });
+      assert.equal(secondRes.status, 201, `Second Daily Pretest must return 201, got ${secondRes.status}`);
+      const secondBody = (await secondRes.json()) as { session: { id: string; status: string } };
+      assert.ok(secondBody.session?.id);
+      assert.notEqual(secondBody.session.id, firstBody.session.id);
+      assert.equal(secondBody.session.status, 'in_progress');
+
+      const firstRow = db
+        .prepare('SELECT status FROM secure_exam_sessions WHERE id = ?')
+        .get(firstBody.session.id) as { status: string } | undefined;
+      assert.equal(firstRow?.status, 'cancelled', 'Superseded Daily Pretest session must be marked cancelled');
+
+      // Verify non-destructive migration on an existing DB created with the legacy CHECK constraint
+      const legacyDbPath = path.join(os.tmpdir(), `m1test-legacy-check-${process.pid}-${Date.now()}.db`);
+      try {
+        const legacy = new DatabaseSync(legacyDbPath);
+        legacy.exec(`
+          CREATE TABLE secure_exam_sessions (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            is_secure_mode INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL,
+            subject_filter TEXT NOT NULL,
+            question_ids_json TEXT NOT NULL,
+            attempts_json TEXT NOT NULL,
+            current_index INTEGER NOT NULL DEFAULT 0,
+            elapsed_sec INTEGER NOT NULL DEFAULT 0,
+            time_limit_sec INTEGER,
+            per_question_target_sec INTEGER,
+            is_paused INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed')),
+            score INTEGER NOT NULL DEFAULT 0,
+            total_questions INTEGER NOT NULL,
+            accuracy REAL NOT NULL DEFAULT 0,
+            avg_time_per_question_sec REAL NOT NULL DEFAULT 0,
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+          );
+          INSERT INTO secure_exam_sessions (
+            id, owner_user_id, mode, is_secure_mode, title, subject_filter,
+            question_ids_json, attempts_json, total_questions, started_at, updated_at
+          ) VALUES (
+            'legacy-ses-1', 'u1', 'daily_pretest', 1, 'Legacy Pretest', 'all',
+            '[]', '{}', 20, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          );
+        `);
+        legacy.close();
+
+        const migrated = getAuthDatabase(legacyDbPath);
+        try {
+          migrated
+            .prepare("UPDATE secure_exam_sessions SET status = 'cancelled' WHERE id = ?")
+            .run('legacy-ses-1');
+          const row = migrated
+            .prepare('SELECT id, title, status FROM secure_exam_sessions WHERE id = ?')
+            .get('legacy-ses-1') as { id: string; title: string; status: string } | undefined;
+          assert.equal(row?.id, 'legacy-ses-1');
+          assert.equal(row?.title, 'Legacy Pretest');
+          assert.equal(row?.status, 'cancelled');
+        } finally {
+          migrated.close();
+        }
+      } finally {
+        for (const suffix of ['', '-wal', '-shm']) {
+          try {
+            fs.unlinkSync(`${legacyDbPath}${suffix}`);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
       }
     });
   } finally {

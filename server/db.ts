@@ -285,7 +285,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       time_limit_sec INTEGER,
       per_question_target_sec INTEGER,
       is_paused INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed')),
+      status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed', 'cancelled')),
       score INTEGER NOT NULL DEFAULT 0,
       total_questions INTEGER NOT NULL,
       accuracy REAL NOT NULL DEFAULT 0,
@@ -675,6 +675,74 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!colNames.has('adaptive_meta_json')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN adaptive_meta_json TEXT;');
+  }
+
+  // Idempotent non-destructive migration: older databases created secure_exam_sessions
+  // with CHECK (status IN ('in_progress', 'completed')), which rejects status = 'cancelled'
+  // when superseding unfinished Daily Pretest sessions or cancelling on integrity violation.
+  const secureSessionSchema = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'secure_exam_sessions'")
+    .get() as { sql?: string } | undefined;
+  if (secureSessionSchema?.sql && !secureSessionSchema.sql.includes("'cancelled'")) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        DROP TABLE IF EXISTS secure_exam_sessions_migrated;
+        CREATE TABLE secure_exam_sessions_migrated (
+          id TEXT PRIMARY KEY,
+          owner_user_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          is_secure_mode INTEGER NOT NULL DEFAULT 1,
+          title TEXT NOT NULL,
+          subject_filter TEXT NOT NULL,
+          question_ids_json TEXT NOT NULL,
+          attempts_json TEXT NOT NULL,
+          current_index INTEGER NOT NULL DEFAULT 0,
+          elapsed_sec INTEGER NOT NULL DEFAULT 0,
+          time_limit_sec INTEGER,
+          per_question_target_sec INTEGER,
+          is_paused INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed', 'cancelled')),
+          score INTEGER NOT NULL DEFAULT 0,
+          total_questions INTEGER NOT NULL,
+          accuracy REAL NOT NULL DEFAULT 0,
+          avg_time_per_question_sec REAL NOT NULL DEFAULT 0,
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT,
+          choice_orders_json TEXT,
+          integrity_json TEXT,
+          adaptive_meta_json TEXT
+        );
+        INSERT INTO secure_exam_sessions_migrated (
+          id, owner_user_id, mode, is_secure_mode, title, subject_filter,
+          question_ids_json, attempts_json, current_index, elapsed_sec,
+          time_limit_sec, per_question_target_sec, is_paused, status, score,
+          total_questions, accuracy, avg_time_per_question_sec, started_at,
+          updated_at, completed_at, choice_orders_json, integrity_json,
+          adaptive_meta_json
+        )
+        SELECT
+          id, owner_user_id, mode, is_secure_mode, title, subject_filter,
+          question_ids_json, attempts_json, current_index, elapsed_sec,
+          time_limit_sec, per_question_target_sec, is_paused, status, score,
+          total_questions, accuracy, avg_time_per_question_sec, started_at,
+          updated_at, completed_at, choice_orders_json, integrity_json,
+          adaptive_meta_json
+        FROM secure_exam_sessions;
+        DROP TABLE secure_exam_sessions;
+        ALTER TABLE secure_exam_sessions_migrated RENAME TO secure_exam_sessions;
+        CREATE INDEX IF NOT EXISTS idx_secure_sessions_owner ON secure_exam_sessions(owner_user_id, status, updated_at DESC);
+      `);
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
   }
 
   // Idempotent non-destructive migration for grade_level (P4 / P5 / P6) on existing protected_questions tables
