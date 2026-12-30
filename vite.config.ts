@@ -11,7 +11,7 @@ export default defineConfig(() => {
     fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8')
   ) as { version?: string; revision?: string };
   const appVersion = (pkgJson.version || '3.3.2').trim();
-  const appRevision = (pkgJson.revision || 'rev.15').trim();
+  const appRevision = (pkgJson.revision || 'rev.16').trim();
   const commitSha =
     process.env.RENDER_GIT_COMMIT ||
     process.env.GITHUB_SHA ||
