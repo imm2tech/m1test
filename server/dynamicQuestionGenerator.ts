@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Difficulty, GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
-import { upgradeCustomMathExplanation } from './customExplanationUpgrade.ts';
+import { upgradeCustomExplanation } from './customExplanationUpgrade.ts';
 
 interface GeneratedDraft {
   subject: SubjectKey;
@@ -1448,10 +1448,10 @@ export function generateAndPersistFreshQuestions(
     if (existingStems.has(normStem)) continue;
     existingStems.add(normStem);
 
-    // New dynamic math questions get the detailed step-by-step
-    // explanation format from birth (rev.08 standard).
+    // New dynamic math/science questions get the detailed step-by-step
+    // explanation format from birth (rev.08/rev.10 standards).
     const detailedExplanation =
-      upgradeCustomMathExplanation({
+      upgradeCustomExplanation({
         id: '',
         subject: draft.subject,
         topic: draft.topic,

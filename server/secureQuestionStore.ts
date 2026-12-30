@@ -65,6 +65,7 @@ import { DRIVE_M1_QUALITY_EXPANSION_160 } from './questionBank/driveM1QualityExp
 import { GIFTED_P4_P5_EXPANSION_100 } from './questionBank/giftedP4P5Expansion100.ts';
 import { DRBOY_STYLE_MATH_20 } from './questionBank/drboyStyleMath20.ts';
 import { MATH_EXPLANATION_UPGRADE_ALL } from './questionBank/mathExplanationUpgradeAll.ts';
+import { SCIENCE_EXPLANATION_UPGRADE_ALL } from './questionBank/scienceExplanationUpgradeAll.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1867,6 +1868,46 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'MATH_EXPLANATION_UPGRADE_ALL_20261230',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: detailed step-by-step explanations for the
+  // whole science bank (713 items, owner request 2026-12-30; standard
+  // in docs/science-explanation-standard.md). Same safety rules as the
+  // math migration above: explanation column only, by id.
+  const scienceExplanationUpgradeApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('SCIENCE_EXPLANATION_UPGRADE_ALL_20261230') as
+    | { key: string }
+    | undefined;
+
+  if (!scienceExplanationUpgradeApplied) {
+    const nowIso = new Date().toISOString();
+    const updateExplanationStmt = db.prepare(
+      `UPDATE protected_questions
+       SET explanation = ?, updated_at = ?
+       WHERE id = ? AND subject = 'science'`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [questionId, explanation] of Object.entries(
+        SCIENCE_EXPLANATION_UPGRADE_ALL
+      )) {
+        updateExplanationStmt.run(explanation, nowIso, questionId);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'SCIENCE_EXPLANATION_UPGRADE_ALL_20261230',
         nowIso
       );
       db.exec('COMMIT');

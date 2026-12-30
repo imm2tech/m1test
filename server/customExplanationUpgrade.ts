@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * Detailed step-by-step explanations for custom (non-seed) math questions
+ * Detailed step-by-step explanations for custom (non-seed) math and science questions
  * restored from Turso overrides: admin-created questions and persisted
- * DYNAMIC_* generated questions. Seed math was upgraded in rev.08; these
+ * DYNAMIC_* generated questions. Seed math was upgraded in rev.08 and seed science in rev.10; these
  * rows only exist in production data, so the upgrade runs at boot after
  * applyQuestionOverrides() and rewrites only the explanation column.
  *
@@ -23,6 +23,8 @@ import type { DatabaseSync } from 'node:sqlite';
 
 export const CUSTOM_MATH_EXPLANATION_MIGRATION =
   'CUSTOM_MATH_EXPLANATION_UPGRADE_20261230';
+export const CUSTOM_SCIENCE_EXPLANATION_MIGRATION =
+  'CUSTOM_SCIENCE_EXPLANATION_UPGRADE_20261230';
 
 export interface CustomExplanationRow {
   id: string;
@@ -88,6 +90,93 @@ export function upgradeCustomMathExplanation(
   ].join('\n');
 }
 
+const SCIENCE_TOPIC_GUIDANCE: Array<{ keys: string[]; think: string; remember: string }> = [
+  {
+    keys: ['แรง', 'เคลื่อนที่', 'เสียดทาน', 'โน้มถ่วง', 'เครื่องกล', 'ความดัน', 'หนาแน่น'],
+    think: 'ดูทิศทางและขนาดของแรง หรือสมบัติที่ทำให้วัตถุเคลื่อนที่ ลอย หรือจม ก่อนสรุปผล',
+    remember: 'แรงทิศเดียวกันเสริมกัน แรงทิศตรงข้ามหักล้างกัน และผลที่เกิดต้องสอดคล้องกับทิศของแรงลัพธ์',
+  },
+  {
+    keys: ['สาร', 'วัสดุ', 'สถานะ', 'แยกสาร', 'กรด', 'เบส', 'ละลาย', 'สสาร', 'เคมี'],
+    think: 'แยกให้ออกว่าโจทย์ถามสมบัติของสาร การเปลี่ยนสถานะ หรือการเกิดสารใหม่ แล้วใช้สมบัติที่สังเกตได้เป็นหลักตัดสิน',
+    remember: 'การเปลี่ยนสถานะไม่เกิดสารใหม่ ส่วนการเปลี่ยนแปลงทางเคมีเกิดสารใหม่และมักย้อนกลับยาก',
+  },
+  {
+    keys: ['พลังงาน', 'ความร้อน', 'แสง', 'เสียง', 'ไฟฟ้า', 'แม่เหล็ก', 'วงจร', 'เงา'],
+    think: 'ระบุชนิดพลังงานหรือปรากฏการณ์ในโจทย์ก่อน แล้วดูว่าพลังงานเดินทางหรือเปลี่ยนรูปอย่างไร',
+    remember: 'พลังงานไม่หายไปแต่เปลี่ยนรูปหรือถ่ายโอนได้ ส่วนแสงและเสียงต้องดูตัวกลางและทิศการเดินทางประกอบ',
+  },
+  {
+    keys: ['โลก', 'ดาราศาสตร์', 'สุริยะ', 'ดวงจันทร์', 'ดาว', 'หิน', 'ธรณี', 'ลม', 'อากาศ', 'วัฏจักรน้ำ', 'อวกาศ'],
+    think: 'ดูตำแหน่งและการเคลื่อนที่ของโลก ดวงจันทร์ ดวงอาทิตย์ หรือการเปลี่ยนแปลงของอากาศและน้ำตามลำดับเวลา',
+    remember: 'ปรากฏการณ์บนท้องฟ้าและลมฟ้าอากาศเกิดจากการเคลื่อนที่และพลังงานความร้อนที่เปลี่ยนไปตามเวลาและตำแหน่ง',
+  },
+  {
+    keys: ['กระบวนการ', 'ทดลอง', 'ตัวแปร', 'ทักษะ'],
+    think: 'แยกตัวแปรต้น ตัวแปรตาม และสิ่งที่ควบคุมให้เท่ากันก่อน แล้วจึงสรุปจากผลที่วัดได้จริง',
+    remember: 'การทดลองที่ยุติธรรมเปลี่ยนปัจจัยเดียว ส่วนปัจจัยอื่นควบคุมให้เท่ากัน ข้อสรุปต้องมาจากข้อมูลที่วัดได้',
+  },
+];
+
+function scienceGuidance(topic: string): { think: string; remember: string } {
+  const found = SCIENCE_TOPIC_GUIDANCE.find((g) => g.keys.some((k) => topic.includes(k)));
+  if (found) return found;
+  return {
+    think: 'ดูหน้าที่ของสิ่งมีชีวิตหรือความสัมพันธ์ระหว่างสิ่งมีชีวิตกับสิ่งแวดล้อมก่อน แล้วเชื่อมกับสิ่งที่โจทย์สังเกตได้',
+    remember: 'จำความสัมพันธ์เหตุและผล: สิ่งมีชีวิตเปลี่ยนไปเพราะปัจจัยหรือหน้าที่ที่เกี่ยวข้อง ไม่ใช่เพราะตัวเลือกที่ฟังดูใกล้เคียง',
+  };
+}
+
+/**
+ * Science version (rev.10, standard in docs/science-explanation-standard.md):
+ * คิดก่อน (principle) → สังเกต → เชื่อมหลักการกับโจทย์ (original
+ * explanation clauses, facts preserved) → ตัดตัวเลือกอื่น → คำตอบ →
+ * ตรวจคำตอบ/หลักจำ. Same safety rules as the math transform.
+ */
+export function upgradeCustomScienceExplanation(
+  row: CustomExplanationRow
+): string | null {
+  if (row.subject !== 'science') return null;
+  const explanation = String(row.explanation ?? '').trim();
+  if (!explanation || isStructuredExplanation(explanation)) return null;
+
+  let choices: unknown;
+  try {
+    choices = JSON.parse(row.choices_json);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(choices)) return null;
+  const correct = choices[row.correct_index];
+  if (typeof correct !== 'string' || !correct.trim()) return null;
+
+  const topic = String(row.topic ?? '').trim();
+  const guidance = scienceGuidance(topic);
+  const hint = String(row.hint ?? '').trim();
+  const thinkFirst = hint && hint.length <= 160 ? hint : guidance.think;
+  const clauses = splitClauses(explanation);
+  const lines = [
+    `คิดก่อน: ${thinkFirst}`,
+    `ขั้นที่ 1 สังเกตจากโจทย์: เรื่อง${topic || 'วิทยาศาสตร์'} ให้จับเงื่อนไขสำคัญในโจทย์และสิ่งที่ถามก่อนดูตัวเลือก`,
+    ...clauses.map(
+      (clause, index) => `ขั้นที่ ${index + 2} เชื่อมหลักการกับโจทย์: ${clause}`
+    ),
+    `ขั้นที่ ${clauses.length + 2} ตัดตัวเลือกอื่น: ตัวเลือกที่เหลือไม่สอดคล้องกับหลักการและเงื่อนไขข้างต้น จึงตัดออก เหลือตัวเลือกที่ตรงเพียงข้อเดียว`,
+    `คำตอบ: ${correct.trim()}`,
+    `ตรวจคำตอบ: ${guidance.remember} และคำตอบที่เลือกสอดคล้องกับเงื่อนไขในโจทย์ทุกข้อ`,
+  ];
+  return lines.join('\n');
+}
+
+/** Dispatch by subject for newly generated dynamic questions. */
+export function upgradeCustomExplanation(
+  row: CustomExplanationRow
+): string | null {
+  if (row.subject === 'math') return upgradeCustomMathExplanation(row);
+  if (row.subject === 'science') return upgradeCustomScienceExplanation(row);
+  return null;
+}
+
 export interface CustomExplanationUpgradeSummary {
   upgraded: number;
   skippedStructured: number;
@@ -96,13 +185,15 @@ export interface CustomExplanationUpgradeSummary {
 }
 
 /**
- * Upgrade every custom math row currently in protected_questions.
- * `isSeedQuestion` marks code-seed ids (already upgraded in rev.08);
- * everything else is admin-created or persisted dynamic content.
+ * Upgrade every custom row of one subject currently in
+ * protected_questions. `isSeedQuestion` marks code-seed ids (already
+ * upgraded in the seed bank); everything else is admin-created or
+ * persisted dynamic content.
  */
-export function upgradeCustomMathExplanations(
+export function upgradeCustomExplanationsForSubject(
   db: DatabaseSync,
-  isSeedQuestion: (id: string) => boolean
+  isSeedQuestion: (id: string) => boolean,
+  subject: 'math' | 'science'
 ): CustomExplanationUpgradeSummary {
   const summary: CustomExplanationUpgradeSummary = {
     upgraded: 0,
@@ -147,19 +238,21 @@ export function upgradeCustomMathExplanations(
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of customRows) {
-      if (row.subject !== 'math') continue;
+      if (row.subject !== subject) continue;
       if (isStructuredExplanation(String(row.explanation ?? ''))) {
         summary.skippedStructured += 1;
         continue;
       }
-      const upgraded = upgradeCustomMathExplanation(row);
+      const upgraded = upgradeCustomExplanation(row);
       if (!upgraded) {
         summary.suspicious += 1;
         continue;
       }
       backupStmt.run(
         String(row.id),
-        CUSTOM_MATH_EXPLANATION_MIGRATION,
+        subject === 'math'
+          ? CUSTOM_MATH_EXPLANATION_MIGRATION
+          : CUSTOM_SCIENCE_EXPLANATION_MIGRATION,
         String(row.explanation),
         nowIso
       );
@@ -178,11 +271,25 @@ export function upgradeCustomMathExplanations(
 
   if (summary.upgraded > 0 || summary.suspicious > 0) {
     console.log(
-      `[custom-explanation] upgraded=${summary.upgraded} ` +
+      `[custom-explanation:${subject}] upgraded=${summary.upgraded} ` +
         `alreadyStructured=${summary.skippedStructured} ` +
         `suspiciousSkipped=${summary.suspicious} ` +
         `customBySubject=${JSON.stringify(summary.bySubjectCustom)}`
     );
   }
   return summary;
+}
+
+export function upgradeCustomMathExplanations(
+  db: DatabaseSync,
+  isSeedQuestion: (id: string) => boolean
+): CustomExplanationUpgradeSummary {
+  return upgradeCustomExplanationsForSubject(db, isSeedQuestion, 'math');
+}
+
+export function upgradeCustomScienceExplanations(
+  db: DatabaseSync,
+  isSeedQuestion: (id: string) => boolean
+): CustomExplanationUpgradeSummary {
+  return upgradeCustomExplanationsForSubject(db, isSeedQuestion, 'science');
 }

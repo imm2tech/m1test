@@ -17,7 +17,10 @@ import {
   isSeedQuestion,
   scheduleQuestionOverrideSync,
 } from './server/tursoQuestionQcStore.ts';
-import { upgradeCustomMathExplanations } from './server/customExplanationUpgrade.ts';
+import {
+  upgradeCustomMathExplanations,
+  upgradeCustomScienceExplanations,
+} from './server/customExplanationUpgrade.ts';
 
 import { createCompressionMiddleware } from './server/compression.ts';
 import { createSecurityHeadersMiddleware } from './server/securityHeaders.ts';
@@ -68,12 +71,18 @@ async function startServer() {
     ensureProtectedQuestionBankSeeded(db);
     captureQuestionBaseline(db, Number(preExisting.c));
     await applyQuestionOverrides(db);
-    // Custom (admin-created / persisted dynamic) math questions only
+    // Custom (admin-created / persisted dynamic) math/science questions only
     // exist in Turso data, so their detailed-explanation upgrade runs
     // here, after overrides are restored. Explanation column only,
     // originals backed up; the diff sync persists the result to Turso.
     const customUpgrade = upgradeCustomMathExplanations(db, isSeedQuestion);
-    if (customUpgrade.upgraded > 0) scheduleQuestionOverrideSync(db);
+    const customScienceUpgrade = upgradeCustomScienceExplanations(
+      db,
+      isSeedQuestion
+    );
+    if (customUpgrade.upgraded > 0 || customScienceUpgrade.upgraded > 0) {
+      scheduleQuestionOverrideSync(db);
+    }
   } catch (err) {
     console.error('[qc-durable] question override restore failed, continuing:', err);
   }
