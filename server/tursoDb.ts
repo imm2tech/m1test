@@ -32,6 +32,11 @@ export function getTursoClient(): Client {
 }
 
 /** Test hook: inject a client (e.g. local file) and reset schema state. */
+export function resetTursoClient(): void {
+  try { client?.close(); } catch { /* ignore */ }
+  client = null;
+}
+
 export function setTursoClientForTest(next: Client | null): void {
   client = next;
   schemaReady = null;

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getTursoClient } from './tursoDb.ts';
+import { getTursoClient, resetTursoClient } from './tursoDb.ts';
 
 /**
  * Durable admin QC overrides for `protected_questions`.
@@ -146,11 +146,15 @@ async function readOverrides(): Promise<Map<string, { payload: OverridePayload; 
         });
         page = rs.rows as unknown as Row[];
       } catch (err) {
+        resetTursoClient();
         if (attempt === 2) throw err;
         await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
       }
     }
     rows.push(...(page ?? []));
+    // The Turso socket dies after ~1.9 MB read on one connection; rotate
+    // the client periodically so no connection carries the whole table.
+    if ((offset / OVERRIDE_PAGE_SIZE) % 10 === 9) resetTursoClient();
     if (!page || page.length < OVERRIDE_PAGE_SIZE) break;
   }
   const map = new Map<string, { payload: OverridePayload; hash: string }>();
