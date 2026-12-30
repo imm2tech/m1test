@@ -2862,6 +2862,13 @@ export default function App() {
           evaluated = finalizeExamSession(finalRaw, questionMap);
         }
 
+        // Reasoning-choice picks live client-side only (optional session field);
+        // the server-graded session does not carry them, so merge them back
+        // for the completed summary/history. No correctness flag is stored.
+        if (finalRaw.reasoningChoices && !evaluated.reasoningChoices) {
+          evaluated = { ...evaluated, reasoningChoices: finalRaw.reasoningChoices };
+        }
+
         // Compute next database state deterministically outside setDb updater so we can
         // reliably await Firestore persistence after state update.
         const prev = dbRef.current;

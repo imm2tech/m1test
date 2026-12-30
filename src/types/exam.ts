@@ -833,6 +833,20 @@ export interface AdaptiveAnswerUpdate {
   completedTarget: boolean;
 }
 
+/**
+ * Reasoning-choice step (practice / daily_pretest only, rev.13).
+ * Stores ONLY which method option was picked — never a correctness flag,
+ * so the record cannot leak whether the method (or answer) was right
+ * during a secure Daily Pretest. Correctness is re-derived client-side
+ * from the deterministic option builder when summaries are shown.
+ * Optional field: legacy sessions/history without it read as "not chosen".
+ */
+export interface ReasoningChoiceRecord {
+  optionId: string;
+  templateId: string;
+  chosenAt: string;
+}
+
 export interface ExamSession {
   id: string;
   mode: ExamModeType;
@@ -865,6 +879,8 @@ export interface ExamSession {
   guidedFunMode?: GuidedFunModeTier;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
+  /** Reasoning-choice picks per question (practice/daily only; optional, legacy-safe) */
+  reasoningChoices?: Record<string, ReasoningChoiceRecord>;
   /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart or offline PIN unlock) */
   choiceOrders?: Record<string, [number, number, number, number]>;
   /** Offline Pack & Go: true when session uses an AES-256 encrypted local vault (zero plaintext answers in device) */

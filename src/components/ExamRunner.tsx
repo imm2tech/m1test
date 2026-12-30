@@ -101,6 +101,14 @@ import {
 } from '../lib/integrityPolicy';
 import { heartbeatSecureExamSession } from '../lib/secureExamClient';
 import { diagnoseExamSession } from '../lib/progressDiagnosisEngine';
+import {
+  REASONING_OUTCOME_LABELS,
+  buildReasoningOptions,
+  classifyReasoningOutcome,
+  isReasoningChoiceEligible,
+  resolveReasoningCorrect,
+  summarizeReasoningOutcomes,
+} from '../lib/reasoningChoice';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -328,9 +336,28 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     isSpeedMode,
   ]);
 
+  // Reasoning-choice step (practice / daily_pretest only): the reveal —
+  // including correct/wrong audio and the reflection cooldown — stays
+  // hidden until the student picks a method, so nothing hints the answer.
+  const reasoningEligibleCurrent = currentQuestion
+    ? isReasoningChoiceEligible(session.mode, currentQuestion)
+    : false;
+  const reasoningRecordCurrent = currentQId
+    ? session.reasoningChoices?.[currentQId]
+    : undefined;
+  const reasoningBlocksReveal = reasoningEligibleCurrent && !reasoningRecordCurrent;
+  const reasoningOptionsCurrent = useMemo(
+    () =>
+      reasoningEligibleCurrent && currentQuestion && currentQId
+        ? buildReasoningOptions(currentQuestion, `${session.id}:${currentQId}`)
+        : [],
+    [reasoningEligibleCurrent, currentQuestion, currentQId, session.id]
+  );
+
   // Wrong-Answer Reflection Cooldown + Instant Audio feedback in practice modes
   useEffect(() => {
     if (!isPracticeInstant || !currentQId) return;
+    if (reasoningBlocksReveal) return;
     const rev = session.revealedAnswers?.[currentQId];
     if (!rev) return;
     const key = `${session.id}:${currentQId}`;
@@ -350,7 +377,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         setWrongCooldownLeftSec(Math.ceil(coolMs / 1000));
       }
     }
-  }, [isPracticeInstant, currentQId, session.id, session.revealedAnswers, antiGuessingPolicy]);
+  }, [
+    isPracticeInstant,
+    currentQId,
+    session.id,
+    session.revealedAnswers,
+    antiGuessingPolicy,
+    reasoningBlocksReveal,
+  ]);
 
   // Unified 250ms ticker for Reading Lock, Wrong Reflection Cooldown, and Spam Cooldown
   useEffect(() => {
@@ -1285,6 +1319,30 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     []
   );
 
+  // Reasoning-choice answer lock: once an eligible practice/daily question
+  // is answered, the method panel is visible, so the answer must not change
+  // afterwards (reading the method options must not become a hint to switch
+  // answers). Daily stays locked after choosing too; practice is then also
+  // covered by the reveal lock. Guided-retry questions are exempt until the
+  // final answer, and navigation to other questions is never blocked.
+  const isReasoningAnswerLocked = useCallback(
+    (sess: ExamSession, qId: string): boolean => {
+      if (sess.mode !== 'practice' && sess.mode !== 'daily_pretest') return false;
+      const q = questionMap.get(qId);
+      if (!q || !isReasoningChoiceEligible(sess.mode, q)) return false;
+      const att = sess.attempts[qId];
+      if (!att || att.guidedRetryPending) return false;
+      const answered =
+        att.selectedIndex !== null ||
+        Boolean(att.textAnswer?.trim()) ||
+        hasStructuredAnswerValue(att.structuredAnswer);
+      if (!answered || att.isUnknown || att.skipped || att.notYetLearned) return false;
+      if (sess.mode === 'daily_pretest') return true;
+      return !sess.reasoningChoices?.[qId];
+    },
+    [questionMap]
+  );
+
   const handleSelectChoice = useCallback(
     (choiceIdx: number) => {
       if (idleLockedTriggeredRef.current) return;
@@ -1309,6 +1367,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         });
         return;
       }
+      // Reasoning-choice lock: method options are visible, answer is final
+      if (isReasoningAnswerLocked(latest, currentQId)) return;
       resetIdleTimer();
 
       // กดรัว ๆ เปลี่ยนคำตอบไปมา: 6 ครั้งใน 10 วินาที = เหตุการณ์รัว 1 ครั้ง
@@ -1551,6 +1611,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       recordIntegrityEvent,
       antiGuessingPolicy,
       isQuestionLockedAfterReveal,
+      isReasoningAnswerLocked,
     ]
   );
 
@@ -1561,6 +1622,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    if (isReasoningAnswerLocked(latest, currentQId)) return;
     const cleaned = textDraft.trim();
     if (!cleaned) return;
     resetIdleTimer();
@@ -1640,6 +1702,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     setSaveIndicator,
     resetIdleTimer,
     isQuestionLockedAfterReveal,
+    isReasoningAnswerLocked,
   ]);
 
   const handleSubmitStructuredAnswer = useCallback(
@@ -1650,6 +1713,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       const curAtt = latest.attempts[currentQId];
       if (!curAtt || !hasStructuredAnswerValue(structuredPayload)) return;
       if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+      if (isReasoningAnswerLocked(latest, currentQId)) return;
       resetIdleTimer();
 
       const nowIso = new Date().toISOString();
@@ -1771,6 +1835,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       setSaveIndicator,
       resetIdleTimer,
       isQuestionLockedAfterReveal,
+      isReasoningAnswerLocked,
     ]
   );
 
@@ -1781,6 +1846,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    if (isReasoningAnswerLocked(latest, currentQId)) return;
     resetIdleTimer();
 
     const updated: ExamSession = {
@@ -1837,7 +1903,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, isReasoningAnswerLocked, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleMarkNotYetLearnedAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -1846,6 +1912,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    if (isReasoningAnswerLocked(latest, currentQId)) return;
     resetIdleTimer();
 
     const updated: ExamSession = {
@@ -1902,7 +1969,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกสถานะไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, currentQuestion, secureMode, isQuestionLockedAfterReveal, isReasoningAnswerLocked, onMarkUnknown, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
 
   const handleSkipAction = useCallback(() => {
     if (idleLockedTriggeredRef.current) return;
@@ -1911,6 +1978,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    if (isReasoningAnswerLocked(latest, currentQId)) return;
     resetIdleTimer();
 
     const nextIdx = Math.min(latest.questionIds.length - 1, latest.currentIndex + 1);
@@ -1956,7 +2024,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setSaveIndicator('error', 'บันทึกการข้ามข้อไม่สำเร็จ (จะส่งซ้ำเมื่อกดส่งข้อสอบ)');
         });
     }
-  }, [currentQId, onSkipQuestion, triggerAutoSave, setSaveIndicator, resetIdleTimer]);
+  }, [currentQId, onSkipQuestion, triggerAutoSave, setSaveIndicator, resetIdleTimer, isQuestionLockedAfterReveal, isReasoningAnswerLocked]);
 
   // Phase 4: Keyboard shortcuts (A/B/C/D or 1/2/3/4, U=unknown, S=skip, ArrowLeft/ArrowRight)
   useEffect(() => {
@@ -2309,6 +2377,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }).length;
     const wrongCount = Math.max(0, session.totalQuestions - session.score - grayCount);
 
+    // Reasoning-choice summary (practice / Daily only). Correctness is
+    // derived here, after submission — never stored or shown mid-Daily.
+    const reasoningSummaryItems =
+      session.mode === 'practice' || session.mode === 'daily_pretest'
+        ? session.questionIds.flatMap((qId) => {
+            const record = session.reasoningChoices?.[qId];
+            const qObj = questionMap.get(qId);
+            const att = session.attempts[qId];
+            if (!record || !qObj || !att) return [];
+            const reasoningCorrect = resolveReasoningCorrect(
+              qObj,
+              `${session.id}:${qId}`,
+              record
+            );
+            if (reasoningCorrect === null) return [];
+            return [
+              {
+                answerCorrect: att.firstAttempt?.isCorrect ?? (att.isCorrect === true),
+                reasoningCorrect,
+              },
+            ];
+          })
+        : [];
+    const reasoningSummary =
+      reasoningSummaryItems.length > 0
+        ? summarizeReasoningOutcomes(reasoningSummaryItems)
+        : null;
+
     return (
       <div className="space-y-6">
         <div className="rounded-xl border border-slate-200 bg-white p-6">
@@ -2640,6 +2736,48 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           );
         })()}
 
+        {reasoningSummary && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-bold text-violet-950">
+                <Lightbulb className="h-4 w-4 text-violet-700" />
+                สรุปวิธีคิดก่อนเฉลย (เฉพาะโหมดฝึก/Daily) · เลือกวิธีคิด{' '}
+                {reasoningSummary.total} ข้อ
+              </h2>
+              <span className="text-[11px] text-violet-900/70">
+                วิธีคิดถูก {reasoningSummary.methodCorrect}/{reasoningSummary.total} ข้อ
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-2.5 text-center">
+              <div className="rounded-lg border border-emerald-200 bg-white px-3 py-2.5">
+                <div className="text-[11px] font-semibold text-emerald-700">รู้จริง</div>
+                <div className="mt-0.5 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                  {reasoningSummary.known} ข้อ
+                </div>
+                <div className="text-[11px] text-slate-500">ตอบถูก + วิธีถูก</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-white px-3 py-2.5">
+                <div className="text-[11px] font-semibold text-amber-700">เดาถูก</div>
+                <div className="mt-0.5 font-mono text-xl font-bold text-amber-700 tabular-nums">
+                  {reasoningSummary.guessed} ข้อ
+                </div>
+                <div className="text-[11px] text-slate-500">ตอบถูก แต่วิธียังไม่ตรง</div>
+              </div>
+              <div className="rounded-lg border border-red-200 bg-white px-3 py-2.5">
+                <div className="text-[11px] font-semibold text-red-700">ผิด</div>
+                <div className="mt-0.5 font-mono text-xl font-bold text-red-700 tabular-nums">
+                  {reasoningSummary.wrong} ข้อ
+                </div>
+                <div className="text-[11px] text-slate-500">คำตอบยังไม่ถูก</div>
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] leading-relaxed text-violet-900/70">
+              ป้ายนี้ใช้แยก “รู้จริง” ออกจาก “เดาถูก” เพื่อทบทวนให้ตรงจุด
+              ไม่ได้บวก XP/เหรียญเพิ่มจากระบบรางวัลเดิมของชุดนี้
+            </p>
+          </div>
+        )}
+
         <FiveColumnResultTable session={session} questionMap={questionMap} />
 
         {miniLessonModal && (
@@ -2770,20 +2908,72 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     isGuidedFunMode && currentAttempt.guidedRetryPending && !revealedForCurrent
   );
   const guidedCue = isGuidedFunMode ? buildGuidedVisualCue(currentQuestion) : null;
-  const showInstantFeedback = Boolean(
-    isPracticeInstant &&
-      revealedForCurrent &&
-      (currentAttempt.selectedIndex !== null ||
-        Boolean(currentAttempt.textAnswer) ||
-        hasStructuredAnswerValue(currentAttempt.structuredAnswer))
+  const hasRealAnswerCurrent = Boolean(
+    (currentAttempt.selectedIndex !== null ||
+      Boolean(currentAttempt.textAnswer?.trim()) ||
+      hasStructuredAnswerValue(currentAttempt.structuredAnswer)) &&
+      !currentAttempt.isUnknown &&
+      !currentAttempt.skipped &&
+      !currentAttempt.notYetLearned
   );
+  // Reveal exists server-side but stays visually hidden until a method is
+  // picked (practice). The answer itself is locked from that moment on.
+  const hasRevealedForCurrent = Boolean(
+    isPracticeInstant && revealedForCurrent && hasRealAnswerCurrent
+  );
+  const showInstantFeedback = hasRevealedForCurrent && !reasoningBlocksReveal;
   const isAnswerLockedAfterReveal = Boolean(
     isPracticeInstant &&
       !isGuidedRetryPending &&
-      (showInstantFeedback ||
+      (hasRevealedForCurrent ||
         Boolean(currentAttempt.firstAttempt) ||
         (currentAttempt.revealEvents?.length ?? 0) > 0)
   );
+
+  // Reasoning-choice panel state (practice / daily_pretest only)
+  const reasoningAnswerLockedCurrent = isReasoningAnswerLocked(session, currentQId);
+  const showReasoningPanel = Boolean(
+    reasoningEligibleCurrent &&
+      hasRealAnswerCurrent &&
+      !isGuidedRetryPending &&
+      session.status === 'in_progress' &&
+      // Practice: panel until method chosen (then badge in feedback box),
+      // or while waiting for the server reveal. Daily: panel stays so the
+      // pick is visible/changeable, without ever revealing correctness.
+      (!reasoningRecordCurrent ||
+        session.mode === 'daily_pretest' ||
+        !revealedForCurrent)
+  );
+  const reasoningCorrectCurrent =
+    reasoningRecordCurrent && currentQuestion
+      ? resolveReasoningCorrect(
+          currentQuestion,
+          `${session.id}:${currentQId}`,
+          reasoningRecordCurrent
+        )
+      : null;
+  const reasoningOutcomeCurrent =
+    reasoningCorrectCurrent !== null && revealedForCurrent
+      ? classifyReasoningOutcome(
+          currentAttempt.firstAttempt?.isCorrect ?? revealedForCurrent.isCorrect,
+          reasoningCorrectCurrent
+        )
+      : null;
+
+  const handleSelectReasoning = (optionId: string, templateId: string) => {
+    if (idleLockedTriggeredRef.current || isLocked || session.isPaused) return;
+    // Practice: once the reveal is visible the method pick is final.
+    if (session.mode === 'practice' && reasoningRecordCurrent && revealedForCurrent) return;
+    resetIdleTimer();
+    const updated: ExamSession = {
+      ...session,
+      reasoningChoices: {
+        ...(session.reasoningChoices ?? {}),
+        [currentQId]: { optionId, templateId, chosenAt: new Date().toISOString() },
+      },
+    };
+    triggerAutoSave(updated, 'บันทึกวิธีคิดแล้ว');
+  };
 
   const handleToggleFlag = () => {
     if (idleLockedTriggeredRef.current) return;
@@ -3690,7 +3880,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 <StructuredQuestionWidget
                   question={currentQuestion}
                   savedStructuredAnswer={currentAttempt.structuredAnswer}
-                  disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                  disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                   showInstantFeedback={showInstantFeedback}
                   revealedIsCorrect={revealedForCurrent?.isCorrect ?? null}
                   onActivity={resetIdleTimer}
@@ -3711,7 +3901,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     <input
                       type={currentQuestion.questionType === 'numeric' ? 'text' : 'text'}
                       inputMode={currentQuestion.questionType === 'numeric' ? 'decimal' : 'text'}
-                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                       value={textDraft}
                       onChange={(e) => {
                         resetIdleTimer();
@@ -3732,7 +3922,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     />
                     <button
                       type="button"
-                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                      disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                       onClick={handleSubmitTextAnswer}
                       className="min-h-[48px] rounded-xl bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:cursor-not-allowed disabled:opacity-50"
                     >
@@ -3804,6 +3994,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                           session.isPaused ||
                           isSubmitting ||
                           isAnswerLockedAfterReveal ||
+                          reasoningAnswerLockedCurrent ||
                           isChoiceTemporarilyLocked ||
                           isFirstWrongGuidedChoice
                         }
@@ -3844,6 +4035,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       <span>ล็อกคำตอบครั้งแรกแล้ว (เปลี่ยนคำตอบหลังเห็นเฉลยไม่ได้ เพื่อวัดคะแนนจริง)</span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Reasoning-choice step: practice / Daily Pretest only.
+                  Options describe methods only — no final answer, no result
+                  numbers — and Daily never reveals correctness here. */}
+              {showReasoningPanel && (
+                <div className="mt-5 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-violet-950">
+                      <Lightbulb className="h-4 w-4 text-violet-700" />
+                      เลือกวิธีคิดก่อนดูเฉลย (เฉพาะโหมดฝึก/Daily)
+                    </div>
+                    {reasoningRecordCurrent && (
+                      <span className="rounded bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-900">
+                        บันทึกวิธีคิดแล้ว
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-violet-900/80">
+                    {session.mode === 'daily_pretest'
+                      ? 'ข้อนี้ใช้วิธีคิดแบบไหน? เลือกวิธีที่ตรงกับที่คิดจริง ระบบจะสรุปให้ตอนจบชุด โดยไม่เฉลยระหว่างทำ และคำตอบข้อนี้ล็อกแล้วเพื่อไม่ให้ตัวเลือกวิธีคิดกลายเป็นคำใบ้ (ยังไปทำข้อถัดไปได้ตามปกติ)'
+                      : reasoningRecordCurrent
+                        ? 'บันทึกวิธีคิดแล้ว กำลังรอเฉลยจากระบบ…'
+                        : 'ข้อนี้ใช้วิธีคิดแบบไหน? เลือกวิธีที่ตรงกับที่คิดจริงก่อน แล้วเฉลยจะแสดงพร้อมป้าย รู้จริง / เดาถูก / ผิด คำตอบข้อนี้ล็อกแล้ว'}
+                  </p>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {reasoningOptionsCurrent.map((opt, idx) => {
+                      const selected = reasoningRecordCurrent?.optionId === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isLocked || session.isPaused || isSubmitting}
+                          onClick={() => handleSelectReasoning(opt.id, opt.templateId)}
+                          className={`flex min-h-[52px] items-start gap-2.5 rounded-xl border px-3.5 py-3 text-left text-sm leading-snug transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                            selected
+                              ? 'border-violet-600 bg-violet-100 font-medium text-violet-950 ring-1 ring-violet-600'
+                              : 'border-violet-200 bg-white text-slate-800 hover:border-violet-400 hover:bg-violet-50'
+                          }`}
+                        >
+                          <span
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${
+                              selected
+                                ? 'border-violet-700 bg-violet-700 text-white'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            {CHOICE_LABELS[idx]}
+                          </span>
+                          <span>{opt.text}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -3891,7 +4137,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                     onClick={handleMarkUnknownAction}
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
                       currentAttempt.isUnknown && !currentAttempt.notYetLearned
@@ -3905,7 +4151,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
                   <button
                     type="button"
-                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                     onClick={handleMarkNotYetLearnedAction}
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
                       currentAttempt.notYetLearned
@@ -3919,7 +4165,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
                   <button
                     type="button"
-                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal}
+                    disabled={isLocked || session.isPaused || isSubmitting || isAnswerLockedAfterReveal || reasoningAnswerLockedCurrent}
                     onClick={handleSkipAction}
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
                       currentAttempt.skipped
@@ -4016,6 +4262,29 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       <span className="text-[11px] text-slate-600">
                         เก็บคำตอบครั้งแรกไว้แยกแล้ว (ครั้งแรกรายงานผลเป็น{' '}
                         {currentAttempt.firstAttempt.isCorrect ? 'ถูก' : 'ผิด'})
+                      </span>
+                    )}
+                    {reasoningOutcomeCurrent && (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          reasoningOutcomeCurrent === 'known'
+                            ? 'bg-emerald-600 text-white'
+                            : reasoningOutcomeCurrent === 'guessed'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-red-600 text-white'
+                        }`}
+                        title={
+                          reasoningOutcomeCurrent === 'known'
+                            ? 'ตอบถูกและวิธีคิดถูก'
+                            : reasoningOutcomeCurrent === 'guessed'
+                              ? 'ตอบถูกแต่วิธีคิดยังไม่ตรง ลองอ่านเฉลยเพื่อเก็บวิธีที่ถูกไว้'
+                              : 'คำตอบยังไม่ถูก ลองเทียบวิธีคิดกับเฉลยด้านล่าง'
+                        }
+                      >
+                        {REASONING_OUTCOME_LABELS[reasoningOutcomeCurrent]}
+                        {reasoningOutcomeCurrent === 'wrong' && reasoningCorrectCurrent
+                          ? ' (วิธีคิดถูก แต่คำตอบพลาด)'
+                          : ''}
                       </span>
                     )}
                   </div>
