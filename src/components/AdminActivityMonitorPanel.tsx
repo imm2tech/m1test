@@ -32,6 +32,7 @@ import {
   adminFetchActivityOverview,
   adminFetchUserActivityDetail,
   adminResetUserCoins,
+  fetchSnapshotObjectUrl,
 } from '../lib/activityMonitorClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
 
@@ -52,6 +53,25 @@ const SAFE_SNAPSHOT_REGEX =
 function isSafeSnapshotUrl(url: string | undefined | null): url is string {
   if (!url || typeof url !== 'string') return false;
   return SAFE_SNAPSHOT_REGEX.test(url);
+}
+
+// <img> cannot send the Bearer token the snapshot endpoint requires,
+// so resolve the URL through an authenticated fetch (cached per
+// snapshot) and render the resulting object URL.
+function AuthSnapshotImg(props: React.ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
+  const { src, ...rest } = props;
+  const [resolved, setResolved] = useState<string | null>(src.startsWith('data:') ? src : null);
+  useEffect(() => {
+    let alive = true;
+    fetchSnapshotObjectUrl(src)
+      .then((u) => { if (alive) setResolved(u); })
+      .catch(() => { if (alive) setResolved(null); });
+    return () => { alive = false; };
+  }, [src]);
+  if (!resolved) {
+    return <div className={rest.className} aria-label={rest.alt} />;
+  }
+  return <img {...rest} src={resolved} />;
 }
 
 function formatDurationTh(totalSec: number): string {
@@ -630,7 +650,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                     >
                       {hasValidSnap && u.latestSnapshot ? (
                         <>
-                          <img
+                          <AuthSnapshotImg
                             src={u.latestSnapshot.imageDataUrl}
                             alt={`ภาพหน้าจอล่าสุดของ ${u.displayName}`}
                             className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.02]"
@@ -976,7 +996,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                 ) : activeSnapshot && isSafeSnapshotUrl(activeSnapshot.imageDataUrl) ? (
                   <div className="mt-3 space-y-3">
                     <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
-                      <img
+                      <AuthSnapshotImg
                         src={activeSnapshot.imageDataUrl}
                         alt={`ภาพหน้าจอ ${activeSnapshot.screenLabel}`}
                         onClick={() => setLightboxSnapshot(activeSnapshot)}
@@ -1011,7 +1031,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                             }`}
                           >
                             {isSafeSnapshotUrl(snap.imageDataUrl) && (
-                              <img
+                              <AuthSnapshotImg
                                 src={snap.imageDataUrl}
                                 alt={snap.screenLabel}
                                 className="aspect-video w-full object-cover object-top"
@@ -1699,7 +1719,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                           className="overflow-hidden rounded-lg border border-slate-200 bg-white"
                         >
                           {isSafeSnapshotUrl(snap.imageDataUrl) && (
-                            <img
+                            <AuthSnapshotImg
                               src={snap.imageDataUrl}
                               alt={snap.screenLabel}
                               onClick={() => setLightboxSnapshot(snap)}
@@ -1847,7 +1867,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
               lightboxPinchDistRef.current = 0;
             }}
           >
-            <img
+            <AuthSnapshotImg
               src={lightboxSnapshot.imageDataUrl}
               alt={lightboxSnapshot.screenLabel}
               draggable={false}

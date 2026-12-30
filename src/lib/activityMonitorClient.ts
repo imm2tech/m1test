@@ -640,3 +640,26 @@ export async function ackPendingCoinAdjustment(adjustmentId: string): Promise<vo
     // non-fatal; will retry on next sync
   }
 }
+
+// Snapshot images live behind Bearer auth, which an <img> tag cannot
+// send. Fetch them with the session token and hand back an object URL,
+// cached per snapshot URL so the 15-second admin poll never re-downloads.
+const snapshotObjectUrlCache = new Map<string, Promise<string>>();
+export function fetchSnapshotObjectUrl(url: string): Promise<string> {
+  if (url.startsWith('data:')) return Promise.resolve(url);
+  let cached = snapshotObjectUrlCache.get(url);
+  if (!cached) {
+    cached = (async () => {
+      const token = getSessionToken();
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return URL.createObjectURL(await res.blob());
+    })();
+    cached.catch(() => snapshotObjectUrlCache.delete(url));
+    snapshotObjectUrlCache.set(url, cached);
+  }
+  return cached;
+}
