@@ -280,6 +280,61 @@ const STEP_TITLE_BY_INDEX = [
   'สรุปผลลัพธ์ที่ได้',
 ];
 
+/**
+ * Structured explanations written to the math explanation standard
+ * (docs/math-explanation-standard.md) already carry their own step
+ * headings: คิดก่อน / ขั้นที่ N <ชื่อขั้น>: / คำตอบ / ตรวจคำตอบ, with
+ * "- " sub-lines. Preserve those headings as step titles instead of
+ * re-splitting the text into generic clauses. Returns null for
+ * unstructured explanations so other subjects keep the old behaviour.
+ */
+function parseStructuredExplanation(
+  raw: string,
+  subject?: SubjectKey
+): FormattedStepItem[] | null {
+  const lines = raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const headingRe = /^(คิดก่อน|ขั้นที่\s*\d+(?:\s+[^:]{2,48})?|คำตอบ|ตรวจคำตอบ)\s*:\s*(.*)$/;
+  const headingCount = lines.filter((line) => headingRe.test(line)).length;
+  if (headingCount < 3) return null;
+
+  const steps: FormattedStepItem[] = [];
+  for (const line of lines) {
+    const match = headingRe.exec(line);
+    if (match) {
+      const stepNo = steps.length + 1;
+      steps.push({
+        stepNumber: stepNo,
+        title: match[1].trim(),
+        body: match[2].trim(),
+        translation: translateStepToThai({
+          stepText: match[2].trim() || match[1].trim(),
+          stepIndex: stepNo - 1,
+          subject,
+          isFinalStep: false,
+        }),
+      });
+    } else if (steps.length > 0) {
+      // Sub-line (e.g. "- 24 = 2 × 2 × 2 × 3") belongs to the step above.
+      const last = steps[steps.length - 1];
+      last.body = last.body ? `${last.body}\n${line}` : line;
+    }
+  }
+  if (steps.length > 0) {
+    const last = steps[steps.length - 1];
+    last.translation = translateStepToThai({
+      stepText: last.body || last.title,
+      stepIndex: steps.length - 1,
+      subject,
+      isFinalStep: true,
+    });
+  }
+  return steps.length >= 3 ? steps : null;
+}
+
 export function formatStepByStepExplanation(input: ExplanationFormatInput): FormattedStepByStep {
   const answerSummary = resolveCorrectAnswerText(input);
   const questionTranslation = buildQuestionTranslationPack({
@@ -294,6 +349,15 @@ export function formatStepByStepExplanation(input: ExplanationFormatInput): Form
     : null;
 
   const rawExplanation = input.explanation.trim();
+  const structuredSteps = parseStructuredExplanation(rawExplanation, input.subject);
+  if (structuredSteps) {
+    return {
+      steps: structuredSteps,
+      answerSummary,
+      answerTranslationTh,
+      questionTranslation,
+    };
+  }
   const clauses = splitExplanationIntoClauses(rawExplanation);
   const steps: FormattedStepItem[] = [];
 

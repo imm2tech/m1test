@@ -64,6 +64,7 @@ import { DRIVE_INSPIRED_EXPANSION_150 } from './questionBank/driveInspiredExpans
 import { DRIVE_M1_QUALITY_EXPANSION_160 } from './questionBank/driveM1QualityExpansion160.ts';
 import { GIFTED_P4_P5_EXPANSION_100 } from './questionBank/giftedP4P5Expansion100.ts';
 import { DRBOY_STYLE_MATH_20 } from './questionBank/drboyStyleMath20.ts';
+import { MATH_EXPLANATION_UPGRADE_ALL } from './questionBank/mathExplanationUpgradeAll.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1826,6 +1827,46 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
 
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'DRBOY_STYLE_MATH_20_20261230',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: detailed step-by-step explanations for the
+  // whole math bank (797 items, owner request 2026-12-30; standard in
+  // docs/math-explanation-standard.md). Updates ONLY the explanation
+  // column of existing math rows by id — prompts, choices, answers,
+  // QC status and user data are untouched. Rows that do not exist
+  // (e.g. removed custom items) are skipped by the UPDATE itself.
+  const mathExplanationUpgradeApplied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('MATH_EXPLANATION_UPGRADE_ALL_20261230') as { key: string } | undefined;
+
+  if (!mathExplanationUpgradeApplied) {
+    const nowIso = new Date().toISOString();
+    const updateExplanationStmt = db.prepare(
+      `UPDATE protected_questions
+       SET explanation = ?, updated_at = ?
+       WHERE id = ? AND subject = 'math'`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [questionId, explanation] of Object.entries(
+        MATH_EXPLANATION_UPGRADE_ALL
+      )) {
+        updateExplanationStmt.run(explanation, nowIso, questionId);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'MATH_EXPLANATION_UPGRADE_ALL_20261230',
         nowIso
       );
       db.exec('COMMIT');
