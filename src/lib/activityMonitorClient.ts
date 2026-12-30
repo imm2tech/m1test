@@ -594,10 +594,24 @@ export async function captureAndUploadScreenSnapshot(params: {
   }
 }
 
+// The Executive panel and the Activity panel both request the overview
+// when Admin Center opens; share one in-flight/recent response instead
+// of hitting the heaviest admin endpoint twice at once.
+let overviewCache: { at: number; promise: Promise<AdminActivityOverviewResponse> } | null = null;
+
 export async function adminFetchActivityOverview(): Promise<AdminActivityOverviewResponse> {
-  return activityFetch<AdminActivityOverviewResponse>('/api/admin/activity/overview', {
+  const now = Date.now();
+  if (overviewCache && now - overviewCache.at < 30_000) {
+    return overviewCache.promise;
+  }
+  const promise = activityFetch<AdminActivityOverviewResponse>('/api/admin/activity/overview', {
     method: 'GET',
   });
+  overviewCache = { at: now, promise };
+  promise.catch(() => {
+    if (overviewCache?.promise === promise) overviewCache = null;
+  });
+  return promise;
 }
 
 export async function adminFetchUserActivityDetail(

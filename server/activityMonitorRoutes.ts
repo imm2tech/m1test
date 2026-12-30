@@ -469,6 +469,115 @@ export function createActivityMonitorRouter(
     };
   };
 
+  // Overview variant of coin-anomaly detection: three aggregate queries
+  // for ALL users instead of detectUserCoinAnomaly per user (3 queries
+  // and up to 800 rows each), which blocked the single event loop on
+  // every admin poll and 502'd the 512 MB Render instance. The detail
+  // endpoint still runs the full per-user check (incl. rapid-burst).
+  const buildOverviewCoinAnomalies = (
+    gameCoinsByUser: Map<string, { runs: number; coins: number }>,
+    profileCoinsByUser: Map<string, number | null>
+  ): Map<string, CoinAnomalyReport> => {
+    const ledgerAgg = db
+      .prepare(
+        `SELECT user_id,
+                SUM(CASE WHEN source_type = 'quest_claim' AND delta_coins > 0 THEN delta_coins ELSE 0 END) AS quest_coins,
+                SUM(CASE WHEN source_type IN ('pet_feed','shop_accessory','shop_powerup') AND delta_coins < 0 THEN -delta_coins ELSE 0 END) AS legit_spends,
+                SUM(CASE WHEN source_type = 'treasure_chest' THEN delta_coins ELSE 0 END) AS chest_net,
+                SUM(CASE WHEN source_type = 'treasure_chest' AND delta_coins > 0 THEN 1 ELSE 0 END) AS chest_opens,
+                COUNT(DISTINCT CASE WHEN source_type = 'treasure_chest' AND delta_coins > 0 THEN substr(created_at, 1, 10) END) AS chest_days
+         FROM user_coin_ledger GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const chestAgg = db
+      .prepare(
+        `SELECT user_id, COUNT(*) AS opens, COUNT(DISTINCT substr(created_at, 1, 10)) AS days,
+                (SELECT MAX(c) FROM (
+                   SELECT COUNT(*) AS c FROM user_activity_events e2
+                   WHERE e2.user_id = e.user_id AND e2.event_type = 'TREASURE_CHEST_OPEN'
+                   GROUP BY substr(e2.created_at, 1, 10))) AS max_per_day
+         FROM user_activity_events e
+         WHERE event_type = 'TREASURE_CHEST_OPEN' GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const latestBalance = db
+      .prepare(
+        `SELECT user_id, balance_after FROM user_coin_ledger
+         WHERE (user_id, created_at) IN (
+           SELECT user_id, MAX(created_at) FROM user_coin_ledger GROUP BY user_id)
+         GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const ledgerMap = new Map(ledgerAgg.map((r) => [String(r.user_id), r]));
+    const chestMap = new Map(chestAgg.map((r) => [String(r.user_id), r]));
+    const balanceMap = new Map(
+      latestBalance.map((r) => [String(r.user_id), Number(r.balance_after || 0)])
+    );
+    const result = new Map<string, CoinAnomalyReport>();
+    const userIds = new Set<string>([
+      ...ledgerMap.keys(),
+      ...chestMap.keys(),
+      ...gameCoinsByUser.keys(),
+      ...profileCoinsByUser.keys(),
+    ]);
+    for (const uid of userIds) {
+      const l = ledgerMap.get(uid);
+      const c = chestMap.get(uid);
+      const g = gameCoinsByUser.get(uid) ?? { runs: 0, coins: 0 };
+      const questCoins = Number(l?.quest_coins || 0);
+      const legitSpends = Number(l?.legit_spends || 0);
+      const chestNetCoins = Number(l?.chest_net || 0);
+      const chestOpensRecorded = Math.max(Number(c?.opens || 0), Number(l?.chest_opens || 0));
+      const maxChestOpensInOneDay = Number(c?.max_per_day || 0);
+      const activeChestDays = Math.max(1, Number(c?.days || 0), Number(l?.chest_days || 0));
+      const legitFreeChestAllowance = Math.min(chestOpensRecorded, activeChestDays) * 45;
+      const estimatedLegitCoins = Math.max(
+        BASE_STARTING_COINS,
+        Math.round(
+          BASE_STARTING_COINS + g.coins + questCoins + legitFreeChestAllowance - legitSpends
+        )
+      );
+      const profileCoins = profileCoinsByUser.get(uid) ?? null;
+      const reportedCoins =
+        profileCoins !== null
+          ? profileCoins
+          : Math.max(0, Math.round(balanceMap.get(uid) || 0));
+      const excessCoins = Math.max(0, reportedCoins - estimatedLegitCoins);
+      const reasons: string[] = [];
+      if (maxChestOpensInOneDay > 3) {
+        reasons.push(`เปิดหีบสมบัติเกินโควตา (${maxChestOpensInOneDay} ครั้งในวันเดียว)`);
+      }
+      if (chestNetCoins > 120) {
+        reasons.push(`ได้กำไรเหรียญจากหีบสมบัติสูงผิดปกติ (+${chestNetCoins} เหรียญสุทธิ)`);
+      }
+      if (excessCoins >= 250) {
+        reasons.push(
+          `ยอดเหรียญปัจจุบัน (${reportedCoins}) สูงกว่ายอดที่คำนวณจากการเล่นจริง (${estimatedLegitCoins}) เกิน +${excessCoins} เหรียญ`
+        );
+      }
+      result.set(uid, {
+        isSuspicious: reasons.length > 0,
+        severity:
+          excessCoins >= 500 || maxChestOpensInOneDay >= 6 || chestNetCoins >= 240
+            ? 'HIGH'
+            : reasons.length > 0
+            ? 'WARN'
+            : 'NONE',
+        reportedCoins,
+        estimatedLegitCoins,
+        excessCoins,
+        totalGameRuns: g.runs,
+        totalGameCoins: g.coins,
+        chestOpensRecorded,
+        maxChestOpensInOneDay,
+        chestNetCoins,
+        reasons,
+      });
+    }
+    return result;
+  };
+
   const mapAdjustmentRow = (r: Record<string, unknown>) => ({
     id: String(r.id),
     userId: String(r.user_id),
@@ -1076,7 +1185,7 @@ export function createActivityMonitorRouter(
       .prepare(
         `SELECT id, game_mode, title, subject_filter, victory, score, total_items,
                 accuracy, max_combo, floors_cleared, stars_earned, active_sec, paused_sec,
-                coins_earned, xp_earned, meta_json, completed_at
+                coins_earned, xp_earned, completed_at
          FROM user_game_runs
          WHERE user_id = ?
          ORDER BY completed_at DESC
@@ -1130,7 +1239,7 @@ export function createActivityMonitorRouter(
         pausedSec: Number(g.paused_sec || 0),
         coinsEarned: Number(g.coins_earned || 0),
         xpEarned: Number(g.xp_earned || 0),
-        meta: safeJsonParse<Record<string, unknown> | null>(g.meta_json, null),
+        meta: null,
         completedAt: String(g.completed_at),
       })),
       events: eventRows.map((r) => ({
@@ -1144,7 +1253,7 @@ export function createActivityMonitorRouter(
         detail: String(r.detail || ''),
         durationSec: Number(r.duration_sec || 0),
         pausedSec: Number(r.paused_sec || 0),
-        meta: safeJsonParse<Record<string, unknown> | null>(r.meta_json, null),
+        meta: null,
         createdAt: String(r.created_at),
       })),
       pendingCoinAdjustment: (() => {
@@ -1402,8 +1511,19 @@ export function createActivityMonitorRouter(
     requireVerifiedUser,
     requireAdminRole, requirePerm('canManageLiveControl'),
     (_req: ActivityRequest, res) => {
+      // Explicit columns only: game_profile_json can be large, so pull
+      // just the four fields the panel renders via json_extract.
       const presenceRows = db
-        .prepare('SELECT * FROM user_presence ORDER BY last_seen_at DESC LIMIT 200')
+        .prepare(
+          `SELECT user_id, display_name, email, role, current_module, current_label,
+                  activity_state, total_active_sec, total_paused_sec, total_game_runs,
+                  total_pause_events, last_seen_at,
+                  CAST(json_extract(game_profile_json, '$.coins') AS INTEGER) AS profile_coins,
+                  CAST(json_extract(game_profile_json, '$.level') AS INTEGER) AS profile_level,
+                  CAST(json_extract(game_profile_json, '$.bestTowerFloor') AS INTEGER) AS profile_tower,
+                  CAST(json_extract(game_profile_json, '$.bestMatchScore') AS INTEGER) AS profile_match
+           FROM user_presence ORDER BY last_seen_at DESC LIMIT 100`
+        )
         .all() as Array<Record<string, unknown>>;
 
       const examAggRows = db
@@ -1457,6 +1577,7 @@ export function createActivityMonitorRouter(
                   COUNT(*) as total_runs,
                   SUM(active_sec) as game_active_sec,
                   SUM(paused_sec) as game_paused_sec,
+                  SUM(coins_earned) as game_coins,
                   MAX(completed_at) as last_game_at
            FROM user_game_runs
            GROUP BY user_id`
@@ -1511,6 +1632,35 @@ export function createActivityMonitorRouter(
       const presenceMap = new Map<string, Record<string, unknown>>();
       presenceRows.forEach((r) => presenceMap.set(String(r.user_id), r));
 
+      const pendingAdjMap = new Map<string, number>(
+        (
+          db
+            .prepare(
+              "SELECT user_id, COUNT(*) AS c FROM user_coin_adjustments WHERE status = 'PENDING' GROUP BY user_id"
+            )
+            .all() as Array<{ user_id: string; c: number }>
+        ).map((r) => [String(r.user_id), Number(r.c || 0)])
+      );
+      const anomalyMap = buildOverviewCoinAnomalies(
+        new Map(
+          gameAggRows.map((r) => [
+            String(r.user_id),
+            {
+              runs: Number(r.total_runs || 0),
+              coins: Math.max(0, Number(r.game_coins || 0)),
+            },
+          ])
+        ),
+        new Map(
+          presenceRows.map((r) => [
+            String(r.user_id),
+            r.profile_coins === null || r.profile_coins === undefined
+              ? null
+              : Math.max(0, Number(r.profile_coins)),
+          ])
+        )
+      );
+
       const nowMs = Date.now();
       const users = Array.from(allUserIds).map((uid) => {
         const p = presenceMap.get(uid);
@@ -1549,20 +1699,16 @@ export function createActivityMonitorRouter(
           exMeta.pausedSec + Number(gm?.game_paused_sec || 0)
         );
 
-        const parsedGameProfile = safeJsonParse<Record<string, unknown> | null>(
-          p?.game_profile_json,
-          null
-        );
-        const coinAnomaly = detectUserCoinAnomaly(uid, parsedGameProfile);
-        const pendingAdjCount = Number(
-          (
-            db
-              .prepare(
-                "SELECT COUNT(*) as c FROM user_coin_adjustments WHERE user_id = ? AND status = 'PENDING'"
-              )
-              .get(uid) as { c?: number } | undefined
-          )?.c || 0
-        );
+        const parsedGameProfile = p
+          ? {
+              coins: Number(p.profile_coins || 0),
+              level: Number(p.profile_level || 1),
+              bestTowerFloor: Number(p.profile_tower || 0),
+              bestMatchScore: Number(p.profile_match || 0),
+            }
+          : null;
+        const coinAnomaly = anomalyMap.get(uid) ?? null;
+        const pendingAdjCount = pendingAdjMap.get(uid) ?? 0;
 
         return {
           userId: uid,
@@ -1611,10 +1757,10 @@ export function createActivityMonitorRouter(
       const recentEvents = db
         .prepare(
           `SELECT id, user_id, display_name, category, event_type, module_key,
-                  title, detail, duration_sec, paused_sec, meta_json, created_at
+                  title, detail, duration_sec, paused_sec, created_at
            FROM user_activity_events
            ORDER BY created_at DESC
-           LIMIT 50`
+           LIMIT 30`
         )
         .all()
         .map((r: Record<string, unknown>) => ({
@@ -1628,7 +1774,7 @@ export function createActivityMonitorRouter(
           detail: String(r.detail || ''),
           durationSec: Number(r.duration_sec || 0),
           pausedSec: Number(r.paused_sec || 0),
-          meta: safeJsonParse<Record<string, unknown> | null>(r.meta_json, null),
+          meta: null,
           createdAt: String(r.created_at),
         }));
 
@@ -1652,7 +1798,16 @@ export function createActivityMonitorRouter(
       }
 
       const presenceRow = db
-        .prepare('SELECT * FROM user_presence WHERE user_id = ?')
+        .prepare(
+          `SELECT user_id, display_name, email, role, current_module, current_label,
+                  activity_state, total_active_sec, total_paused_sec, total_game_runs,
+                  total_pause_events, last_seen_at, updated_at,
+                  CAST(json_extract(game_profile_json, '$.coins') AS INTEGER) AS profile_coins,
+                  CAST(json_extract(game_profile_json, '$.level') AS INTEGER) AS profile_level,
+                  CAST(json_extract(game_profile_json, '$.bestTowerFloor') AS INTEGER) AS profile_tower,
+                  CAST(json_extract(game_profile_json, '$.bestMatchScore') AS INTEGER) AS profile_match
+           FROM user_presence WHERE user_id = ?`
+        )
         .get(targetUserId) as Record<string, unknown> | undefined;
 
       const snapshotRows = db
@@ -1669,11 +1824,11 @@ export function createActivityMonitorRouter(
       const eventRows = db
         .prepare(
           `SELECT id, user_id, display_name, category, event_type, module_key,
-                  title, detail, duration_sec, paused_sec, meta_json, created_at
+                  title, detail, duration_sec, paused_sec, created_at
            FROM user_activity_events
            WHERE user_id = ?
            ORDER BY created_at DESC
-           LIMIT 250`
+           LIMIT 120`
         )
         .all(targetUserId) as Array<Record<string, unknown>>;
 
@@ -1681,72 +1836,65 @@ export function createActivityMonitorRouter(
         .prepare(
           `SELECT id, game_mode, title, subject_filter, victory, score, total_items,
                   accuracy, max_combo, floors_cleared, stars_earned, active_sec, paused_sec,
-                  coins_earned, xp_earned, meta_json, completed_at
+                  coins_earned, xp_earned, completed_at
            FROM user_game_runs
            WHERE user_id = ?
            ORDER BY completed_at DESC
-           LIMIT 100`
+           LIMIT 50`
         )
         .all(targetUserId) as Array<Record<string, unknown>>;
 
+      // Compute answered/paused/alert counts inside SQLite; never pull
+      // integrity_json/attempts_json (the largest columns) into JS.
       const examRows = db
         .prepare(
           `SELECT id, mode, title, subject_filter, status, score, total_questions,
                   accuracy, elapsed_sec, avg_time_per_question_sec, is_paused,
-                  started_at, updated_at, completed_at, integrity_json, attempts_json
+                  started_at, updated_at, completed_at,
+                  COALESCE((SELECT COUNT(*) FROM json_each(CASE WHEN json_valid(attempts_json) THEN attempts_json ELSE '{}' END)
+                            WHERE json_extract(value, '$.selectedIndex') IS NOT NULL), 0)
+                    AS answered_count,
+                  MIN(MAX(COALESCE(
+                    CAST(json_extract(integrity_json, '$.__pausedDurationSec') AS INTEGER),
+                    CAST(json_extract(integrity_json, '$.pausedDurationSec') AS INTEGER),
+                    0), 0), 864000) AS paused_duration_sec,
+                  MAX(
+                    COALESCE(CAST(json_extract(integrity_json, '$.totalViolations') AS INTEGER), 0),
+                    COALESCE(json_array_length(integrity_json, '$.evidenceLog'), 0),
+                    COALESCE(json_array_length(integrity_json, '$.events'), 0)
+                  ) AS integrity_alert_count,
+                  CAST(json_extract(integrity_json, '$.totalViolations') AS INTEGER)
+                    AS total_violations
            FROM secure_exam_sessions
            WHERE owner_user_id = ?
            ORDER BY updated_at DESC
-           LIMIT 80`
+           LIMIT 40`
         )
         .all(targetUserId) as Array<Record<string, unknown>>;
 
-      const examSessions = examRows.map((row) => {
-        const integrity = safeJsonParse<Record<string, unknown> | null>(row.integrity_json, null);
-        const attempts = safeJsonParse<Record<string, { timeSpentSec?: number; selectedIndex?: number | null; isCorrect?: boolean }>>(
-          row.attempts_json,
-          {}
-        );
-        const answeredCount = Object.values(attempts).filter(
-          (a) => a && a.selectedIndex !== null && a.selectedIndex !== undefined
-        ).length;
-        const pausedDurationSec = clampNonNegativeInt(
-          integrity?.__pausedDurationSec ?? integrity?.pausedDurationSec,
-          864_000
-        );
-        const evidenceArr = Array.isArray(integrity?.evidenceLog)
-          ? integrity.evidenceLog
-          : Array.isArray(integrity?.events)
-          ? integrity.events
-          : [];
-
-        return {
-          id: String(row.id),
-          mode: String(row.mode),
-          title: String(row.title),
-          subjectFilter: String(row.subject_filter),
-          status: String(row.status),
-          score: Number(row.score || 0),
-          totalQuestions: Number(row.total_questions || 0),
-          answeredCount,
-          accuracy: Number(row.accuracy || 0),
-          elapsedSec: Number(row.elapsed_sec || 0),
-          pausedDurationSec,
-          avgTimePerQuestionSec: Number(row.avg_time_per_question_sec || 0),
-          isPaused: Boolean(row.is_paused),
-          startedAt: String(row.started_at),
-          updatedAt: String(row.updated_at),
-          completedAt: row.completed_at ? String(row.completed_at) : null,
-          // Do not ship the full evidence log on every inspector poll.
-          integritySummary: integrity
-            ? { ...integrity, evidenceLog: undefined, events: undefined }
-            : null,
-          integrityAlertCount:
-            typeof integrity?.totalViolations === 'number'
-              ? Math.max(Number(integrity.totalViolations), evidenceArr.length)
-              : evidenceArr.length,
-        };
-      });
+      const examSessions = examRows.map((row) => ({
+        id: String(row.id),
+        mode: String(row.mode),
+        title: String(row.title),
+        subjectFilter: String(row.subject_filter),
+        status: String(row.status),
+        score: Number(row.score || 0),
+        totalQuestions: Number(row.total_questions || 0),
+        answeredCount: Number(row.answered_count || 0),
+        accuracy: Number(row.accuracy || 0),
+        elapsedSec: Number(row.elapsed_sec || 0),
+        pausedDurationSec: clampNonNegativeInt(row.paused_duration_sec, 864_000),
+        avgTimePerQuestionSec: Number(row.avg_time_per_question_sec || 0),
+        isPaused: Boolean(row.is_paused),
+        startedAt: String(row.started_at),
+        updatedAt: String(row.updated_at),
+        completedAt: row.completed_at ? String(row.completed_at) : null,
+        integritySummary:
+          row.total_violations === null || row.total_violations === undefined
+            ? null
+            : { totalViolations: Number(row.total_violations) },
+        integrityAlertCount: Number(row.integrity_alert_count || 0),
+      }));
 
       const ledgerRows = db
         .prepare(
@@ -1755,15 +1903,19 @@ export function createActivityMonitorRouter(
            FROM user_coin_ledger
            WHERE user_id = ?
            ORDER BY created_at DESC
-           LIMIT 250`
+           LIMIT 120`
         )
         .all(targetUserId) as Array<Record<string, unknown>>;
 
       const { coinLedger, coinSummary } = mapLedgerRowsAndSummary(ledgerRows);
-      const parsedPresenceProfile = safeJsonParse<Record<string, unknown> | null>(
-        presenceRow?.game_profile_json,
-        null
-      );
+      const parsedPresenceProfile = presenceRow
+        ? {
+            coins: Number(presenceRow.profile_coins || 0),
+            level: Number(presenceRow.profile_level || 1),
+            bestTowerFloor: Number(presenceRow.profile_tower || 0),
+            bestMatchScore: Number(presenceRow.profile_match || 0),
+          }
+        : null;
       const coinAnomaly = detectUserCoinAnomaly(targetUserId, parsedPresenceProfile);
       const adjustmentRows = db
         .prepare(
@@ -1818,7 +1970,7 @@ export function createActivityMonitorRouter(
           detail: String(r.detail || ''),
           durationSec: Number(r.duration_sec || 0),
           pausedSec: Number(r.paused_sec || 0),
-          meta: safeJsonParse<Record<string, unknown> | null>(r.meta_json, null),
+          meta: null,
           createdAt: String(r.created_at),
         })),
         gameRuns: gameRunRows.map((g) => ({
@@ -1837,7 +1989,7 @@ export function createActivityMonitorRouter(
           pausedSec: Number(g.paused_sec || 0),
           coinsEarned: Number(g.coins_earned || 0),
           xpEarned: Number(g.xp_earned || 0),
-          meta: safeJsonParse<Record<string, unknown> | null>(g.meta_json, null),
+          meta: null,
           completedAt: String(g.completed_at),
         })),
         examSessions,
@@ -1868,7 +2020,16 @@ export function createActivityMonitorRouter(
       }
 
       const presenceRow = db
-        .prepare('SELECT * FROM user_presence WHERE user_id = ?')
+        .prepare(
+          `SELECT user_id, display_name, email, role, current_module, current_label,
+                  activity_state, total_active_sec, total_paused_sec, total_game_runs,
+                  total_pause_events, last_seen_at, updated_at,
+                  CAST(json_extract(game_profile_json, '$.coins') AS INTEGER) AS profile_coins,
+                  CAST(json_extract(game_profile_json, '$.level') AS INTEGER) AS profile_level,
+                  CAST(json_extract(game_profile_json, '$.bestTowerFloor') AS INTEGER) AS profile_tower,
+                  CAST(json_extract(game_profile_json, '$.bestMatchScore') AS INTEGER) AS profile_match
+           FROM user_presence WHERE user_id = ?`
+        )
         .get(targetUserId) as Record<string, unknown> | undefined;
       const existingProfile = safeJsonParse<Record<string, unknown> | null>(
         presenceRow?.game_profile_json,

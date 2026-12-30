@@ -281,13 +281,19 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
   const [resetSubmitting, setResetSubmitting] = useState<boolean>(false);
   const [resetFeedback, setResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Consecutive poll failures drive exponential backoff below so a
+  // struggling 512 MB server is not hammered every cycle (502 storms).
+  const pollFailuresRef = useRef(0);
+
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
       const data = await adminFetchActivityOverview();
       setOverview(data);
+      pollFailuresRef.current = 0;
     } catch (err) {
+      pollFailuresRef.current += 1;
       setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลติดตามผู้ใช้งานได้');
     } finally {
       if (!silent) setLoading(false);
@@ -343,13 +349,31 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => {
-      void loadOverview(true);
-      if (selectedUserId) {
-        void loadUserDetail(selectedUserId);
-      }
-    }, 15_000);
-    return () => window.clearInterval(id);
+    // 60s base interval (was 15s): the overview is the heaviest admin
+    // endpoint and the Render free instance has only 512 MB. On
+    // consecutive failures back off 60s -> 120s -> 240s -> 300s cap,
+    // and skip cycles while the tab is hidden.
+    let cancelled = false;
+    let timer = 0;
+    const schedule = () => {
+      const failures = pollFailuresRef.current;
+      const delay = Math.min(60_000 * 2 ** failures, 300_000);
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState === 'visible') {
+          void loadOverview(true);
+          if (selectedUserId) {
+            void loadUserDetail(selectedUserId);
+          }
+        }
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [autoRefresh, loadOverview, loadUserDetail, selectedUserId]);
 
   const openInspector = useCallback(
@@ -495,7 +519,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            {autoRefresh ? 'อัปเดตอัตโนมัติทุก 15 วิ: เปิด' : 'อัปเดตอัตโนมัติ: ปิด'}
+            {autoRefresh ? 'อัปเดตอัตโนมัติทุก 60 วิ: เปิด' : 'อัปเดตอัตโนมัติ: ปิด'}
           </button>
           <button
             type="button"
