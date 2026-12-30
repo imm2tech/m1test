@@ -634,7 +634,6 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filteredUsers.map((u) => {
             const st = liveStatusMeta(u.liveStatus);
-            const hasValidSnap = isSafeSnapshotUrl(u.latestSnapshot?.imageDataUrl);
             return (
               <div
                 key={u.userId}
@@ -661,42 +660,36 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                     </span>
                   </div>
 
-                  {/* Latest Screen Snapshot Thumbnail */}
+                  {/* Text status first: snapshot images load only on demand
+                      (per user, via the inspector) so opening Admin Center
+                      does not download every student's screenshot. */}
                   <div className="p-3.5 pb-2">
-                    <div
-                      onClick={() => openInspector(u, 'snapshots')}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') openInspector(u, 'snapshots');
-                      }}
-                      className="group relative aspect-video w-full cursor-pointer overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
-                    >
-                      {hasValidSnap && u.latestSnapshot ? (
-                        <>
-                          <AuthSnapshotImg
-                            src={u.latestSnapshot.imageDataUrl}
-                            alt={`ภาพหน้าจอล่าสุดของ ${u.displayName}`}
-                            className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.02]"
-                          />
-                          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-slate-900/75 px-2.5 py-1 text-[10px] text-white">
-                            <span className="truncate">
-                              {triggerReasonLabel(u.latestSnapshot.triggerReason)} · {u.latestSnapshot.screenLabel}
-                            </span>
-                            <span className="ml-2 shrink-0 tabular-nums text-slate-200">
-                              {formatDateTimeTh(u.latestSnapshot.capturedAt)}
-                            </span>
-                          </div>
-                          <div className="absolute right-2 top-2 rounded-md bg-slate-900/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                            <Maximize2 className="h-3.5 w-3.5" />
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-slate-400">
-                          <Camera className="h-6 w-6" />
-                          <span className="text-[11px]">ยังไม่มีภาพหน้าจอล่าสุด</span>
-                        </div>
-                      )}
+                    <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">{st.label}</span>
+                        <span className="shrink-0 text-slate-500 tabular-nums">
+                          {u.lastSeenAt ? `ออนไลน์ล่าสุด ${formatDateTimeTh(u.lastSeenAt)}` : 'ยังไม่เคยออนไลน์'}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-slate-700">
+                        กำลังทำ: <span className="font-medium text-slate-900">{u.currentLabel || '-'}</span>
+                      </div>
+                      <div className="mt-1 text-slate-600">
+                        ข้อสอบ {u.completedExams}/{u.totalExams} ชุด
+                        {u.inProgressExams > 0 ? ` · กำลังทำอยู่ ${u.inProgressExams} ชุด` : ''}
+                        {u.latestSnapshot
+                          ? ` · มีภาพหน้าจอล่าสุด ${formatDateTimeTh(u.latestSnapshot.capturedAt)}`
+                          : ' · ยังไม่มีภาพหน้าจอ'}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!u.latestSnapshot}
+                        onClick={() => openInspector(u, 'snapshots')}
+                        className="mt-2 inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        ดูภาพหน้าจอ
+                      </button>
                     </div>
 
                     {/* Current Screen & Last Seen */}

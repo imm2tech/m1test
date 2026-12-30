@@ -271,9 +271,13 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   let questionBankPending = 0;
   for (const row of qStatsRows) {
     const cnt = Number(row.cnt || 0);
-    if (row.qc_status === 'APPROVED' || row.qc_status === 'PUBLISHED') {
+    // AUTO_VALIDATED questions are usable in exams (same set secureExamRoutes
+    // accepts), so they count as ready, not pending. Counting only
+    // APPROVED/PUBLISHED made the ready card show 0. No seeding here: this
+    // overview must stay light on the 512MB instance.
+    if (row.qc_status === 'APPROVED' || row.qc_status === 'PUBLISHED' || row.qc_status === 'AUTO_VALIDATED') {
       questionBankApproved += cnt;
-    } else if (row.qc_status === 'REVIEW_REQUIRED' || row.qc_status === 'DRAFT' || row.qc_status === 'AUTO_VALIDATED') {
+    } else if (row.qc_status === 'REVIEW_REQUIRED' || row.qc_status === 'DRAFT') {
       questionBankPending += cnt;
     }
   }

@@ -54,8 +54,8 @@ export interface ServerSystemVersionInfo {
   };
 }
 
-const resolvedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.3.1';
-const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.09';
+const resolvedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.3.2';
+const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.01';
 
 export const APP_VERSION = resolvedVersion;
 export const APP_REVISION = resolvedRevision;

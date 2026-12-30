@@ -685,6 +685,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {tab === 'login' && (
             <div className="mt-5 space-y-4">
               <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+                {typeof window !== 'undefined' && window.location.hostname === 'm1test.onrender.com' && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-950">
+                    <div className="text-xs font-bold">ย้ายเว็บไปที่อยู่ใหม่แล้ว</div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
+                      กรุณาใช้ <span className="font-semibold">m1test.pages.dev</span> เป็นที่อยู่หลัก
+                      ใช้ชื่อผู้ใช้และรหัสผ่านเดิมได้เลย ประวัติการทำข้อสอบยังอยู่ครบ
+                    </p>
+                    <a
+                      href="https://m1test.pages.dev"
+                      className="mt-2.5 inline-flex min-h-[36px] w-full items-center justify-center rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800"
+                    >
+                      ไปที่เว็บใหม่
+                    </a>
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้</label>
                   <input

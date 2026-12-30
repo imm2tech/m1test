@@ -1,8 +1,8 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "3.3.1",
-  "revision": "rev.09",
+  "version": "3.3.2",
+  "revision": "rev.01",
   "type": "module",
   "engines": {
     "node": ">=22"
