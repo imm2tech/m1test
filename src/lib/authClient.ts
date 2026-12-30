@@ -29,6 +29,7 @@ import {
   adminSetUserEmailFirestore,
   adminUpdateUserDisplayNameFirestore,
   approveAdminQuestionFirestore,
+  bootstrapFirstSuperAdminPersistent,
   claimLegacyRecordsFirestore,
   claimOwnerSuperAdminBootstrapFirestore,
   createStudentInviteCodeFirestore,
@@ -86,6 +87,7 @@ export const claimOwnerSuperAdminBootstrap = (): Promise<AuthUser> =>
 export const signInWithGooglePersistent = signInGooglePersistent;
 export const registerWithEmailPassword = registerEmailPasswordPersistent;
 export const loginWithEmailPassword = loginEmailPasswordPersistent;
+export const bootstrapFirstSuperAdmin = bootstrapFirstSuperAdminPersistent;
 export const claimOwnerPassword = claimOwnerPasswordPersistent;
 export const resendVerificationEmail = resendVerificationEmailPersistent;
 export const reloadEmailVerificationStatus = reloadEmailVerificationStatusPersistent;

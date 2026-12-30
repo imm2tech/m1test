@@ -2155,6 +2155,10 @@ async function main(): Promise<void> {
         assert.equal(drawn.maxAttemptsPerQuestion, 2);
         assert.equal(drawn.questions.length, 4);
         assert.ok(drawn.questions.every((q) => q.gradeLevel === 'P4'));
+        assert.ok(
+          drawn.questions.every((q) => typeof (q as { illustrationType?: string }).illustrationType === 'string'),
+          'Drawn homework questions should include enriched illustrationType metadata'
+        );
 
         // Verify 2-chance /check behavior on Q0 (wrong attempt 1 -> correct attempt 2)
         const bank = getProtectedQuestionsByIds(db, drawn.questions.map((q) => q.id));
@@ -2255,7 +2259,7 @@ async function main(): Promise<void> {
         assert.equal(q1Att2.canRetry, false);
         assert.equal(q1Att2.correctIndex, q1.correctIndex);
 
-        // Submit final answers (3/4 correct = 75% -> passed)
+        // Submit final answers (3/4 correct = 75% -> passed, 1 missed queued to Mistake Fixer)
         const submitRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/submit`, {
           method: 'POST',
           headers: {
@@ -2275,10 +2279,49 @@ async function main(): Promise<void> {
           }),
         });
         assert.equal(submitRes.status, 200);
-        const sub = (await submitRes.json()) as { score: number; totalQuestions: number; passed: boolean };
+        const sub = (await submitRes.json()) as {
+          score: number;
+          totalQuestions: number;
+          passed: boolean;
+          missedAddedToFixer?: number;
+        };
         assert.equal(sub.score, 3);
         assert.equal(sub.totalQuestions, 4);
         assert.equal(sub.passed, true);
+        assert.equal(sub.missedAddedToFixer, 1);
+
+        // Verify missed Q1 was automatically synced into student's Mistake Fixer queue
+        const afterMeRes = await fetch(`${baseUrl}/api/learning-suite/me`, {
+          headers: { Cookie: `${SESSION_COOKIE_NAME}=${p4Token}` },
+        });
+        assert.equal(afterMeRes.status, 200);
+        const afterMe = (await afterMeRes.json()) as {
+          progress: { mistakeProgress: Record<string, { consecutiveCorrect: number }> };
+        };
+        assert.ok(afterMe.progress.mistakeProgress[q1.id], 'Missed homework question must enter mistakeProgress');
+        assert.equal(afterMe.progress.mistakeProgress[q1.id].consecutiveCorrect, 0);
+
+        // Verify Autopilot maxAttemptsPerQuestion updates cleanly
+        const autoPutRes = await fetch(`${baseUrl}/api/admin/assignments/autopilot`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SmartM1Client',
+            Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+          },
+          body: JSON.stringify({
+            enabled: true,
+            targetQuestions: 10,
+            targetMinAccuracyPct: 70,
+            rewardCoins: 45,
+            maxAttemptsPerQuestion: 2,
+          }),
+        });
+        assert.equal(autoPutRes.status, 200);
+        const autoPut = (await autoPutRes.json()) as {
+          config: { maxAttemptsPerQuestion: number };
+        };
+        assert.equal(autoPut.config.maxAttemptsPerQuestion, 2);
       } finally {
         // Archive test assignment so local test DB stays clean
         await fetch(`${baseUrl}/api/admin/assignments/${hwId}`, {

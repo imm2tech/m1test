@@ -10,7 +10,7 @@ import type {
   StudentAssignmentView,
   UserLearningSuiteProgress,
 } from './learningSuiteTypes';
-import type { GradeLevel, Question } from '../types/exam';
+import type { GradeLevel, IllustrationType, Question } from '../types/exam';
 import type { Sprint30DayRecord } from './sprint30Plan';
 
 export interface MyLearningSuiteResponse {
@@ -289,6 +289,8 @@ export interface HomeworkQuestionItem {
   gradeLevel?: GradeLevel;
   questionText: string;
   choices: string[];
+  illustrationType?: IllustrationType;
+  illustrationData?: Record<string, unknown>;
 }
 
 export interface HomeworkAnswerInput {
@@ -351,6 +353,7 @@ export async function submitStudentAssignment(
   passed: boolean;
   late?: boolean;
   coinsAwarded: number;
+  missedAddedToFixer?: number;
 }> {
   return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/submit`, {
     method: 'POST',
@@ -396,6 +399,7 @@ export interface AutopilotHomeworkConfig {
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
+  maxAttemptsPerQuestion?: number;
   updatedBy: string;
   updatedAt: string;
 }
@@ -425,6 +429,7 @@ export async function adminUpdateAutopilotHomeworkConfig(payload: {
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
+  maxAttemptsPerQuestion?: number;
 }): Promise<AutopilotHomeworkResponse> {
   return suiteFetch<AutopilotHomeworkResponse>('/api/admin/assignments/autopilot', {
     method: 'PUT',

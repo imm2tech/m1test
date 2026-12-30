@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
-  Eye, EyeOff, LogIn,
+  LogIn,
   UserPlus,
   KeyRound,
   AlertTriangle,
@@ -10,14 +10,17 @@ import {
   MailCheck,
   RefreshCw,
   LogOut,
-  Wifi,
   WifiOff,
   HardDriveDownload,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
-import { AuthUser } from '../types/auth';
+import { AuthUser, BootstrapStatus } from '../types/auth';
 import {
   PersistentAuthResult,
+  bootstrapFirstSuperAdmin,
   claimOwnerSuperAdminBootstrap,
+  getBootstrapStatus,
   loginWithEmailPassword,
   logoutSession,
   registerWithEmailPassword,
@@ -60,6 +63,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const storedPackMeta = getStoredOfflinePackMeta();
 
   const [offlineCode, setOfflineCode] = useState('');
+  const [showOfflineCode, setShowOfflineCode] = useState(false);
   const [offlineBusy, setOfflineBusy] = useState(false);
   const handleEnterOfflinePackMode = async () => {
     setOfflineBusy(true); setError(null);
@@ -71,6 +75,34 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setError(err instanceof Error ? err.message : 'รหัสออฟไลน์ไม่ถูกต้อง');
     } finally { setOfflineBusy(false); }
   };
+
+  // First-run SUPER_ADMIN bootstrap status (for fresh/local DB without any SUPER_ADMIN yet)
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus | null>(null);
+  const [showBootstrapForm, setShowBootstrapForm] = useState(false);
+  const [bootUsername, setBootUsername] = useState('admin');
+  const [bootDisplayName, setBootDisplayName] = useState('ผู้ดูแลระบบ');
+  const [bootEmail, setBootEmail] = useState('');
+  const [bootPassword, setBootPassword] = useState('');
+  const [bootConfirmPassword, setBootConfirmPassword] = useState('');
+  const [bootSecret, setBootSecret] = useState('');
+  const [showBootPassword, setShowBootPassword] = useState(false);
+  const [showBootSecret, setShowBootSecret] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getBootstrapStatus()
+      .then((status) => {
+        if (!active) return;
+        setBootstrapStatus(status);
+        if (!status.hasSuperAdmin) {
+          setShowBootstrapForm(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Pending gate states (Email Verification OR One-Time Owner SUPER_ADMIN Bootstrap)
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(
@@ -84,9 +116,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
-  // Remember-me is opt-in: unchecked by default so a shared/family
-  // computer does not silently keep a 30-day session.
-  const [rememberMe, setRememberMe] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
   // Register form (strictly STUDENT or PARENT — ADMIN/SUPER_ADMIN cannot self-register)
   const [regRole, setRegRole] = useState<'STUDENT' | 'PARENT'>('STUDENT');
@@ -95,7 +126,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regEmail, setRegEmail] = useState('');
   const [regDisplayName, setRegDisplayName] = useState('');
   const [regPassword, setRegPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
   const [parentalConsent, setParentalConsent] = useState(false);
+
+  const handlePasswordKeyEvent = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(Boolean(e.getModifierState('CapsLock')));
+    }
+  };
 
   const handleAuthResult = (res: PersistentAuthResult) => {
     if (res.user) {
@@ -178,6 +216,33 @@ export const AuthView: React.FC<AuthViewProps> = ({
       handleAuthResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'สมัครสมาชิกไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFirstSuperAdminBootstrap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (bootPassword !== bootConfirmPassword) {
+      setError('รหัสผ่านและยืนยันรหัสผ่านไม่ตรงกัน กรุณากดปุ่ม "ดู" เพื่อตรวจสอบ');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await bootstrapFirstSuperAdmin({
+        username: bootUsername,
+        email: bootEmail,
+        displayName: bootDisplayName || bootUsername,
+        password: bootPassword,
+        bootstrapSecret: bootstrapStatus?.requiresBootstrapSecret ? bootSecret : undefined,
+      });
+      setBootstrapStatus((prev) => (prev ? { ...prev, hasSuperAdmin: true } : prev));
+      setShowBootstrapForm(false);
+      handleAuthResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'สร้างบัญชี SUPER_ADMIN ไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -375,6 +440,180 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         {/* Auth Card */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+          {bootstrapStatus && !bootstrapStatus.hasSuperAdmin && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Crown className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-amber-950">
+                      ยังไม่ได้ตั้งค่าผู้ดูแลระบบคนแรก (SUPER_ADMIN)
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-amber-900">
+                      ฐานข้อมูลชุดนี้ยังไม่มีบัญชีผู้ดูแลระบบ
+                      {bootstrapStatus.totalUsers > 0
+                        ? ` (มีบัญชีรออนุมัติอยู่ ${bootstrapStatus.totalUsers} บัญชี)`
+                        : ''}{' '}
+                      กรุณาตั้งค่าบัญชี SUPER_ADMIN ครั้งแรกด้านล่างเพื่อเข้าใช้งานและอนุมัติบัญชีนักเรียน
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBootstrapForm((v) => !v);
+                    setError(null);
+                  }}
+                  className="shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  {showBootstrapForm ? 'ซ่อนฟอร์ม' : 'ตั้งค่าแอดมิน'}
+                </button>
+              </div>
+
+              {showBootstrapForm && (
+                <form onSubmit={handleFirstSuperAdminBootstrap} className="space-y-2.5 border-t border-amber-200 pt-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        ชื่อผู้ใช้แอดมิน
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        autoComplete="username"
+                        value={bootUsername}
+                        onChange={(e) => setBootUsername(e.target.value)}
+                        placeholder="admin"
+                        className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        ชื่อที่แสดง
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={bootDisplayName}
+                        onChange={(e) => setBootDisplayName(e.target.value)}
+                        placeholder="ผู้ดูแลระบบ"
+                        className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      อีเมลผู้ดูแลระบบ
+                    </label>
+                    <input
+                      required
+                      type="email"
+                      autoComplete="email"
+                      value={bootEmail}
+                      onChange={(e) => setBootEmail(e.target.value)}
+                      placeholder="admin@example.com"
+                      className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        ตั้งรหัสผ่าน (อย่างน้อย 6 ตัวอักษร)
+                      </label>
+                      <div className="relative mt-1">
+                        <input
+                          required
+                          type={showBootPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={bootPassword}
+                          onChange={(e) => setBootPassword(e.target.value)}
+                          onKeyDown={handlePasswordKeyEvent}
+                          onKeyUp={handlePasswordKeyEvent}
+                          placeholder="••••••••"
+                          className="min-h-[38px] w-full rounded-lg border border-amber-300 bg-white pl-3 pr-16 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowBootPassword((v) => !v)}
+                          aria-label={showBootPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          {showBootPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          <span>{showBootPassword ? 'ซ่อน' : 'ดู'}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        ยืนยันรหัสผ่าน
+                      </label>
+                      <input
+                        required
+                        type={showBootPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={bootConfirmPassword}
+                        onChange={(e) => setBootConfirmPassword(e.target.value)}
+                        onKeyDown={handlePasswordKeyEvent}
+                        onKeyUp={handlePasswordKeyEvent}
+                        placeholder="••••••••"
+                        className={`mt-1 min-h-[38px] w-full rounded-lg border bg-white px-3 py-1.5 text-sm outline-none focus:border-[#0F4C81] ${
+                          bootConfirmPassword && bootPassword !== bootConfirmPassword
+                            ? 'border-red-400'
+                            : 'border-amber-300'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {bootstrapStatus.requiresBootstrapSecret && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        รหัสตั้งค่าครั้งแรกจากเซิร์ฟเวอร์ (Bootstrap Secret)
+                      </label>
+                      <div className="relative mt-1">
+                        <input
+                          required
+                          type={showBootSecret ? 'text' : 'password'}
+                          autoComplete="off"
+                          value={bootSecret}
+                          onChange={(e) => setBootSecret(e.target.value)}
+                          placeholder="กรอกรหัสตั้งค่าครั้งแรก"
+                          className="min-h-[38px] w-full rounded-lg border border-amber-300 bg-white pl-3 pr-16 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowBootSecret((v) => !v)}
+                          aria-label={showBootSecret ? 'ซ่อนรหัสตั้งค่า' : 'แสดงรหัสตั้งค่า'}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          {showBootSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          <span>{showBootSecret ? 'ซ่อน' : 'ดู'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {capsLockOn && (
+                    <div className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
+                      เปิด Caps Lock อยู่ — ตัวอักษรภาษาอังกฤษจะเป็นตัวพิมพ์ใหญ่
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                  >
+                    <Crown className="h-4 w-4" />
+                    {busy ? 'กำลังสร้างบัญชี SUPER_ADMIN...' : 'สร้างบัญชี SUPER_ADMIN และเข้าสู่ระบบทันที'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Tabs */}
           <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium">
             <button
@@ -419,12 +658,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
 
           {error && (
-            <div className="mt-4 space-y-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
-              <div className="flex items-start gap-2">
+            <div
+              role="alert"
+              className="mt-4 space-y-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800"
+            >
+              <div className="flex items-start gap-2 font-medium">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
-
+              {tab === 'login' && (
+                <p className="pl-6 text-[11px] text-red-700">
+                  เคล็ดลับ: กดปุ่ม <span className="font-semibold">&quot;ดู&quot;</span> ที่ช่องรหัสผ่านเพื่อตรวจสอบตัวพิมพ์เล็ก-ใหญ่และภาษาแป้นพิมพ์
+                </p>
+              )}
             </div>
           )}
 
@@ -447,7 +693,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     autoComplete="username"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="เช่น student_m1"
+                    placeholder="เช่น student_m1 หรือ admin"
                     className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
                   />
                   <p className="mt-1 text-[11px] text-slate-500">
@@ -456,26 +702,53 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">รหัสผ่าน</label>
-                  <div className="relative">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-700">รหัสผ่าน</label>
+                    {loginPassword.length > 0 && (
+                      <span className="text-[11px] text-slate-500">
+                        {loginPassword.length} ตัวอักษร
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative mt-1">
                     <input
                       required
                       type={showLoginPassword ? 'text' : 'password'}
                       autoComplete="current-password"
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
+                      onKeyDown={handlePasswordKeyEvent}
+                      onKeyUp={handlePasswordKeyEvent}
                       placeholder="••••••••"
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 pr-11 text-sm outline-none focus:border-[#0F4C81]"
+                      className={`min-h-[42px] w-full rounded-lg border pl-3 pr-20 py-2 text-sm outline-none focus:border-[#0F4C81] ${
+                        error ? 'border-red-300 bg-red-50/30' : 'border-slate-200'
+                      }`}
                     />
                     <button
                       type="button"
                       onClick={() => setShowLoginPassword((v) => !v)}
                       aria-label={showLoginPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
-                      className="absolute right-1 top-1/2 mt-0.5 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                      title={showLoginPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                     >
-                      {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      {showLoginPassword ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          <span>ซ่อน</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>ดู</span>
+                        </>
+                      )}
                     </button>
                   </div>
+                  {capsLockOn && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-700">
+                      เปิด Caps Lock อยู่ — ตัวอักษรภาษาอังกฤษจะเป็นตัวพิมพ์ใหญ่
+                    </p>
+                  )}
                 </div>
 
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
@@ -618,18 +891,47 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  รหัสผ่าน (อย่างน้อย 6 ตัวอักษร ตั้งแบบจำง่ายได้)
-                </label>
-                <input
-                  required
-                  type="password"
-                  autoComplete="new-password"
-                  value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                />
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    รหัสผ่าน (อย่างน้อย 6 ตัวอักษร ตั้งแบบจำง่ายได้)
+                  </label>
+                  {regPassword.length > 0 && (
+                    <span
+                      className={`text-[11px] font-medium ${
+                        regPassword.length >= 6 ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {regPassword.length} ตัวอักษร{regPassword.length >= 6 ? ' ✓' : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="relative mt-1">
+                  <input
+                    required
+                    type={showRegPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    onKeyDown={handlePasswordKeyEvent}
+                    onKeyUp={handlePasswordKeyEvent}
+                    placeholder="••••••••"
+                    className="min-h-[40px] w-full rounded-lg border border-slate-200 pl-3 pr-20 py-1.5 text-sm outline-none focus:border-[#0F4C81]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRegPassword((v) => !v)}
+                    aria-label={showRegPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    {showRegPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>{showRegPassword ? 'ซ่อน' : 'ดู'}</span>
+                  </button>
+                </div>
+                {capsLockOn && (
+                  <p className="mt-1 text-[11px] font-medium text-amber-700">
+                    เปิด Caps Lock อยู่ — ตัวอักษรภาษาอังกฤษจะเป็นตัวพิมพ์ใหญ่
+                  </p>
+                )}
               </div>
 
               <button
@@ -714,7 +1016,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
           </div>
 
-          <input type="password" value={offlineCode} onChange={(e)=>setOfflineCode(e.target.value)} placeholder="รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" autoComplete="off" />
+          <div className="relative">
+            <input
+              type={showOfflineCode ? 'text' : 'password'}
+              value={offlineCode}
+              onChange={(e) => setOfflineCode(e.target.value)}
+              placeholder="รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้"
+              className="w-full rounded-lg border border-slate-300 pl-3 pr-20 py-2 text-sm outline-none focus:border-[#0F4C81]"
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              onClick={() => setShowOfflineCode((v) => !v)}
+              aria-label={showOfflineCode ? 'ซ่อนรหัสออฟไลน์' : 'แสดงรหัสออฟไลน์'}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+            >
+              {showOfflineCode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              <span>{showOfflineCode ? 'ซ่อน' : 'ดู'}</span>
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

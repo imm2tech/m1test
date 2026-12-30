@@ -52,6 +52,8 @@ const GRADE_TARGETS: readonly AssignmentGradeTarget[] = ['ALL', 'P4', 'P5', 'P6'
 const QUICK_PRESETS: Array<{
   label: string;
   title: string;
+  targetGradeLevel: AssignmentGradeTarget;
+  maxAttemptsPerQuestion: number;
   subject: LearningSubjectFilter;
   topic: string;
   targetQuestions: number;
@@ -60,44 +62,52 @@ const QUICK_PRESETS: Array<{
   noteTh: string;
 }> = [
   {
-    label: 'คณิต: เศษส่วน & ทศนิยม (10 ข้อ)',
-    title: 'การบ้านคณิต: ตะลุยโจทย์เศษส่วนและทศนิยม 10 ข้อ',
+    label: 'ป.4 คณิตพื้นฐาน (8 ข้อ)',
+    title: 'การบ้าน ป.4 คณิต: ฝึกคำนวณและเศษส่วนพื้นฐาน 8 ข้อ',
+    targetGradeLevel: 'P4',
+    maxAttemptsPerQuestion: 2,
     subject: 'math',
-    topic: 'เศษส่วน',
-    targetQuestions: 10,
+    topic: '',
+    targetQuestions: 8,
     targetMinAccuracyPct: 70,
-    rewardCoins: 45,
-    noteTh: 'ค่อยๆ แปลงส่วนให้เท่ากันก่อนคำนวณ และตรวจคำตอบทุกข้อครับ',
+    rewardCoins: 40,
+    noteTh: 'ระดับ ป.4 ตอบได้ 2 ครั้งต่อข้อ ลองคิดให้รอบคอบและใช้คำใบ้ช่วยได้นะ',
   },
   {
-    label: 'คณิต: ร้อยละ & สมการ (10 ข้อ)',
-    title: 'การบ้านคณิต: ร้อยละ บัญญัติไตรยางศ์ และสมการ',
+    label: 'ป.5 ร้อยละ & เศษส่วน (10 ข้อ)',
+    title: 'การบ้าน ป.5 คณิต: ร้อยละ บัญญัติไตรยางศ์ และเศษส่วน',
+    targetGradeLevel: 'P5',
+    maxAttemptsPerQuestion: 2,
     subject: 'math',
     topic: 'ร้อยละ',
     targetQuestions: 10,
     targetMinAccuracyPct: 70,
-    rewardCoins: 50,
-    noteTh: 'เน้นอ่านโจทย์หา “ทุน” กับ “ราคาขาย” ให้ชัดก่อนตั้งสมการ',
+    rewardCoins: 45,
+    noteTh: 'ระดับ ป.5 ตอบได้ 2 ครั้งต่อข้อ เน้นวิเคราะห์โจทย์และตั้งสัดส่วนให้แม่น',
   },
   {
-    label: 'วิทย์: ไฟฟ้า & แรง (10 ข้อ)',
-    title: 'การบ้านวิทย์: วงจรไฟฟ้า แรง และความหนาแน่น',
-    subject: 'science',
-    topic: 'ไฟฟ้า',
-    targetQuestions: 10,
-    targetMinAccuracyPct: 70,
-    rewardCoins: 40,
-    noteTh: 'ทบทวนจากห้องทดลองวิทยาศาสตร์สนุกก่อนทำจะได้คะแนนเต็มง่ายขึ้น',
-  },
-  {
-    label: 'รวม 5 วิชา เตรียมสอบ ม.1 (15 ข้อ)',
-    title: 'แบบฝึกหัดรวม 5 วิชาประจำวัน (15 ข้อ)',
+    label: 'ป.6 สอบเข้า ม.1 รวม 5 วิชา (15 ข้อ)',
+    title: 'การบ้าน ป.6: ตะลุยโจทย์รวม 5 วิชา เตรียมสอบ ม.1 & O-NET',
+    targetGradeLevel: 'P6',
+    maxAttemptsPerQuestion: 2,
     subject: 'all',
     topic: '',
     targetQuestions: 15,
     targetMinAccuracyPct: 75,
     rewardCoins: 60,
-    noteTh: 'ฝึกความแม่นยำและความเร็วให้สม่ำเสมอทุกวัน',
+    noteTh: 'ระดับ ป.6 ฝึกสลับ 5 วิชาเหมือนสนามสอบจริง ตอบได้ 2 ครั้งต่อข้อ',
+  },
+  {
+    label: 'ทุกชั้น: วิทย์ ไฟฟ้า & แรง (10 ข้อ)',
+    title: 'การบ้านวิทย์ประจำวัน: วงจรไฟฟ้า แรง และความหนาแน่น',
+    targetGradeLevel: 'ALL',
+    maxAttemptsPerQuestion: 2,
+    subject: 'science',
+    topic: 'ไฟฟ้า',
+    targetQuestions: 10,
+    targetMinAccuracyPct: 70,
+    rewardCoins: 45,
+    noteTh: 'ดึงข้อสอบตรงตามระดับชั้นของแต่ละคน ตอบได้ 2 ครั้งต่อข้อ',
   },
 ];
 
@@ -144,7 +154,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [autoQuestions, setAutoQuestions] = useState('10');
   const [autoMinAcc, setAutoMinAcc] = useState('70');
   const [autoCoins, setAutoCoins] = useState('45');
-  const [autoGradeLevels, setAutoGradeLevels] = useState<string[]>([]);
+  const [autoMaxAttempts, setAutoMaxAttempts] = useState<number>(2);
   const [autoSaving, setAutoSaving] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
@@ -167,7 +177,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           setAutoQuestions(String(autoRes.config.targetQuestions));
           setAutoMinAcc(String(autoRes.config.targetMinAccuracyPct));
           setAutoCoins(String(autoRes.config.rewardCoins));
-          setAutoGradeLevels(autoRes.config.targetGradeLevels ?? []);
+          setAutoMaxAttempts(autoRes.config.maxAttemptsPerQuestion === 1 ? 1 : 2);
         }
       }
     } catch (err) {
@@ -314,13 +324,6 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     );
   };
 
-  const toggleGrade = (
-    grade: string,
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) => {
-    setter((prev) => (prev.includes(grade) ? prev.filter((g) => g !== grade) : [...prev, grade]));
-  };
-
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (targetMode === 'selected' && selectedStudentIds.length === 0) {
@@ -370,7 +373,6 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         rewardCoins: coins,
         dueAt,
         targetStudentIds: allowedSelectedIds,
-        targetGradeLevels: [],
         noteTh: noteTh.trim(),
       });
       setMessage(
@@ -399,10 +401,24 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     }
   };
 
+  const gradeOverviewStats = useMemo(() => {
+    return (['P4', 'P5', 'P6'] as const).map((g) => {
+      const studentsInGrade = mergedStudents.filter((s) => s.gradeLevel === g).length;
+      const activeHwForGrade = enrichedAssignments.filter(
+        (hw) => hw.active && (hw.targetGradeLevel === g || hw.targetGradeLevel === 'ALL')
+      ).length;
+      const gradeOnlyHw = enrichedAssignments.filter(
+        (hw) => hw.active && hw.targetGradeLevel === g
+      ).length;
+      return { grade: g, studentsInGrade, activeHwForGrade, gradeOnlyHw };
+    });
+  }, [enrichedAssignments, mergedStudents]);
+
   const handleSaveAutopilot = async (nextEnabled = autoEnabled) => {
     const tq = Math.max(5, Math.min(30, Math.round(Number(autoQuestions) || 10)));
     const acc = Math.max(50, Math.min(95, Math.round(Number(autoMinAcc) || 70)));
     const coins = Math.max(10, Math.min(200, Math.round(Number(autoCoins) || 45)));
+    const attempts = autoMaxAttempts === 1 ? 1 : 2;
     setAutoSaving(true);
     setError(null);
     setMessage(null);
@@ -412,16 +428,17 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         targetQuestions: tq,
         targetMinAccuracyPct: acc,
         rewardCoins: coins,
-        targetGradeLevels: autoGradeLevels,
+        maxAttemptsPerQuestion: attempts,
       });
       setAutopilot(updated);
       setAutoEnabled(updated.config.enabled);
       setAutoQuestions(String(updated.config.targetQuestions));
       setAutoMinAcc(String(updated.config.targetMinAccuracyPct));
       setAutoCoins(String(updated.config.rewardCoins));
+      setAutoMaxAttempts(updated.config.maxAttemptsPerQuestion === 1 ? 1 : 2);
       setMessage(
         updated.config.enabled
-          ? `เปิดโหมดสั่งการบ้านอัตโนมัติแล้ว (${tq} ข้อ · เกณฑ์ผ่าน ${acc}% · +${coins} เหรียญ) ระบบจะสร้างการบ้านใหม่ให้เองทุกเช้า`
+          ? `เปิดโหมดสั่งการบ้านอัตโนมัติแล้ว (${tq} ข้อ · ตอบได้ ${attempts} ครั้ง/ข้อ · เกณฑ์ผ่าน ${acc}% · +${coins} เหรียญ)`
           : 'พักโหมดสั่งการบ้านอัตโนมัติชั่วคราวแล้ว (ยังสั่งการบ้านเองด้านล่างได้ตามปกติ)'
       );
       await loadData(true);
@@ -434,6 +451,41 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
   return (
     <div className="space-y-6">
+      {/* Grade-Level Homework Overview Strip */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {gradeOverviewStats.map((item) => {
+          const active = trackerGradeFilter === item.grade;
+          return (
+            <button
+              key={item.grade}
+              type="button"
+              onClick={() =>
+                setTrackerGradeFilter((cur) => (cur === item.grade ? 'ANY' : item.grade))
+              }
+              className={`rounded-xl border p-4 text-left transition-colors ${
+                active
+                  ? 'border-[#0F4C81] bg-sky-50/70'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-bold ${GRADE_BADGE_STYLES[item.grade]}`}
+                >
+                  ระดับชั้น {ASSIGNMENT_GRADE_SHORT_LABELS[item.grade]}
+                </span>
+                <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                  {item.studentsInGrade} คน
+                </span>
+              </div>
+              <div className="mt-2 font-mono text-xs text-slate-700 tabular-nums">
+                งานที่เปิดรับ: <strong>{item.activeHwForGrade} ชุด</strong>{' '}
+                <span className="text-slate-400">(เฉพาะชั้นนี้ {item.gradeOnlyHw} ชุด)</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
       {/* Autopilot Daily Homework Mode */}
       <div className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -461,7 +513,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               )}
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนตามระดับชั้นที่ตั้งไว้ (ไม่เลือกชั้น = ทุกคน) อัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา โดยดึงข้อสอบตรงตามระดับชั้นของนักเรียนแต่ละคน (ป.4 / ป.5 / ป.6) และให้โอกาสตอบได้ 2 ครั้งต่อข้อ (กำหนดส่ง 21:00 น.)
+              ไม่ต้องเข้ามากดสั่งทุกวัน ระบบจะสร้างการบ้านชุดใหม่ให้นักเรียนทุกคนอัตโนมัติทุกวันหมุนเวียนครบ 5 วิชา โดยดึงข้อสอบตรงตามระดับชั้นของนักเรียนแต่ละคน (ป.4 / ป.5 / ป.6) และให้โอกาสตอบได้ 2 ครั้งต่อข้อ (กำหนดส่ง 21:00 น.)
             </p>
             <div className="mt-2 text-[11px] text-slate-500">
               ตารางหมุนเวียน: จันทร์ คณิต · อังคาร วิทย์ · พุธ อังกฤษ · พฤหัส ไทย · ศุกร์ สังคม · เสาร์–อาทิตย์ รวม 5 วิชา
@@ -483,7 +535,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-5">
           <div>
             <label className="block text-[11px] font-semibold text-slate-600">จำนวนข้อต่อวัน (5–30)</label>
             <input
@@ -494,6 +546,17 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               onChange={(e) => setAutoQuestions(e.target.value)}
               className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
             />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600">โอกาสตอบต่อข้อ</label>
+            <select
+              value={autoMaxAttempts}
+              onChange={(e) => setAutoMaxAttempts(Number(e.target.value) === 1 ? 1 : 2)}
+              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F4C81]"
+            >
+              <option value={2}>2 ครั้ง/ข้อ (แนะนำ)</option>
+              <option value={1}>1 ครั้ง/ข้อ</option>
+            </select>
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-600">เกณฑ์ผ่านขั้นต่ำ (50–95%)</label>
@@ -517,21 +580,6 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums outline-none focus:border-[#0F4C81]"
             />
           </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-600">ระดับชั้นเป้าหมาย (ไม่เลือก = ทุกคน)</label>
-            <div className="mt-1 flex min-h-[38px] flex-wrap items-center gap-3">
-              {['P4', 'P5', 'P6'].map((g) => (
-                <label key={g} className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={autoGradeLevels.includes(g)}
-                    onChange={() => toggleGrade(g, setAutoGradeLevels)}
-                  />
-                  ป.{g.slice(1)}
-                </label>
-              ))}
-            </div>
-          </div>
           <div className="flex items-end">
             <button
               type="button"
@@ -550,10 +598,10 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              สั่งการบ้านรายวันให้นักเรียน (รายบุคคล หรือ ทั้งห้อง)
+              สั่งการบ้านรายวันให้นักเรียน (แยกระดับชั้น · รายบุคคล หรือ ทั้งห้อง)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              กำหนดวิชา หัวข้อ จำนวนข้อ เกณฑ์คะแนนผ่าน และโบนัสเหรียญ เมื่อนักเรียนทำส่งระบบตรวจและอัปเดตสถานะให้ทันที
+              กำหนดระดับชั้น วิชา หัวข้อ โอกาสตอบต่อข้อ และโบนัสเหรียญ เมื่อนักเรียนทำส่งระบบตรวจและส่งข้อผิดเข้าคิวติวซ่อมให้ทันที
             </p>
           </div>
           <button
@@ -576,12 +624,19 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               type="button"
               onClick={() => {
                 setTitle(p.title);
+                setTargetGradeLevel(p.targetGradeLevel);
+                setMaxAttemptsPerQuestion(p.maxAttemptsPerQuestion);
                 setSubject(p.subject);
                 setTopic(p.topic);
                 setTargetQuestions(String(p.targetQuestions));
                 setTargetMinAccuracyPct(String(p.targetMinAccuracyPct));
                 setRewardCoins(String(p.rewardCoins));
                 setNoteTh(p.noteTh);
+                if (p.targetGradeLevel !== 'ALL') {
+                  setSelectedStudentIds((prev) =>
+                    prev.filter((id) => studentLookup.get(id)?.gradeLevel === p.targetGradeLevel)
+                  );
+                }
               }}
               className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-sky-300 hover:bg-sky-50 hover:text-[#0F4C81]"
             >
@@ -793,7 +848,6 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
               </div>
             </div>
 
-
             {targetMode === 'selected' && (
               <div className="flex flex-wrap gap-2">
                 {gradeScopedStudents.length === 0 ? (
@@ -924,9 +978,6 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                     </div>
                     <h4 className="mt-0.5 text-sm font-bold text-slate-900">{hw.title}</h4>
                     <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      {(hw.targetGradeLevels?.length ?? 0) > 0
-                        ? `เฉพาะชั้น ${hw.targetGradeLevels!.map((g) => `ป.${g.slice(1)}`).join(', ')} · `
-                        : ''}
                       ส่งแล้ว {hw.submittedCount}/{hw.totalAssigned} คน (ผ่านเกณฑ์ {hw.passedCount} คน) ·
                       สร้างเมื่อ {formatDateTimeTh(hw.createdAt)}
                     </div>

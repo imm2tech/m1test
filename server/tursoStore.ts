@@ -267,9 +267,17 @@ export async function getBootstrapStatus(db: Client = getTursoClient()) {
       initialized = false;
     }
   }
+  const hasBootstrapSecret = Boolean(
+    (
+      process.env.INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET ||
+      process.env.ADMIN_BOOTSTRAP_SECRET ||
+      process.env.OWNER_SETUP_CODE ||
+      ''
+    ).trim()
+  );
   return {
     hasSuperAdmin: initialized || Number(superCount.rows[0]?.c || 0) > 0,
-    requiresBootstrapSecret: false,
+    requiresBootstrapSecret: hasBootstrapSecret,
     totalUsers: Number(count.rows[0]?.c || 0),
   };
 }

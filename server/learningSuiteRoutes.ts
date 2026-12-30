@@ -1,10 +1,5 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import {
-  checkAdminPermissionAsync,
-  requireSecondaryPermission,
-} from './secondaryAdminService.ts';
-import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DbUserRow } from './db.ts';
@@ -12,10 +7,10 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
+import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
 import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
-import { computeEffectiveGradeLevel } from '../src/lib/gradePolicy.ts';
 import {
   getProtectedQuestionsByIds,
   getStudentQuestionExposureMap,
@@ -23,7 +18,6 @@ import {
 } from './secureQuestionStore.ts';
 import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
 import type { GradeLevel, IllustrationType, SubjectKey } from '../src/types/exam.ts';
-import { serverErrorMessage } from './publicError.ts';
 import {
   ASSIGNMENT_GRADE_SHORT_LABELS,
   EXTRA_FUN_LAB_STAGE_IDS,
@@ -78,6 +72,21 @@ function normalizeAssignmentGradeTarget(raw: unknown): AssignmentGradeTarget {
   return ALLOWED_ASSIGNMENT_GRADES.has(normalized) ? normalized : 'ALL';
 }
 
+function normalizeTargetGradeLevels(raw: unknown): GradeLevel[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<GradeLevel>();
+  const out: GradeLevel[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const u = item.trim().toUpperCase();
+    if ((u === 'P4' || u === 'P5' || u === 'P6') && !seen.has(u)) {
+      seen.add(u);
+      out.push(u);
+    }
+  }
+  return out;
+}
+
 function normalizeStudentGradeOrDefault(raw: unknown, fallback: GradeLevel = 'P6'): GradeLevel {
   if (typeof raw === 'string') {
     const u = raw.trim().toUpperCase();
@@ -100,6 +109,32 @@ function resolveStudentEffectiveGrade(db: DatabaseSync, user: VerifiedExamPrinci
   return getStudentGradeRecord(db, user.id).effectiveGrade;
 }
 
+async function resolveStudentIdsForGrades(
+  db: DatabaseSync,
+  tdb: Awaited<ReturnType<typeof turso>>,
+  grades: GradeLevel[]
+): Promise<string[]> {
+  if (grades.length === 0) return [];
+  const gradeSet = new Set<GradeLevel>(grades);
+  const rows = (
+    await tdb.execute(
+      `SELECT uid, grade_level FROM users
+       WHERE role = 'STUDENT' AND status = 'ACTIVE'`
+    )
+  ).rows as unknown as Array<{ uid: string; grade_level?: string | null }>;
+  const matched: string[] = [];
+  for (const r of rows) {
+    if (!r.uid) continue;
+    const effective = r.grade_level
+      ? normalizeStudentGradeOrDefault(r.grade_level, 'P6')
+      : getStudentGradeRecord(db, r.uid).effectiveGrade;
+    if (gradeSet.has(effective)) {
+      matched.push(r.uid);
+    }
+  }
+  return matched;
+}
+
 function checkStudentAssignmentAccess(
   assignment: DailyAssignmentRecord,
   user: VerifiedExamPrincipal,
@@ -108,6 +143,19 @@ function checkStudentAssignmentAccess(
   if (user.role !== 'STUDENT') return { allowed: true };
   if (assignment.targetStudentIds.length > 0 && !assignment.targetStudentIds.includes(user.id)) {
     return { allowed: false, error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' };
+  }
+  if (
+    Array.isArray(assignment.targetGradeLevels) &&
+    assignment.targetGradeLevels.length > 0 &&
+    !assignment.targetGradeLevels.includes(studentGrade)
+  ) {
+    const labels = assignment.targetGradeLevels
+      .map((g) => ASSIGNMENT_GRADE_SHORT_LABELS[g as AssignmentGradeTarget] ?? g)
+      .join(', ');
+    return {
+      allowed: false,
+      error: `การบ้านนี้สำหรับนักเรียนระดับชั้น ${labels} เท่านั้น`,
+    };
   }
   if (assignment.targetGradeLevel !== 'ALL' && assignment.targetGradeLevel !== studentGrade) {
     return {
@@ -265,69 +313,12 @@ interface RawAssignmentRow {
   reward_coins: number;
   due_at: string;
   target_student_ids_json: string;
-  target_grade_levels_json?: string;
+  target_grade_levels_json?: string | null;
   note_th: string;
   active: number;
   created_by_uid: string;
   created_by_name: string;
   created_at: string;
-}
-
-
-export type AssignmentGradeLevel = 'P4' | 'P5' | 'P6';
-
-export function sanitizeTargetGradeLevels(raw: unknown): AssignmentGradeLevel[] {
-  if (!Array.isArray(raw)) return [];
-  const allowed = new Set(['P4', 'P5', 'P6']);
-  return Array.from(
-    new Set(
-      raw
-        .filter((x): x is string => typeof x === 'string')
-        .map((x) => x.trim().toUpperCase())
-        .filter((x) => allowed.has(x))
-    )
-  ) as AssignmentGradeLevel[];
-}
-
-function parseTargetGradeLevelsJson(raw: string | undefined): AssignmentGradeLevel[] {
-  try {
-    return sanitizeTargetGradeLevels(JSON.parse(raw || '[]'));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * คัดรายชื่อนักเรียนตามระดับชั้นจริงตอนสร้างการบ้าน (snapshot)
- * ใช้ grade_level + ปีการศึกษาใน Turso คำนวณชั้นปัจจุบัน ไม่เชื่อรายชื่อจาก client
- */
-async function resolveStudentIdsByGrades(
-  tdb: Awaited<ReturnType<typeof turso>>,
-  grades: AssignmentGradeLevel[]
-): Promise<string[]> {
-  if (grades.length === 0) return [];
-  const rows = (
-    await tdb.execute(
-      `SELECT uid AS id, grade_level, grade_academic_year FROM users
-       WHERE role = 'STUDENT' AND status = 'ACTIVE'`
-    )
-  ).rows as unknown as Array<{
-    id: string;
-    grade_level: string | null;
-    grade_academic_year: number | null;
-  }>;
-  const wanted = new Set(grades);
-  return rows
-    .filter((r) => {
-      if (!r.grade_level) return false;
-      const effective = computeEffectiveGradeLevel(
-        r.grade_level,
-        r.grade_academic_year ?? null,
-        new Date()
-      ).effectiveGrade;
-      return wanted.has(effective as AssignmentGradeLevel);
-    })
-    .map((r) => r.id);
 }
 
 function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
@@ -340,6 +331,14 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
   } catch {
     targetIds = [];
   }
+  let targetGradeLevels: GradeLevel[] = [];
+  if (typeof row.target_grade_levels_json === 'string' && row.target_grade_levels_json.trim()) {
+    try {
+      targetGradeLevels = normalizeTargetGradeLevels(JSON.parse(row.target_grade_levels_json));
+    } catch {
+      targetGradeLevels = [];
+    }
+  }
   const subj = ALLOWED_SUBJECTS.has(row.subject as LearningSubjectFilter)
     ? (row.subject as LearningSubjectFilter)
     : 'math';
@@ -349,6 +348,7 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
     subject: subj,
     topic: row.topic,
     targetGradeLevel: normalizeAssignmentGradeTarget(row.target_grade_level),
+    targetGradeLevels,
     maxAttemptsPerQuestion: normalizeMaxAttemptsPerQuestion(row.max_attempts_per_question),
     targetQuestions: Math.max(
       1,
@@ -361,7 +361,6 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
     rewardCoins: Math.max(0, Math.min(300, Math.round(Number(row.reward_coins)) || 0)),
     dueAt: row.due_at || '',
     targetStudentIds: targetIds,
-    targetGradeLevels: parseTargetGradeLevelsJson(row.target_grade_levels_json),
     noteTh: row.note_th || '',
     active: Boolean(row.active),
     createdByUid: row.created_by_uid,
@@ -391,11 +390,11 @@ async function turso() {
 
 export interface AutopilotHomeworkConfigRow {
   enabled: boolean;
-  /** ชั้นเป้าหมายการบ้านอัตโนมัติ (ว่าง = ทุกคน ค่าเริ่มต้นเดิม) */
-  targetGradeLevels: AssignmentGradeLevel[];
+  targetGradeLevels: GradeLevel[];
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
+  maxAttemptsPerQuestion: number;
   updatedBy: string;
   updatedAt: string;
 }
@@ -477,18 +476,19 @@ function getBangkokWeekday(dateKey: string): number {
 function getAutopilotConfig(db: DatabaseSync): AutopilotHomeworkConfigRow {
   const row = db
     .prepare(
-      `SELECT enabled, target_questions, target_min_accuracy_pct, reward_coins, updated_by, updated_at, target_grade_levels_json
+      `SELECT enabled, target_grade_levels_json, target_questions, target_min_accuracy_pct, reward_coins, max_attempts_per_question, updated_by, updated_at
        FROM autopilot_homework_config WHERE id = 1`
     )
     .get() as
     | {
         enabled: number;
+        target_grade_levels_json?: string | null;
         target_questions: number;
         target_min_accuracy_pct: number;
         reward_coins: number;
+        max_attempts_per_question?: number | null;
         updated_by: string;
         updated_at: string;
-        target_grade_levels_json?: string;
       }
     | undefined;
   if (!row) {
@@ -498,19 +498,29 @@ function getAutopilotConfig(db: DatabaseSync): AutopilotHomeworkConfigRow {
       targetQuestions: 10,
       targetMinAccuracyPct: 70,
       rewardCoins: 45,
+      maxAttemptsPerQuestion: 2,
       updatedBy: 'system',
       updatedAt: new Date().toISOString(),
     };
   }
+  let targetGradeLevels: GradeLevel[] = [];
+  if (typeof row.target_grade_levels_json === 'string' && row.target_grade_levels_json.trim()) {
+    try {
+      targetGradeLevels = normalizeTargetGradeLevels(JSON.parse(row.target_grade_levels_json));
+    } catch {
+      targetGradeLevels = [];
+    }
+  }
   return {
     enabled: Boolean(row.enabled),
-    targetGradeLevels: parseTargetGradeLevelsJson(row.target_grade_levels_json),
+    targetGradeLevels,
     targetQuestions: Math.max(5, Math.min(30, Math.round(Number(row.target_questions) || 10))),
     targetMinAccuracyPct: Math.max(
       50,
       Math.min(95, Math.round(Number(row.target_min_accuracy_pct) || 70))
     ),
     rewardCoins: Math.max(10, Math.min(200, Math.round(Number(row.reward_coins) || 45))),
+    maxAttemptsPerQuestion: normalizeMaxAttemptsPerQuestion(row.max_attempts_per_question),
     updatedBy: row.updated_by || 'system',
     updatedAt: row.updated_at || new Date().toISOString(),
   };
@@ -532,29 +542,25 @@ async function ensureTodayAutoHomework(
   const nowIso = new Date().toISOString();
   const title = `${plan.titlePrefix} (${cfg.targetQuestions} ข้อ)`;
   const dueAt = `${dateKey}T21:00`;
-
-  // แยกตามชั้น: คัดรายชื่อตามชั้นจริงตอนสร้าง ถ้าชั้นนั้นไม่มีนักเรียนเลย
-  // ไม่สร้างชุด (กันหลุดเป็นส่งทุกคนเพราะรายชื่อว่าง = ทุกคน)
-  let targetStudentIds: string[] = [];
-  if (cfg.targetGradeLevels.length > 0) {
-    targetStudentIds = await resolveStudentIdsByGrades(tdb, cfg.targetGradeLevels);
-    if (targetStudentIds.length === 0) {
-      return { dateKey, assignmentId, generated: false };
-    }
-  }
-  const autopilotGradeTag =
+  const targetStudentIds =
+    cfg.targetGradeLevels.length > 0
+      ? await resolveStudentIdsForGrades(db, tdb, cfg.targetGradeLevels)
+      : [];
+  const targetGradeLevel: AssignmentGradeTarget =
     cfg.targetGradeLevels.length === 1 ? cfg.targetGradeLevels[0] : 'ALL';
+
   try {
     await tdb.execute({
       sql: `INSERT OR IGNORE INTO daily_assignments
         (id, title, subject, topic, target_grade_level, max_attempts_per_question, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, target_grade_levels_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?, 1, 'system_autopilot', 'ระบบ Autopilot รายวัน', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'system_autopilot', 'ระบบ Autopilot รายวัน', ?, ?)`,
       args: [
         assignmentId,
         title,
         plan.subject,
         plan.topic,
-        autopilotGradeTag,
+        targetGradeLevel,
+        cfg.maxAttemptsPerQuestion,
         cfg.targetQuestions,
         cfg.targetMinAccuracyPct,
         cfg.rewardCoins,
@@ -572,38 +578,180 @@ async function ensureTodayAutoHomework(
   }
 }
 
+type DrawSessionKind = 'extra_lab' | 'sprint30' | 'assignment';
+
+interface DrawSessionAnswerEntry {
+  selectedIndex: number;
+  isCorrect: boolean;
+  attempts: number;
+  eliminatedChoices: number[];
+  locked: boolean;
+  answeredAt: string;
+}
+
+interface DrawSessionRecord {
+  id: string;
+  userId: string;
+  kind: DrawSessionKind;
+  targetId: string;
+  questionIds: string[];
+  answers: Record<string, DrawSessionAnswerEntry>;
+  lifelineUsedQuestionId: string | null;
+  savedAt: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+const DRAW_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+
 export function createLearningSuiteRouter(
   db: DatabaseSync,
   options: LearningSuiteRouterOptions
 ): Router {
   const router = express.Router();
-  const requirePerm = (key: SecondaryAdminPermissionKey) =>
-    requireSecondaryPermission(db, key, (req: SuiteReq) => req.verifiedPrincipal);
   const verifyGoogleToken = options.googleTokenVerifier ?? verifyFirebaseGoogleIdToken;
   const resolveFbPrincipal = options.firebasePrincipalResolver ?? resolveFirebaseBearerPrincipal;
 
-  // Server-authoritative per-question homework attempt tracker (prevents attempt-1 answer leaks)
-  interface HomeworkAttemptState {
-    attempts: number;
-    eliminatedChoices: number[];
-    locked: boolean;
-    updatedAt: number;
-  }
-  const homeworkCheckAttempts = new Map<string, HomeworkAttemptState>();
-  const HOMEWORK_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
-  const clearAssignmentAttemptsForUser = (userId: string, assignmentId: string) => {
-    const prefix = `${userId}:${assignmentId}:`;
-    for (const key of homeworkCheckAttempts.keys()) {
-      if (key.startsWith(prefix)) homeworkCheckAttempts.delete(key);
+  // Server-authoritative draw sessions & wrong-answer evidence (anti-oracle & anti-tamper)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS learning_suite_draw_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      question_ids_json TEXT NOT NULL,
+      answers_json TEXT NOT NULL DEFAULT '{}',
+      lifeline_used_question_id TEXT,
+      saved_at TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ls_draw_sessions_user
+      ON learning_suite_draw_sessions(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS learning_suite_wrong_evidence (
+      user_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      first_wrong_at TEXT NOT NULL,
+      last_wrong_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, question_id)
+    );
+  `);
+
+  const createDrawSession = (
+    userId: string,
+    kind: DrawSessionKind,
+    targetId: string,
+    questionIds: string[]
+  ): { drawSessionId: string; drawSessionExpiresAt: string } => {
+    const id = `ds_${crypto.randomUUID()}`;
+    const nowMs = Date.now();
+    const createdAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + DRAW_SESSION_TTL_MS).toISOString();
+    db.prepare(
+      `INSERT INTO learning_suite_draw_sessions
+        (id, user_id, kind, target_id, question_ids_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, '{}', NULL, NULL, ?, ?)`
+    ).run(id, userId, kind, targetId, JSON.stringify(questionIds), createdAt, expiresAt);
+    return { drawSessionId: id, drawSessionExpiresAt: expiresAt };
+  };
+
+  const loadDrawSession = (
+    drawSessionId: string,
+    userId: string,
+    expectedKind?: DrawSessionKind,
+    expectedTargetId?: string
+  ): DrawSessionRecord | null => {
+    if (!drawSessionId || !VALID_ID_REGEX.test(drawSessionId)) return null;
+    const row = db
+      .prepare(
+        `SELECT id, user_id, kind, target_id, question_ids_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at
+         FROM learning_suite_draw_sessions
+         WHERE id = ? AND user_id = ?`
+      )
+      .get(drawSessionId, userId) as
+      | {
+          id: string;
+          user_id: string;
+          kind: DrawSessionKind;
+          target_id: string;
+          question_ids_json: string;
+          answers_json: string;
+          lifeline_used_question_id: string | null;
+          saved_at: string | null;
+          created_at: string;
+          expires_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    if (row.expires_at <= new Date().toISOString()) return null;
+    if (expectedKind && row.kind !== expectedKind) return null;
+    if (expectedTargetId !== undefined && row.target_id !== expectedTargetId) return null;
+    let questionIds: string[] = [];
+    let answers: Record<string, DrawSessionAnswerEntry> = {};
+    try {
+      const parsedIds = JSON.parse(row.question_ids_json);
+      if (Array.isArray(parsedIds)) {
+        questionIds = parsedIds.filter((x): x is string => typeof x === 'string' && x.length > 0);
+      }
+    } catch {
+      questionIds = [];
+    }
+    try {
+      const parsedAns = JSON.parse(row.answers_json);
+      if (parsedAns && typeof parsedAns === 'object' && !Array.isArray(parsedAns)) {
+        answers = parsedAns as Record<string, DrawSessionAnswerEntry>;
+      }
+    } catch {
+      answers = {};
+    }
+    return {
+      id: row.id,
+      userId: row.user_id,
+      kind: row.kind,
+      targetId: row.target_id,
+      questionIds,
+      answers,
+      lifelineUsedQuestionId: row.lifeline_used_question_id ?? null,
+      savedAt: row.saved_at ?? null,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+    };
+  };
+
+  const saveDrawSessionAnswers = (
+    drawSessionId: string,
+    answers: Record<string, DrawSessionAnswerEntry>
+  ) => {
+    db.prepare(
+      'UPDATE learning_suite_draw_sessions SET answers_json = ? WHERE id = ?'
+    ).run(JSON.stringify(answers), drawSessionId);
+  };
+
+  const recordWrongEvidence = (userId: string, questionIds: string[]) => {
+    if (questionIds.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const stmt = db.prepare(
+      `INSERT INTO learning_suite_wrong_evidence (user_id, question_id, first_wrong_at, last_wrong_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, question_id) DO UPDATE SET last_wrong_at = excluded.last_wrong_at`
+    );
+    for (const qid of questionIds) {
+      if (qid) stmt.run(userId, qid, nowIso, nowIso);
     }
   };
-  const pruneHomeworkAttempts = (nowMs: number) => {
-    if (homeworkCheckAttempts.size < 10_000) return;
-    for (const [k, v] of homeworkCheckAttempts) {
-      if (nowMs - v.updatedAt > HOMEWORK_ATTEMPT_TTL_MS) {
-        homeworkCheckAttempts.delete(k);
-      }
+
+  const getWrongEvidenceSet = (
+    userId: string,
+    progress: UserLearningSuiteProgress
+  ): Set<string> => {
+    const out = new Set<string>(Object.keys(progress.mistakeProgress));
+    const rows = db
+      .prepare('SELECT question_id FROM learning_suite_wrong_evidence WHERE user_id = ?')
+      .all(userId) as Array<{ question_id: string }>;
+    for (const r of rows) {
+      if (r.question_id) out.add(r.question_id);
     }
+    return out;
   };
 
   // Ensure Autopilot Homework config table exists (enabled by default for zero-touch daily operation)
@@ -611,26 +759,32 @@ export function createLearningSuiteRouter(
     CREATE TABLE IF NOT EXISTS autopilot_homework_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       enabled INTEGER NOT NULL DEFAULT 1,
+      target_grade_levels_json TEXT NOT NULL DEFAULT '[]',
       target_questions INTEGER NOT NULL DEFAULT 10,
       target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
       reward_coins INTEGER NOT NULL DEFAULT 45,
+      max_attempts_per_question INTEGER NOT NULL DEFAULT 2,
       updated_by TEXT NOT NULL DEFAULT 'system',
-      updated_at TEXT NOT NULL,
-      target_grade_levels_json TEXT NOT NULL DEFAULT '[]'
+      updated_at TEXT NOT NULL
     );
   `);
-  try {
-    const cols = db.prepare('PRAGMA table_info(autopilot_homework_config)').all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'target_grade_levels_json')) {
-      db.exec("ALTER TABLE autopilot_homework_config ADD COLUMN target_grade_levels_json TEXT NOT NULL DEFAULT '[]'");
-    }
-  } catch {
-    // ตารางเพิ่งสร้างพร้อมคอลัมน์แล้ว
+  const autoCols = db
+    .prepare('PRAGMA table_info(autopilot_homework_config)')
+    .all() as Array<{ name: string }>;
+  if (!autoCols.some((c) => c.name === 'max_attempts_per_question')) {
+    db.exec(
+      'ALTER TABLE autopilot_homework_config ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2;'
+    );
+  }
+  if (!autoCols.some((c) => c.name === 'target_grade_levels_json')) {
+    db.exec(
+      "ALTER TABLE autopilot_homework_config ADD COLUMN target_grade_levels_json TEXT NOT NULL DEFAULT '[]';"
+    );
   }
   db.prepare(
     `INSERT OR IGNORE INTO autopilot_homework_config
-      (id, enabled, target_questions, target_min_accuracy_pct, reward_coins, updated_by, updated_at)
-     VALUES (1, 1, 10, 70, 45, 'system', ?)`
+      (id, enabled, target_grade_levels_json, target_questions, target_min_accuracy_pct, reward_coins, max_attempts_per_question, updated_by, updated_at)
+     VALUES (1, 1, '[]', 10, 70, 45, 2, 'system', ?)`
   ).run(new Date().toISOString());
 
   const logAudit = (params: {
@@ -734,332 +888,6 @@ export function createLearningSuiteRouter(
   };
 
   /* ==========================================================================
-   * Draw sessions: server-issued question sets without answer keys.
-   * Draw responses never include correctIndex/explanation. The first answer
-   * per question is recorded server-side; only then is the key revealed.
-   * Scores for save/submit are computed from those first answers, never
-   * from client-supplied score/total.
-   * ========================================================================== */
-  type DrawKind = 'extra_lab' | 'sprint30' | 'assignment';
-  interface DrawAnswerRecord {
-    selectedIndex: number;
-    isCorrect: boolean;
-    answeredAt: string;
-  }
-  interface DrawSessionRow {
-    id: string;
-    user_id: string;
-    kind: DrawKind;
-    context_key: string;
-    question_ids_json: string;
-    answers_json: string;
-    lifeline_used: number;
-    lifeline_question_id: string | null;
-    lifeline_eliminated_json: string | null;
-    created_at: string;
-    expires_at: string;
-    completed_at: string | null;
-  }
-  const DRAW_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
-
-  const parseDrawQuestionIds = (row: DrawSessionRow): string[] => {
-    try {
-      const parsed = JSON.parse(row.question_ids_json) as unknown;
-      return Array.isArray(parsed)
-        ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0)
-        : [];
-    } catch {
-      return [];
-    }
-  };
-  const parseDrawAnswers = (row: DrawSessionRow): Record<string, DrawAnswerRecord> => {
-    try {
-      const parsed = JSON.parse(row.answers_json) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-      const out: Record<string, DrawAnswerRecord> = {};
-      for (const [qid, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!v || typeof v !== 'object') continue;
-        const rec = v as Partial<DrawAnswerRecord>;
-        if (
-          typeof rec.selectedIndex === 'number' &&
-          Number.isInteger(rec.selectedIndex) &&
-          rec.selectedIndex >= 0 &&
-          rec.selectedIndex <= 3 &&
-          typeof rec.isCorrect === 'boolean'
-        ) {
-          out[qid] = {
-            selectedIndex: rec.selectedIndex,
-            isCorrect: rec.isCorrect,
-            answeredAt: typeof rec.answeredAt === 'string' ? rec.answeredAt : '',
-          };
-        }
-      }
-      return out;
-    } catch {
-      return {};
-    }
-  };
-
-  const createDrawSession = (
-    userId: string,
-    kind: DrawKind,
-    contextKey: string,
-    questionIds: string[]
-  ): { id: string; expiresAt: string } => {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + DRAW_SESSION_TTL_MS).toISOString();
-    const id = `lds_${crypto.randomUUID()}`;
-    // Opportunistic prune so expired sets do not accumulate forever.
-    // Completed sessions are kept 90 days: their recorded wrong answers are
-    // the evidence mistake-fixer/hydrate uses to unlock answer keys.
-    const evidenceCutoff = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString();
-    db.prepare(
-      `DELETE FROM learning_draw_sessions
-       WHERE expires_at < ?
-         AND ((completed_at IS NULL AND answers_json = '{}') OR created_at < ?)`
-    ).run(now.toISOString(), evidenceCutoff);
-    db.prepare(
-      `INSERT INTO learning_draw_sessions
-        (id, user_id, kind, context_key, question_ids_json, answers_json, lifeline_used, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, '{}', 0, ?, ?)`
-    ).run(id, userId, kind, contextKey, JSON.stringify(questionIds), now.toISOString(), expiresAt);
-    return { id, expiresAt };
-  };
-
-  type DrawSessionLookup =
-    | { ok: true; row: DrawSessionRow; questionIds: string[]; answers: Record<string, DrawAnswerRecord> }
-    | { ok: false; status: number; error: string };
-
-  const loadDrawSession = (
-    rawId: unknown,
-    userId: string,
-    expect: { kind: DrawKind; contextKey: string }
-  ): DrawSessionLookup => {
-    const id = typeof rawId === 'string' ? rawId.trim() : '';
-    if (!id || !VALID_ID_REGEX.test(id)) {
-      return { ok: false, status: 400, error: 'ไม่พบชุดข้อสอบที่เซิร์ฟเวอร์ออกให้ กรุณาเริ่มชุดใหม่' };
-    }
-    const row = db
-      .prepare('SELECT * FROM learning_draw_sessions WHERE id = ?')
-      .get(id) as DrawSessionRow | undefined;
-    // Same response for missing and other users' sessions: no existence leak.
-    if (!row || row.user_id !== userId) {
-      return { ok: false, status: 404, error: 'ไม่พบชุดข้อสอบนี้ กรุณาเริ่มชุดใหม่' };
-    }
-    if (row.kind !== expect.kind || row.context_key !== expect.contextKey) {
-      return { ok: false, status: 400, error: 'ชุดข้อสอบนี้ไม่ตรงกับด่าน/การบ้านที่กำลังทำ' };
-    }
-    if (row.expires_at <= new Date().toISOString()) {
-      return { ok: false, status: 410, error: 'ชุดข้อสอบนี้หมดอายุแล้ว กรุณาเริ่มชุดใหม่' };
-    }
-    return { ok: true, row, questionIds: parseDrawQuestionIds(row), answers: parseDrawAnswers(row) };
-  };
-
-  /** Records the first answer for a question in the set (later answers are
-   *  ignored and the original result is returned). Caller must have already
-   *  verified the question belongs to the set. Returns null if the question
-   *  is no longer in the bank. */
-  const recordFirstDrawAnswer = (
-    session: Extract<DrawSessionLookup, { ok: true }>,
-    questionId: string,
-    selectedIndex: number
-  ): { record: DrawAnswerRecord; correctIndex: number; explanation: string; alreadyAnswered: boolean } | null => {
-    const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-    if (!q || !q.active || q.qcStatus === 'REJECTED') return null;
-    const existing = session.answers[questionId];
-    if (existing) {
-      return {
-        record: existing,
-        correctIndex: q.correctIndex,
-        explanation: q.explanation || '',
-        alreadyAnswered: true,
-      };
-    }
-    const record: DrawAnswerRecord = {
-      selectedIndex,
-      isCorrect: selectedIndex === q.correctIndex,
-      answeredAt: new Date().toISOString(),
-    };
-    session.answers[questionId] = record;
-    db.prepare('UPDATE learning_draw_sessions SET answers_json = ? WHERE id = ?').run(
-      JSON.stringify(session.answers),
-      session.row.id
-    );
-    return { record, correctIndex: q.correctIndex, explanation: q.explanation || '', alreadyAnswered: false };
-  };
-
-  /** Records/updates the graded answer for homework, where a wrong first
-   *  attempt may be retried: only the final (correct or last) attempt is
-   *  recorded, so the second chance can still earn the point. */
-  const recordFinalDrawAnswer = (
-    session: Extract<DrawSessionLookup, { ok: true }>,
-    questionId: string,
-    selectedIndex: number,
-    isCorrect: boolean
-  ): DrawAnswerRecord => {
-    const record: DrawAnswerRecord = {
-      selectedIndex,
-      isCorrect,
-      answeredAt: new Date().toISOString(),
-    };
-    session.answers[questionId] = record;
-    db.prepare('UPDATE learning_draw_sessions SET answers_json = ? WHERE id = ?').run(
-      JSON.stringify(session.answers),
-      session.row.id
-    );
-    return record;
-  };
-
-  const computeDrawScore = (
-    session: Extract<DrawSessionLookup, { ok: true }>
-  ): { score: number; total: number } => {
-    const total = session.questionIds.length;
-    const score = session.questionIds.filter((qid) => session.answers[qid]?.isCorrect).length;
-    return { score, total };
-  };
-
-  const markDrawSessionCompleted = (sessionId: string): void => {
-    db.prepare(
-      'UPDATE learning_draw_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL'
-    ).run(new Date().toISOString(), sessionId);
-  };
-
-  /* ==========================================================================
-   * STUDENT: POST /api/learning-suite/draw-sessions/:id/check
-   * Reveal the key for one question AFTER the first answer is recorded.
-   * ========================================================================== */
-  router.post(
-    '/learning-suite/draw-sessions/:id/check',
-    requireCsrfHeader,
-    requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
-      const user = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as { questionId?: unknown; selectedIndex?: unknown };
-      const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
-      const selectedIndex = Number(body.selectedIndex);
-      if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
-        return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
-      }
-      // Kind/context are read from the session itself here; the save/submit
-      // endpoints re-validate them against the stage/day/assignment.
-      const id = (req.params.id || '').trim();
-      const row = VALID_ID_REGEX.test(id)
-        ? (db.prepare('SELECT * FROM learning_draw_sessions WHERE id = ?').get(id) as
-            | DrawSessionRow
-            | undefined)
-        : undefined;
-      if (!row || row.user_id !== user.id) {
-        return res.status(404).json({ error: 'ไม่พบชุดข้อสอบนี้ กรุณาเริ่มชุดใหม่' });
-      }
-      if (row.expires_at <= new Date().toISOString()) {
-        return res.status(410).json({ error: 'ชุดข้อสอบนี้หมดอายุแล้ว กรุณาเริ่มชุดใหม่' });
-      }
-      if (row.completed_at) {
-        return res.status(409).json({ error: 'ชุดข้อสอบนี้ส่งผลไปแล้ว' });
-      }
-      if (row.kind === 'assignment') {
-        return res.status(400).json({
-          error: 'การบ้านต้องตรวจผ่าน endpoint การบ้านเท่านั้น (มีกฎจำนวนครั้งตอบ)',
-        });
-      }
-      const session: Extract<DrawSessionLookup, { ok: true }> = {
-        ok: true,
-        row,
-        questionIds: parseDrawQuestionIds(row),
-        answers: parseDrawAnswers(row),
-      };
-      if (!session.questionIds.includes(questionId)) {
-        return res.status(400).json({ error: 'ข้อนี้ไม่ได้อยู่ในชุดที่เซิร์ฟเวอร์ออกให้' });
-      }
-      const result = recordFirstDrawAnswer(session, questionId, selectedIndex);
-      if (!result) {
-        return res.status(404).json({ error: 'ไม่พบข้อนี้ในคลังข้อสอบ' });
-      }
-      return res.json({
-        ok: true,
-        questionId,
-        selectedIndex: result.record.selectedIndex,
-        isCorrect: result.record.isCorrect,
-        correctIndex: result.correctIndex,
-        explanation: result.explanation,
-        alreadyAnswered: result.alreadyAnswered,
-      });
-    }
-  );
-
-  /* ==========================================================================
-   * STUDENT: POST /api/learning-suite/draw-sessions/:id/lifeline
-   * Sprint 30 50/50: once per session, only for an unanswered question in
-   * the issued set. Returns two wrong choice indices to eliminate.
-   * ========================================================================== */
-  router.post(
-    '/learning-suite/draw-sessions/:id/lifeline',
-    requireCsrfHeader,
-    requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
-      const user = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as { questionId?: unknown };
-      const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
-      if (!questionId) {
-        return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
-      }
-      const id = (req.params.id || '').trim();
-      const row = VALID_ID_REGEX.test(id)
-        ? (db.prepare('SELECT * FROM learning_draw_sessions WHERE id = ?').get(id) as
-            | DrawSessionRow
-            | undefined)
-        : undefined;
-      if (!row || row.user_id !== user.id) {
-        return res.status(404).json({ error: 'ไม่พบชุดข้อสอบนี้ กรุณาเริ่มชุดใหม่' });
-      }
-      if (row.kind !== 'sprint30') {
-        return res.status(400).json({ error: 'ตัวช่วย 50/50 ใช้ได้เฉพาะภารกิจ 30 วัน' });
-      }
-      if (row.expires_at <= new Date().toISOString()) {
-        return res.status(410).json({ error: 'ชุดข้อสอบนี้หมดอายุแล้ว กรุณาเริ่มชุดใหม่' });
-      }
-      if (row.completed_at) {
-        return res.status(409).json({ error: 'ชุดข้อสอบนี้ส่งผลไปแล้ว' });
-      }
-      const questionIds = parseDrawQuestionIds(row);
-      if (!questionIds.includes(questionId)) {
-        return res.status(400).json({ error: 'ข้อนี้ไม่ได้อยู่ในชุดที่เซิร์ฟเวอร์ออกให้' });
-      }
-      if (row.lifeline_used) {
-        if (row.lifeline_question_id === questionId && row.lifeline_eliminated_json) {
-          try {
-            const eliminated = JSON.parse(row.lifeline_eliminated_json) as number[];
-            return res.json({ ok: true, questionId, eliminatedIndices: eliminated, alreadyUsed: true });
-          } catch {
-            // fall through to conflict below
-          }
-        }
-        return res.status(409).json({ error: 'ใช้ตัวช่วย 50/50 ในชุดนี้ไปแล้ว' });
-      }
-      const answers = parseDrawAnswers(row);
-      if (answers[questionId]) {
-        return res.status(409).json({ error: 'ตอบข้อนี้ไปแล้ว ใช้ตัวช่วยไม่ได้' });
-      }
-      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-      if (!q || !q.active || q.qcStatus === 'REJECTED') {
-        return res.status(404).json({ error: 'ไม่พบข้อนี้ในคลังข้อสอบ' });
-      }
-      const wrong = [0, 1, 2, 3].filter((i) => i !== q.correctIndex);
-      for (let i = wrong.length - 1; i > 0; i -= 1) {
-        const j = crypto.randomInt(0, i + 1);
-        [wrong[i], wrong[j]] = [wrong[j], wrong[i]];
-      }
-      const eliminatedIndices = wrong.slice(0, 2).sort((a, b) => a - b);
-      db.prepare(
-        `UPDATE learning_draw_sessions
-         SET lifeline_used = 1, lifeline_question_id = ?, lifeline_eliminated_json = ?
-         WHERE id = ? AND lifeline_used = 0`
-      ).run(questionId, JSON.stringify(eliminatedIndices), row.id);
-      return res.json({ ok: true, questionId, eliminatedIndices, alreadyUsed: false });
-    }
-  );
-
-  /* ==========================================================================
    * STUDENT: GET /api/learning-suite/me
    * ========================================================================== */
   router.get('/learning-suite/me', requireVerifiedUser, async (req: SuiteReq, res: Response) => {
@@ -1109,22 +937,10 @@ export function createLearningSuiteRouter(
 
     const studentGrade = resolveStudentEffectiveGrade(db, user);
     const assignments: StudentAssignmentView[] = [];
-    const adminSeesAllAssignments =
-      user.role === 'SUPER_ADMIN' ||
-      (user.role === 'ADMIN' &&
-        (await checkAdminPermissionAsync(db, user, 'canManageHomework')).allowed);
     for (const row of assignmentRows) {
       const a = rowToAssignment(row);
       const access = checkStudentAssignmentAccess(a, user, studentGrade);
       if (!access.allowed) continue;
-      if (
-        user.role === 'ADMIN' &&
-        !adminSeesAllAssignments &&
-        a.targetStudentIds.length > 0 &&
-        !a.targetStudentIds.includes(user.id)
-      ) {
-        continue;
-      }
       assignments.push({
         ...a,
         submission: subMap.get(a.id) ?? null,
@@ -1208,7 +1024,7 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกความคืบหน้าการ์ดสูตรไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกความคืบหน้าการ์ดสูตรไม่สำเร็จ',
         });
       }
 
@@ -1281,7 +1097,7 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกผลคิดเลขเร็วไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกผลคิดเลขเร็วไม่สำเร็จ',
         });
       }
 
@@ -1369,7 +1185,7 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกผลติวซ่อมข้อผิดไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกผลติวซ่อมข้อผิดไม่สำเร็จ',
         });
       }
 
@@ -1465,7 +1281,7 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกผลห้องทดลองวิทยาศาสตร์ไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกผลห้องทดลองวิทยาศาสตร์ไม่สำเร็จ',
         });
       }
 
@@ -1508,27 +1324,24 @@ export function createLearningSuiteRouter(
       const body = (req.body ?? {}) as {
         stageId?: unknown;
         drawSessionId?: unknown;
-        // Legacy score/total are accepted in the payload shape but ignored:
-        // the score is computed from first answers recorded server-side.
-        score?: unknown;
-        total?: unknown;
       };
       const stageId = typeof body.stageId === 'string' ? body.stageId.trim() : '';
       if (!stageId || !allowedExtraStageSet.has(stageId)) {
         return res.status(400).json({ error: 'รหัสด่าน Fun Lab ไม่ถูกต้อง' });
       }
-      const session = loadDrawSession(body.drawSessionId, user.id, {
-        kind: 'extra_lab',
-        contextKey: stageId,
-      });
-      if (!session.ok) {
-        return res.status(session.status).json({ error: session.error });
+      const drawSessionId = typeof body.drawSessionId === 'string' ? body.drawSessionId.trim() : '';
+      const session = loadDrawSession(drawSessionId, user.id, 'extra_lab', stageId);
+      if (!session || session.questionIds.length === 0) {
+        return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
-      const { score, total } = computeDrawScore(session);
-      if (total < 1) {
-        return res.status(400).json({ error: 'ชุดข้อสอบนี้ไม่มีข้อสอบ กรุณาเริ่มชุดใหม่' });
-      }
-      if (session.row.completed_at) {
+
+      const total = session.questionIds.length;
+      const score = session.questionIds.reduce((acc, qid) => {
+        const entry = session.answers[qid];
+        return acc + (entry?.locked && entry.isCorrect ? 1 : 0);
+      }, 0);
+
+      if (session.savedAt) {
         const current = getUserSuiteProgress(db, user.id);
         return res.json({
           ok: true,
@@ -1556,7 +1369,10 @@ export function createLearningSuiteRouter(
             [stageId]: merged,
           },
         });
-        markDrawSessionCompleted(session.row.id);
+        db.prepare('UPDATE learning_suite_draw_sessions SET saved_at = ? WHERE id = ?').run(
+          nowIso,
+          session.id
+        );
         db.exec('COMMIT');
         return res.json({
           ok: true,
@@ -1571,7 +1387,7 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกดาว Fun Lab ไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกดาว Fun Lab ไม่สำเร็จ',
         });
       }
     }
@@ -1701,7 +1517,7 @@ export function createLearningSuiteRouter(
           `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
                   hint, explanation, illustration_type, illustration_data_json
            FROM protected_questions
-           WHERE active = 1 AND qc_status != 'REJECTED' AND subject = ?`
+           WHERE active = 1 AND subject = ?`
         )
         .all(spec.subject) as RawProtectedRow[];
 
@@ -1729,7 +1545,14 @@ export function createLearningSuiteRouter(
       }
 
       // Record globally so subsequent draws & exams rotate fresh unseen questions
-      recordStudentSeenQuestions(db, user.id, picked.map((r) => r.id));
+      const pickedIds = picked.map((r) => r.id);
+      recordStudentSeenQuestions(db, user.id, pickedIds);
+      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
+        user.id,
+        'extra_lab',
+        stageId,
+        pickedIds
+      );
 
       const questions = picked.map((r) => {
         const choices = (JSON.parse(r.choices_json) as string[]).slice(0, 4);
@@ -1752,8 +1575,6 @@ export function createLearningSuiteRouter(
           illustration_type: (r.illustration_type || 'none') as IllustrationType,
           illustration_data: illData ?? undefined,
         });
-        // No correctIndex/explanation before answering: the key is revealed
-        // by POST /draw-sessions/:id/check after the first answer is stored.
         return {
           id: r.id,
           subject: r.subject,
@@ -1768,16 +1589,10 @@ export function createLearningSuiteRouter(
         };
       });
 
-      const drawSession = createDrawSession(
-        user.id,
-        'extra_lab',
-        stageId,
-        picked.map((r) => r.id)
-      );
       return res.json({
         ok: true,
-        drawSessionId: drawSession.id,
-        drawSessionExpiresAt: drawSession.expiresAt,
+        drawSessionId,
+        drawSessionExpiresAt,
         stageId,
         poolTotal: pool.length,
         unseenRemaining: Math.max(0, unseenCount - picked.filter((p) => !exposureMap.has(p.id)).length),
@@ -1824,7 +1639,7 @@ export function createLearningSuiteRouter(
           `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
                   hint, explanation, illustration_type, illustration_data_json, source_tag
            FROM protected_questions
-           WHERE active = 1 AND qc_status != 'REJECTED' AND subject IN (${placeholders})`
+           WHERE active = 1 AND subject IN (${placeholders})`
         )
         .all(...subjectList) as Array<RawProtectedRow & { source_tag: string | null }>;
 
@@ -1885,7 +1700,14 @@ export function createLearningSuiteRouter(
         return res.status(404).json({ error: 'ยังไม่พบข้อสอบในชุดวันนี้' });
       }
 
-      recordStudentSeenQuestions(db, user.id, selectedRows.map((r) => r.id));
+      const selectedIds = selectedRows.map((r) => r.id);
+      recordStudentSeenQuestions(db, user.id, selectedIds);
+      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
+        user.id,
+        'sprint30',
+        String(spec.day),
+        selectedIds
+      );
 
       const questions = selectedRows.map((r) => {
         const choices = (JSON.parse(r.choices_json) as string[]).slice(0, 4);
@@ -1908,7 +1730,6 @@ export function createLearningSuiteRouter(
           illustration_type: (r.illustration_type || 'none') as IllustrationType,
           illustration_data: illData ?? undefined,
         });
-        // No correctIndex/explanation before answering (see extra-labs draw).
         return {
           id: r.id,
           subject: r.subject,
@@ -1925,16 +1746,10 @@ export function createLearningSuiteRouter(
         };
       });
 
-      const drawSession = createDrawSession(
-        user.id,
-        'sprint30',
-        String(spec.day),
-        selectedRows.map((r) => r.id)
-      );
       return res.json({
         ok: true,
-        drawSessionId: drawSession.id,
-        drawSessionExpiresAt: drawSession.expiresAt,
+        drawSessionId,
+        drawSessionExpiresAt,
         day: spec.day,
         poolTotal,
         unseenRemaining: Math.max(0, unseenTotal - selectedRows.filter((r) => !exposureMap.has(r.id)).length),
@@ -1952,9 +1767,6 @@ export function createLearningSuiteRouter(
       const body = (req.body ?? {}) as {
         day?: unknown;
         drawSessionId?: unknown;
-        // Legacy score/total are ignored; score comes from recorded answers.
-        score?: unknown;
-        total?: unknown;
         elapsedSec?: unknown;
         trapsSpotted?: unknown;
       };
@@ -1962,36 +1774,36 @@ export function createLearningSuiteRouter(
       if (!spec) {
         return res.status(400).json({ error: 'หมายเลขวันที่ภารกิจ 30 วันไม่ถูกต้อง' });
       }
-      const session = loadDrawSession(body.drawSessionId, user.id, {
-        kind: 'sprint30',
-        contextKey: String(spec.day),
-      });
-      if (!session.ok) {
-        return res.status(session.status).json({ error: session.error });
+      const drawSessionId = typeof body.drawSessionId === 'string' ? body.drawSessionId.trim() : '';
+      const session = loadDrawSession(drawSessionId, user.id, 'sprint30', String(spec.day));
+      if (!session || session.questionIds.length === 0) {
+        return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
-      const { score, total } = computeDrawScore(session);
-      if (total < 1) {
-        return res.status(400).json({ error: 'ชุดข้อสอบนี้ไม่มีข้อสอบ กรุณาเริ่มชุดใหม่' });
-      }
+      const total = session.questionIds.length;
+      const score = session.questionIds.reduce((acc, qid) => {
+        const entry = session.answers[qid];
+        return acc + (entry?.locked && entry.isCorrect ? 1 : 0);
+      }, 0);
       const elapsedSec = Math.max(1, Math.min(3600, Math.round(Number(body.elapsedSec) || 60)));
       const trapsSpotted = Math.max(0, Math.min(30, Math.round(Number(body.trapsSpotted) || 0)));
-      if (session.row.completed_at) {
+      const key = String(spec.day);
+
+      if (session.savedAt) {
         const current = getUserSuiteProgress(db, user.id);
         return res.json({
           ok: true,
           score,
           total,
           alreadySaved: true,
-          record: current.sprint30Records[String(spec.day)] ?? null,
+          record: current.sprint30Records[key],
           records: current.sprint30Records,
         });
       }
-      const nowIso = new Date().toISOString();
 
+      const nowIso = new Date().toISOString();
       try {
         db.exec('BEGIN IMMEDIATE');
         const current = getUserSuiteProgress(db, user.id);
-        const key = String(spec.day);
         const merged = mergeSprint30Record(
           current.sprint30Records[key],
           spec.day,
@@ -2008,7 +1820,10 @@ export function createLearningSuiteRouter(
             [key]: merged,
           },
         });
-        markDrawSessionCompleted(session.row.id);
+        db.prepare('UPDATE learning_suite_draw_sessions SET saved_at = ? WHERE id = ?').run(
+          nowIso,
+          session.id
+        );
         db.exec('COMMIT');
         return res.json({
           ok: true,
@@ -2024,9 +1839,119 @@ export function createLearningSuiteRouter(
           // ignore
         }
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกผลภารกิจ 30 วันไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกผลภารกิจ 30 วันไม่สำเร็จ',
         });
       }
+    }
+  );
+
+  /* ==========================================================================
+   * STUDENT: Server-issued Draw Session Check & 50/50 Lifeline
+   * POST /api/learning-suite/draw-sessions/:drawSessionId/check
+   * POST /api/learning-suite/draw-sessions/:drawSessionId/lifeline
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/draw-sessions/:drawSessionId/check',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const drawSessionId = (req.params.drawSessionId || '').trim();
+      const session = loadDrawSession(drawSessionId, user.id);
+      if (!session) {
+        return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
+      }
+      const body = (req.body ?? {}) as { questionId?: unknown; selectedIndex?: unknown };
+      const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+      const selectedIndex = Number(body.selectedIndex);
+      if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
+        return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
+      }
+      if (!session.questionIds.includes(questionId)) {
+        return res.status(400).json({ error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' });
+      }
+      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
+      if (!q || !q.active) {
+        return res.status(404).json({ error: 'ไม่พบข้อสอบนี้ในคลัง' });
+      }
+
+      const existing = session.answers[questionId];
+      if (existing?.locked) {
+        return res.json({
+          ok: true,
+          questionId,
+          selectedIndex: existing.selectedIndex,
+          isCorrect: existing.isCorrect,
+          correctIndex: q.correctIndex,
+          explanation: q.explanation || '',
+          alreadyAnswered: true,
+        });
+      }
+
+      const isCorrect = selectedIndex === q.correctIndex;
+      const nowIso = new Date().toISOString();
+      session.answers[questionId] = {
+        selectedIndex,
+        isCorrect,
+        attempts: 1,
+        eliminatedChoices: isCorrect ? [] : [selectedIndex],
+        locked: true,
+        answeredAt: nowIso,
+      };
+      saveDrawSessionAnswers(session.id, session.answers);
+      if (!isCorrect) {
+        recordWrongEvidence(user.id, [questionId]);
+      }
+
+      return res.json({
+        ok: true,
+        questionId,
+        selectedIndex,
+        isCorrect,
+        correctIndex: q.correctIndex,
+        explanation: q.explanation || '',
+      });
+    }
+  );
+
+  router.post(
+    '/learning-suite/draw-sessions/:drawSessionId/lifeline',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const drawSessionId = (req.params.drawSessionId || '').trim();
+      const session = loadDrawSession(drawSessionId, user.id);
+      if (!session) {
+        return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
+      }
+      const body = (req.body ?? {}) as { questionId?: unknown };
+      const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+      if (!questionId || !session.questionIds.includes(questionId)) {
+        return res.status(400).json({ error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' });
+      }
+      if (session.lifelineUsedQuestionId) {
+        return res.status(409).json({ error: 'ใช้ตัวช่วย 50/50 ในรอบนี้ไปแล้ว' });
+      }
+      if (session.answers[questionId]?.locked) {
+        return res.status(409).json({ error: 'ตอบข้อนี้ไปแล้ว ไม่สามารถใช้ตัวช่วยได้' });
+      }
+      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
+      if (!q || !q.active) {
+        return res.status(404).json({ error: 'ไม่พบข้อสอบนี้ในคลัง' });
+      }
+      const wrongIndices = secureShuffle([0, 1, 2, 3].filter((idx) => idx !== q.correctIndex))
+        .slice(0, 2)
+        .sort((a, b) => a - b);
+      db.prepare(
+        'UPDATE learning_suite_draw_sessions SET lifeline_used_question_id = ? WHERE id = ?'
+      ).run(questionId, session.id);
+
+      return res.json({
+        ok: true,
+        questionId,
+        eliminatedIndices: wrongIndices,
+      });
     }
   );
 
@@ -2034,6 +1959,8 @@ export function createLearningSuiteRouter(
    * STUDENT: POST /api/learning-suite/mistake-fixer/hydrate
    * Hydrates real wrong-book question IDs from protected_questions so Smart
    * Mistake Fixer drills actual missed questions instead of repeating fallbacks.
+   * For STUDENT role, requires server-side wrong-answer evidence (exposure alone
+   * must never unlock answer keys).
    * ========================================================================== */
   router.post(
     '/learning-suite/mistake-fixer/hydrate',
@@ -2062,68 +1989,9 @@ export function createLearningSuiteRouter(
         return res.json({ ok: true, items: [] });
       }
 
-      // STUDENT: exposure alone is not enough anymore (that made hydrate an
-      // answer oracle for any drawn question). Require server-side evidence
-      // of a wrong first answer: a learning draw session answer, or a secure
-      // exam attempt answered incorrectly.
-      const wrongEvidenceIds = (): Set<string> => {
-        const evidence = new Set<string>();
-        const drawRows = db
-          .prepare(
-            `SELECT answers_json FROM learning_draw_sessions
-             WHERE user_id = ? ORDER BY created_at DESC LIMIT 500`
-          )
-          .all(user.id) as Array<{ answers_json: string }>;
-        for (const r of drawRows) {
-          try {
-            const parsed = JSON.parse(r.answers_json) as Record<
-              string,
-              { selectedIndex?: unknown; isCorrect?: unknown }
-            >;
-            for (const [qid, rec] of Object.entries(parsed)) {
-              if (rec && rec.isCorrect === false && typeof rec.selectedIndex === 'number') {
-                evidence.add(qid);
-              }
-            }
-          } catch {
-            // ignore malformed rows
-          }
-        }
-        const examRows = db
-          .prepare(
-            `SELECT attempts_json FROM secure_exam_sessions
-             WHERE owner_user_id = ? ORDER BY updated_at DESC LIMIT 200`
-          )
-          .all(user.id) as Array<{ attempts_json: string }>;
-        for (const r of examRows) {
-          try {
-            const parsed = JSON.parse(r.attempts_json) as Record<
-              string,
-              {
-                questionId?: unknown;
-                selectedIndex?: unknown;
-                isCorrect?: unknown;
-                firstAttempt?: { selectedIndex?: unknown; isCorrect?: unknown } | null;
-              }
-            >;
-            for (const [key, att] of Object.entries(parsed)) {
-              if (!att || typeof att !== 'object') continue;
-              const qid = typeof att.questionId === 'string' ? att.questionId : key;
-              const first = att.firstAttempt;
-              const wrongFirst =
-                first && first.isCorrect === false && typeof first.selectedIndex === 'number';
-              const wrongAttempt =
-                att.isCorrect === false && typeof att.selectedIndex === 'number';
-              if (wrongFirst || wrongAttempt) evidence.add(qid);
-            }
-          } catch {
-            // ignore malformed rows
-          }
-        }
-        return evidence;
-      };
-      const evidenceIds = user.role === 'STUDENT' ? wrongEvidenceIds() : null;
-      const allowedIds = evidenceIds ? ids.filter((id) => evidenceIds.has(id)) : ids;
+      const wrongEvidenceIds =
+        user.role === 'STUDENT' ? getWrongEvidenceSet(user.id, currentProgress) : null;
+      const allowedIds = wrongEvidenceIds ? ids.filter((id) => wrongEvidenceIds.has(id)) : ids;
       if (allowedIds.length === 0) {
         return res.json({ ok: true, items: [] });
       }
@@ -2222,6 +2090,8 @@ export function createLearningSuiteRouter(
         gradeLevel: GradeLevel;
         questionText: string;
         choices: string[];
+        illustrationType?: IllustrationType;
+        illustrationData?: Record<string, unknown>;
       }> = [];
       const seenInBatch = new Set<string>();
 
@@ -2231,7 +2101,7 @@ export function createLearningSuiteRouter(
         let sql = `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
                           hint, explanation, illustration_type, illustration_data_json
                    FROM protected_questions
-                   WHERE active = 1 AND grade_level = ? AND qc_status != 'REJECTED'`;
+                   WHERE active = 1 AND grade_level = ?`;
         if (subject !== 'all') {
           sql += ' AND subject = ?';
           params.push(subject);
@@ -2255,14 +2125,38 @@ export function createLearningSuiteRouter(
         for (const q of ordered) {
           if (picked.length >= target) break;
           seenInBatch.add(q.id);
-          const choices = JSON.parse(q.choices_json) as string[];
+          const choices = (JSON.parse(q.choices_json) as string[]).slice(0, 4);
+          let parsedIllData: Record<string, unknown> | undefined;
+          if (q.illustration_data_json) {
+            try {
+              const rawIll = JSON.parse(q.illustration_data_json);
+              if (rawIll && typeof rawIll === 'object') {
+                parsedIllData = rawIll as Record<string, unknown>;
+              }
+            } catch {
+              parsedIllData = undefined;
+            }
+          }
+          const enriched = withMathScienceIllustration({
+            id: q.id,
+            subject: q.subject as SubjectKey,
+            topic: q.topic || '',
+            subtopic: q.subtopic || '',
+            question: q.question_text,
+            choices,
+            correctIndex: q.correct_index,
+            illustration_type: (q.illustration_type || 'none') as IllustrationType,
+            illustration_data: parsedIllData,
+          });
           picked.push({
             id: q.id,
             subject: q.subject,
             topic: q.topic || assignment.topic || '',
             gradeLevel: effectiveQuestionGrade,
             questionText: q.question_text,
-            choices: choices.slice(0, 4),
+            choices,
+            illustrationType: (enriched.illustration_type || 'none') as IllustrationType,
+            illustrationData: enriched.illustration_data as Record<string, unknown> | undefined,
           });
         }
       };
@@ -2281,19 +2175,19 @@ export function createLearningSuiteRouter(
         });
       }
 
-      clearAssignmentAttemptsForUser(user.id, assignmentId);
-      recordStudentSeenQuestions(db, user.id, picked.map((q) => q.id));
-      const drawSession = createDrawSession(
+      const pickedIds = picked.map((q) => q.id);
+      recordStudentSeenQuestions(db, user.id, pickedIds);
+      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
         user.id,
         'assignment',
         assignmentId,
-        picked.map((q) => q.id)
+        pickedIds
       );
       return res.json({
         ok: true,
+        drawSessionId,
+        drawSessionExpiresAt,
         assignmentId,
-        drawSessionId: drawSession.id,
-        drawSessionExpiresAt: drawSession.expiresAt,
         targetQuestions: target,
         targetGradeLevel: assignment.targetGradeLevel,
         effectiveGradeLevel: effectiveQuestionGrade,
@@ -2306,6 +2200,7 @@ export function createLearningSuiteRouter(
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/check
+   * Requires a server-issued drawSessionId (no foreign question oracle).
    * Supports up to assignment.maxAttemptsPerQuestion (default 2) chances per question.
    * On wrong attempt 1, withholds correctIndex & explanation and returns a hint
    * so the student gets a fair second chance without answer leakage.
@@ -2325,11 +2220,20 @@ export function createLearningSuiteRouter(
         questionId?: unknown;
         selectedIndex?: unknown;
       };
+      const drawSessionId = typeof body.drawSessionId === 'string' ? body.drawSessionId.trim() : '';
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
       const selectedIndex = Number(body.selectedIndex);
       if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
         return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
       }
+      const session = loadDrawSession(drawSessionId, user.id, 'assignment', assignmentId);
+      if (!session) {
+        return res.status(400).json({ error: 'ไม่พบชุดการบ้านที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
+      }
+      if (!session.questionIds.includes(questionId)) {
+        return res.status(400).json({ error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดการบ้านที่ระบบสุ่มให้' });
+      }
+
       const tdb = await turso();
       const row = (
         await tdb.execute({
@@ -2344,52 +2248,21 @@ export function createLearningSuiteRouter(
       if (!access.allowed) {
         return res.status(403).json({ error: access.error });
       }
-      // The question must belong to the set issued to this user for this
-      // assignment; subject matching alone was an answer oracle.
-      const session = loadDrawSession(body.drawSessionId, user.id, {
-        kind: 'assignment',
-        contextKey: assignmentId,
-      });
-      if (!session.ok) {
-        return res.status(session.status).json({ error: session.error });
-      }
-      if (session.row.completed_at) {
-        return res.status(409).json({ error: 'การบ้านชุดนี้ส่งไปแล้ว' });
-      }
-      if (!session.questionIds.includes(questionId)) {
-        return res.status(400).json({ error: 'ข้อนี้ไม่ได้อยู่ในชุดการบ้านที่เซิร์ฟเวอร์ออกให้' });
-      }
       const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-      const requiredGrade: GradeLevel | null =
-        assignment.targetGradeLevel !== 'ALL'
-          ? assignment.targetGradeLevel
-          : user.role === 'STUDENT'
-            ? studentGrade
-            : null;
-      if (
-        !q ||
-        !q.active ||
-        q.qcStatus === 'REJECTED' ||
-        (assignment.subject !== 'all' && q.subject !== assignment.subject) ||
-        (requiredGrade && q.gradeLevel !== requiredGrade)
-      ) {
+      if (!q || !q.active) {
         return res.status(404).json({ error: 'ไม่พบข้อนี้ในชุดการบ้าน' });
       }
 
-      const nowMs = Date.now();
-      pruneHomeworkAttempts(nowMs);
       const maxAttempts = assignment.maxAttemptsPerQuestion;
-      const attemptKey = `${user.id}:${assignmentId}:${questionId}`;
-      const existing = homeworkCheckAttempts.get(attemptKey);
+      const existing = session.answers[questionId];
       const isCorrect = selectedIndex === q.correctIndex;
 
       if (existing?.locked) {
-        const recorded = session.answers[questionId];
         return res.json({
           ok: true,
           questionId,
-          selectedIndex: recorded?.selectedIndex ?? selectedIndex,
-          isCorrect: recorded?.isCorrect ?? isCorrect,
+          selectedIndex: existing.selectedIndex,
+          isCorrect: existing.isCorrect,
           attemptNumber: existing.attempts,
           maxAttempts,
           attemptsRemaining: 0,
@@ -2406,19 +2279,25 @@ export function createLearningSuiteRouter(
         });
       }
 
+      const nowIso = new Date().toISOString();
       const nextAttempt = (existing?.attempts ?? 0) + 1;
       const nextEliminated = isCorrect
         ? existing?.eliminatedChoices ?? []
         : Array.from(new Set([...(existing?.eliminatedChoices ?? []), selectedIndex]));
 
       if (isCorrect || nextAttempt >= maxAttempts) {
-        homeworkCheckAttempts.set(attemptKey, {
+        session.answers[questionId] = {
+          selectedIndex,
+          isCorrect,
           attempts: nextAttempt,
           eliminatedChoices: nextEliminated,
           locked: true,
-          updatedAt: nowMs,
-        });
-        recordFinalDrawAnswer(session, questionId, selectedIndex, isCorrect);
+          answeredAt: nowIso,
+        };
+        saveDrawSessionAnswers(session.id, session.answers);
+        if (!isCorrect) {
+          recordWrongEvidence(user.id, [questionId]);
+        }
         return res.json({
           ok: true,
           questionId,
@@ -2433,16 +2312,18 @@ export function createLearningSuiteRouter(
         });
       }
 
-      homeworkCheckAttempts.set(attemptKey, {
+      session.answers[questionId] = {
+        selectedIndex,
+        isCorrect: false,
         attempts: nextAttempt,
         eliminatedChoices: nextEliminated,
         locked: false,
-        updatedAt: nowMs,
-      });
+        answeredAt: nowIso,
+      };
+      saveDrawSessionAnswers(session.id, session.answers);
       return res.json({
         ok: true,
         questionId,
-        selectedIndex,
         isCorrect: false,
         attemptNumber: nextAttempt,
         maxAttempts,
@@ -2455,8 +2336,9 @@ export function createLearningSuiteRouter(
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/submit
-   * The server grades the submitted answers against the protected bank;
-   * client-supplied score/totalQuestions are never trusted.
+   * Requires a server-issued drawSessionId. Grades strictly over issued questions
+   * using locked first-final answers from /check whenever present so post-reveal
+   * tampering cannot alter scores.
    * ========================================================================== */
   router.post(
     '/learning-suite/assignments/:id/submit',
@@ -2467,6 +2349,13 @@ export function createLearningSuiteRouter(
       const assignmentId = (req.params.id || '').trim();
       if (!VALID_ID_REGEX.test(assignmentId)) {
         return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });
+      }
+
+      const body = (req.body ?? {}) as { drawSessionId?: unknown; answers?: unknown };
+      const drawSessionId = typeof body.drawSessionId === 'string' ? body.drawSessionId.trim() : '';
+      const session = loadDrawSession(drawSessionId, user.id, 'assignment', assignmentId);
+      if (!session || session.questionIds.length === 0) {
+        return res.status(400).json({ error: 'ไม่พบชุดการบ้านที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
 
       const tdb = await turso();
@@ -2487,55 +2376,83 @@ export function createLearningSuiteRouter(
         return res.status(403).json({ error: access.error });
       }
 
-      const body = (req.body ?? {}) as { drawSessionId?: unknown; answers?: unknown };
-      const session = loadDrawSession(body.drawSessionId, user.id, {
-        kind: 'assignment',
-        contextKey: assignmentId,
-      });
-      if (!session.ok) {
-        return res.status(session.status).json({ error: session.error });
-      }
-      const rawAnswers = body.answers === undefined ? [] : body.answers;
-      if (!Array.isArray(rawAnswers) || rawAnswers.length > 50) {
-        return res.status(400).json({ error: 'รูปแบบคำตอบรายข้อไม่ถูกต้อง' });
+      if (!Array.isArray(body.answers) || body.answers.length === 0 || body.answers.length > 50) {
+        return res.status(400).json({ error: 'กรุณาส่งคำตอบรายข้อให้ครบก่อนส่งการบ้าน' });
       }
       const issuedSet = new Set(session.questionIds);
-      const submitted = new Map<string, number>();
-      for (const item of rawAnswers as Array<{ questionId?: unknown; selectedIndex?: unknown }>) {
+      const answerByQuestion = new Map<string, number>();
+      for (const item of body.answers as Array<{ questionId?: unknown; selectedIndex?: unknown }>) {
         const qid = typeof item?.questionId === 'string' ? item.questionId.trim() : '';
         const sel = Number(item?.selectedIndex);
         if (!qid || !Number.isInteger(sel) || sel < 0 || sel > 3) {
           return res.status(400).json({ error: 'รูปแบบคำตอบรายข้อไม่ถูกต้อง' });
         }
         if (!issuedSet.has(qid)) {
-          return res
-            .status(400)
-            .json({ error: 'มีข้อที่ไม่ได้อยู่ในชุดการบ้านที่เซิร์ฟเวอร์ออกให้' });
+          return res.status(400).json({ error: 'มีข้อสอบที่ไม่ได้อยู่ในชุดการบ้านที่ระบบสุ่มให้' });
         }
-        if (!submitted.has(qid)) submitted.set(qid, sel);
+        if (!answerByQuestion.has(qid)) answerByQuestion.set(qid, sel);
       }
-      // Record answers that were never checked. Questions already checked
-      // keep their recorded final answer (correct or last attempt), so
-      // seeing the explanation cannot be used to change the graded answer.
-      // A wrong first attempt with a retry left is not recorded by check,
-      // so the submitted (second-attempt) answer is what gets graded.
-      for (const [qid, sel] of submitted) {
-        if (!session.answers[qid]) {
-          recordFirstDrawAnswer(session, qid, sel);
+      const bank = getProtectedQuestionsByIds(db, session.questionIds);
+      let score = 0;
+      let totalQuestions = 0;
+      const missedQuestionIds: string[] = [];
+      for (const qid of session.questionIds) {
+        const q = bank.get(qid);
+        if (!q || !q.active) continue;
+        totalQuestions += 1;
+        const lockedEntry = session.answers[qid]?.locked ? session.answers[qid] : null;
+        const effectiveSel = lockedEntry ? lockedEntry.selectedIndex : answerByQuestion.get(qid);
+        if (effectiveSel !== undefined && effectiveSel === q.correctIndex) {
+          score += 1;
+        } else {
+          missedQuestionIds.push(qid);
         }
       }
-      const { score, total: totalQuestions } = computeDrawScore(session);
       if (totalQuestions === 0) {
-        return res.status(400).json({ error: 'ชุดการบ้านนี้ไม่มีข้อสอบ กรุณาเริ่มชุดใหม่' });
+        return res.status(400).json({ error: 'ไม่พบข้อสอบที่ตรวจได้ในคำตอบที่ส่งมา' });
       }
-      clearAssignmentAttemptsForUser(user.id, assignmentId);
+      const nowIso = new Date().toISOString();
+      db.prepare('UPDATE learning_suite_draw_sessions SET saved_at = ? WHERE id = ?').run(
+        nowIso,
+        session.id
+      );
+      if (missedQuestionIds.length > 0) {
+        recordWrongEvidence(user.id, missedQuestionIds);
+      }
       const accuracyPct = Math.round((score / totalQuestions) * 1000) / 10;
-      const passed = accuracyPct >= assignment.targetMinAccuracyPct;
+      const passed =
+        totalQuestions >= assignment.targetQuestions &&
+        accuracyPct >= assignment.targetMinAccuracyPct;
       const dueMs = parseAssignmentDueMs(assignment.dueAt);
       const late = dueMs !== null && Date.now() > dueMs;
 
-      const nowIso = new Date().toISOString();
       let coinsAwarded = 0;
+
+      // Auto-feed any missed homework questions into Smart Mistake Fixer (2x)
+      if (missedQuestionIds.length > 0) {
+        try {
+          const currentSuite = getUserSuiteProgress(db, user.id);
+          const nextMistakeProgress = { ...currentSuite.mistakeProgress };
+          const nextGraduated = new Set(currentSuite.graduatedMistakeIds);
+          for (const mqid of missedQuestionIds) {
+            nextGraduated.delete(mqid);
+            const prevRec = nextMistakeProgress[mqid];
+            nextMistakeProgress[mqid] = {
+              consecutiveCorrect: 0,
+              totalAttempts: (prevRec?.totalAttempts ?? 0) + 1,
+              graduated: false,
+              lastPracticedAt: nowIso,
+            };
+          }
+          saveUserSuiteProgress(db, {
+            ...currentSuite,
+            mistakeProgress: nextMistakeProgress,
+            graduatedMistakeIds: Array.from(nextGraduated),
+          });
+        } catch {
+          // non-fatal: homework grading still succeeds
+        }
+      }
 
       try {
         const prevSub = (
@@ -2606,11 +2523,10 @@ export function createLearningSuiteRouter(
         }
       } catch (err) {
         return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกการส่งการบ้านไม่สำเร็จ'),
+          error: err instanceof Error ? err.message : 'บันทึกการส่งการบ้านไม่สำเร็จ',
         });
       }
 
-      markDrawSessionCompleted(session.row.id);
       return res.json({
         ok: true,
         score,
@@ -2619,6 +2535,7 @@ export function createLearningSuiteRouter(
         passed,
         late,
         coinsAwarded,
+        missedAddedToFixer: missedQuestionIds.length,
       });
     }
   );
@@ -2626,7 +2543,11 @@ export function createLearningSuiteRouter(
   /* ==========================================================================
    * ADMIN: GET /api/admin/assignments
    * ========================================================================== */
-  router.get('/admin/assignments', requireVerifiedUser, requireAdmin, requirePerm('canManageHomework'), async (_req: SuiteReq, res: Response) => {
+  router.get('/admin/assignments', requireVerifiedUser, requireAdmin, async (req: SuiteReq, res: Response) => {
+    const hwPerm = await checkAdminPermissionAsync(db, req.verifiedPrincipal!, 'canManageHomework');
+    if (!hwPerm.allowed) {
+      return res.status(403).json({ error: hwPerm.error });
+    }
     const tdb = await turso();
     await ensureTodayAutoHomework(db, tdb);
     const rows = (
@@ -2773,12 +2694,14 @@ export function createLearningSuiteRouter(
     const assignments = rows.map((r) => {
       const a = rowToAssignment(r);
       const gradeFilteredPool =
-        a.targetGradeLevel === 'ALL'
-          ? activeStudents
-          : activeStudents.filter((st) => st.gradeLevel === a.targetGradeLevel);
+        a.targetGradeLevels && a.targetGradeLevels.length > 0
+          ? activeStudents.filter((st) => a.targetGradeLevels!.includes(st.gradeLevel))
+          : a.targetGradeLevel === 'ALL'
+            ? activeStudents
+            : activeStudents.filter((st) => st.gradeLevel === a.targetGradeLevel);
       const targetPool =
         a.targetStudentIds.length > 0
-          ? gradeFilteredPool.filter((st) => a.targetStudentIds.includes(st.id))
+          ? activeStudents.filter((st) => a.targetStudentIds.includes(st.id))
           : gradeFilteredPool;
       const submissions = subsByAssignment.get(a.id) ?? [];
       const submittedIdSet = new Set(submissions.map((s) => s.studentId));
@@ -2821,8 +2744,12 @@ export function createLearningSuiteRouter(
   router.get(
     '/admin/assignments/autopilot',
     requireVerifiedUser,
-    requireAdmin, requirePerm('canManageHomework'),
-    async (_req: SuiteReq, res: Response) => {
+    requireAdmin,
+    async (req: SuiteReq, res: Response) => {
+      const hwPerm = await checkAdminPermissionAsync(db, req.verifiedPrincipal!, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
       const config = getAutopilotConfig(db);
       const todayDateKey = getBangkokDateKey();
       const todayAssignmentId = `hw_auto_${todayDateKey}`;
@@ -2863,19 +2790,27 @@ export function createLearningSuiteRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    requirePerm('canManageHomework'),
     async (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
+      const hwPerm = await checkAdminPermissionAsync(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
 
       const body = (req.body ?? {}) as {
         enabled?: unknown;
+        targetGradeLevels?: unknown;
         targetQuestions?: unknown;
         targetMinAccuracyPct?: unknown;
         rewardCoins?: unknown;
-        targetGradeLevels?: unknown;
+        maxAttemptsPerQuestion?: unknown;
       };
       const current = getAutopilotConfig(db);
       const enabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
+      const targetGradeLevels =
+        body.targetGradeLevels !== undefined
+          ? normalizeTargetGradeLevels(body.targetGradeLevels)
+          : current.targetGradeLevels;
       const targetQuestions =
         body.targetQuestions !== undefined
           ? Math.max(5, Math.min(30, Math.round(Number(body.targetQuestions) || current.targetQuestions)))
@@ -2891,45 +2826,26 @@ export function createLearningSuiteRouter(
         body.rewardCoins !== undefined
           ? Math.max(10, Math.min(200, Math.round(Number(body.rewardCoins) || current.rewardCoins)))
           : current.rewardCoins;
-      const targetGradeLevels =
-        body.targetGradeLevels !== undefined
-          ? sanitizeTargetGradeLevels(body.targetGradeLevels)
-          : current.targetGradeLevels;
+      const maxAttemptsPerQuestion =
+        body.maxAttemptsPerQuestion !== undefined
+          ? normalizeMaxAttemptsPerQuestion(body.maxAttemptsPerQuestion)
+          : current.maxAttemptsPerQuestion;
       const nowIso = new Date().toISOString();
 
       db.prepare(
         `UPDATE autopilot_homework_config
-         SET enabled = ?, target_questions = ?, target_min_accuracy_pct = ?, reward_coins = ?, target_grade_levels_json = ?, updated_by = ?, updated_at = ?
+         SET enabled = ?, target_grade_levels_json = ?, target_questions = ?, target_min_accuracy_pct = ?, reward_coins = ?, max_attempts_per_question = ?, updated_by = ?, updated_at = ?
          WHERE id = 1`
       ).run(
         enabled ? 1 : 0,
+        JSON.stringify(targetGradeLevels),
         targetQuestions,
         targetMinAccuracyPct,
         rewardCoins,
-        JSON.stringify(targetGradeLevels),
+        maxAttemptsPerQuestion,
         admin.displayName || admin.id,
         nowIso
       );
-
-      // ชุดอัตโนมัติของวันนี้ที่สร้างไปแล้ว: ปรับผู้รับตามชั้นที่ตั้งใหม่ทันที
-      try {
-        const tdb = await turso();
-        const todayId = `hw_auto_${getBangkokDateKey()}`;
-        const ids =
-          targetGradeLevels.length > 0
-            ? await resolveStudentIdsByGrades(tdb, targetGradeLevels)
-            : [];
-        if (targetGradeLevels.length === 0 || ids.length > 0) {
-          await tdb.execute({
-            sql: `UPDATE daily_assignments
-                  SET target_student_ids_json = ?, target_grade_levels_json = ?, updated_at = ?
-                  WHERE id = ? AND created_by_uid = 'system_autopilot'`,
-            args: [JSON.stringify(ids), JSON.stringify(targetGradeLevels), nowIso, todayId],
-          });
-        }
-      } catch {
-        // ชุดวันนี้ยังไม่ถูกสร้าง ensureTodayAutoHomework จะคัดตามชั้นตอนสร้าง
-      }
 
       let todayGenerated = false;
       const todayDateKey = getBangkokDateKey();
@@ -2939,6 +2855,28 @@ export function createLearningSuiteRouter(
           const tdb = await turso();
           const gen = await ensureTodayAutoHomework(db, tdb);
           todayGenerated = gen.generated;
+          const targetStudentIds =
+            targetGradeLevels.length > 0
+              ? await resolveStudentIdsForGrades(db, tdb, targetGradeLevels)
+              : [];
+          const singleGrade: AssignmentGradeTarget =
+            targetGradeLevels.length === 1 ? targetGradeLevels[0] : 'ALL';
+          await tdb.execute({
+            sql: `UPDATE daily_assignments
+                  SET target_grade_level = ?, max_attempts_per_question = ?, target_questions = ?, target_min_accuracy_pct = ?, reward_coins = ?, target_student_ids_json = ?, target_grade_levels_json = ?, updated_at = ?
+                  WHERE id = ?`,
+            args: [
+              singleGrade,
+              maxAttemptsPerQuestion,
+              targetQuestions,
+              targetMinAccuracyPct,
+              rewardCoins,
+              JSON.stringify(targetStudentIds),
+              JSON.stringify(targetGradeLevels),
+              nowIso,
+              todayAssignmentId,
+            ],
+          });
         } catch {
           todayGenerated = false;
         }
@@ -2951,7 +2889,7 @@ export function createLearningSuiteRouter(
         targetId: 'autopilot_homework_config',
         status: 'SUCCESS',
         ipAddress: getClientIp(req),
-        detail: `Autopilot homework ${enabled ? 'ENABLED' : 'PAUSED'} (${targetQuestions}Q, >=${targetMinAccuracyPct}%, +${rewardCoins} coins)`,
+        detail: `Autopilot homework ${enabled ? 'ENABLED' : 'PAUSED'} (${targetQuestions}Q, grades=${targetGradeLevels.join(',') || 'ALL'}, attempts=${maxAttemptsPerQuestion}, >=${targetMinAccuracyPct}%, +${rewardCoins} coins)`,
       });
 
       const updatedConfig = getAutopilotConfig(db);
@@ -2981,21 +2919,24 @@ export function createLearningSuiteRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    requirePerm('canManageHomework'),
     async (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
+      const hwPerm = await checkAdminPermissionAsync(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
       const body = (req.body ?? {}) as {
         title?: unknown;
         subject?: unknown;
         topic?: unknown;
         targetGradeLevel?: unknown;
+        targetGradeLevels?: unknown;
         maxAttemptsPerQuestion?: unknown;
         targetQuestions?: unknown;
         targetMinAccuracyPct?: unknown;
         rewardCoins?: unknown;
         dueAt?: unknown;
         targetStudentIds?: unknown;
-        targetGradeLevels?: unknown;
         noteTh?: unknown;
       };
 
@@ -3018,7 +2959,13 @@ export function createLearningSuiteRouter(
       ) {
         return res.status(400).json({ error: 'ระดับชั้นเป้าหมายไม่ถูกต้อง (รองรับ ALL, P4, P5, P6)' });
       }
-      const targetGradeLevel = normalizeAssignmentGradeTarget(body.targetGradeLevel);
+      const targetGradeLevels = normalizeTargetGradeLevels(body.targetGradeLevels);
+      const targetGradeLevel: AssignmentGradeTarget =
+        body.targetGradeLevel !== undefined
+          ? normalizeAssignmentGradeTarget(body.targetGradeLevel)
+          : targetGradeLevels.length === 1
+            ? targetGradeLevels[0]
+            : 'ALL';
       const maxAttemptsPerQuestion = normalizeMaxAttemptsPerQuestion(body.maxAttemptsPerQuestion);
       const targetQuestions = Math.max(3, Math.min(30, Math.round(Number(body.targetQuestions) || 10)));
       const targetMinAccuracyPct = Math.max(
@@ -3038,35 +2985,29 @@ export function createLearningSuiteRouter(
       }
       const noteTh = sanitizeText(typeof body.noteTh === 'string' ? body.noteTh : '', 300).trim();
 
-      const targetStudentIds = Array.isArray(body.targetStudentIds)
-        ? Array.from(
-            new Set(
-              body.targetStudentIds
-                .filter((x): x is string => typeof x === 'string' && VALID_ID_REGEX.test(x.trim()))
-                .map((x) => x.trim())
-            )
-          ).slice(0, 100)
-        : [];
+      const tdb = await turso();
+      // When targetGradeLevels is non-empty, resolve recipients strictly server-side by student grade
+      // (ignoring any forged/stale client targetStudentIds).
+      const targetStudentIds =
+        targetGradeLevels.length > 0
+          ? await resolveStudentIdsForGrades(db, tdb, targetGradeLevels)
+          : Array.isArray(body.targetStudentIds)
+            ? Array.from(
+                new Set(
+                  body.targetStudentIds
+                    .filter((x): x is string => typeof x === 'string' && VALID_ID_REGEX.test(x.trim()))
+                    .map((x) => x.trim())
+                )
+              ).slice(0, 100)
+            : [];
 
-      const targetGradeLevels = sanitizeTargetGradeLevels(body.targetGradeLevels);
       const id = `hw_${crypto.randomUUID()}`;
       const nowIso = new Date().toISOString();
 
-      const tdb = await turso();
-      // แยกตามชั้น: เซิร์ฟเวอร์คัดรายชื่อตามชั้นจริง ไม่เชื่อรายชื่อจาก client
-      let resolvedTargetStudentIds = targetStudentIds;
-      if (targetGradeLevels.length > 0) {
-        resolvedTargetStudentIds = await resolveStudentIdsByGrades(tdb, targetGradeLevels);
-        if (resolvedTargetStudentIds.length === 0) {
-          return res.status(400).json({
-            error: `ไม่พบนักเรียนที่ใช้งานอยู่ในชั้น ${targetGradeLevels.map((g) => `ป.${g.slice(1)}`).join(', ')} จึงยังสั่งการบ้านแยกชั้นไม่ได้`,
-          });
-        }
-      }
       await tdb.execute({
         sql: `INSERT INTO daily_assignments
           (id, title, subject, topic, target_grade_level, max_attempts_per_question, target_questions, target_min_accuracy_pct, reward_coins, due_at, target_student_ids_json, target_grade_levels_json, note_th, active, created_by_uid, created_by_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`, 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
         args: [
           id,
           title,
@@ -3078,7 +3019,7 @@ export function createLearningSuiteRouter(
           targetMinAccuracyPct,
           rewardCoins,
           dueAt,
-          JSON.stringify(resolvedTargetStudentIds),
+          JSON.stringify(targetStudentIds),
           JSON.stringify(targetGradeLevels),
           noteTh,
           admin.id,
@@ -3095,7 +3036,7 @@ export function createLearningSuiteRouter(
         targetId: id,
         status: 'SUCCESS',
         ipAddress: getClientIp(req),
-        detail: `Created daily assignment "${title}" (${subject}, grade=${targetGradeLevel}, attempts=${maxAttemptsPerQuestion}, ${targetQuestions}Q, +${rewardCoins} coins)`,
+        detail: `Created daily assignment "${title}" (${subject}, grade=${targetGradeLevel}, grades=${targetGradeLevels.join(',') || 'ALL'}, attempts=${maxAttemptsPerQuestion}, ${targetQuestions}Q, +${rewardCoins} coins)`,
       });
 
       return res.status(201).json({
@@ -3106,13 +3047,13 @@ export function createLearningSuiteRouter(
           subject,
           topic,
           targetGradeLevel,
+          targetGradeLevels,
           maxAttemptsPerQuestion,
           targetQuestions,
           targetMinAccuracyPct,
           rewardCoins,
           dueAt,
-          targetStudentIds: resolvedTargetStudentIds,
-          targetGradeLevels,
+          targetStudentIds,
           noteTh,
           active: true,
           createdByUid: admin.id,
@@ -3131,9 +3072,12 @@ export function createLearningSuiteRouter(
     requireCsrfHeader,
     requireVerifiedUser,
     requireAdmin,
-    requirePerm('canManageHomework'),
     async (req: SuiteReq, res: Response) => {
       const admin = req.verifiedPrincipal!;
+      const hwPerm = await checkAdminPermissionAsync(db, admin, 'canManageHomework');
+      if (!hwPerm.allowed) {
+        return res.status(403).json({ error: hwPerm.error });
+      }
       const id = (req.params.id || '').trim();
       if (!VALID_ID_REGEX.test(id)) {
         return res.status(400).json({ error: 'รหัสการบ้านไม่ถูกต้อง' });

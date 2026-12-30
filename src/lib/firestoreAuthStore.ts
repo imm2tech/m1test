@@ -17,8 +17,6 @@ import {
   clearSessionToken,
   getSessionExpiresAt,
   getSessionToken,
-  hasActiveSession,
-  markCookieSessionActive,
   setSessionToken,
 } from './sessionToken';
 import {
@@ -75,17 +73,14 @@ let cachedStateVersion: number | null = null;
 const loginAttemptTimestamps: number[] = [];
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  // Cookie-first: the HttpOnly session cookie authenticates even
-  // after a reload (no token in JS storage any more). The in-memory
-  // Bearer token is sent additionally when this page load has one.
   const token = getSessionToken();
+  if (!token) throw new Error('Authentication required');
   const res = await fetch(path, {
     ...init,
-    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'SmartM1Client',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      Authorization: `Bearer ${token}`,
       ...(init.headers || {}),
     },
   });
@@ -103,7 +98,6 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 async function publicFetch<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
-    credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
     body: JSON.stringify(body),
   });
@@ -168,10 +162,7 @@ export async function resolveFirebaseUserProfile(): Promise<PersistentAuthResult
     body: '{}',
   });
   cachedCurrentUser = result.user ?? null;
-  if (result.user) {
-    markCookieSessionActive();
-    clearPendingSignupMeta();
-  }
+  if (result.user) clearPendingSignupMeta();
   return result;
 }
 
@@ -273,7 +264,7 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
     curfewEnabled: true,
     curfewStartHour: 20,
   };
-  if (!hasActiveSession()) return defaults;
+  if (!getSessionToken()) return defaults;
   try {
     const d = await apiFetch<FirestoreSystemSettings>('/api/system-settings');
     return {
@@ -315,7 +306,7 @@ export interface FirestoreAnnouncement {
 export async function listAnnouncementsFirestore(
   includeInactive = false
 ): Promise<FirestoreAnnouncement[]> {
-  if (!hasActiveSession()) return [];
+  if (!getSessionToken()) return [];
   try {
     const res = await apiFetch<{ announcements: FirestoreAnnouncement[] }>(
       `/api/announcements${includeInactive ? '?includeInactive=1' : ''}`
@@ -529,7 +520,7 @@ export async function adminCreateUserWithPasswordFirestore(payload: {
   role: 'STUDENT' | 'PARENT' | 'ADMIN';
 }): Promise<{ ok: true; user: AuthUser; message: string }> {
   const actor = cachedCurrentUser;
-  if (!hasActiveSession() || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
+  if (!getSessionToken() || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
     throw new Error('เฉพาะผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) เท่านั้นที่สร้างบัญชีผู้ใช้พร้อมรหัสผ่านได้');
   }
   if (payload.role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
@@ -708,9 +699,10 @@ export function subscribePersistentAuth(
 ): () => void {
   let cancelled = false;
   (async () => {
-    // No token in JS storage any more: always ask the server whether
-    // the HttpOnly cookie session is still valid. A 401 simply means
-    // "not logged in" and is handled below.
+    if (!getSessionToken()) {
+      if (!cancelled) onReady({ user: null });
+      return;
+    }
     const expiresAt = getSessionExpiresAt();
     if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
       clearSessionToken();
@@ -788,11 +780,33 @@ export async function loginEmailPasswordPersistent(payload: {
       password: payload.password,
       rememberMe: payload.rememberMe,
     });
+    loginAttemptTimestamps.length = 0;
     return acceptLogin(res, payload.rememberMe);
   } catch (err) {
     recordFailedLoginAttempt();
     throw err;
   }
+}
+
+/** One-time first-run SUPER_ADMIN setup when no SUPER_ADMIN exists yet. */
+export async function bootstrapFirstSuperAdminPersistent(payload: {
+  username: string;
+  email: string;
+  displayName: string;
+  password: string;
+  bootstrapSecret?: string;
+}): Promise<PersistentAuthResult> {
+  if (payload.password.length < 6) throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  if (payload.password.length > 128) throw new Error('รหัสผ่านต้องไม่เกิน 128 ตัวอักษร');
+  const res = await publicFetch<LoginResponse>('/api/auth/bootstrap-super-admin', {
+    username: payload.username.trim().toLowerCase(),
+    email: payload.email.trim().toLowerCase(),
+    displayName: (payload.displayName || payload.username).trim(),
+    password: payload.password,
+    ...(payload.bootstrapSecret ? { bootstrapSecret: payload.bootstrapSecret.trim() } : {}),
+  });
+  loginAttemptTimestamps.length = 0;
+  return acceptLogin(res, true);
 }
 
 /** One-time owner transition: set first own password with OWNER_SETUP_CODE. */
@@ -802,7 +816,8 @@ export async function claimOwnerPasswordPersistent(payload: {
   newPassword: string;
 }): Promise<PersistentAuthResult> {
   const res = await publicFetch<LoginResponse>('/api/auth/claim-owner-password', payload);
-  return acceptLogin(res, false);
+  loginAttemptTimestamps.length = 0;
+  return acceptLogin(res, true);
 }
 
 export async function resendVerificationEmailPersistent(): Promise<void> {
@@ -810,6 +825,7 @@ export async function resendVerificationEmailPersistent(): Promise<void> {
 }
 
 export async function reloadEmailVerificationStatusPersistent(): Promise<PersistentAuthResult> {
+  if (!getSessionToken()) return { user: null };
   return resolveFirebaseUserProfile();
 }
 
@@ -819,12 +835,11 @@ export async function sendPasswordResetPersistent(_email: string): Promise<strin
 
 export async function logoutPersistent(): Promise<void> {
   try {
-    // Send cookie + in-memory Bearer (when present) so the server
-    // session is revoked whichever credential it resolves first.
+    // Send the Bearer token explicitly: relying on the cookie alone
+    // leaves the server session alive whenever the cookie is absent.
     const token = getSessionToken();
     const res = await fetch('/api/auth/logout', {
       method: 'POST',
-      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'SmartM1Client',
@@ -841,7 +856,7 @@ export async function logoutPersistent(): Promise<void> {
 }
 
 export function listCurrentFirebaseSessionSummary(): AuthSessionSummary[] {
-  if (!hasActiveSession() || !cachedCurrentUser) return [];
+  if (!getSessionToken() || !cachedCurrentUser) return [];
   const now = new Date().toISOString();
   return [
     {
@@ -873,13 +888,8 @@ export async function setOrChangeMyPasswordFirestore(payload: {
   currentPassword?: string;
   newPassword: string;
 }): Promise<{ ok: boolean; mode: 'created' | 'updated'; message: string }> {
-  if (!hasActiveSession() || !cachedCurrentUser) {
+  if (!getSessionToken() || !cachedCurrentUser) {
     throw new Error('กรุณาเข้าสู่ระบบก่อนตั้งหรือแก้ไขรหัสผ่าน');
-  }
-  const isAdminAccount =
-    cachedCurrentUser.role === 'ADMIN' || cachedCurrentUser.role === 'SUPER_ADMIN';
-  if (isAdminAccount && payload.newPassword.length < 10) {
-    throw new Error('รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษร');
   }
   if (payload.newPassword.length < 6) throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
   if (payload.newPassword.length > 128) throw new Error('รหัสผ่านใหม่ต้องไม่เกิน 128 ตัวอักษร');
@@ -906,7 +916,7 @@ export interface VenueChecklistItem {
 }
 
 export async function getVenueChecklistFirestore(): Promise<VenueChecklistItem[]> {
-  if (!hasActiveSession()) return [];
+  if (!getSessionToken()) return [];
   try {
     const d = await apiFetch<{ checklist: VenueChecklistItem[] }>('/api/venue-checklist');
     return Array.isArray(d.checklist) ? d.checklist : [];

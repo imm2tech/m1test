@@ -5,11 +5,13 @@ import {
   CheckCircle2,
   ClipboardList,
   Coins,
+  GraduationCap,
   Lightbulb,
   Play,
   RotateCcw,
+  Target,
 } from 'lucide-react';
-import type { AppDatabase, GradeLevel } from '../../types/exam';
+import type { AppDatabase, GradeLevel, IllustrationType } from '../../types/exam';
 import {
   ASSIGNMENT_GRADE_SHORT_LABELS,
   type AssignmentGradeTarget,
@@ -30,12 +32,16 @@ import {
 import { loadArenaProfile, saveArenaProfile } from '../../lib/gameArenaEngine';
 import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 import { MathText } from '../MathText';
+import { QuestionIllustration } from '../QuestionIllustration';
+import { ThaiAudioBar } from '../ThaiAudioBar';
 
 interface StudentAssignmentsPanelProps {
   userId: string;
   db: AppDatabase;
+  studentGradeLevel?: GradeLevel;
   assignments: StudentAssignmentView[];
   onRefreshSuite: () => Promise<void>;
+  onOpenMistakeFixer?: () => void;
 }
 
 const SUBJECT_LABELS: Record<LearningSubjectFilter, string> = {
@@ -63,12 +69,24 @@ interface HomeworkQuizQuestion {
   gradeLevel?: GradeLevel;
   questionText: string;
   choices: string[];
+  illustrationType?: IllustrationType;
+  illustrationData?: Record<string, unknown>;
+}
+
+interface HomeworkMissedReviewItem {
+  questionNumber: number;
+  questionText: string;
+  yourAnswer: string;
+  correctAnswer: string;
+  explanation: string;
 }
 
 export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = ({
   userId,
+  studentGradeLevel,
   assignments,
   onRefreshSuite,
+  onOpenMistakeFixer,
 }) => {
   const [activeHomework, setActiveHomework] = useState<StudentAssignmentView | null>(null);
   const [effectiveGradeLevel, setEffectiveGradeLevel] = useState<GradeLevel | null>(null);
@@ -88,6 +106,9 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     usedAttempt: number;
   } | null>(null);
   const [correctCount, setCorrectCount] = useState(0);
+  const [firstTryCorrectCount, setFirstTryCorrectCount] = useState(0);
+  const [secondTryCorrectCount, setSecondTryCorrectCount] = useState(0);
+  const [missedReviewItems, setMissedReviewItems] = useState<HomeworkMissedReviewItem[]>([]);
   const [answers, setAnswers] = useState<HomeworkAnswerInput[]>([]);
   const [revealed, setRevealed] = useState<{ correctIndex: number; explanation: string } | null>(null);
   const [checking, setChecking] = useState(false);
@@ -105,6 +126,10 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     passed: boolean;
     late?: boolean;
     coinsAwarded: number;
+    firstTryCorrect: number;
+    secondTryCorrect: number;
+    missedAddedToFixer: number;
+    missedItems: HomeworkMissedReviewItem[];
   } | null>(null);
 
   const resetQuestionTurnState = () => {
@@ -138,6 +163,8 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         gradeLevel: q.gradeLevel,
         questionText: q.questionText,
         choices: q.choices.slice(0, 4),
+        illustrationType: q.illustrationType,
+        illustrationData: q.illustrationData,
       }));
       if (built.length < hw.targetQuestions) {
         setStartError(
@@ -150,11 +177,14 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         Math.min(2, res.maxAttemptsPerQuestion ?? hw.maxAttemptsPerQuestion ?? 2)
       );
       setActiveHomework(hw);
-      setEffectiveGradeLevel(res.effectiveGradeLevel ?? null);
+      setEffectiveGradeLevel(res.effectiveGradeLevel ?? studentGradeLevel ?? null);
       setMaxAttemptsPerQuestion(allowedAttempts);
       setQuestions(built.slice(0, hw.targetQuestions));
       setQIdx(0);
       setCorrectCount(0);
+      setFirstTryCorrectCount(0);
+      setSecondTryCorrectCount(0);
+      setMissedReviewItems([]);
       setAnswers([]);
       setResultBanner(null);
       resetQuestionTurnState();
@@ -192,11 +222,13 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         return;
       }
 
+      const correctIdx = typeof res.correctIndex === 'number' ? res.correctIndex : -1;
+      const explanationText = res.explanation || '';
       setRetryFeedback(null);
       setSelectedChoice(res.selectedIndex ?? selectedChoice);
       setRevealed({
-        correctIndex: typeof res.correctIndex === 'number' ? res.correctIndex : -1,
-        explanation: res.explanation || '',
+        correctIndex: correctIdx,
+        explanation: explanationText,
       });
       setChecked(true);
       setLastCheckOutcome({
@@ -206,8 +238,26 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
       setAnswers((prev) => [...prev, { questionId: q.id, selectedIndex: selectedChoice }]);
       if (res.isCorrect) {
         setCorrectCount((c) => c + 1);
+        if (res.attemptNumber === 1) {
+          setFirstTryCorrectCount((c) => c + 1);
+        } else {
+          setSecondTryCorrectCount((c) => c + 1);
+        }
         playCorrectChime(res.attemptNumber === 1 ? 2 : 1);
       } else {
+        setMissedReviewItems((prev) => [
+          ...prev,
+          {
+            questionNumber: qIdx + 1,
+            questionText: q.questionText,
+            yourAnswer: `${CHOICE_LETTERS[selectedChoice]}. ${q.choices[selectedChoice] ?? ''}`,
+            correctAnswer:
+              correctIdx >= 0 && correctIdx < q.choices.length
+                ? `${CHOICE_LETTERS[correctIdx]}. ${q.choices[correctIdx]}`
+                : '-',
+            explanation: explanationText,
+          },
+        ]);
         playWrongBuzz();
       }
     } catch (err) {
@@ -252,6 +302,10 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         passed: res.passed,
         late: res.late,
         coinsAwarded: res.coinsAwarded,
+        firstTryCorrect: firstTryCorrectCount,
+        secondTryCorrect: secondTryCorrectCount,
+        missedAddedToFixer: res.missedAddedToFixer ?? missedReviewItems.length,
+        missedItems: missedReviewItems,
       });
       setActiveHomework(null);
       await onRefreshSuite();
@@ -270,49 +324,72 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     const q = questions[qIdx];
     const activeGradeTag: AssignmentGradeTarget =
       effectiveGradeLevel ?? activeHomework.targetGradeLevel ?? 'ALL';
+    const progressPct = Math.round(((qIdx + (checked ? 1 : 0)) / Math.max(1, questions.length)) * 100);
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 text-xs">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-slate-900">{activeHomework.title}</span>
-              <span
-                className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${GRADE_BADGE_STYLES[activeGradeTag]}`}
-              >
-                ระดับชั้น {ASSIGNMENT_GRADE_SHORT_LABELS[activeGradeTag]}
-              </span>
+        <div className="space-y-3 border-b border-slate-100 pb-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-900">{activeHomework.title}</span>
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${GRADE_BADGE_STYLES[activeGradeTag]}`}
+                >
+                  ระดับชั้น {ASSIGNMENT_GRADE_SHORT_LABELS[activeGradeTag]}
+                </span>
+              </div>
+              <div className="mt-0.5 text-slate-500">
+                {SUBJECT_LABELS[activeHomework.subject]} · เกณฑ์ผ่าน {activeHomework.targetMinAccuracyPct}% ·
+                โอกาสตอบ {maxAttemptsPerQuestion} ครั้ง/ข้อ
+              </div>
             </div>
-            <div className="mt-0.5 text-slate-500">
-              {SUBJECT_LABELS[activeHomework.subject]} · เกณฑ์ผ่าน {activeHomework.targetMinAccuracyPct}% ·
-              โอกาสตอบ {maxAttemptsPerQuestion} ครั้ง/ข้อ
+            <div className="flex flex-wrap items-center gap-2">
+              {maxAttemptsPerQuestion > 1 && !checked && (
+                <span
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                    attemptNumber > 1
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : 'border-sky-200 bg-sky-50 text-[#0F4C81]'
+                  }`}
+                >
+                  ครั้งที่ {attemptNumber}/{maxAttemptsPerQuestion}
+                </span>
+              )}
+              <div className="font-mono font-semibold text-[#0F4C81] tabular-nums">
+                ข้อที่ {qIdx + 1} / {questions.length} · ถูกแล้ว {correctCount}
+              </div>
+              <ThaiAudioBar text={q.questionText} label="ฟังโจทย์" compact />
+              <ScratchpadToggleButton
+                open={scratchpadOpen}
+                onToggle={() => setScratchpadOpen((prev) => !prev)}
+                questionKey={`hw:${activeHomework.id}:${q.id}`}
+                subject={q.subject}
+                compact
+              />
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {maxAttemptsPerQuestion > 1 && !checked && (
-              <span
-                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
-                  attemptNumber > 1
-                    ? 'border-amber-300 bg-amber-50 text-amber-800'
-                    : 'border-sky-200 bg-sky-50 text-[#0F4C81]'
-                }`}
-              >
-                ครั้งที่ {attemptNumber}/{maxAttemptsPerQuestion}
-              </span>
-            )}
-            <div className="font-mono font-semibold text-[#0F4C81] tabular-nums">
-              ข้อที่ {qIdx + 1} / {questions.length} · ถูกแล้ว {correctCount}
-            </div>
-            <ScratchpadToggleButton
-              open={scratchpadOpen}
-              onToggle={() => setScratchpadOpen((prev) => !prev)}
-              questionKey={`hw:${activeHomework.id}:${q.id}`}
-              subject={q.subject}
-              compact
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className="h-full rounded-full bg-[#0F4C81] transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
             />
           </div>
         </div>
 
-        <div className="text-base font-bold text-slate-900 leading-relaxed"><MathText text={q.questionText} /></div>
+        <div className="text-base font-bold text-slate-900 leading-relaxed">
+          <MathText text={q.questionText} />
+        </div>
+
+        {q.illustrationType && q.illustrationType !== 'none' && (
+          <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+            <QuestionIllustration
+              type={q.illustrationType}
+              data={q.illustrationData}
+              compact
+            />
+          </div>
+        )}
 
         {scratchpadOpen && (
           <MathScratchpad
@@ -378,18 +455,23 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 
         {checked && lastCheckOutcome && (
           <div
-            className={`rounded-xl border p-4 text-xs leading-relaxed ${
+            className={`rounded-xl border p-4 text-xs leading-relaxed space-y-2 ${
               lastCheckOutcome.isCorrect
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
                 : 'border-slate-200 bg-slate-50 text-slate-700'
             }`}
           >
-            <div className="font-bold mb-1">
-              {lastCheckOutcome.isCorrect
-                ? lastCheckOutcome.usedAttempt === 1
-                  ? 'ตอบถูกต้องในครั้งที่ 1 เยี่ยมมาก!'
-                  : `แก้ตัวสำเร็จ! ตอบถูกต้องในครั้งที่ ${lastCheckOutcome.usedAttempt}`
-                : 'ใช้โอกาสตอบครบแล้ว ดูเฉลยเพื่อจำหลักคิดไว้ใช้ข้อต่อไปนะ'}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold">
+                {lastCheckOutcome.isCorrect
+                  ? lastCheckOutcome.usedAttempt === 1
+                    ? 'ตอบถูกต้องในครั้งที่ 1 เยี่ยมมาก!'
+                    : `แก้ตัวสำเร็จ! ตอบถูกต้องในครั้งที่ ${lastCheckOutcome.usedAttempt}`
+                  : 'ใช้โอกาสตอบครบแล้ว ดูเฉลยเพื่อจำหลักคิดไว้ใช้ข้อต่อไปนะ'}
+              </div>
+              {revealed?.explanation && (
+                <ThaiAudioBar text={revealed.explanation} label="ฟังเฉลย" compact />
+              )}
             </div>
             {revealed?.explanation && (
               <div>
@@ -447,27 +529,111 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 
   return (
     <div className="space-y-4">
+      {studentGradeLevel && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-slate-700">
+            <GraduationCap className="h-4 w-4 text-[#0F4C81]" />
+            <span>
+              แสดงรายการการบ้านและข้อสอบที่ตรงกับระดับชั้นของคุณ:{' '}
+              <strong className="text-slate-900">
+                {ASSIGNMENT_GRADE_SHORT_LABELS[studentGradeLevel]}
+              </strong>
+            </span>
+          </div>
+          <span className="font-semibold text-[#0F4C81]">
+            มีโอกาสตอบได้ 2 ครั้ง/ข้อ พร้อมคำใบ้และเสียงอ่านโจทย์
+          </span>
+        </div>
+      )}
+
       {resultBanner && (
         <div
-          className={`rounded-xl border p-4 text-xs ${
+          className={`rounded-xl border p-5 text-xs space-y-4 ${
             resultBanner.passed
               ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
               : 'border-amber-200 bg-amber-50 text-amber-950'
           }`}
         >
-          <div className="text-sm font-bold">
-            ส่งการบ้าน “{resultBanner.title}” แล้ว: ได้ {resultBanner.score}/{resultBanner.total} ข้อ ({resultBanner.accuracyPct}%) —{' '}
-            {resultBanner.passed ? 'ผ่านเกณฑ์!' : 'ยังไม่ถึงเกณฑ์ ลองทำซ้ำได้อีกครั้ง'}
+          <div>
+            <div className="text-sm font-bold">
+              ส่งการบ้าน “{resultBanner.title}” แล้ว: ได้ {resultBanner.score}/{resultBanner.total} ข้อ ({resultBanner.accuracyPct}%) —{' '}
+              {resultBanner.passed ? 'ผ่านเกณฑ์!' : 'ยังไม่ถึงเกณฑ์ ลองทำซ้ำได้อีกครั้ง'}
+            </div>
+            {resultBanner.late && resultBanner.passed && (
+              <div className="mt-1 font-semibold text-amber-800">
+                ส่งหลังกำหนดส่ง จึงไม่ได้รับเหรียญโบนัส (คะแนนผ่านเกณฑ์ถูกบันทึกไว้แล้ว)
+              </div>
+            )}
+            {resultBanner.coinsAwarded > 0 && (
+              <div className="mt-1 inline-flex items-center gap-1 font-bold text-emerald-800">
+                <Coins className="h-3.5 w-3.5" />
+                ได้รับโบนัสส่งการบ้าน +{resultBanner.coinsAwarded} เหรียญ!
+              </div>
+            )}
           </div>
-          {resultBanner.late && resultBanner.passed && (
-            <div className="mt-1 font-semibold text-amber-800">
-              ส่งหลังกำหนดส่ง จึงไม่ได้รับเหรียญโบนัส (คะแนนผ่านเกณฑ์ถูกบันทึกไว้แล้ว)
+
+          <div className="grid grid-cols-3 gap-2.5 font-mono tabular-nums">
+            <div className="rounded-lg border border-emerald-200/80 bg-white/80 px-3 py-2">
+              <div className="font-sans text-[11px] text-slate-500">ถูกทันทีครั้งที่ 1</div>
+              <div className="text-base font-bold text-emerald-700">{resultBanner.firstTryCorrect} ข้อ</div>
+            </div>
+            <div className="rounded-lg border border-sky-200/80 bg-white/80 px-3 py-2">
+              <div className="font-sans text-[11px] text-slate-500">แก้ตัวถูกครั้งที่ 2</div>
+              <div className="text-base font-bold text-[#0F4C81]">{resultBanner.secondTryCorrect} ข้อ</div>
+            </div>
+            <div className="rounded-lg border border-rose-200/80 bg-white/80 px-3 py-2">
+              <div className="font-sans text-[11px] text-slate-500">ผิดครบ 2 ครั้ง</div>
+              <div className="text-base font-bold text-rose-700">{resultBanner.missedItems.length} ข้อ</div>
+            </div>
+          </div>
+
+          {resultBanner.missedAddedToFixer > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/80 bg-white/80 px-3.5 py-2.5 text-slate-800">
+              <span>
+                ระบบส่งข้อที่ตอบผิด <strong>{resultBanner.missedAddedToFixer} ข้อ</strong> เข้าคิว{' '}
+                <strong>ติวซ่อมข้อผิดอัตโนมัติ (2x)</strong> ให้อัตโนมัติแล้ว
+              </span>
+              {onOpenMistakeFixer && (
+                <button
+                  type="button"
+                  onClick={onOpenMistakeFixer}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                >
+                  <Target className="h-3.5 w-3.5" />
+                  ไปติวซ่อมข้อผิดเลย
+                </button>
+              )}
             </div>
           )}
-          {resultBanner.coinsAwarded > 0 && (
-            <div className="mt-1 inline-flex items-center gap-1 font-bold text-emerald-800">
-              <Coins className="h-3.5 w-3.5" />
-              ได้รับโบนัสส่งการบ้าน +{resultBanner.coinsAwarded} เหรียญ!
+
+          {resultBanner.missedItems.length > 0 && (
+            <div className="space-y-2 border-t border-black/10 pt-3">
+              <div className="font-bold text-slate-900">
+                ทบทวนข้อที่ยังตอบผิด ({resultBanner.missedItems.length} ข้อ)
+              </div>
+              <div className="space-y-2">
+                {resultBanner.missedItems.map((item) => (
+                  <div
+                    key={item.questionNumber}
+                    className="rounded-lg border border-slate-200 bg-white p-3 text-slate-800 space-y-1"
+                  >
+                    <div className="font-semibold text-slate-900">
+                      ข้อที่ {item.questionNumber}: <MathText text={item.questionText} />
+                    </div>
+                    <div className="text-[11px] text-rose-700">
+                      คำตอบที่เลือก: <MathText text={item.yourAnswer} />
+                    </div>
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      คำตอบที่ถูก: <MathText text={item.correctAnswer} />
+                    </div>
+                    {item.explanation && (
+                      <div className="text-[11px] text-slate-600 leading-relaxed">
+                        <strong>เฉลย:</strong> <MathText text={item.explanation} />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

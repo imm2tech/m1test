@@ -203,15 +203,18 @@ export async function revokeAllSessions(
 }
 
 async function findUserRowByIdentifier(identifier: string, db: Client) {
-  const clean = String(identifier || '').trim().toLowerCase();
+  let clean = String(identifier || '').trim().toLowerCase();
   if (!clean) return null;
+  if (clean.startsWith('@') && !clean.slice(1).includes('@')) {
+    clean = clean.slice(1);
+  }
   const res = clean.includes('@')
     ? await db.execute({
         sql: 'SELECT * FROM users WHERE lower(email) = ? LIMIT 1',
         args: [normalizeEmail(clean)],
       })
     : await db.execute({
-        sql: 'SELECT * FROM users WHERE username = ? LIMIT 1',
+        sql: 'SELECT * FROM users WHERE lower(username) = ? LIMIT 1',
         args: [sanitizeUsername(clean, '')],
       });
   return res.rows[0] || null;
@@ -473,6 +476,118 @@ export async function claimOwnerPassword(
   await writeAudit(db, user.id, user.role, 'OWNER_PASSWORD_CLAIMED', user.id, 'Owner set first own password');
   // Short session by default; remember-me is an explicit opt-in.
   return loginWithPassword(identifier, newPassword, false, db);
+}
+
+/**
+ * One-time first-run SUPER_ADMIN provisioning for fresh/local databases
+ * that have no active SUPER_ADMIN yet. Permanently locks itself via an
+ * atomic system_config ('bootstrap') row once claimed. If ADMIN_BOOTSTRAP_SECRET
+ * or OWNER_SETUP_CODE is configured in env, the caller must supply it.
+ */
+export async function bootstrapFirstSuperAdmin(
+  payload: {
+    username: string;
+    email: string;
+    displayName: string;
+    password: string;
+    bootstrapSecret?: string;
+  },
+  db: Client = getTursoClient(),
+  device: SessionDeviceInfo = {}
+): Promise<LoginResult> {
+  await ensureTursoSchema(db);
+  const expectedSecret = (
+    process.env.INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET ||
+    process.env.ADMIN_BOOTSTRAP_SECRET ||
+    process.env.OWNER_SETUP_CODE ||
+    ''
+  ).trim();
+  if (expectedSecret) {
+    const provided = String(payload.bootstrapSecret || '').trim();
+    if (!provided || !timingSafeStringEqual(provided, expectedSecret)) {
+      throw new Error('รหัสตั้งค่าครั้งแรกไม่ถูกต้อง');
+    }
+  }
+
+  const username = String(payload.username || '').trim().toLowerCase();
+  const usernameError = validateUsername(username);
+  if (usernameError) throw new Error(usernameError);
+  if (username.startsWith('user_')) {
+    throw new Error('ชื่อผู้ใช้ต้องไม่ขึ้นต้นด้วย user_ กรุณาเลือกชื่ออื่น');
+  }
+  const email = normalizeEmail(payload.email || '');
+  const emailError = validateEmail(email);
+  if (emailError) throw new Error(emailError);
+  const passwordError = validatePasswordStrength(payload.password || '');
+  if (passwordError) throw new Error(passwordError);
+
+  const superCount = await db.execute(
+    "SELECT COUNT(*) AS c FROM users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'"
+  );
+  if (Number(superCount.rows[0]?.c || 0) > 0) {
+    throw new Error('ตั้งค่า SUPER_ADMIN คนแรกเรียบร้อยแล้ว ไม่สามารถตั้งค่าซ้ำได้');
+  }
+  if (await isUsernameTaken(username, null, db)) {
+    throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  }
+  const emailTaken = await db.execute({
+    sql: 'SELECT uid FROM users WHERE lower(email) = ? LIMIT 1',
+    args: [email],
+  });
+  if (emailTaken.rows[0]) {
+    throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาใช้อีเมลอื่น');
+  }
+
+  const uid = `usr_${crypto.randomUUID()}`;
+  const displayName =
+    String(payload.displayName || username)
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 80) || username;
+  const now = nowIso();
+
+  // Atomically claim the one-time bootstrap lock so concurrent callers cannot race.
+  const lockRes = await db.execute({
+    sql: `INSERT OR IGNORE INTO system_config (key, value_json, updated_by_uid, updated_at)
+          VALUES ('bootstrap', ?, ?, ?)`,
+    args: [JSON.stringify({ initialized: true, superAdminUid: uid, lockedAt: now }), uid, now],
+  });
+  if (Number(lockRes.rowsAffected || 0) === 0) {
+    throw new Error('ตั้งค่า SUPER_ADMIN คนแรกเรียบร้อยแล้ว ไม่สามารถตั้งค่าซ้ำได้');
+  }
+
+  const { hash, salt } = await hashPassword(payload.password);
+  try {
+    await db.execute({
+      sql: `INSERT INTO users (uid, username, email, display_name, role, status, auth_provider,
+              email_verified, parental_consent_at, grade_level, grade_academic_year, grade_locked,
+              password_hash, password_salt, created_at, updated_at, last_login_at)
+            VALUES (?, ?, ?, ?, 'SUPER_ADMIN', 'ACTIVE', 'password', 1, NULL, NULL, NULL, 1, ?, ?, ?, ?, ?)`,
+      args: [uid, username, email, displayName, hash, salt, now, now, now],
+    });
+  } catch (err) {
+    await db.execute({
+      sql: "DELETE FROM system_config WHERE key = 'bootstrap' AND updated_by_uid = ?",
+      args: [uid],
+    }).catch(() => undefined);
+    if (/unique constraint/i.test(err instanceof Error ? err.message : '')) {
+      throw new Error('ชื่อผู้ใช้ (username) นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+    }
+    throw err;
+  }
+
+  const user = await getTursoUser(uid, db);
+  if (!user) throw new Error('สร้างบัญชี SUPER_ADMIN ไม่สำเร็จ');
+  const session = await createSession(user.id, true, db, device);
+  await writeAudit(
+    db,
+    user.id,
+    user.role,
+    'BOOTSTRAP_SUPER_ADMIN',
+    user.id,
+    `Initial SUPER_ADMIN created (${user.username})`
+  );
+  return { token: session.token, expiresAt: session.expiresAt, user };
 }
 
 export async function userHasPassword(

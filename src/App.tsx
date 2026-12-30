@@ -4300,6 +4300,11 @@ export default function App() {
                 <LearningBoosterHubView
                   userId={authUser.id}
                   db={db}
+                  studentGradeLevel={
+                    authUser.role === 'STUDENT' && authUser.gradeLevel
+                      ? authUser.gradeLevel
+                      : normalizeGradeLevel(db.profile.grade)
+                  }
                   progress={learningSuiteProgress}
                   assignments={studentAssignments}
                   loading={learningSuiteLoading}

@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Target,
 } from 'lucide-react';
-import type { AppDatabase } from '../types/exam';
+import type { AppDatabase, GradeLevel } from '../types/exam';
 import { FORMULA_FLASHCARDS } from '../lib/learningSuiteTypes';
 import type {
   StudentAssignmentView,
@@ -24,6 +24,7 @@ import { Sprint30CampaignPanel } from '../components/learning/Sprint30CampaignPa
 interface LearningBoosterHubViewProps {
   userId: string;
   db: AppDatabase;
+  studentGradeLevel?: GradeLevel;
   progress: UserLearningSuiteProgress;
   assignments: StudentAssignmentView[];
   loading: boolean;
@@ -42,6 +43,7 @@ type BoosterTab =
 export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
   userId,
   db,
+  studentGradeLevel,
   progress,
   assignments,
   loading,
@@ -199,8 +201,10 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
         <StudentAssignmentsPanel
           userId={userId}
           db={db}
+          studentGradeLevel={studentGradeLevel}
           assignments={assignments}
           onRefreshSuite={onRefreshSuite}
+          onOpenMistakeFixer={() => setTab('mistake_fixer')}
         />
       )}
 
