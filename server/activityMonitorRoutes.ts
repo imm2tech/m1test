@@ -117,6 +117,17 @@ const EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_PERIODIC_SNAPSHOT_INTERVAL_MS = 4_000;
 
+// Snapshots are served as binary images from a dedicated endpoint
+// instead of inline base64 in JSON: the admin overview polls every
+// 15 s and previously re-sent every user's latest snapshot (up to
+// ~1.5 MB of base64 each) on every poll, which alone could burn the
+// free Render workspace's 5 GB/month outbound bandwidth. The image
+// URL is immutable per snapshot id, so the browser caches it and
+// repeat polls transfer no image bytes at all.
+function snapshotImageUrl(snapshotId: unknown): string {
+  return `/api/admin/activity/snapshot/${encodeURIComponent(String(snapshotId))}/image`;
+}
+
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
@@ -1350,6 +1361,32 @@ export function createActivityMonitorRouter(
 
   /* ==================== ADMIN LIVE MONITOR & FULL HISTORY ENDPOINTS ==================== */
 
+  // 5a. Admin snapshot image (binary, cacheable). Overview/detail JSON
+  // only carry this URL, never the base64 payload.
+  router.get(
+    '/admin/activity/snapshot/:snapshotId/image',
+    requireVerifiedUser,
+    requireAdminRole, requirePerm('canManageLiveControl'),
+    (req: ActivityRequest, res) => {
+      const snapshotId = sanitizeText(String(req.params.snapshotId || ''), 128);
+      const row = db
+        .prepare('SELECT image_data_url FROM user_screen_snapshots WHERE id = ?')
+        .get(snapshotId) as { image_data_url?: string } | undefined;
+      const dataUrl = String(row?.image_data_url || '');
+      const match = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!match) {
+        return res.status(404).json({ error: 'Snapshot not found' });
+      }
+      const body = Buffer.from(match[2], 'base64');
+      res.setHeader('Content-Type', `image/${match[1]}`);
+      res.setHeader('Content-Length', String(body.length));
+      // Immutable per snapshot id; private because it is a student's
+      // screen. Repeat admin polls then cost zero image bytes.
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+      return res.end(body);
+    }
+  );
+
   // 5. Admin Overview: All users with live status, latest screen snapshot, play/pause totals, game/exam counts
   router.get(
     '/admin/activity/overview',
@@ -1439,7 +1476,9 @@ export function createActivityMonitorRouter(
       // Latest snapshot per user
       const latestSnapRows = db
         .prepare(
-          `SELECT s.*
+          `SELECT s.id, s.user_id, s.module_key, s.screen_label,
+                  s.activity_state, s.trigger_reason, s.viewport_width,
+                  s.viewport_height, s.captured_at
            FROM user_screen_snapshots s
            INNER JOIN (
              SELECT user_id, MAX(captured_at) as max_at
@@ -1548,7 +1587,7 @@ export function createActivityMonitorRouter(
                 triggerReason: String(snap.trigger_reason || 'periodic'),
                 viewportWidth: Number(snap.viewport_width || 0),
                 viewportHeight: Number(snap.viewport_height || 0),
-                imageDataUrl: String(snap.image_data_url || ''),
+                imageDataUrl: snapshotImageUrl(snap.id),
                 capturedAt: String(snap.captured_at),
               }
             : null,
@@ -1611,7 +1650,7 @@ export function createActivityMonitorRouter(
       const snapshotRows = db
         .prepare(
           `SELECT id, module_key, screen_label, activity_state, trigger_reason,
-                  viewport_width, viewport_height, image_data_url, captured_at
+                  viewport_width, viewport_height, captured_at
            FROM user_screen_snapshots
            WHERE user_id = ?
            ORDER BY captured_at DESC
@@ -1754,7 +1793,7 @@ export function createActivityMonitorRouter(
           triggerReason: String(s.trigger_reason || 'periodic'),
           viewportWidth: Number(s.viewport_width || 0),
           viewportHeight: Number(s.viewport_height || 0),
-          imageDataUrl: String(s.image_data_url || ''),
+          imageDataUrl: snapshotImageUrl(s.id),
           capturedAt: String(s.captured_at),
         })),
         events: eventRows.map((r) => ({

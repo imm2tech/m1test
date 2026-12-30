@@ -491,7 +491,10 @@ export function finalizeExamSession(
     }
   }
 
-  const totalQuestions = session.questionIds.length;
+  const totalQuestions =
+    session.mode === 'adaptive'
+      ? Math.max(session.totalQuestions, session.questionIds.length)
+      : session.questionIds.length;
   const accuracy = totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 0;
   const avgTimePerQuestionSec =
     totalQuestions > 0

@@ -37,7 +37,10 @@ import {
   normalizeAntiGuessingPolicy,
 } from '../src/lib/antiGuessingGuard.ts';
 import type { GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
-import { getDailyPretestPolicy } from '../src/lib/pretestGradePolicy.ts';
+import {
+  getDailyPretestPolicy,
+  requiredDailyPretestPassScore,
+} from '../src/lib/pretestGradePolicy.ts';
 import {
   getStudentQuestionExposureMap,
   recordStudentSeenQuestions,
@@ -516,13 +519,15 @@ export function evaluateAccessGate(
 
   // Re-validate stored passes against today's grade policy: a pass recorded
   // under a lower grade / lower admin pass score must not unlock a harder set.
-  let passedToday = pretestRows.some(
-    (r) =>
+  let passedToday = pretestRows.some((r) => {
+    const rowTotal = Number(
+      (r as { total_questions?: number }).total_questions ?? pretestPolicy.totalQuestions
+    );
+    return (
       r.passed === 1 &&
-      r.score >= pretestPassScore &&
-      Number((r as { total_questions?: number }).total_questions ?? pretestPolicy.totalQuestions) >=
-        pretestPolicy.totalQuestions
-  );
+      r.score >= requiredDailyPretestPassScore(pretestPolicy, rowTotal, pretestPassScore)
+    );
+  });
   let bestScoreToday =
     pretestRows.length > 0 ? Math.max(...pretestRows.map((r) => r.score)) : null;
 
@@ -550,7 +555,10 @@ export function evaluateAccessGate(
       if (bestScoreToday === null || sScore > bestScoreToday) {
         bestScoreToday = sScore;
       }
-      if (sScore >= pretestPassScore && Number(sr.total_questions) >= pretestPolicy.totalQuestions) {
+      if (
+        sScore >=
+        requiredDailyPretestPassScore(pretestPolicy, Number(sr.total_questions), pretestPassScore)
+      ) {
         passedToday = true;
       }
     }
@@ -563,7 +571,11 @@ export function evaluateAccessGate(
       bangkokDate: clock.bangkokDate,
       passScore: pretestPassScore,
     });
-    if (verified && verified.totalQuestions >= pretestPolicy.totalQuestions) {
+    if (
+      verified &&
+      verified.score >=
+        requiredDailyPretestPassScore(pretestPolicy, verified.totalQuestions, pretestPassScore)
+    ) {
       passedToday = true;
       if (bestScoreToday === null || verified.score > bestScoreToday) {
         bestScoreToday = verified.score;
@@ -701,7 +713,8 @@ export function selectDailyPretestQuestions(
   studentUserId: string,
   gradeLevel: GradeLevel,
   now: Date = new Date(),
-  extraSeenIds?: string[]
+  extraSeenIds?: string[],
+  requestedCount?: number
 ): ProtectedQuestion[] {
   const todayYmd = getBangkokDateKey(now);
   const cutoffYmd = addDaysToYmd(todayYmd, -6);
@@ -807,7 +820,37 @@ export function selectDailyPretestQuestions(
     return arr;
   };
 
-  for (const [subject, quota] of Object.entries(getDailyPretestPolicy(gradeLevel).quota) as Array<[SubjectKey, number]>) {
+  // Honour the count the student picked (warm-up 6 ... extra practice 100);
+  // the grade policy quota only defines the subject proportions. Shorter
+  // than the policy total can never pass (see requiredDailyPretestPassScore).
+  const policy = getDailyPretestPolicy(gradeLevel);
+  const targetCount = Math.max(
+    6,
+    Math.min(100, Math.round(requestedCount ?? policy.totalQuestions))
+  );
+  const quotaBySubject = ((): Record<SubjectKey, number> => {
+    if (targetCount === policy.totalQuestions) return { ...policy.quota };
+    const subjects = Object.keys(policy.quota) as SubjectKey[];
+    const quota = Object.fromEntries(subjects.map((s) => [s, 1])) as Record<SubjectKey, number>;
+    let remaining = targetCount - subjects.length;
+    const remainders = subjects
+      .map((s) => {
+        const exact = (remaining * policy.quota[s]) / policy.totalQuestions;
+        const whole = Math.floor(exact);
+        quota[s] += whole;
+        return { s, frac: exact - whole };
+      })
+      .sort((a, b) => b.frac - a.frac);
+    remaining = targetCount - subjects.reduce((sum, s) => sum + quota[s], 0);
+    for (const { s } of remainders) {
+      if (remaining <= 0) break;
+      quota[s] += 1;
+      remaining -= 1;
+    }
+    return quota;
+  })();
+
+  for (const [subject, quota] of Object.entries(quotaBySubject) as Array<[SubjectKey, number]>) {
     let tiers: ProtectedQuestion[][];
     if (isStrictLowerPrimary) {
       // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY (never P6 or Gifted/Olympiad)
@@ -891,10 +934,16 @@ export function recordDailyPretestCompletion(
   const bangkokDate = getBangkokDateKey(now);
   const settings = getSystemSettings(db);
   const policy = getDailyPretestPolicy(params.gradeLevel ?? 'P6');
-  const passScoreRequired =
+  const basePassScore =
     policy.gradeLevel === 'P6' ? settings.pretestPassScore : policy.passScore;
-  const passed =
-    params.score >= passScoreRequired && params.totalQuestions >= policy.totalQuestions;
+  const scaledPassScore = requiredDailyPretestPassScore(
+    policy,
+    params.totalQuestions,
+    basePassScore
+  );
+  // Warm-up sets report the standard pass score; they simply cannot pass.
+  const passScoreRequired = Number.isFinite(scaledPassScore) ? scaledPassScore : basePassScore;
+  const passed = params.score >= scaledPassScore;
 
   const alreadyPassed = db
     .prepare(

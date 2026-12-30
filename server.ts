@@ -16,6 +16,7 @@ import {
   captureQuestionBaseline,
 } from './server/tursoQuestionQcStore.ts';
 
+import { createCompressionMiddleware } from './server/compression.ts';
 import { createSecurityHeadersMiddleware } from './server/securityHeaders.ts';
 import { createJsonBodyParser } from './server/bodyLimits.ts';
 
@@ -32,6 +33,9 @@ async function startServer() {
   // Security headers first so static files, the SPA shell and API
   // responses (including errors) all carry them.
   app.use(createSecurityHeadersMiddleware({ production: isProd }));
+  // Compress JS/CSS/JSON at the origin: the free Render workspace has
+  // only 5 GB outbound bandwidth/month.
+  app.use(createCompressionMiddleware());
   // Per-route body limits: 16 MB only for import/upload routes.
   app.use(createJsonBodyParser());
   app.get('/favicon.ico', (_req, res) => {
@@ -117,6 +121,10 @@ async function startServer() {
         setHeaders: (res, filePath) => {
           if (/\/assets\//.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(?:jpg|jpeg|png|webp|svg|ico|woff2?)$/i.test(filePath)) {
+            // Unhashed artwork/icons: cache a week instead of
+            // re-downloading ~1 MB images on every visit.
+            res.setHeader('Cache-Control', 'public, max-age=604800');
           } else if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
             res.setHeader('Cache-Control', 'no-cache');
           }

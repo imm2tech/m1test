@@ -1804,7 +1804,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       updated,
       latest.serverManaged ? 'กำลังบันทึกสถานะ "ไม่ทราบคำตอบ"...' : 'ทำเครื่องหมาย "ไม่ทราบคำตอบ" แล้ว'
     );
-    if (currentQuestion) {
+    // Secure exam modes only record the unknown mark; opening a lesson
+    // mid-exam would be outside help. Lessons unlock after submission.
+    if (currentQuestion && !secureMode) {
       setMiniLessonModal({
         lessons: [buildMiniLessonFromQuestion(currentQuestion, !secureMode)],
         reason: 'unknown',
@@ -1869,7 +1871,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         ? 'กำลังบันทึก "ยังไม่เคยเรียนเรื่องนี้"...'
         : 'บันทึก "ยังไม่เคยเรียนเรื่องนี้" แล้ว (เก็บเข้าคิวทบทวน)'
     );
-    if (currentQuestion) {
+    if (currentQuestion && !secureMode) {
       setMiniLessonModal({
         lessons: [buildMiniLessonFromQuestion(currentQuestion, !secureMode)],
         reason: 'not_learned_yet',
@@ -3937,7 +3939,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>
               </div>
 
-              {(currentAttempt.notYetLearned || currentAttempt.isUnknown) && (
+              {!secureMode && (currentAttempt.notYetLearned || currentAttempt.isUnknown) && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                   <div className="flex items-start gap-2">
                     <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />

@@ -136,7 +136,15 @@ function listOfflineArtworkUrls(): string[] {
         .filter((name) => /\.(jpg|jpeg|png|webp|svg)$/i.test(name))
         .sort();
       for (const file of files) {
-        urls.push(`/src/assets/images/${file}`);
+        // Game artwork already loads from the jsDelivr CDN in the app
+        // (src/lib/gameArenaEngine.ts, same pinned commit). Point the
+        // offline precache at those exact URLs: caching the Render
+        // copies cost ~18 MB of the 5 GB/month free bandwidth per
+        // pack AND never matched the URLs the game actually requests,
+        // so the cached copies were useless offline.
+        urls.push(
+          `https://cdn.jsdelivr.net/gh/imm2tech/m1test@eaaeb0b9808ad9119057f3ce0dbdb98f5d7a0d29/src/assets/images/${file}`
+        );
       }
     }
   } catch {

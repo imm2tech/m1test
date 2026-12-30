@@ -97,7 +97,12 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
 
   const { gate, announcements, wallet } = status;
   const localPassedRecord = (localPretestRecords ?? []).find(
-    (r) => r.date === gate.bangkokDate && r.questionCount >= gate.pretest.totalQuestions && r.score >= gate.pretest.passScore
+    (r) =>
+      r.date === gate.bangkokDate &&
+      r.questionCount >= gate.pretest.totalQuestions &&
+      // Longer-than-standard sets scale the pass score proportionally.
+      r.score >=
+        Math.ceil((gate.pretest.passScore * r.questionCount) / gate.pretest.totalQuestions)
   );
   const passedToday = gate.pretest.passedToday || Boolean(localPassedRecord);
   const bestScoreToday = gate.pretest.bestScoreToday ?? localPassedRecord?.score ?? null;

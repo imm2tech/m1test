@@ -43,7 +43,11 @@ type StatusFilter = 'ALL' | 'LIVE' | 'PAUSED' | 'INTEGRITY' | 'ANOMALY' | 'HAS_S
 type InspectorSubTab = 'timeline' | 'games' | 'coins' | 'exams' | 'snapshots';
 type EventCategoryFilter = 'ALL' | 'GAME' | 'EXAM' | 'PAUSE' | 'INTEGRITY' | 'NAV' | 'AUTH';
 
-const SAFE_SNAPSHOT_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+// Snapshots now arrive as cacheable image URLs (binary endpoint)
+// instead of inline base64, to save outbound bandwidth on the
+// 15-second admin poll. Data URLs stay allowed for older payloads.
+const SAFE_SNAPSHOT_REGEX =
+  /^(?:data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+|\/api\/admin\/activity\/snapshot\/[A-Za-z0-9_-]+\/image)$/;
 
 function isSafeSnapshotUrl(url: string | undefined | null): url is string {
   if (!url || typeof url !== 'string') return false;

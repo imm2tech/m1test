@@ -2180,7 +2180,15 @@ export default function App() {
         setCompletedPreviewSession(null);
         setDb((prev) => ({
           ...prev,
-          activeSessions: [res.session, ...prev.activeSessions.filter((s) => s.id !== res.session.id)],
+          activeSessions: [
+            res.session,
+            ...prev.activeSessions.filter(
+              (s) =>
+                s.id !== res.session.id &&
+                // A new Daily set supersedes earlier unfinished Daily sets.
+                !(res.session.mode === 'daily_pretest' && s.mode === 'daily_pretest')
+            ),
+          ],
           logs: [
             createLogEntry(
               'INFO',
@@ -2842,7 +2850,12 @@ export default function App() {
         const nextHistory = [evaluated, ...prev.history.filter((h) => h.id !== evaluated.id)];
         const nextDb: AppDatabase = {
           ...prev,
-          activeSessions: prev.activeSessions.filter((s) => s.id !== evaluated.id),
+          activeSessions: prev.activeSessions.filter(
+            (s) =>
+              s.id !== evaluated.id &&
+              // Submitting Daily closes duplicate unfinished Daily sets too.
+              !(evaluated.mode === 'daily_pretest' && s.mode === 'daily_pretest')
+          ),
           history: nextHistory,
           historyScope: prev.historyScope
             ? { ...prev.historyScope, loadedCount: nextHistory.length }

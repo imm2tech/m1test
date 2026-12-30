@@ -46,6 +46,23 @@ export const DAILY_PRETEST_GRADE_POLICY: Record<GradeLevel, DailyPretestGradePol
   },
 };
 
+/**
+ * Pass score required for a Daily Pretest set of `totalQuestions`.
+ * Sets shorter than the grade policy total are warm-up only and can never
+ * pass (returns Infinity); longer sets scale proportionally so choosing
+ * e.g. 100 questions cannot pass with the standard set's absolute score.
+ */
+export function requiredDailyPretestPassScore(
+  policy: DailyPretestGradePolicy,
+  totalQuestions: number,
+  basePassScore: number = policy.passScore
+): number {
+  if (!Number.isFinite(totalQuestions) || totalQuestions < policy.totalQuestions) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Math.ceil((basePassScore * totalQuestions) / policy.totalQuestions);
+}
+
 export function getDailyPretestPolicy(
   gradeLevel: GradeLevel | string | null | undefined
 ): DailyPretestGradePolicy {

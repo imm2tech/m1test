@@ -2354,23 +2354,33 @@ export function createSecureExamRouter(
         const studentGrade = getStudentGradeRecord(db, principal.id);
         // Daily Pretest always uses the student's own grade (Turso), never client-supplied.
         const effectiveGrade = principal.gradeLevel ?? studentGrade.effectiveGrade;
+        const dailyCount = Math.max(6, Math.min(100, count));
         selected = selectDailyPretestQuestions(
           db,
           principal.id,
           effectiveGrade,
           new Date(),
-          clientSeenQuestionIds
+          clientSeenQuestionIds,
+          dailyCount
         );
         sessionTotalQuestions = selected.length;
         const pretestPolicy = getDailyPretestPolicy(effectiveGrade);
-        if (selected.length !== pretestPolicy.totalQuestions) {
-          // A short set can never reach the pass rule (total >= policy total),
-          // so fail loudly instead of starting an unwinnable sitting.
+        if (selected.length !== dailyCount) {
+          // Fail loudly instead of starting a set whose size differs from
+          // the count shown to the student.
           return res.status(503).json({
-            error: `คลังข้อสอบ Daily Pretest ระดับ${pretestPolicy.thaiLabel} ยังไม่ครบ ${pretestPolicy.totalQuestions} ข้อ (จัดได้ ${selected.length} ข้อ) กรุณาแจ้งผู้ดูแลระบบ`,
+            error: `คลังข้อสอบ Daily Pretest ระดับ${pretestPolicy.thaiLabel} ยังไม่ครบ ${dailyCount} ข้อ (จัดได้ ${selected.length} ข้อ) กรุณาแจ้งผู้ดูแลระบบ`,
             code: 'DAILY_PRETEST_POOL_INCOMPLETE',
           });
         }
+        // Starting a Daily set supersedes any earlier unfinished Daily set
+        // (e.g. a double-clicked start button) so no 0/N set is left behind.
+        db.prepare(
+          `UPDATE secure_exam_sessions
+           SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
+               updated_at = ?, completed_at = ?
+           WHERE owner_user_id = ? AND mode = 'daily_pretest' AND status = 'in_progress'`
+        ).run(new Date().toISOString(), new Date().toISOString(), principal.id);
       } else {
         const selection = selectQuestionsWithShortfallAnalysis(db, {
           mode,
@@ -4334,7 +4344,21 @@ export function createSecureExamRouter(
         const excludedWithdrawnCount = questionIds.filter(
           (qId) => gradedAttempts[qId]?.withdrawn?.effectiveRule === 'exclude_from_total'
         ).length;
-        const totalQuestions = Math.max(0, questionIds.length - excludedWithdrawnCount);
+        // Adaptive sets append questions one at a time, so questionIds only
+        // holds the questions reached. The denominator must stay the target
+        // count announced at start; unreached questions count as unanswered,
+        // never silently shrink the set (e.g. 12 -> 2).
+        const adaptiveTargetCount =
+          row.mode === 'adaptive'
+            ? Math.max(
+                Number(row.total_questions) || 0,
+                parseAdaptiveState(row.adaptive_meta_json)?.targetCount ?? 0
+              )
+            : 0;
+        const totalQuestions = Math.max(
+          0,
+          Math.max(questionIds.length, adaptiveTargetCount) - excludedWithdrawnCount
+        );
         const accuracy =
           totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 0;
         const avgTimePerQuestionSec =
@@ -4435,6 +4459,15 @@ export function createSecureExamRouter(
         let pretestResult: ReturnType<typeof recordDailyPretestCompletion> | null = null;
         let economyReward: ReturnType<typeof grantServerReward> | null = null;
         if (row.mode === 'daily_pretest') {
+          // Close any duplicate unfinished Daily sets left from before the
+          // start-time supersede rule, so the autosave list has no 0/N set.
+          db.prepare(
+            `UPDATE secure_exam_sessions
+             SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
+                 updated_at = ?, completed_at = ?
+             WHERE owner_user_id = ? AND mode = 'daily_pretest'
+               AND status = 'in_progress' AND id != ?`
+          ).run(nowIso, nowIso, principal.id, sessionId);
           pretestResult = recordDailyPretestCompletion(db, {
             studentUserId: principal.id,
             displayName: principal.displayName,

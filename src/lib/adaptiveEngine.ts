@@ -249,7 +249,9 @@ export function recordDailyPretestCompletion(
   const newRec = {
     date: todayYmd,
     sessionId: session.id,
-    questionCount: breakdown.attemptedCount,
+    // History must show the full set size, not only answered questions
+    // (a 1/20 sitting was recorded as 1/1).
+    questionCount: Math.max(session.totalQuestions, session.questionIds.length),
     score: session.score,
     accuracy: session.accuracy,
     completedAt: session.completedAt ?? new Date().toISOString(),
