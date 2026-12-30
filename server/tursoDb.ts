@@ -21,9 +21,10 @@ export function getTursoClient(): Client {
     // Force a fresh socket per request: the pooled Turso socket dies after
     // ~1.9 MB read, which broke boot-time override restore (3,000 rows).
     const closeFetch = (input: never, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
+      const req = input as unknown as Request;
+      const headers = new Headers(init?.headers ?? req.headers);
       headers.set('connection', 'close');
-      return fetch(input, { ...init, headers });
+      return fetch(new Request(req, { ...init, headers }));
     };
     client = createClient(
       authToken ? { url, authToken, fetch: closeFetch } : { url, fetch: closeFetch }
