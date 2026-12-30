@@ -1,5 +1,7 @@
 import { domToJpeg } from 'modern-screenshot';
 import { getSessionToken } from './sessionToken';
+import type { SnapshotClientStatus } from './snapshotFreshness';
+export type { SnapshotClientStatus } from './snapshotFreshness';
 
 export type ActivityCategory =
   | 'NAV'
@@ -252,6 +254,8 @@ export interface AdminUserActivitySummary {
   gameProfile: Record<string, unknown> | null;
   coinAnomaly?: CoinAnomalyReport;
   pendingCoinResetCount?: number;
+  snapshotStatus?: SnapshotClientStatus | null;
+  lastEventAt?: string | null;
   latestSnapshot: UserScreenSnapshotRecord | null;
 }
 
@@ -277,6 +281,7 @@ export interface AdminUserActivityDetailResponse {
     totalGameRuns: number;
     totalPauseEvents: number;
     gameProfile: Record<string, unknown> | null;
+    snapshotStatus?: SnapshotClientStatus | null;
     lastSeenAt: string;
     updatedAt: string;
   } | null;
@@ -290,10 +295,42 @@ export interface AdminUserActivityDetailResponse {
   coinAdjustments?: CoinAdjustmentRecord[];
 }
 
-// ~1.05 MB binary cap: high-res snapshot (1600px wide, JPEG q0.85) so admin can zoom and read text.
-const MAX_UPLOAD_DATA_URL_CHARS = 1_400_000;
+// ~195 KB binary cap: 1024px-wide JPEG q0.70 snapshot. Enough for admin to
+// see which screen a student is on and read headings/main text, at roughly
+// a third of the bytes of the old 1600px q0.85 capture (Render bandwidth).
+const MAX_UPLOAD_DATA_URL_CHARS = 260_000;
+const CAPTURE_TIMEOUT_MS = 20_000;
 let isCapturingSnapshot = false;
 let lastSnapshotUploadedAtMs = 0;
+let lastSnapshotAttemptAtMs = 0;
+let snapshotConsecutiveFailures = 0;
+let lastSnapshotStatus: SnapshotClientStatus | null = null;
+
+function recordSnapshotStatus(state: SnapshotClientStatus['state'], reason: string): void {
+  lastSnapshotStatus = {
+    state,
+    reason,
+    at: new Date().toISOString(),
+    consecutiveFailures: snapshotConsecutiveFailures,
+    lastSuccessAt: lastSnapshotUploadedAtMs ? new Date(lastSnapshotUploadedAtMs).toISOString() : null,
+  };
+}
+
+export function markSnapshotSkipped(reason: string): void {
+  recordSnapshotStatus('skipped', reason);
+}
+
+export function getSnapshotClientStatus(): SnapshotClientStatus | null {
+  return lastSnapshotStatus;
+}
+
+export function getSnapshotTiming(): { lastSuccessAtMs: number; lastAttemptAtMs: number; consecutiveFailures: number } {
+  return {
+    lastSuccessAtMs: lastSnapshotUploadedAtMs,
+    lastAttemptAtMs: lastSnapshotAttemptAtMs,
+    consecutiveFailures: snapshotConsecutiveFailures,
+  };
+}
 
 async function buildAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
@@ -339,7 +376,7 @@ export async function sendActivityHeartbeat(payload: {
   try {
     await activityFetch('/api/activity/heartbeat', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, snapshotStatus: lastSnapshotStatus }),
     });
   } catch {
     // Non-blocking background telemetry
@@ -517,29 +554,42 @@ export async function captureAndUploadScreenSnapshot(params: {
   force?: boolean;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-  if (document.visibilityState !== 'visible') return false;
-  if (isCapturingSnapshot) return false;
+  if (document.visibilityState !== 'visible') {
+    recordSnapshotStatus('skipped', 'tab_hidden');
+    return false;
+  }
+  if (isCapturingSnapshot) {
+    recordSnapshotStatus('skipped', 'busy');
+    return false;
+  }
   // Never capture screens containing active password / PIN entry fields
-  if (hasVisiblePasswordInput()) return false;
+  if (hasVisiblePasswordInput()) {
+    recordSnapshotStatus('skipped', 'password_field');
+    return false;
+  }
 
   const nowMs = Date.now();
-  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 6_000) {
+  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 15_000) {
+    recordSnapshotStatus('skipped', 'throttled');
     return false;
   }
 
   isCapturingSnapshot = true;
+  lastSnapshotAttemptAtMs = nowMs;
   try {
     const targetNode = document.getElementById('root') || document.body;
     const vw = Math.max(320, Math.min(2560, window.innerWidth || 1280));
     const vh = Math.max(320, Math.min(1440, window.innerHeight || 720));
-    // Target ~1600px-wide image so text stays readable when the admin zooms in.
-    // Small screens render at up to 2x (DOM is vector, so this adds real detail);
-    // large screens scale down to 1600px instead of the old 840px cap.
-    const targetWidth = Math.min(1600, vw * 2);
+    // Target ~1024px-wide image: headings and main text stay readable while
+    // each upload/download is far smaller than the old 1600px capture.
+    // Small screens still render at up to 2x (DOM is vector, so this adds
+    // real detail) but never beyond the 1024px cap.
+    const targetWidth = Math.min(1024, vw * 2);
     const scale = targetWidth / vw;
 
-    let dataUrl = await domToJpeg(targetNode, {
-      quality: 0.85,
+    let dataUrl = await Promise.race([
+      domToJpeg(targetNode, {
+      quality: 0.7,
       scale,
       width: vw,
       height: vh,
@@ -556,24 +606,31 @@ export async function captureAndUploadScreenSnapshot(params: {
         }
         return true;
       },
-    });
+      }),
+      new Promise<never>((_resolve, reject) => {
+        window.setTimeout(() => reject(new Error('capture_timeout')), CAPTURE_TIMEOUT_MS);
+      }),
+    ]);
 
-    // Only step down if the high-res JPEG is unusually large (photo-heavy screens);
-    // keep each step as sharp as possible instead of dropping straight to a blur.
-    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 1280, 0.8);
-    }
-    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 1024, 0.72);
-    }
+    // Only step down further if the JPEG is unusually large (photo-heavy
+    // screens); keep each step as sharp as possible.
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
       dataUrl = await shrinkJpegDataUrl(dataUrl, 840, 0.6);
     }
+    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 720, 0.52);
+    }
+    if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 600, 0.45);
+    }
     if (!dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
+      snapshotConsecutiveFailures += 1;
+      recordSnapshotStatus('failed', 'too_large');
       return false;
     }
 
-    await activityFetch('/api/activity/snapshot', {
+    try {
+      await activityFetch('/api/activity/snapshot', {
       method: 'POST',
       body: JSON.stringify({
         moduleKey: params.moduleKey,
@@ -584,10 +641,25 @@ export async function captureAndUploadScreenSnapshot(params: {
         viewportHeight: vh,
         imageDataUrl: dataUrl,
       }),
-    });
+      });
+    } catch (err) {
+      snapshotConsecutiveFailures += 1;
+      recordSnapshotStatus('failed', 'upload_failed');
+      throw err;
+    }
     lastSnapshotUploadedAtMs = Date.now();
+    snapshotConsecutiveFailures = 0;
+    recordSnapshotStatus('ok', 'uploaded');
     return true;
-  } catch {
+  } catch (err) {
+    // upload_failed/too_large already recorded above; anything else here is capture-side.
+    if (lastSnapshotStatus?.state !== 'failed' || lastSnapshotStatus.at < new Date(lastSnapshotAttemptAtMs).toISOString()) {
+      snapshotConsecutiveFailures += 1;
+      recordSnapshotStatus(
+        'failed',
+        err instanceof Error && err.message === 'capture_timeout' ? 'capture_timeout' : 'capture_failed',
+      );
+    }
     return false;
   } finally {
     isCapturingSnapshot = false;
@@ -676,4 +748,25 @@ export function fetchSnapshotObjectUrl(url: string): Promise<string> {
     snapshotObjectUrlCache.set(url, cached);
   }
   return cached;
+}
+
+export interface BandwidthDayCounters {
+  snapshotUploadCount: number; snapshotUploadBytes: number;
+  snapshotDownloadCount: number; snapshotDownloadBytes: number;
+  heartbeatCount: number; heartbeatBytes: number;
+  apiOtherBytesIn: number; apiOtherBytesOut: number;
+  totalBytes: number;
+}
+export interface AdminBandwidthSummary {
+  date: string; month: string; quotaBytes: number;
+  today: BandwidthDayCounters;
+  monthTotals: BandwidthDayCounters;
+  monthPercentOfQuota: number;
+  avgBytesPerDay: number;
+  forecastMonthBytes: number;
+  daysElapsedInMonth: number; daysInMonth: number;
+  note: string;
+}
+export async function adminFetchBandwidth(): Promise<AdminBandwidthSummary> {
+  return activityFetch<AdminBandwidthSummary>('/api/admin/bandwidth', { method: 'GET' });
 }
