@@ -180,11 +180,22 @@ export function createActivityMonitorRouter(
   ) => {
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const cookies = parseCookies(req.headers.cookie);
+    // The client keeps the session token in memory only, so after a
+    // page reload requests carry no Bearer header and rely on the
+    // HttpOnly cookie — which holds the same JWT-shaped Turso session
+    // token. Resolve 3-part tokens from either source, exactly like
+    // the other routers (routes.ts, englishFoundationRoutes.ts);
+    // previously only the Bearer copy was resolved and the cookie
+    // copy fell through to the legacy SQLite session table, which
+    // never contains Turso sessions, so every reload produced
+    // "Invalid or expired session" in the admin activity panel.
+    const rawToken = bearer || cookies[options.sessionCookieName] || '';
 
-    // 1) Try Firebase Bearer ID token first (primary production auth)
-    if (bearer && bearer.split('.').length === 3) {
+    // 1) Current Turso session token (JWT-shaped, 3 parts)
+    if (rawToken && rawToken.split('.').length === 3) {
       try {
-        const principal = await resolveFirebasePrincipal(bearer, {
+        const principal = await resolveFirebasePrincipal(rawToken, {
           tokenVerifier: options.googleTokenVerifier,
         });
         if (principal.status !== 'ACTIVE') {
@@ -193,13 +204,11 @@ export function createActivityMonitorRouter(
         req.verifiedPrincipal = principal;
         return next();
       } catch {
-        // Fall through to SQLite session token check if not a Firebase JWT
+        return res.status(401).json({ error: 'Invalid or expired session' });
       }
     }
 
-    // 2) Fallback: SQLite opaque session cookie or Bearer token
-    const cookies = parseCookies(req.headers.cookie);
-    const rawToken = bearer || cookies[options.sessionCookieName] || '';
+    // 2) Fallback: legacy SQLite opaque session token
     if (!rawToken) {
       return res.status(401).json({ error: 'Authentication required' });
     }
