@@ -63,6 +63,7 @@ import { FB_INSPIRED_EXPANSION_150 } from './questionBank/fbInspiredExpansion150
 import { DRIVE_INSPIRED_EXPANSION_150 } from './questionBank/driveInspiredExpansion150.ts';
 import { DRIVE_M1_QUALITY_EXPANSION_160 } from './questionBank/driveM1QualityExpansion160.ts';
 import { GIFTED_P4_P5_EXPANSION_100 } from './questionBank/giftedP4P5Expansion100.ts';
+import { DRBOY_STYLE_MATH_20 } from './questionBank/drboyStyleMath20.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1755,6 +1756,76 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
 
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'QC_CLEANUP_BASELINE_AND_DUPES_20261227',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migration: original HARD-only M.1-entrance style math set
+  // (+20 P6 items, ADVANCED/HARD/EXPERT only: age ratio, nested/telescoping
+  // fractions, LCM/GCD multi-conditions, two/three-digit conditions,
+  // stacked percent, work/speed, patterns, multi-step equations).
+  // Topic style inspired by a public tutor page; every prompt/number/context
+  // newly authored, nothing copied. Answers script-verified; owner approved 2026-12-30.
+  const drboyStyleMath20Applied = db
+    .prepare('SELECT key FROM app_migrations WHERE key = ?')
+    .get('DRBOY_STYLE_MATH_20_20261230') as { key: string } | undefined;
+
+  if (!drboyStyleMath20Applied) {
+    const nowIso = new Date().toISOString();
+    const insertDrboyStmt = db.prepare(`
+      INSERT OR REPLACE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of DRBOY_STYLE_MATH_20) {
+        insertDrboyStmt.run(
+          q.id,
+          q.code,
+          q.subject,
+          q.topic,
+          q.subtopic || q.topic,
+          q.difficulty,
+          normalizeGradeLevel(q.gradeLevel),
+          q.pool ?? 'SECURE_EXAM',
+          q.questionType ?? 'mcq',
+          q.question,
+          JSON.stringify(q.choices),
+          q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation,
+          q.hint || '',
+          q.recommendedSeconds ?? 65,
+          q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'APPROVED',
+          JSON.stringify(['Original M.1-entrance style math set 2026-12-30; answers script-verified; owner approved adding 2026-12-30']),
+          q.sourceTag ?? 'DRBOY_STYLE_MATH_20_20261230',
+          q.createdAt ?? nowIso,
+          nowIso
+        );
+      }
+
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'DRBOY_STYLE_MATH_20_20261230',
         nowIso
       );
       db.exec('COMMIT');
