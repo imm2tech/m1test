@@ -36,6 +36,7 @@ import {
 import { createSecureExamRouter } from './secureExamRoutes.ts';
 import { createTursoRouter } from './tursoRoutes.ts';
 import { createActivityMonitorRouter } from './activityMonitorRoutes.ts';
+import { createBandwidthMiddleware } from './bandwidthStats.ts';
 import { createGovernanceEconomyRouter } from './governanceEconomyRoutes.ts';
 import { createUserControlRouter, getGlobalLiveControlFromDb } from './userControlRoutes.ts';
 import { createMathFoundationRouter } from './mathFoundationRoutes.ts';
@@ -139,6 +140,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   // API responses carry the same security headers even if this router is
   // mounted without server.ts in front of it.
   router.use(createSecurityHeadersMiddleware({ production: true }));
+  router.use(createBandwidthMiddleware(db));
 
   const logAudit = (params: {
     actorUserId?: string | null;

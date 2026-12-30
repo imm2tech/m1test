@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { bandwidthSummary } from './bandwidthStats.ts';
 import express from 'express';
 import { requireSecondaryPermission } from './secondaryAdminService.ts';
 import { verifyBase64FileSignature } from './fileSignature.ts';
@@ -1535,6 +1536,13 @@ export function createActivityMonitorRouter(
       res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
       return res.end(body);
     }
+  );
+
+  router.get(
+    '/admin/bandwidth',
+    requireVerifiedUser,
+    requireAdminRole, requirePerm('canManageLiveControl'),
+    (_req: ActivityRequest, res) => res.json(bandwidthSummary(db)),
   );
 
   // 5. Admin Overview: All users with live status, latest screen snapshot, play/pause totals, game/exam counts

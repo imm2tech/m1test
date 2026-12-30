@@ -56,6 +56,7 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   // Activity monitor (screenshots are large: keep the latest 100 rows total)
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },
   { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000 },
+  { table: 'bandwidth_daily', orderBy: 'date DESC', maxRows: 400 },
   // user_presence is ephemeral heartbeat state (written every ~15s per
   // user): mirroring it only burns CPU/network on the free instance and
   // restoring stale presence after a deploy is wrong, so it is excluded.
@@ -76,6 +77,7 @@ const DEBOUNCE_MS = 1200;
 const TABLE_DEBOUNCE_MS: Record<string, number> = {
   user_screen_snapshots: 30_000,
   user_activity_events: 20_000,
+  bandwidth_daily: 60_000,
   audit_logs: 10_000,
   student_seen_questions: 10_000,
 };
@@ -367,6 +369,18 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
     seen_count INTEGER NOT NULL DEFAULT 1,
     last_seen_at TEXT NOT NULL,
     PRIMARY KEY (owner_user_id, question_id)
+  )`);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS bandwidth_daily (
+    date TEXT PRIMARY KEY,
+    snapshot_upload_count INTEGER NOT NULL DEFAULT 0,
+    snapshot_upload_bytes INTEGER NOT NULL DEFAULT 0,
+    snapshot_download_count INTEGER NOT NULL DEFAULT 0,
+    snapshot_download_bytes INTEGER NOT NULL DEFAULT 0,
+    heartbeat_count INTEGER NOT NULL DEFAULT 0,
+    heartbeat_bytes INTEGER NOT NULL DEFAULT 0,
+    api_other_bytes_in INTEGER NOT NULL DEFAULT 0,
+    api_other_bytes_out INTEGER NOT NULL DEFAULT 0
   )`);
 
   const client = getTursoClient();

@@ -749,3 +749,24 @@ export function fetchSnapshotObjectUrl(url: string): Promise<string> {
   }
   return cached;
 }
+
+export interface BandwidthDayCounters {
+  snapshotUploadCount: number; snapshotUploadBytes: number;
+  snapshotDownloadCount: number; snapshotDownloadBytes: number;
+  heartbeatCount: number; heartbeatBytes: number;
+  apiOtherBytesIn: number; apiOtherBytesOut: number;
+  totalBytes: number;
+}
+export interface AdminBandwidthSummary {
+  date: string; month: string; quotaBytes: number;
+  today: BandwidthDayCounters;
+  monthTotals: BandwidthDayCounters;
+  monthPercentOfQuota: number;
+  avgBytesPerDay: number;
+  forecastMonthBytes: number;
+  daysElapsedInMonth: number; daysInMonth: number;
+  note: string;
+}
+export async function adminFetchBandwidth(): Promise<AdminBandwidthSummary> {
+  return activityFetch<AdminBandwidthSummary>('/api/admin/bandwidth', { method: 'GET' });
+}
