@@ -261,8 +261,24 @@ async function computeCurrentDomBundleHash(): Promise<string> {
   return cachedDomBundleHashPromise;
 }
 
+function parseVersionParts(version: string, revision: string): number[] | null {
+  const v = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  const r = /^rev\.(\d+)$/i.exec(revision.trim());
+  if (!v || !r) return null;
+  return [Number(v[1]), Number(v[2]), Number(v[3]), Number(r[1])];
+}
+
 /**
  * Pure version comparator (exported for unit tests).
+ *
+ * The frontend is built by Cloudflare Pages while the API server on Render
+ * builds its own dist, so bundle hashes / commit SHAs of the two builds can
+ * differ even for the exact same release. Version + revision are therefore
+ * the source of truth: when both are known and the server is not newer than
+ * the client, a bundle/commit difference alone must never prompt an update
+ * (it would loop forever, since refreshing can never make the two builds
+ * identical). Bundle/commit comparison is only a fallback for when version
+ * info is missing.
  */
 export function evaluateServerVersionMismatch(params: {
   clientAppVersion: string;
@@ -283,6 +299,38 @@ export function evaluateServerVersionMismatch(params: {
     server,
     hasWaitingServiceWorker,
   } = params;
+
+  const serverParts =
+    server.appVersion && server.appRevision
+      ? parseVersionParts(server.appVersion, server.appRevision)
+      : null;
+  const clientParts =
+    clientAppVersion && clientAppRevision
+      ? parseVersionParts(clientAppVersion, clientAppRevision)
+      : null;
+
+  if (serverParts && clientParts) {
+    let cmp = 0;
+    for (let i = 0; i < serverParts.length && cmp === 0; i += 1) {
+      cmp = serverParts[i] - clientParts[i];
+    }
+    if (cmp > 0) {
+      return {
+        updateAvailable: true,
+        reason: `พบโปรแกรมเวอร์ชันใหม่ (${server.versionTag || `v.${server.appVersion} ${server.appRevision}`}) ระบบจะรีเฟรชเพื่อรับอัปเดตล่าสุดครับ`,
+      };
+    }
+    // Server is the same release (or older, e.g. Render still deploying
+    // while Cloudflare already serves the new frontend): never prompt from
+    // bundle hash / commit SHA differences between the two builds.
+    if (hasWaitingServiceWorker) {
+      return {
+        updateAvailable: true,
+        reason: 'พร้อมอัปเดตแอปเป็นเวอร์ชันใหม่ล่าสุดแล้ว ระบบจะรีเฟรชหน้าจอให้อัตโนมัติครับ',
+      };
+    }
+    return { updateAvailable: false, reason: '' };
+  }
 
   if (server.appVersion && clientAppVersion && server.appVersion !== clientAppVersion) {
     return {

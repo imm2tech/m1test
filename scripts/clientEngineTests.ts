@@ -4,6 +4,7 @@ import type { AppDatabase, ExamSession, Question } from '../src/types/exam';
 import {
   UPDATE_MANDATORY_DEADLINE_MS,
   buildUpdateFingerprint,
+  evaluateServerVersionMismatch,
   formatRemainingDeadlineTh,
   getRemainingUpdateDeadlineMs,
   isUpdateDeadlineExpired,
@@ -976,6 +977,56 @@ function runClientEngineTests(): void {
   assert.equal(swNotifiedCount, 1, 'SW prompt listener should receive update signal');
   unsubSwTest();
   console.log('  PASS  appUpdater 15-minute mandatory deadline, formatting & SW prompt bus verified');
+
+  // 21. Same version+revision must not prompt from bundle/commit differences
+  // (Cloudflare frontend build vs Render server build of the same release)
+  const sameRelease = evaluateServerVersionMismatch({
+    clientAppVersion: '3.3.2',
+    clientAppRevision: 'rev.01',
+    clientCommitSha: 'cloudflare-build-sha',
+    clientBundleHash: 'cloudflare-bundle',
+    server: {
+      appVersion: '3.3.2',
+      appRevision: 'rev.01',
+      commitSha: 'render-build-sha',
+      clientBundleHash: 'render-bundle',
+      versionTag: 'v.3.3.2 rev.01',
+    },
+  });
+  assert.equal(sameRelease.updateAvailable, false, 'Same version+rev must not prompt from bundle/commit diff');
+  const newerRev = evaluateServerVersionMismatch({
+    clientAppVersion: '3.3.2',
+    clientAppRevision: 'rev.01',
+    clientCommitSha: 'a',
+    clientBundleHash: 'a',
+    server: { appVersion: '3.3.2', appRevision: 'rev.02', commitSha: 'b', clientBundleHash: 'b', versionTag: 'v.3.3.2 rev.02' },
+  });
+  assert.equal(newerRev.updateAvailable, true, 'Newer revision must prompt');
+  const newerVersion = evaluateServerVersionMismatch({
+    clientAppVersion: '3.3.2',
+    clientAppRevision: 'rev.09',
+    clientCommitSha: 'a',
+    clientBundleHash: 'a',
+    server: { appVersion: '3.3.3', appRevision: 'rev.01', commitSha: 'b', clientBundleHash: 'b', versionTag: 'v.3.3.3 rev.01' },
+  });
+  assert.equal(newerVersion.updateAvailable, true, 'Newer version with rev reset must prompt');
+  const serverBehind = evaluateServerVersionMismatch({
+    clientAppVersion: '3.3.2',
+    clientAppRevision: 'rev.02',
+    clientCommitSha: 'a',
+    clientBundleHash: 'a',
+    server: { appVersion: '3.3.2', appRevision: 'rev.01', commitSha: 'b', clientBundleHash: 'b', versionTag: 'v.3.3.2 rev.01' },
+  });
+  assert.equal(serverBehind.updateAvailable, false, 'Older server (deploy skew) must not prompt');
+  const missingVersionInfo = evaluateServerVersionMismatch({
+    clientAppVersion: '3.3.2',
+    clientAppRevision: 'rev.02',
+    clientCommitSha: '',
+    clientBundleHash: 'client-bundle',
+    server: { appVersion: '', appRevision: '', commitSha: '', clientBundleHash: 'server-bundle', versionTag: '' },
+  });
+  assert.equal(missingVersionInfo.updateAvailable, true, 'Bundle diff still prompts when version info is missing');
+  console.log('  PASS  appUpdater same-release bundle/commit differences no longer prompt in a loop');
 }
 
 runClientEngineTests();
