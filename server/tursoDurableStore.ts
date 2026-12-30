@@ -57,6 +57,9 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },
   { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000 },
   { table: 'bandwidth_daily', orderBy: 'date DESC', maxRows: 400 },
+  // Original explanations backed up before the custom-math upgrade;
+  // kept so the upgrade can be rolled back row by row.
+  { table: 'explanation_upgrade_backup', orderBy: 'backed_up_at DESC', maxRows: 10000 },
   // user_presence is ephemeral heartbeat state (written every ~15s per
   // user): mirroring it only burns CPU/network on the free instance and
   // restoring stale presence after a deploy is wrong, so it is excluded.
@@ -182,6 +185,13 @@ async function mirrorTableNow(db: DatabaseSync, spec: DurableTableSpec): Promise
   chunks.push(`[${current.join(',')}]`);
 
   const now = new Date().toISOString();
+  db.exec(`CREATE TABLE IF NOT EXISTS explanation_upgrade_backup (
+    question_id TEXT PRIMARY KEY,
+    migration_key TEXT NOT NULL,
+    old_explanation TEXT NOT NULL,
+    backed_up_at TEXT NOT NULL
+  )`);
+
   const client = getTursoClient();
   const statements: Array<{ sql: string; args: unknown[] }> = [
     { sql: 'DELETE FROM durable_snapshots WHERE table_name = ?', args: [spec.table] },

@@ -89,6 +89,11 @@ export function captureQuestionBaseline(db: DatabaseSync, preExistingRows: numbe
 }
 
 /** Test hook: forget baseline/flags so a simulated restart can re-boot. */
+/** True when the id belongs to the code seed captured at boot. */
+export function isSeedQuestion(id: string): boolean {
+  return baseline?.has(id) ?? false;
+}
+
 export function resetQuestionQcStateForTests(): void {
   baseline = null;
   baselineTrusted = false;

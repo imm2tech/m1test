@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Difficulty, GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
+import { upgradeCustomMathExplanation } from './customExplanationUpgrade.ts';
 
 interface GeneratedDraft {
   subject: SubjectKey;
@@ -1447,6 +1448,19 @@ export function generateAndPersistFreshQuestions(
     if (existingStems.has(normStem)) continue;
     existingStems.add(normStem);
 
+    // New dynamic math questions get the detailed step-by-step
+    // explanation format from birth (rev.08 standard).
+    const detailedExplanation =
+      upgradeCustomMathExplanation({
+        id: '',
+        subject: draft.subject,
+        topic: draft.topic,
+        explanation: draft.explanation,
+        hint: draft.hint,
+        choices_json: JSON.stringify(draft.choices),
+        correct_index: draft.correctIndex,
+      }) ?? draft.explanation;
+
     const randHex = crypto.randomBytes(4).toString('hex').toUpperCase();
     const subjCode = subj.slice(0, 3).toUpperCase();
     const id = `q-dyn-${subj}-${params.gradeLevel.toLowerCase()}-${Date.now().toString(36)}-${randHex.toLowerCase()}`;
@@ -1464,7 +1478,7 @@ export function generateAndPersistFreshQuestions(
         draft.question,
         JSON.stringify(draft.choices),
         draft.correctIndex,
-        draft.explanation,
+        detailedExplanation,
         draft.hint,
         draft.recommendedSeconds,
         tag,
@@ -1484,7 +1498,7 @@ export function generateAndPersistFreshQuestions(
         question: draft.question,
         choices: draft.choices,
         correctIndex: draft.correctIndex,
-        explanation: draft.explanation,
+        explanation: detailedExplanation,
         hint: draft.hint,
         recommendedSeconds: draft.recommendedSeconds,
         active: true,
