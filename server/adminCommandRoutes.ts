@@ -15,7 +15,6 @@ import {
 } from '../src/lib/mathFunLabTypes.ts';
 import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
 import { serverErrorMessage } from './publicError.ts';
-import { ensureProtectedQuestionBankSeeded } from './secureQuestionStore.ts';
 import {
   getGlobalLiveControlFromDb,
   getUserControlFromDb,
@@ -262,10 +261,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
     secureExamByUser.set(row.owner_user_id, list);
   }
 
-  // Question bank health. Seed first like /health does: on a fresh
-  // instance the local bank is empty until seeded, so the card read 0
-  // while health (which seeds) reported the full bank.
-  ensureProtectedQuestionBankSeeded(db);
+  // Question bank health
   const qStatsRows = db
     .prepare(
       `SELECT qc_status, COUNT(*) AS cnt FROM protected_questions WHERE active = 1 GROUP BY qc_status`
@@ -275,9 +271,9 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   let questionBankPending = 0;
   for (const row of qStatsRows) {
     const cnt = Number(row.cnt || 0);
-    if (row.qc_status === 'APPROVED' || row.qc_status === 'PUBLISHED' || row.qc_status === 'AUTO_VALIDATED') {
+    if (row.qc_status === 'APPROVED' || row.qc_status === 'PUBLISHED') {
       questionBankApproved += cnt;
-    } else if (row.qc_status === 'REVIEW_REQUIRED' || row.qc_status === 'DRAFT') {
+    } else if (row.qc_status === 'REVIEW_REQUIRED' || row.qc_status === 'DRAFT' || row.qc_status === 'AUTO_VALIDATED') {
       questionBankPending += cnt;
     }
   }
