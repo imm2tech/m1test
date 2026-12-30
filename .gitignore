@@ -9,3 +9,7 @@ coverage/
 /.data/
 /data/
 public/assets/aistudio/
+
+# npm is the package manager (Render/CI); a stray bun.lock makes Cloudflare Pages run bun install --frozen-lockfile and fail
+bun.lock
+bun.lockb
