@@ -320,7 +320,16 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
             // ignore invalid APP_URL
           }
         }
-        if (allowedHosts.size > 0 && !allowedHosts.has(parsedOrigin.host)) {
+        // The frontend is also served from Cloudflare Pages, which proxies
+        // /api/* to this Render origin, so the browser Origin is the Pages
+        // host while Host here is the Render host. Allow only this project's
+        // Pages domain and its preview subdomains (<hash>.m1test.pages.dev),
+        // which are owned by the same Cloudflare project.
+        const isPagesOrigin =
+          parsedOrigin.protocol === 'https:' &&
+          (parsedOrigin.host === 'm1test.pages.dev' ||
+            parsedOrigin.host.endsWith('.m1test.pages.dev'));
+        if (allowedHosts.size > 0 && !allowedHosts.has(parsedOrigin.host) && !isPagesOrigin) {
           logAudit({
             eventType: 'CSRF_ORIGIN_MISMATCH',
             status: 'BLOCKED',
