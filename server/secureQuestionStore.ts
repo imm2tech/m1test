@@ -66,6 +66,10 @@ import { GIFTED_P4_P5_EXPANSION_100 } from './questionBank/giftedP4P5Expansion10
 import { DRBOY_STYLE_MATH_20 } from './questionBank/drboyStyleMath20.ts';
 import { MATH_EXPLANATION_UPGRADE_ALL } from './questionBank/mathExplanationUpgradeAll.ts';
 import { SCIENCE_EXPLANATION_UPGRADE_ALL } from './questionBank/scienceExplanationUpgradeAll.ts';
+import { ENGLISH_EXPLANATION_UPGRADE_ALL } from './questionBank/englishExplanationUpgradeAll.ts';
+import { THAI_EXPLANATION_UPGRADE_ALL } from './questionBank/thaiExplanationUpgradeAll.ts';
+import { SOCIAL_EXPLANATION_UPGRADE_ALL } from './questionBank/socialExplanationUpgradeAll.ts';
+import { APTITUDE_EXPLANATION_UPGRADE_ALL } from './questionBank/aptitudeExplanationUpgradeAll.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1908,6 +1912,70 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'SCIENCE_EXPLANATION_UPGRADE_ALL_20261230',
+        nowIso
+      );
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  // Idempotent migrations: detailed step-by-step explanations for the
+  // remaining banks (english 860, thai 616, social 521, aptitude 513;
+  // owner request 2026-12-30 to complete every subject in one round;
+  // standards in docs/<subject>-explanation-standard.md). Same safety
+  // rules as the math/science migrations above: explanation column
+  // only, by id, prompts/choices/answers/QC untouched.
+  const remainingExplanationUpgrades: Array<{
+    key: string;
+    subject: string;
+    map: Readonly<Record<string, string>>;
+  }> = [
+    {
+      key: 'ENGLISH_EXPLANATION_UPGRADE_ALL_20261230',
+      subject: 'english',
+      map: ENGLISH_EXPLANATION_UPGRADE_ALL,
+    },
+    {
+      key: 'THAI_EXPLANATION_UPGRADE_ALL_20261230',
+      subject: 'thai',
+      map: THAI_EXPLANATION_UPGRADE_ALL,
+    },
+    {
+      key: 'SOCIAL_EXPLANATION_UPGRADE_ALL_20261230',
+      subject: 'social',
+      map: SOCIAL_EXPLANATION_UPGRADE_ALL,
+    },
+    {
+      key: 'APTITUDE_EXPLANATION_UPGRADE_ALL_20261230',
+      subject: 'aptitude',
+      map: APTITUDE_EXPLANATION_UPGRADE_ALL,
+    },
+  ];
+  for (const upgrade of remainingExplanationUpgrades) {
+    const applied = db
+      .prepare('SELECT key FROM app_migrations WHERE key = ?')
+      .get(upgrade.key) as { key: string } | undefined;
+    if (applied) continue;
+    const nowIso = new Date().toISOString();
+    const updateExplanationStmt = db.prepare(
+      `UPDATE protected_questions
+       SET explanation = ?, updated_at = ?
+       WHERE id = ? AND subject = ?`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [questionId, explanation] of Object.entries(upgrade.map)) {
+        updateExplanationStmt.run(explanation, nowIso, questionId, upgrade.subject);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        upgrade.key,
         nowIso
       );
       db.exec('COMMIT');

@@ -1448,8 +1448,8 @@ export function generateAndPersistFreshQuestions(
     if (existingStems.has(normStem)) continue;
     existingStems.add(normStem);
 
-    // New dynamic math/science questions get the detailed step-by-step
-    // explanation format from birth (rev.08/rev.10 standards).
+    // New dynamic questions of every subject get the detailed step-by-step
+    // explanation format from birth (rev.08-rev.11 standards).
     const detailedExplanation =
       upgradeCustomExplanation({
         id: '',

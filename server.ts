@@ -18,8 +18,12 @@ import {
   scheduleQuestionOverrideSync,
 } from './server/tursoQuestionQcStore.ts';
 import {
+  upgradeCustomAptitudeExplanations,
+  upgradeCustomEnglishExplanations,
   upgradeCustomMathExplanations,
   upgradeCustomScienceExplanations,
+  upgradeCustomSocialExplanations,
+  upgradeCustomThaiExplanations,
 } from './server/customExplanationUpgrade.ts';
 
 import { createCompressionMiddleware } from './server/compression.ts';
@@ -71,7 +75,7 @@ async function startServer() {
     ensureProtectedQuestionBankSeeded(db);
     captureQuestionBaseline(db, Number(preExisting.c));
     await applyQuestionOverrides(db);
-    // Custom (admin-created / persisted dynamic) math/science questions only
+    // Custom (admin-created / persisted dynamic) questions of every subject only
     // exist in Turso data, so their detailed-explanation upgrade runs
     // here, after overrides are restored. Explanation column only,
     // originals backed up; the diff sync persists the result to Turso.
@@ -80,7 +84,27 @@ async function startServer() {
       db,
       isSeedQuestion
     );
-    if (customUpgrade.upgraded > 0 || customScienceUpgrade.upgraded > 0) {
+    const customEnglishUpgrade = upgradeCustomEnglishExplanations(
+      db,
+      isSeedQuestion
+    );
+    const customThaiUpgrade = upgradeCustomThaiExplanations(db, isSeedQuestion);
+    const customSocialUpgrade = upgradeCustomSocialExplanations(
+      db,
+      isSeedQuestion
+    );
+    const customAptitudeUpgrade = upgradeCustomAptitudeExplanations(
+      db,
+      isSeedQuestion
+    );
+    if (
+      customUpgrade.upgraded > 0 ||
+      customScienceUpgrade.upgraded > 0 ||
+      customEnglishUpgrade.upgraded > 0 ||
+      customThaiUpgrade.upgraded > 0 ||
+      customSocialUpgrade.upgraded > 0 ||
+      customAptitudeUpgrade.upgraded > 0
+    ) {
       scheduleQuestionOverrideSync(db);
     }
   } catch (err) {
