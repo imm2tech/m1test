@@ -61,6 +61,7 @@ import {
 } from '../lib/funLabStageClient';
 import type { PublicFunLabStageQuestion } from '../lib/funLabStageClient';
 import { getBangkokDateKey } from '../lib/dateUtils';
+import { visualLabDailySeed, visualLabStatusLabel } from '../lib/visualLabDaily';
 import {
   FunLabIntegrityAlert,
   FunLabIntegrityCancelledPanel,
@@ -618,7 +619,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่เคยผ่านแล้วยังผ่านอยู่)</p>
+                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ปลดล็อกถาวรแล้วไม่ต้องปลดซ้ำ แต่โจทย์สุ่มชุดใหม่ทุกวัน)</p>
               </div>
               <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
@@ -642,7 +643,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             </div>
             {pendingLabCount !== null && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                <span>เปลี่ยนเป็น <strong>{pendingLabCount} ข้อต่อห้อง</strong>? ชุดปัจจุบันจะเริ่มใหม่ที่ข้อ 1/{pendingLabCount} (ห้องที่ผ่านแล้วยังอยู่ครบ)</span>
+                <span>เปลี่ยนเป็น <strong>{pendingLabCount} ข้อต่อห้อง</strong>? ชุดปัจจุบันจะเริ่มใหม่ที่ข้อ 1/{pendingLabCount} (สถานะปลดล็อกถาวรยังอยู่ครบ)</span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -688,7 +689,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                         passed ? 'text-emerald-700' : 'text-slate-500'
                       }`}
                     >
-                      {passed ? (progress.labs[lab.id]?.lastDailyPassedDate === getBangkokDateKey() ? 'วันนี้ผ่านแล้ว ✓' : 'ปลดล็อกแล้ว · ทำชุดวันนี้ได้') : `+${lab.rewardCoins} เหรียญ`}
+                      {passed ? visualLabStatusLabel(true, progress.labs[lab.id]?.lastDailyPassedDate) : `+${lab.rewardCoins} เหรียญ`}
                     </span>
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
@@ -717,6 +718,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           {activeLabId === 'circuit_lab' && (
             <CircuitScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.circuit_lab?.passed)}
+              todayPassed={progress.labs.circuit_lab?.lastDailyPassedDate === getBangkokDateKey()}
+              dailySeed={visualLabDailySeed(userId, 'circuit_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
@@ -725,6 +728,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           {activeLabId === 'density_lab' && (
             <DensityScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.density_lab?.passed)}
+              todayPassed={progress.labs.density_lab?.lastDailyPassedDate === getBangkokDateKey()}
+              dailySeed={visualLabDailySeed(userId, 'density_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}
@@ -733,6 +738,8 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           {activeLabId === 'astronomy_lab' && (
             <AstronomyScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
               alreadyPassed={Boolean(progress.labs.astronomy_lab?.passed)}
+              todayPassed={progress.labs.astronomy_lab?.lastDailyPassedDate === getBangkokDateKey()}
+              dailySeed={visualLabDailySeed(userId, 'astronomy_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
               onCompleteLab={handleCompleteVisualLab}

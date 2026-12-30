@@ -122,9 +122,12 @@ import { storePretestPassToken } from './lib/pretestPassToken';
 import {
   ActivityLiveState,
   captureAndUploadScreenSnapshot,
+  getSnapshotTiming,
+  markSnapshotSkipped,
   logUserActivityEvent,
   sendActivityHeartbeat,
 } from './lib/activityMonitorClient';
+import { shouldAttemptSnapshot } from './lib/snapshotFreshness';
 import { getLevelInfo, loadArenaProfile } from './lib/gameArenaEngine';
 import { setActiveMasteryPolicy } from './lib/masteryEngine';
 import { normalizeCalendarDateYmd } from './lib/dateUtils';
@@ -1824,7 +1827,6 @@ export default function App() {
     const userId = authUser.id;
     let hiddenSinceMs: number | null =
       typeof document !== 'undefined' && document.visibilityState !== 'visible' ? Date.now() : null;
-    let tickCount = 0;
 
     const getCompactGameProfile = () => {
       try {
@@ -1863,6 +1865,15 @@ export default function App() {
       const ctx = activityCtxRef.current;
       if (document.visibilityState !== 'visible') {
         hiddenSinceMs = Date.now();
+        markSnapshotSkipped('tab_hidden');
+        void sendActivityHeartbeat({
+          currentModule: ctx.moduleKey,
+          currentLabel: ctx.screenLabel,
+          activityState: 'PAUSED',
+          deltaActiveSec: 0,
+          deltaPausedSec: 0,
+          gameProfile: getCompactGameProfile(),
+        });
         void logUserActivityEvent({
           category: 'PAUSE',
           eventType: 'TAB_HIDDEN_BREAK',
@@ -1875,6 +1886,14 @@ export default function App() {
       } else {
         const pausedSec = hiddenSinceMs ? Math.max(1, Math.round((Date.now() - hiddenSinceMs) / 1000)) : 0;
         hiddenSinceMs = null;
+        void sendActivityHeartbeat({
+          currentModule: ctx.moduleKey,
+          currentLabel: ctx.screenLabel,
+          activityState: ctx.activityState === 'PAUSED' ? 'ACTIVE' : ctx.activityState,
+          deltaActiveSec: 0,
+          deltaPausedSec: 0,
+          gameProfile: getCompactGameProfile(),
+        });
         void logUserActivityEvent({
           category: 'PAUSE',
           eventType: 'TAB_RETURNED',
@@ -1901,12 +1920,12 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const intervalId = window.setInterval(() => {
-      tickCount += 1;
       const ctx = activityCtxRef.current;
       const isPausedNow =
         document.visibilityState !== 'visible' || ctx.activityState === 'PAUSED';
       const liveState: ActivityLiveState = isPausedNow ? 'PAUSED' : ctx.activityState;
 
+      if (document.visibilityState !== 'visible') markSnapshotSkipped('tab_hidden');
       void sendActivityHeartbeat({
         currentModule: ctx.moduleKey,
         currentLabel: ctx.screenLabel,
@@ -1916,7 +1935,9 @@ export default function App() {
         gameProfile: getCompactGameProfile(),
       });
 
-      if (!isPausedNow && tickCount % 4 === 0) {
+      // Periodic snapshot ~60s from last success; if the previous attempt
+      // failed, retry on a later tick instead of waiting a full cycle.
+      if (!isPausedNow && shouldAttemptSnapshot(getSnapshotTiming(), Date.now())) {
         void captureAndUploadScreenSnapshot({
           moduleKey: ctx.moduleKey,
           screenLabel: ctx.screenLabel,

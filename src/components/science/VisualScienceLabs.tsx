@@ -14,9 +14,12 @@ import {
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 import type { ScienceVisualLabId } from '../../lib/learningSuiteTypes';
+import { createSeededRng, rngInt, rngPick, shuffleWithRng, visualLabStatusLabel } from '../../lib/visualLabDaily';
 
 interface SingleScienceLabProps {
   alreadyPassed: boolean;
+  todayPassed?: boolean;
+  dailySeed?: string;
   saving: boolean;
   missionCount?: number;
   onCompleteLab: (labId: ScienceVisualLabId, challengesCleared: number) => Promise<void>;
@@ -61,7 +64,8 @@ interface CircuitMission {
   bulb1Present: boolean;
   bulb2Present: boolean;
 }
-function buildCircuitMissions(count: number): CircuitMission[] {
+export function buildCircuitMissions(count: number, dailySeed = ''): CircuitMission[] {
+  const rng = createSeededRng(`${dailySeed}|circuit|${count}`);
   const base: CircuitMission[] = [
     { ...BASE_CIRCUIT_MISSIONS[0], mode: 'series', voltage: 6, bulb1Present: true, bulb2Present: true },
     { ...BASE_CIRCUIT_MISSIONS[1], mode: 'parallel', voltage: 6, bulb1Present: true, bulb2Present: true },
@@ -74,7 +78,6 @@ function buildCircuitMissions(count: number): CircuitMission[] {
     for (const voltage of voltages) {
       for (const bulb1Present of [true, false]) {
         for (const bulb2Present of [true, false]) {
-          if (out.length >= count) break;
           if (!bulb1Present && !bulb2Present) continue;
           const key = `${mode}|${voltage}|${bulb1Present}|${bulb2Present}`;
           if (seen.has(key)) continue;
@@ -97,28 +100,33 @@ function buildCircuitMissions(count: number): CircuitMission[] {
     }
   }
   // ชุดเงื่อนไขวงจรมีจำกัด จึงเสริมภารกิจเทียบความสว่างด้วยแรงดันเดิมแต่สลับลำดับการสำรวจ
-  for (let i = 0; out.length < count && i < 200; i += 1) {
-    const mode = i % 2 === 0 ? 'series' : 'parallel';
-    const voltage = voltages[i % 3];
-    const focus = [
+  for (let i = 0; out.length < 80 && i < 400; i += 1) {
+    const mode = rngPick(rng, ['series', 'parallel'] as const);
+    const voltage = rngPick(rng, voltages);
+    const focus = rngPick(rng, [
       'อ่านค่าแรงดันที่หลอดที่ 1 ได้รับ',
       'อ่านค่าแรงดันที่หลอดที่ 2 ได้รับ',
       'สังเกตความสว่างของหลอดทั้งสองเทียบกัน',
       'อ่านค่ากระแสรวมในวงจร',
       'เทียบแรงดันรวมของถ่านกับแรงดันที่หลอดแต่ละดวงได้รับ',
-    ][i % 5];
+    ]);
+    const bulbCombo = rngPick(rng, [[true, true], [false, true], [true, false]] as const);
+    const removedTh = !bulbCombo[0] ? 'ถอดหลอดที่ 1 ออก ' : !bulbCombo[1] ? 'ถอดหลอดที่ 2 ออก ' : 'หลอดครบทั้งสองดวง ';
+    const goalKey = `focus|${mode}|${voltage}|${focus}|${bulbCombo[0]}|${bulbCombo[1]}`;
+    if (seen.has(goalKey)) continue;
+    seen.add(goalKey);
     out.push({
       id: out.length + 1,
       titleTh: '',
-      goalTh: `สำรวจแบบนักวิทยาศาสตร์รอบที่ ${Math.floor(i / 5) + 1}: จัดวงจร${mode === 'series' ? 'อนุกรม' : 'ขนาน'} ถ่าน ${voltage}V หลอดครบทั้งสองดวง เปิดสวิตช์ แล้ว${focus}`,
+      goalTh: `สำรวจแบบนักวิทยาศาสตร์: จัดวงจร${mode === 'series' ? 'อนุกรม' : 'ขนาน'} ถ่าน ${voltage}V ${removedTh}เปิดสวิตช์ แล้ว${focus}`,
       tipTh: 'เทียบแรงดันที่หลอดแต่ละดวงได้รับกับแรงดันรวมของถ่าน ว่าแบ่งกันหรือได้เต็ม',
       mode,
       voltage,
-      bulb1Present: true,
-      bulb2Present: true,
+      bulb1Present: bulbCombo[0],
+      bulb2Present: bulbCombo[1],
     });
   }
-  return out.slice(0, count).map((m, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((m, idx) => ({
     ...m,
     id: idx + 1,
     titleTh: `ภารกิจที่ ${idx + 1}/${count} · วงจร${m.mode === 'series' ? 'อนุกรม' : 'ขนาน'} ${m.voltage}V`,
@@ -134,7 +142,8 @@ interface DensityMission {
   maxDensity: number;
   floats: boolean | null;
 }
-function buildDensityMissions(count: number): DensityMission[] {
+export function buildDensityMissions(count: number, dailySeed = ''): DensityMission[] {
+  const rng = createSeededRng(`${dailySeed}|density|${count}`);
   const base: DensityMission[] = [
     { ...BASE_DENSITY_MISSIONS[0], liquidId: 'water', minDensity: 0, maxDensity: 0.99, floats: true },
     { ...BASE_DENSITY_MISSIONS[1], liquidId: 'saltwater', minDensity: 1.05, maxDensity: 1.2, floats: true },
@@ -147,28 +156,28 @@ function buildDensityMissions(count: number): DensityMission[] {
     { id: 'water' as const, labelTh: 'น้ำจืด', density: 1.0 },
     { id: 'saltwater' as const, labelTh: 'น้ำเกลือเข้มข้น', density: 1.25 },
   ];
-  for (let i = 0; out.length < count && i < 400; i += 1) {
-    const liquid = liquids[(i + Math.floor(i / 3)) % liquids.length];
-    const kind = i % 3;
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const liquid = rngPick(rng, liquids);
+    const kind = rngInt(rng, 0, 2);
     let minDensity: number;
     let maxDensity: number;
     let floats: boolean | null;
     let goalTh: string;
     if (kind === 0) {
       const achievableTargets = [0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1.0, 1.1, 1.2, 1.25, 1.33, 1.4, 1.5, 1.6, 1.75, 1.8, 2.0, 2.2, 2.4, 2.5, 2.67, 3.0, 3.33, 4.0];
-      const target = achievableTargets[(i * 7) % achievableTargets.length];
+      const target = rngPick(rng, achievableTargets);
       minDensity = Math.round((target - 0.01) * 100) / 100;
       maxDensity = Math.round((target + 0.01) * 100) / 100;
       floats = null;
       goalTh = `ปรับมวล (m) และปริมาตร (V) ให้ได้ความหนาแน่น D = ${target.toFixed(2)} g/cm³ พอดี ใน${liquid.labelTh}`;
     } else if (kind === 1) {
-      const lo = Math.round((liquid.density - 0.6 + ((i * 3) % 10) * 0.05) * 100) / 100;
+      const lo = Math.round((liquid.density - 0.6 + rngInt(rng, 0, 9) * 0.05) * 100) / 100;
       minDensity = Math.max(0.1, lo);
       maxDensity = Math.round((liquid.density - 0.05) * 100) / 100;
       floats = true;
       goalTh = `ทำให้วัตถุลอยใน${liquid.labelTh} โดยตั้งความหนาแน่นวัตถุระหว่าง ${minDensity.toFixed(2)} – ${maxDensity.toFixed(2)} g/cm³`;
     } else {
-      minDensity = Math.round((liquid.density + 0.05 + ((i * 3) % 12) * 0.05) * 100) / 100;
+      minDensity = Math.round((liquid.density + 0.05 + rngInt(rng, 0, 11) * 0.05) * 100) / 100;
       maxDensity = Math.round((minDensity + 0.4) * 100) / 100;
       floats = false;
       goalTh = `ทำให้วัตถุจมใน${liquid.labelTh} โดยตั้งความหนาแน่นวัตถุระหว่าง ${minDensity.toFixed(2)} – ${maxDensity.toFixed(2)} g/cm³`;
@@ -187,7 +196,7 @@ function buildDensityMissions(count: number): DensityMission[] {
       floats,
     });
   }
-  return out.slice(0, count).map((m, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((m, idx) => ({
     ...m,
     id: idx + 1,
     titleTh: `ภารกิจที่ ${idx + 1}/${count} · ความหนาแน่นและการลอย–จม`,
@@ -201,48 +210,52 @@ interface AstroMission {
   targetAngle: number;
   tolerance: number;
 }
-function buildAstroMissions(count: number): AstroMission[] {
+export function buildAstroMissions(count: number, dailySeed = ''): AstroMission[] {
+  const rng = createSeededRng(`${dailySeed}|astro|${count}`);
   const base: AstroMission[] = [
     { ...BASE_ASTRO_MISSIONS[0], targetAngle: 180, tolerance: 10 },
     { ...BASE_ASTRO_MISSIONS[1], targetAngle: 0, tolerance: 10 },
     { ...BASE_ASTRO_MISSIONS[2], targetAngle: 90, tolerance: 10 },
   ];
   const out: AstroMission[] = [...base];
-  const seen = new Set(out.map((m) => m.targetAngle));
-  for (let i = 0; out.length < count && i < 400; i += 1) {
-    const angle = (i * 15 + 15) % 360;
+  const seen = new Set<string | number>(out.map((m) => m.targetAngle));
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const angle = rngInt(rng, 0, 23) * 15;
     if (seen.has(angle)) continue;
     seen.add(angle);
     const litPct = Math.round(((1 - Math.cos((angle * Math.PI) / 180)) / 2) * 100);
     out.push({
       id: out.length + 1,
       titleTh: '',
-      goalTh: `เลื่อนดวงจันทร์ไปรอบโลกจนด้านสว่างที่มองเห็นประมาณ ${litPct}% ของดวง สังเกตตำแหน่งเทียบกับดวงอาทิตย์และโลก`,
+      goalTh: `เลื่อนดวงจันทร์ไปรอบโลกจนด้านสว่างที่มองเห็นประมาณ ${litPct}% ของดวง ในช่วง${angle === 0 || angle === 180 ? 'เรียงตัวกับโลกและดวงอาทิตย์' : angle < 180 ? 'ข้างขึ้น (ก่อนวันเพ็ญ)' : 'ข้างแรม (หลังวันเพ็ญ)'} สังเกตตำแหน่งเทียบกับดวงอาทิตย์และโลก`,
       tipTh: 'ด้านสว่างเพิ่มขึ้นเมื่อดวงจันทร์เคลื่อนจากตำแหน่งเดือนดับไปสู่ตำแหน่งเต็มดวง ลองเลื่อนช้า ๆ และสังเกตร้อยละความสว่าง',
       targetAngle: angle,
       tolerance: 10,
     });
   }
-  for (let i = 0; out.length < count && i < 400; i += 1) {
-    const angle = (i * 30 + 10) % 360;
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const angle = (rngInt(rng, 0, 11) * 30 + 10) % 360;
     const litPct = Math.round(((1 - Math.cos((angle * Math.PI) / 180)) / 2) * 100);
-    const focus = [
+    const focus = rngPick(rng, [
       'บอกตัวเองว่าเป็นข้างขึ้นหรือข้างแรม',
       'สังเกตว่าด้านสว่างอยู่ฝั่งซ้ายหรือฝั่งขวา',
       'เทียบตำแหน่งนี้กับตำแหน่งเดือนดับ',
       'เทียบตำแหน่งนี้กับตำแหน่งวันเพ็ญ',
       'สังเกตแนวเรียงตัวของดวงอาทิตย์ โลก และดวงจันทร์',
-    ][i % 5];
+    ]);
+    const goalKey = `astro|${angle}|${focus}`;
+    if (seen.has(goalKey)) continue;
+    seen.add(goalKey);
     out.push({
       id: out.length + 1,
       titleTh: '',
-      goalTh: `ทบทวนตำแหน่งดวงจันทร์รอบที่ ${Math.floor(i / 5) + 1}: เลื่อนจนด้านสว่างที่มองเห็นประมาณ ${litPct}% แล้ว${focus}`,
+      goalTh: `ทบทวนตำแหน่งดวงจันทร์ช่วง${angle < 180 ? 'ข้างขึ้น' : 'ข้างแรม'}: เลื่อนจนด้านสว่างที่มองเห็นประมาณ ${litPct}% แล้ว${focus}`,
       tipTh: 'ข้างขึ้นด้านสว่างเพิ่มขึ้นทุกคืน ส่วนข้างแรมด้านสว่างลดลง สังเกตว่าตำแหน่งอยู่ก่อนหรือหลังวันเพ็ญ',
       targetAngle: angle,
       tolerance: 10,
     });
   }
-  return out.slice(0, count).map((m, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((m, idx) => ({
     ...m,
     id: idx + 1,
     titleTh: `ภารกิจที่ ${idx + 1}/${count} · ข้างขึ้น–ข้างแรม`,
@@ -251,11 +264,13 @@ function buildAstroMissions(count: number): AstroMission[] {
 
 export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const CIRCUIT_MISSIONS = useMemo(() => buildCircuitMissions(normalizeMissionCount(missionCount)), [missionCount]);
+  const CIRCUIT_MISSIONS = useMemo(() => buildCircuitMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [missionIdx, setMissionIdx] = useState(0);
   const [mode, setMode] = useState<'series' | 'parallel'>('series');
   const [voltage, setVoltage] = useState<3 | 6 | 9>(6);
@@ -346,7 +361,7 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
-            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{CIRCUIT_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{CIRCUIT_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{CIRCUIT_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{CIRCUIT_MISSIONS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">
@@ -704,11 +719,13 @@ const BASE_DENSITY_MISSIONS = [
 
 export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const DENSITY_MISSIONS = useMemo(() => buildDensityMissions(normalizeMissionCount(missionCount)), [missionCount]);
+  const DENSITY_MISSIONS = useMemo(() => buildDensityMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [missionIdx, setMissionIdx] = useState(0);
   const [liquidId, setLiquidId] = useState<'oil' | 'water' | 'saltwater'>('water');
   const [massG, setMassG] = useState(80);
@@ -776,7 +793,7 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
-            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{DENSITY_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{DENSITY_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{DENSITY_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{DENSITY_MISSIONS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">
@@ -1054,11 +1071,13 @@ function describeMoonPhase(angleDeg: number): {
 
 export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const ASTRO_MISSIONS = useMemo(() => buildAstroMissions(normalizeMissionCount(missionCount)), [missionCount]);
+  const ASTRO_MISSIONS = useMemo(() => buildAstroMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [missionIdx, setMissionIdx] = useState(0);
   const [angleDeg, setAngleDeg] = useState(45);
   const [cleared, setCleared] = useState<number[]>([]);
@@ -1118,7 +1137,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-[#0F4C81]">{mission.titleTh}</div>
-            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{ASTRO_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{ASTRO_MISSIONS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}</div>
+            <div className="text-xs font-bold text-slate-700 tabular-nums">ข้อที่ {missionIdx + 1}/{ASTRO_MISSIONS.length} · ผ่านแล้ว {cleared.length}/{ASTRO_MISSIONS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}</div>
             <h3 className="mt-0.5 text-base font-bold text-slate-900">{mission.goalTh}</h3>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 max-w-full max-h-32 overflow-y-auto">

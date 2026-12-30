@@ -15,9 +15,12 @@ import {
   playWrongBuzz as playWrongAnswer,
 } from '../../lib/gameSoundFx';
 import type { MathVisualLabId } from '../../lib/mathFunLabTypes';
+import { createSeededRng, rngInt, rngPick, shuffleWithRng, visualLabStatusLabel } from '../../lib/visualLabDaily';
 
 interface SingleLabProps {
   alreadyPassed: boolean;
+  todayPassed?: boolean;
+  dailySeed?: string;
   saving: boolean;
   missionCount?: number;
   onCompleteLab: (labId: MathVisualLabId, challengesCleared: number) => Promise<void>;
@@ -69,11 +72,13 @@ const BASE_BALANCE_LEVELS: BalanceLevel[] = [
 
 export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const BALANCE_LEVELS = useMemo(() => buildBalanceLevels(normalizeMissionCount(missionCount)), [missionCount]);
+  const BALANCE_LEVELS = useMemo(() => buildBalanceLevels(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [levelIdx, setLevelIdx] = useState(0);
   const level = BALANCE_LEVELS[levelIdx];
   const [xCount, setXCount] = useState(level.initialXCount);
@@ -197,7 +202,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ข้อที่ {levelIdx + 1}/{BALANCE_LEVELS.length} · ผ่านแล้ว {clearedLevels.length}/{BALANCE_LEVELS.length} ภารกิจ{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
+            ข้อที่ {levelIdx + 1}/{BALANCE_LEVELS.length} · ผ่านแล้ว {clearedLevels.length}/{BALANCE_LEVELS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 
@@ -538,11 +543,13 @@ function gcd(a: number, b: number): number {
 
 export const PizzaFractionLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const PIZZA_ORDERS = useMemo(() => buildPizzaOrders(normalizeMissionCount(missionCount)), [missionCount]);
+  const PIZZA_ORDERS = useMemo(() => buildPizzaOrders(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [orderIdx, setOrderIdx] = useState(0);
   const order = PIZZA_ORDERS[orderIdx];
   const [selectedSlices, setSelectedSlices] = useState<number[]>([]);
@@ -637,7 +644,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ออเดอร์ที่ {orderIdx + 1}/{PIZZA_ORDERS.length} · ส่งแล้ว {clearedOrders.length}/{PIZZA_ORDERS.length} ออเดอร์{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
+            ออเดอร์ที่ {orderIdx + 1}/{PIZZA_ORDERS.length} · ส่งแล้ว {clearedOrders.length}/{PIZZA_ORDERS.length} ออเดอร์{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 
@@ -879,13 +886,14 @@ const BASE_GEOMETRY_MISSIONS: GeometryMission[] = [
 function normalizeMissionCount(raw?: number): number {
   return [10, 20, 30, 40, 50].includes(Number(raw)) ? Number(raw) : 10;
 }
-function buildBalanceLevels(count: number): BalanceLevel[] {
+export function buildBalanceLevels(count: number, dailySeed = ''): BalanceLevel[] {
+  const rng = createSeededRng(`${dailySeed}|balance|${count}`);
   const out: BalanceLevel[] = BASE_BALANCE_LEVELS.map((lv) => ({ ...lv }));
   const seen = new Set(out.map((lv) => `${lv.initialXCount}|${lv.initialLeftConst}|${lv.targetX}`));
-  for (let i = 0; out.length < count && i < 500; i += 1) {
-    const a = 1 + ((i * 7) % 5);
-    const x = 2 + ((i * 11) % 13);
-    const b = 1 + ((i * 5) % 18);
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const a = rngInt(rng, 1, 5);
+    const x = rngInt(rng, 2, 14);
+    const b = rngInt(rng, 1, 18);
     const key = `${a}|${b}|${x}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -901,25 +909,26 @@ function buildBalanceLevels(count: number): BalanceLevel[] {
         : `เอาเลขบวกฝั่งซ้ายออกทั้งสองฝั่งก่อน แล้วแบ่งทั้งสองฝั่งเป็น ${a} ส่วนเท่า ๆ กัน`,
     });
   }
-  return out.slice(0, count).map((lv, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((lv, idx) => ({
     ...lv,
     id: idx + 1,
     titleTh: `ภารกิจที่ ${idx + 1}/${count} · ${lv.initialXCount === 1 ? 'ลบน้ำหนักออกทั้งสองฝั่ง' : `ลบก่อน แล้วแบ่ง ${lv.initialXCount} ส่วน`}`,
   }));
 }
-function buildPizzaOrders(count: number): PizzaOrder[] {
+export function buildPizzaOrders(count: number, dailySeed = ''): PizzaOrder[] {
+  const rng = createSeededRng(`${dailySeed}|pizza|${count}`);
   const out: PizzaOrder[] = BASE_PIZZA_ORDERS.map((o) => ({ ...o }));
   const seen = new Set(out.map((o) => `${o.totalSlices}|${o.targetSlices}`));
   const totals = [4, 6, 8, 10, 12, 16, 20];
-  for (let i = 0; out.length < count && i < 500; i += 1) {
-    const total = totals[i % totals.length];
-    const target = 1 + ((i * 7 + Math.floor(i / totals.length) * 3) % (total - 1));
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const total = rngPick(rng, totals);
+    const target = rngInt(rng, 1, total - 1);
     const key = `${total}|${target}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const g = gcd(target, total);
     const pct = Math.round((target / total) * 100);
-    const asPercent = i % 3 === 2 && (target * 100) % total === 0;
+    const asPercent = rng() < 0.34 && (target * 100) % total === 0;
     out.push({
       id: out.length + 1,
       customerTitleTh: '',
@@ -931,17 +940,18 @@ function buildPizzaOrders(count: number): PizzaOrder[] {
       tipTh: 'คิดหนึ่งส่วนของถาดก่อนว่าเป็นกี่ชิ้น แล้วรวมจำนวนส่วนที่ลูกค้าสั่งเข้าด้วยกัน',
     });
   }
-  return out.slice(0, count).map((o, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((o, idx) => ({
     ...o,
     id: idx + 1,
     customerTitleTh: `ออเดอร์ที่ ${idx + 1}/${count} · พิซซ่า ${o.targetSlices}/${o.totalSlices} ถาด`,
   }));
 }
-function buildGeometryMissions(count: number): GeometryMission[] {
+export function buildGeometryMissions(count: number, dailySeed = ''): GeometryMission[] {
+  const rng = createSeededRng(`${dailySeed}|geometry|${count}`);
   const out: GeometryMission[] = BASE_GEOMETRY_MISSIONS.map((m) => ({ ...m }));
   const seen = new Set(out.map((m) => `${m.targetArea}|${m.targetPerimeter}`));
-  for (let w = 2; w <= 8 && out.length < count; w += 1) {
-    for (let h = 2; h <= 6 && out.length < count; h += 1) {
+  for (let w = 2; w <= 8; w += 1) {
+    for (let h = 2; h <= 6; h += 1) {
       const area = w * h;
       const perimeter = 2 * (w + h);
       const key = `${area}|${perimeter}`;
@@ -959,7 +969,7 @@ function buildGeometryMissions(count: number): GeometryMission[] {
     }
   }
   // กระดาน 6x8 มีคู่พื้นที่-เส้นรอบรูปไม่ซ้ำไม่ถึง 50 แบบ จึงเสริมภารกิจเป้าเดียว
-  for (let area = 4; area <= 48 && out.length < count; area += 1) {
+  for (let area = 4; area <= 48; area += 1) {
     const key = `${area}|0`;
     if (seen.has(key)) continue;
     // ต้องมีสี่เหลี่ยมบนกระดานที่พื้นที่เท่านี้จริง
@@ -978,7 +988,7 @@ function buildGeometryMissions(count: number): GeometryMission[] {
       tipTh: 'พื้นที่คือกว้างคูณยาว ลองไล่คู่ตัวประกอบของพื้นที่เป้าหมายที่วางบนกระดานได้',
     });
   }
-  for (let perimeter = 8; perimeter <= 28 && out.length < count; perimeter += 2) {
+  for (let perimeter = 8; perimeter <= 28; perimeter += 2) {
     const key = `0|${perimeter}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -991,7 +1001,7 @@ function buildGeometryMissions(count: number): GeometryMission[] {
       tipTh: 'เส้นรอบรูปคือด้านกว้างบวกด้านยาวแล้วคูณสอง ลองหาคู่ด้านที่รวมกันได้ครึ่งหนึ่งของเส้นรอบรูปเป้าหมาย',
     });
   }
-  return out.slice(0, count).map((m, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((m, idx) => ({
     ...m,
     id: idx + 1,
     titleTh: `แบบแปลนที่ ${idx + 1}/${count} · ${m.targetArea ? `พื้นที่ ${m.targetArea} ตร.ซม.` : `เส้นรอบรูป ${m.targetPerimeter} ซม.`}`,
@@ -1003,11 +1013,13 @@ const GRID_COLS = 8;
 
 export const GeometryGridLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const GEOMETRY_MISSIONS = useMemo(() => buildGeometryMissions(normalizeMissionCount(missionCount)), [missionCount]);
+  const GEOMETRY_MISSIONS = useMemo(() => buildGeometryMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [missionIdx, setMissionIdx] = useState(0);
   const mission = GEOMETRY_MISSIONS[missionIdx];
   const [filledSet, setFilledSet] = useState<Set<string>>(() => new Set());
@@ -1130,7 +1142,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            แบบแปลนที่ {missionIdx + 1}/{GEOMETRY_MISSIONS.length} · ผ่านแล้ว {clearedMissions.length}/{GEOMETRY_MISSIONS.length} แบบแปลน{alreadyPassed ? ' · ห้องนี้เคยผ่านแล้ว ✓' : ''}
+            แบบแปลนที่ {missionIdx + 1}/{GEOMETRY_MISSIONS.length} · ผ่านแล้ว {clearedMissions.length}/{GEOMETRY_MISSIONS.length} แบบแปลน{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 

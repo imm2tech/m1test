@@ -9,6 +9,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { EnglishVisualLabId } from '../../lib/englishFunLabTypes';
+import { createSeededRng, rngInt, rngPick, shuffleWithRng, visualLabStatusLabel } from '../../lib/visualLabDaily';
 import {
   playCorrectChime as playCorrectAnswer,
   playVictoryFanfare,
@@ -17,6 +18,8 @@ import {
 
 interface VisualEnglishLabProps {
   alreadyPassed: boolean;
+  todayPassed?: boolean;
+  dailySeed?: string;
   saving: boolean;
   missionCount?: number;
   onCompleteLab: (labId: EnglishVisualLabId, challengesCleared: number) => Promise<void>;
@@ -113,14 +116,15 @@ const SENTENCE_TIMES = [
   { en: 'after school', th: 'หลังเลิกเรียน' },
   { en: 'every morning', th: 'ทุกเช้า' },
 ];
-function buildSentenceChallenges(count: number): SentenceChallenge[] {
+export function buildSentenceChallenges(count: number, dailySeed = ''): SentenceChallenge[] {
+  const rng = createSeededRng(`${dailySeed}|sentence|${count}`);
   const out: SentenceChallenge[] = BASE_SENTENCE_CHALLENGES.map((c) => ({ ...c }));
   const seen = new Set(out.map((c) => c.correctTokens.join(' ')));
-  for (let i = 0; out.length < count && i < 600; i += 1) {
-    const subj = SENTENCE_SUBJECTS[i % SENTENCE_SUBJECTS.length];
-    const verb = SENTENCE_VERBS[(i * 3 + Math.floor(i / SENTENCE_SUBJECTS.length)) % SENTENCE_VERBS.length];
-    const time = SENTENCE_TIMES[(i * 5) % SENTENCE_TIMES.length];
-    const pattern = i % 4;
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const subj = rngPick(rng, SENTENCE_SUBJECTS);
+    const verb = rngPick(rng, SENTENCE_VERBS);
+    const time = rngPick(rng, SENTENCE_TIMES);
+    const pattern = rngInt(rng, 0, 3);
     let tokens: string[];
     let thaiMeaning: string;
     let patternHint: string;
@@ -161,11 +165,11 @@ function buildSentenceChallenges(count: number): SentenceChallenge[] {
       patternHint,
       slotLabels,
       correctTokens: tokens,
-      bankTokens: rotateTokens(tokens, i + 1),
+      bankTokens: (() => { const b = shuffleWithRng(rng, tokens); return b.every((t, idx) => t === tokens[idx]) ? rotateTokens(b, 1) : b; })(),
       explanationTh,
     });
   }
-  return out.slice(0, count).map((c, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((c, idx) => ({
     ...c,
     id: idx + 1,
     titleTh: `ภารกิจ ${idx + 1}/${count} · ประกอบประโยคให้ตรงความหมาย`,
@@ -191,7 +195,8 @@ const TENSE_SUBJECTS = [
   { en: 'The cat', be: 'is', third: true },
   { en: 'My friends', be: 'are', third: false },
 ];
-function buildTenseChallenges(count: number): TenseChallenge[] {
+export function buildTenseChallenges(count: number, dailySeed = ''): TenseChallenge[] {
+  const rng = createSeededRng(`${dailySeed}|tense|${count}`);
   const out: TenseChallenge[] = BASE_TENSE_CHALLENGES.map((c) => ({ ...c }));
   const seen = new Set(out.map((c) => `${c.sentenceBefore}|${c.sentenceAfter}|${c.keyword}`));
   const markers = [
@@ -202,13 +207,13 @@ function buildTenseChallenges(count: number): TenseChallenge[] {
     { zone: 'future' as const, word: 'Tomorrow', place: 'before' },
     { zone: 'future' as const, word: 'next week', place: 'after' },
   ];
-  for (let i = 0; out.length < count && i < 600; i += 1) {
-    const subj = TENSE_SUBJECTS[i % TENSE_SUBJECTS.length];
-    const verb = TENSE_VERBS[(i * 3 + Math.floor(i / TENSE_SUBJECTS.length)) % TENSE_VERBS.length];
-    const marker = markers[(i * 5) % markers.length];
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const subj = rngPick(rng, TENSE_SUBJECTS);
+    const verb = rngPick(rng, TENSE_VERBS);
+    const marker = rngPick(rng, markers);
     const correctForm = marker.zone === 'past' ? verb.past : marker.zone === 'now' ? `${subj.be} ${verb.ing}` : `will ${verb.base}`;
     const forms = [verb.past, `${subj.be} ${verb.ing}`, `will ${verb.base}`];
-    const order = [0, 1, 2].map((k) => forms[(k + i) % 3]) as [string, string, string];
+    const order = shuffleWithRng(rng, forms) as [string, string, string];
     const sentenceBefore = marker.place === 'before' ? `${marker.word}, ${subj.en}` : subj.en;
     const sentenceAfter = marker.place === 'after' ? `${verb.object} ${marker.word}.` : `${verb.object}.`;
     const key = `${sentenceBefore}|${sentenceAfter}|${marker.word}`;
@@ -227,13 +232,14 @@ function buildTenseChallenges(count: number): TenseChallenge[] {
       explanationTh: `คำบอกเวลา "${marker.word}" บอกช่วงเวลา${marker.zone === 'past' ? 'อดีต' : marker.zone === 'now' ? 'ปัจจุบันที่กำลังเกิด' : 'อนาคต'} จึงใช้รูปกริยา "${correctForm}"`,
     });
   }
-  return out.slice(0, count).map((c, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((c, idx) => ({
     ...c,
     id: idx + 1,
     titleTh: `ภารกิจ ${idx + 1}/${count} · เลื่อนเข็มเวลาให้ตรงคำบอกเวลา`,
   }));
 }
-function buildContextChallenges(count: number): ContextChallenge[] {
+export function buildContextChallenges(count: number, dailySeed = ''): ContextChallenge[] {
+  const rng = createSeededRng(`${dailySeed}|context|${count}`);
   const out: ContextChallenge[] = BASE_CONTEXT_CHALLENGES.map((c) => ({ ...c }));
   const seen = new Set(out.map((c) => c.dialogueLines.join('|')));
   const times = ['7:00 a.m.', '8:30 a.m.', '12:00 p.m.', '3:45 p.m.', '6:15 p.m.', '9:00 a.m.', '10:20 a.m.', '1:30 p.m.', '4:00 p.m.', '5:50 p.m.'];
@@ -248,11 +254,18 @@ function buildContextChallenges(count: number): ContextChallenge[] {
     const key = c.dialogueLines.join('|');
     if (seen.has(key) || out.length >= count) return;
     seen.add(key);
-    out.push({ ...c, id: out.length + 1, titleTh: '' });
+    const shuffledOptions = shuffleWithRng(rng, c.options.map((o, idx) => ({ ...o, wasCorrect: idx === c.correctIdx })));
+    out.push({
+      ...c,
+      options: shuffledOptions.map(({ wasCorrect: _wasCorrect, ...o }) => o),
+      correctIdx: shuffledOptions.findIndex((o) => o.wasCorrect),
+      id: out.length + 1,
+      titleTh: '',
+    });
   };
-  for (let i = 0; out.length < count && i < 600; i += 1) {
-    const kind = i % 6;
-    const round = Math.floor(i / 6);
+  for (let i = 0; out.length < count && i < 3000; i += 1) {
+    const kind = rngInt(rng, 0, 5);
+    const round = rngInt(rng, 0, 59);
     if (kind === 0) {
       const t = times[round % times.length];
       push({
@@ -352,7 +365,7 @@ function buildContextChallenges(count: number): ContextChallenge[] {
       });
     }
   }
-  return out.slice(0, count).map((c, idx) => ({
+  return shuffleWithRng(rng, out).slice(0, count).map((c, idx) => ({
     ...c,
     id: idx + 1,
     titleTh: `ภารกิจ ${idx + 1}/${count} · เดาความหมายจากบริบท`,
@@ -361,11 +374,13 @@ function buildContextChallenges(count: number): ContextChallenge[] {
 
 export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const SENTENCE_CHALLENGES = useMemo(() => buildSentenceChallenges(normalizeMissionCount(missionCount)), [missionCount]);
+  const SENTENCE_CHALLENGES = useMemo(() => buildSentenceChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [selectedBankIndices, setSelectedBankIndices] = useState<number[]>([]);
   const [clearedSet, setClearedSet] = useState<Set<number>>(() => new Set());
@@ -546,7 +561,7 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
               <strong className="text-slate-900">
                 ข้อที่ {challengeIdx + 1}/{SENTENCE_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{SENTENCE_CHALLENGES.length} ภารกิจ
               </strong>
-              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
+              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· {visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}</span>}
             </div>
           </div>
 
@@ -689,11 +704,13 @@ const ZONE_META: Array<{ key: TimeZoneKey; labelEn: string; labelTh: string; cx:
 
 export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const TENSE_CHALLENGES = useMemo(() => buildTenseChallenges(normalizeMissionCount(missionCount)), [missionCount]);
+  const TENSE_CHALLENGES = useMemo(() => buildTenseChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [selectedZone, setSelectedZone] = useState<TimeZoneKey>('now');
   const [selectedVerbIdx, setSelectedVerbIdx] = useState<number | null>(null);
@@ -928,7 +945,7 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
               <strong className="text-slate-900">
                 ข้อที่ {challengeIdx + 1}/{TENSE_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{TENSE_CHALLENGES.length} ภารกิจ
               </strong>
-              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
+              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· {visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}</span>}
             </div>
 
             <button
@@ -1051,11 +1068,13 @@ const BASE_CONTEXT_CHALLENGES: ContextChallenge[] = [
 
 export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
   alreadyPassed,
+  todayPassed,
+  dailySeed,
   saving,
   missionCount,
   onCompleteLab,
 }) => {
-  const CONTEXT_CHALLENGES = useMemo(() => buildContextChallenges(normalizeMissionCount(missionCount)), [missionCount]);
+  const CONTEXT_CHALLENGES = useMemo(() => buildContextChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
   const [challengeIdx, setChallengeIdx] = useState(0);
   const [clueInspected, setClueInspected] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
@@ -1206,7 +1225,7 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
               <strong className="text-slate-900">
                 ข้อที่ {challengeIdx + 1}/{CONTEXT_CHALLENGES.length} · ผ่านแล้ว {clearedSet.size}/{CONTEXT_CHALLENGES.length} ภารกิจ
               </strong>
-              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· ผ่านด่านแล้ว ✓</span>}
+              {alreadyPassed && <span className="ml-2 font-bold text-emerald-700">· {visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}</span>}
             </div>
 
             <button

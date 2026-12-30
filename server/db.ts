@@ -311,6 +311,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       total_game_runs INTEGER NOT NULL DEFAULT 0,
       total_pause_events INTEGER NOT NULL DEFAULT 0,
       game_profile_json TEXT,
+      snapshot_status_json TEXT,
       last_seen_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -756,6 +757,14 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_pq_grade_level ON protected_questions(grade_level, subject, active);'
   );
+
+  // Idempotent migration: latest client snapshot status on user_presence
+  const presenceCols = db
+    .prepare('PRAGMA table_info(user_presence)')
+    .all() as Array<{ name: string }>;
+  if (!presenceCols.some((c) => c.name === 'snapshot_status_json')) {
+    db.exec('ALTER TABLE user_presence ADD COLUMN snapshot_status_json TEXT;');
+  }
 
   // Idempotent non-destructive migration for grade lock metadata on users table
   const userCols = db

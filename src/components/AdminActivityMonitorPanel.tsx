@@ -35,6 +35,12 @@ import {
   fetchSnapshotObjectUrl,
 } from '../lib/activityMonitorClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import {
+  isSnapshotStaleWhileOnline,
+  presenceDisplayState,
+  snapshotAgeLabel,
+  snapshotReasonLabelTh,
+} from '../lib/snapshotFreshness';
 
 interface AdminActivityMonitorPanelProps {
   managedUsers: AuthUser[];
@@ -633,7 +639,21 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filteredUsers.map((u) => {
-            const st = liveStatusMeta(u.liveStatus);
+            const nowMs = Date.now();
+            const snapshotStale = isSnapshotStaleWhileOnline(u.liveStatus, u.latestSnapshot?.capturedAt, nowMs);
+            const display = presenceDisplayState({
+              liveStatus: u.liveStatus,
+              activityState: u.activityState,
+              snapshotCapturedAt: u.latestSnapshot?.capturedAt,
+              lastEventAt: u.lastEventAt,
+              snapshotStatus: u.snapshotStatus,
+            }, nowMs);
+            const st = display.kind === 'idle_tab' || display.kind === 'stale_snapshot'
+              ? { label: display.label || 'ออนไลน์ · ภาพไม่อัปเดต', badgeClass: 'border-amber-300 bg-amber-100 text-amber-900' }
+              : display.kind === 'paused_tab'
+                ? { label: display.label || 'แท็บพัก / สลับหน้าจอ', badgeClass: 'border-amber-200 bg-amber-50 text-amber-800' }
+                : liveStatusMeta(u.liveStatus);
+            const snapshotReason = snapshotStale ? snapshotReasonLabelTh(u.snapshotStatus) : null;
             return (
               <div
                 key={u.userId}
@@ -668,7 +688,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-900">{st.label}</span>
                         <span className="shrink-0 text-slate-500 tabular-nums">
-                          {u.lastSeenAt ? `ออนไลน์ล่าสุด ${formatDateTimeTh(u.lastSeenAt)}` : 'ยังไม่เคยออนไลน์'}
+                          {u.lastSeenAt ? `สัญญาณล่าสุด ${formatDateTimeTh(u.lastSeenAt)}` : 'ยังไม่เคยออนไลน์'}
                         </span>
                       </div>
                       <div className="mt-1 truncate text-slate-700">
@@ -678,9 +698,15 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                         ข้อสอบ {u.completedExams}/{u.totalExams} ชุด
                         {u.inProgressExams > 0 ? ` · กำลังทำอยู่ ${u.inProgressExams} ชุด` : ''}
                         {u.latestSnapshot
-                          ? ` · มีภาพหน้าจอล่าสุด ${formatDateTimeTh(u.latestSnapshot.capturedAt)}`
+                          ? ` · ${snapshotAgeLabel(u.latestSnapshot.capturedAt, nowMs)} (${formatDateTimeTh(u.latestSnapshot.capturedAt)})`
                           : ' · ยังไม่มีภาพหน้าจอ'}
                       </div>
+                      {snapshotStale && (
+                        <div className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-semibold text-amber-900">
+                          ⚠ ออนไลน์อยู่แต่ภาพไม่อัปเดตเกิน 3 นาที
+                          {snapshotReason ? ` · สาเหตุล่าสุด: ${snapshotReason}` : ' · อาจเป็นแท็บถูกพักหรือภาพส่งไม่สำเร็จ'}
+                        </div>
+                      )}
                       <button
                         type="button"
                         disabled={!u.latestSnapshot}
@@ -1028,7 +1054,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                         </span>
                       </div>
                       <div className="tabular-nums text-slate-500">
-                        บันทึกเมื่อ {formatDateTimeTh(activeSnapshot.capturedAt)} · ขนาดจอ{' '}
+                        บันทึกเมื่อ {formatDateTimeTh(activeSnapshot.capturedAt)} · {snapshotAgeLabel(activeSnapshot.capturedAt, Date.now())} · ขนาดจอ{' '}
                         {activeSnapshot.viewportWidth}×{activeSnapshot.viewportHeight}
                       </div>
                     </div>
@@ -1129,6 +1155,24 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                       </button>
                     ))}
                   </div>
+
+                  {(() => {
+                    const lastEv = detail?.events?.[0];
+                    const presenceSeenMs = detail?.presence?.lastSeenAt ? Date.parse(detail.presence.lastSeenAt) : NaN;
+                    const lastEvMs = lastEv ? Date.parse(lastEv.createdAt) : NaN;
+                    const idleSince = Number.isFinite(lastEvMs) && Date.now() - lastEvMs > 5 * 60_000
+                      && Number.isFinite(presenceSeenMs) && Date.now() - presenceSeenMs <= 150_000;
+                    if (!idleSince || !lastEv) return null;
+                    return (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                        ตั้งแต่ {formatDateTimeTh(lastEv.createdAt)} แท็บพัก / ไม่มีกิจกรรมใหม่
+                        (heartbeat ยังส่งอยู่ แต่เด็กไม่ได้ใช้งานหน้านี้)
+                        {snapshotReasonLabelTh(detail?.presence?.snapshotStatus)
+                          ? ` · สาเหตุล่าสุด: ${snapshotReasonLabelTh(detail?.presence?.snapshotStatus)}`
+                          : ''}
+                      </div>
+                    );
+                  })()}
 
                   {filteredInspectorEvents.length === 0 ? (
                     <div className="rounded-lg border border-slate-200 p-6 text-center text-xs text-slate-500">
