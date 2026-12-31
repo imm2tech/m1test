@@ -435,6 +435,16 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS student_curfew_settings (
+      uid TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      start_time TEXT NOT NULL DEFAULT '20:00',
+      end_time TEXT NOT NULL DEFAULT '05:00',
+      exempt INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS curfew_unlocks (
       id TEXT PRIMARY KEY,
       student_user_id TEXT NOT NULL,
@@ -676,6 +686,9 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!colNames.has('adaptive_meta_json')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN adaptive_meta_json TEXT;');
+  }
+  if (!colNames.has('curfew_paused_at')) {
+    db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN curfew_paused_at TEXT;');
   }
 
   // Idempotent non-destructive migration: older databases created secure_exam_sessions

@@ -265,7 +265,7 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
         text:
           res.completionBonusAwarded > 0
             ? nextBlockedLabLabel
-              ? `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) เหลือไปผ่าน "${nextBlockedLabLabel}" ต่อเพื่อปลดล็อกลานเกมและห้องสอบครับ`
+              ? `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานปลดล็อกถาวรครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) เหลือไปผ่าน "${nextBlockedLabLabel}" ต่อเพื่อปลดล็อกลานเกมและห้องสอบครับ`
               : `ยินดีด้วย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบทั้ง 8 ด่าน ปลดล็อกลานเกมและห้องสอบแล้ว (+${res.coinsAwarded} เหรียญ)`
             : res.coinsAwarded > 0
               ? `ยอดเยี่ยม! ผ่านห้องทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว รับ +${res.coinsAwarded} เหรียญ`
@@ -432,8 +432,8 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
         setBannerMsg({
           kind: 'success',
           text: nextBlockedLabLabel
-            ? `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) กดไปต่อที่ "${nextBlockedLabLabel}" เพื่อปลดล็อกต่อได้เลยครับ`
-            : `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานครบ 8/8 ด่านแล้ว ปลดล็อกลานเกมและห้องสอบเต็มรูปแบบทันที (+${res.coinsAwarded} เหรียญ)`,
+            ? `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานปลดล็อกถาวรครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ) กดไปต่อที่ "${nextBlockedLabLabel}" เพื่อปลดล็อกต่อได้เลยครับ`
+            : `สุดยอดเลย ${studentName}! ผ่านอังกฤษสนุกปูพื้นฐานปลดล็อกถาวรครบ 8/8 ด่านแล้ว ปลดล็อกลานเกมและห้องสอบเต็มรูปแบบทันที (+${res.coinsAwarded} เหรียญ)`,
         });
       }
     } catch (err) {
@@ -471,7 +471,7 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
               {gate.isUnlocked
                 ? gate.isPassed
-                  ? `เก่งมาก ${studentName}! ผ่านพื้นฐานภาษาอังกฤษครบทุกด่านแล้ว`
+                  ? `เก่งมาก ${studentName}! ปลดล็อกถาวรพื้นฐานภาษาอังกฤษครบทุกด่านแล้ว`
                   : 'อังกฤษสนุกปูพื้นฐาน — เลือกฝึกห้องทดลองหรือด่านที่สนใจได้เลย'
                 : 'ด่านบังคับ: ปูพื้นฐานภาษาอังกฤษให้สนุกก่อนปลดล็อกลานเกมและห้องสอบ'}
             </h1>
@@ -491,7 +491,7 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
                 ) : (
                   <Lock className="h-4 w-4 text-amber-600" />
                 )}
-                ความคืบหน้าปลดล็อกอังกฤษ
+                ปลดล็อกถาวรอังกฤษ
               </span>
               <span className="font-mono text-sm font-bold text-indigo-700">
                 {gate.totalPassedUnits} / {gate.totalRequiredUnits} ด่าน ({gate.overallPercent}%)
@@ -507,15 +507,28 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
               />
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
-              <span>ห้องทดลองภาพ: {gate.labsPassedCount}/{gate.labsTotal}</span>
-              <span>ด่านไต่ระดับ: {gate.stagesPassedCount}/{gate.stagesTotal}</span>
+            <div className="space-y-1 text-[11px] text-slate-600 tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <span>ห้องทดลองภาพ · ปลดล็อกถาวร {gate.labsPassedCount}/{gate.labsTotal}</span>
+                <span>วันนี้ {gate.labsTodayCount}/{gate.labsTotal}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <span>ด่านไต่ระดับ · ปลดล็อกถาวร {gate.stagesPassedCount}/{gate.stagesTotal}</span>
+                <span>วันนี้ {gate.stagesTodayCount}/{gate.stagesTotal}</span>
+              </div>
+              <div className={`font-semibold ${gate.totalTodayUnits >= gate.totalRequiredUnits ? 'text-emerald-700' : 'text-amber-800'}`}>
+                {gate.totalTodayUnits >= gate.totalRequiredUnits
+                  ? `วันนี้ทำครบแล้ว ${gate.totalTodayUnits}/${gate.totalRequiredUnits} ด่าน ✓`
+                  : gate.totalTodayUnits > 0
+                    ? `วันนี้ทำแล้ว ${gate.totalTodayUnits}/${gate.totalRequiredUnits} ด่าน · เหลืออีก ${gate.totalRequiredUnits - gate.totalTodayUnits} ด่านของวันนี้`
+                    : `วันนี้ยังไม่ได้ทำ 0/${gate.totalRequiredUnits} ด่าน · มาทำชุดของวันนี้กัน`}
+              </div>
             </div>
 
             {gate.isUnlocked && nextBlockedLabLabel && onGoToNextBlockedLab ? (
               <div className="space-y-1.5 pt-1">
                 <div className="text-[11px] font-semibold text-amber-800">
-                  ผ่านอังกฤษแล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
+                  ปลดล็อกถาวรอังกฤษครบแล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
                 </div>
                 <button
                   type="button"
@@ -566,24 +579,24 @@ export const EnglishFunLabView: React.FC<EnglishFunLabViewProps> = ({
             <button
               type="button"
               onClick={() => setSectionTab('visual_labs')}
-              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors text-left leading-snug ${
                 sectionTab === 'visual_labs'
                   ? 'bg-white text-indigo-700 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              1. ห้องทดลองอังกฤษภาพ ({gate.labsPassedCount}/{gate.labsTotal})
+              1. ห้องทดลองอังกฤษภาพ (ปลดล็อกถาวร {gate.labsPassedCount}/{gate.labsTotal} · วันนี้ {gate.labsTodayCount}/{gate.labsTotal})
             </button>
             <button
               type="button"
               onClick={() => setSectionTab('quest_stages')}
-              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition-colors text-left leading-snug ${
                 sectionTab === 'quest_stages'
                   ? 'bg-white text-indigo-700 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              2. บันไดไต่ระดับอังกฤษ 5 ขั้น + ด่านพิเศษ 5 ด่าน ({gate.stagesPassedCount}/{gate.stagesTotal} · พิเศษ {gate.bonusStagesPassedCount}/{gate.bonusStagesTotal})
+              2. บันไดไต่ระดับอังกฤษ 5 ขั้น + ด่านพิเศษ 5 ด่าน (ปลดล็อกถาวร {gate.stagesPassedCount}/{gate.stagesTotal} · วันนี้ {gate.stagesTodayCount}/{gate.stagesTotal} · พิเศษ {gate.bonusStagesPassedCount}/{gate.bonusStagesTotal})
             </button>
           </div>
 

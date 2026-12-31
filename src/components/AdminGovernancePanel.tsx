@@ -46,7 +46,11 @@ import {
 import {
   GovernanceAnnouncementDto,
   GovernanceSettingsDto,
+  StudentCurfewSettingDto,
+  StudentCurfewStatusDto,
+  adminGetCurfewStudentsApi,
   adminGetCurfewUnlocksApi,
+  adminUpdateCurfewStudentApi,
   adminGetSpeedAlertsApi,
   adminResetStudentPretestApi,
   deleteAnnouncementApi,
@@ -112,6 +116,14 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       createdAt: string;
     }>
   >([]);
+
+  const [curfewStudents, setCurfewStudents] = useState<
+    Record<string, { setting: StudentCurfewSettingDto; status: StudentCurfewStatusDto }>
+  >({});
+  const [curfewMasterEnabled, setCurfewMasterEnabled] = useState(true);
+  const [curfewDrafts, setCurfewDrafts] = useState<
+    Record<string, { startTime: string; endTime: string }>
+  >({});
 
   const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
   const [venueSchool, setVenueSchool] = useState('');
@@ -179,6 +191,67 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
       setSelectedStudentId(studentUsers[0].id);
     }
   }, [selectedStudentId, studentUsers]);
+
+  const studentIdsKey = studentUsers.map((u) => u.id).join(',');
+  const loadCurfewStudents = useCallback(async () => {
+    const ids = studentIdsKey ? studentIdsKey.split(',') : [];
+    if (ids.length === 0) return;
+    try {
+      const res = await adminGetCurfewStudentsApi(ids);
+      setCurfewMasterEnabled(res.masterEnabled);
+      const map: Record<
+        string,
+        { setting: StudentCurfewSettingDto; status: StudentCurfewStatusDto }
+      > = {};
+      const drafts: Record<string, { startTime: string; endTime: string }> = {};
+      for (const row of res.students) {
+        map[row.uid] = { setting: row.setting, status: row.status };
+        drafts[row.uid] = { startTime: row.setting.startTime, endTime: row.setting.endTime };
+      }
+      setCurfewStudents(map);
+      setCurfewDrafts(drafts);
+    } catch {
+      // Panel still usable for other governance settings.
+    }
+  }, [studentIdsKey]);
+
+  useEffect(() => {
+    void loadCurfewStudents();
+  }, [loadCurfewStudents]);
+
+  const handleCurfewPatch = async (
+    uid: string,
+    patch: { enabled?: boolean; startTime?: string; endTime?: string; exempt?: boolean }
+  ) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await adminUpdateCurfewStudentApi(uid, patch);
+      setCurfewStudents((prev) => ({
+        ...prev,
+        [uid]: { setting: res.setting, status: res.status },
+      }));
+      setNotice('บันทึกเวลาเคอร์ฟิวรายคนเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'บันทึกเวลาเคอร์ฟิวไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCurfewUnlockTonight = async (uid: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await unlockCurfewApi({ studentUserId: uid, reason: 'แอดมินปลดล็อกเคอร์ฟิวคืนนี้' });
+      await loadCurfewStudents();
+      setNotice('ปลดล็อกเคอร์ฟิวคืนนี้ให้เรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ปลดล็อกเคอร์ฟิวไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const enabledGameModes = normalizeEnabledGameModes(settings.enabledGameModes);
   const gradeGamePolicies = normalizeGradeGamePolicies(settings.gradeGamePolicies);
@@ -629,7 +702,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              เคอร์ฟิวจันทร์–ศุกร์ เริ่มเวลา (น.)
+              เคอร์ฟิวทั้งระบบ เวลาเริ่มเริ่มต้น (น.) สำหรับนักเรียนที่ยังไม่ตั้งรายคน
             </label>
             <input
               type="number"
@@ -661,7 +734,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
               onChange={(e) => setSettings((s) => ({ ...s, curfewEnabled: e.target.checked }))}
               className="rounded border-slate-300"
             />
-            <span className="font-semibold text-slate-800">เปิดเคอร์ฟิวจันทร์–ศุกร์หลัง 20:00 น. (เสาร์–อาทิตย์ยกเว้น)</span>
+            <span className="font-semibold text-slate-800">เปิดเคอร์ฟิวทั้งระบบทุกวัน (ค่าเริ่มต้น 20:00–05:00 น. ตั้งเวลาแยกแต่ละคนได้ด้านล่าง)</span>
           </label>
         </div>
 
@@ -1476,6 +1549,139 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
                   <span className="text-[11px] opacity-75 shrink-0">{al.createdAt.slice(0, 16)}</span>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+          <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-indigo-600" />
+            เคอร์ฟิวทั้งระบบรายคน (เวลาไทย)
+          </h4>
+          <p className="text-xs text-slate-500">
+            ค่าเริ่มต้นเปิดใช้ 20:00–05:00 น. ทุกวัน ตั้งเวลาแยกแต่ละคน ปิดเฉพาะคน
+            ยกเว้นถาวร หรือปลดล็อกเฉพาะคืนนี้ได้
+            {!curfewMasterEnabled && (
+              <span className="font-bold text-rose-700">
+                {' '}ขณะนี้สวิตช์หลักด้านบนปิดอยู่ เคอร์ฟิวจึงไม่บังคับกับใครเลย
+              </span>
+            )}
+          </p>
+          {studentUsers.length === 0 ? (
+            <p className="text-xs text-slate-500">ยังไม่มีบัญชีนักเรียน</p>
+          ) : (
+            <div className="space-y-2">
+              {studentUsers.map((u) => {
+                const row = curfewStudents[u.id];
+                const draft = curfewDrafts[u.id] ?? {
+                  startTime: row?.setting.startTime ?? '20:00',
+                  endTime: row?.setting.endTime ?? '05:00',
+                };
+                const statusLabel = !row
+                  ? 'กำลังโหลด…'
+                  : row.status.exempt
+                    ? 'ยกเว้นถาวร'
+                    : !row.setting.enabled
+                      ? 'ปิดเคอร์ฟิวคนนี้'
+                      : row.status.activeNow
+                        ? 'กำลังโดนเคอร์ฟิว'
+                        : row.status.unlockedTonight
+                          ? 'ปลดล็อกคืนนี้แล้ว'
+                          : 'เปิดใช้งานปกติ';
+                return (
+                  <div
+                    key={u.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs"
+                  >
+                    <div className="min-w-[140px]">
+                      <div className="font-bold text-slate-900">{u.displayName || u.username}</div>
+                      <div
+                        className={
+                          row?.status.activeNow
+                            ? 'font-bold text-rose-700'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {statusLabel}
+                        {row?.setting.isDefault ? ' · ค่าเริ่มต้น' : ''}
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-1">
+                      เริ่ม
+                      <input
+                        type="time"
+                        value={draft.startTime}
+                        onChange={(e) =>
+                          setCurfewDrafts((prev) => ({
+                            ...prev,
+                            [u.id]: { ...draft, startTime: e.target.value },
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 px-2 py-1"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1">
+                      ถึง
+                      <input
+                        type="time"
+                        value={draft.endTime}
+                        onChange={(e) =>
+                          setCurfewDrafts((prev) => ({
+                            ...prev,
+                            [u.id]: { ...draft, endTime: e.target.value },
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 px-2 py-1"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy || !row}
+                      onClick={() =>
+                        void handleCurfewPatch(u.id, {
+                          startTime: draft.startTime,
+                          endTime: draft.endTime,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" /> บันทึกเวลา
+                    </button>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={row?.setting.enabled ?? true}
+                        disabled={busy || !row}
+                        onChange={(e) =>
+                          void handleCurfewPatch(u.id, { enabled: e.target.checked })
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      เปิดเคอร์ฟิว
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={row?.setting.exempt ?? false}
+                        disabled={busy || !row}
+                        onChange={(e) =>
+                          void handleCurfewPatch(u.id, { exempt: e.target.checked })
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      ยกเว้นถาวร
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy || !row}
+                      onClick={() => void handleCurfewUnlockTonight(u.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                    >
+                      <Unlock className="h-3.5 w-3.5" /> ปลดล็อกคืนนี้
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

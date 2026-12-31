@@ -26,6 +26,8 @@ import {
 } from './rateLimiter.ts';
 import type { RateLimitRule } from './rateLimiter.ts';
 import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
+import { getCurfewStatus, pauseStudentSessionsForCurfew } from './curfewService.ts';
+import { getSystemSettings as getGovernanceSettings } from './governanceService.ts';
 import { getOfflineAccessStatus, setOfflineAccessCode, verifyOfflineAccessCode } from './offlineAccessStore.ts';
 import {
   claimLegacyRecords,
@@ -336,6 +338,25 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       throw err;
     }
     await Promise.all(buckets.map((b) => clearRateLimit(b.bucket)));
+    // Whole-system per-student curfew: a student inside their curfew
+    // window cannot log in at all (server Bangkok time). The fresh
+    // session is revoked so the token cannot be used elsewhere.
+    if (options.db && result.user.role === 'STUDENT') {
+      const settings = getGovernanceSettings(options.db);
+      const curfew = getCurfewStatus(options.db, {
+        uid: result.user.id,
+        role: result.user.role,
+        masterEnabled: settings.curfewEnabled,
+        defaultStartTime: `${String(settings.curfewStartHour).padStart(2, '0')}:00`,
+      });
+      if (curfew.activeNow) {
+        pauseStudentSessionsForCurfew(options.db, result.user.id);
+        await revokeSession(result.token).catch(() => undefined);
+        clearSessionCookie(req, res);
+        res.status(403).json({ error: curfew.messageTh, code: 'CURFEW_ACTIVE', curfew });
+        return;
+      }
+    }
     setSessionCookie(req, res, result.token, result.expiresAt, rememberMe);
     res.json(result);
   }));

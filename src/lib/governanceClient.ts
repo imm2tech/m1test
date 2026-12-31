@@ -134,6 +134,16 @@ export interface AccessGateDto {
     unlockedTonight: boolean;
     startHour: number;
     unlockInfo: { unlockedByRole: string; reason: string; createdAt: string } | null;
+    /** Per-student whole-system curfew (optional for older servers). */
+    perStudentEnabled?: boolean;
+    startTime?: string;
+    endTime?: string;
+    exempt?: boolean;
+    inWindowNow?: boolean;
+    closesAtIso?: string | null;
+    opensAtIso?: string | null;
+    minutesUntilStart?: number | null;
+    messageTh?: string | null;
   };
   settings: GovernanceSettingsDto;
 }
@@ -338,6 +348,58 @@ export function unlockCurfewApi(params: {
       body: JSON.stringify(params),
     }
   );
+}
+
+export interface StudentCurfewSettingDto {
+  uid: string;
+  enabled: boolean;
+  startTime: string;
+  endTime: string;
+  exempt: boolean;
+  isDefault: boolean;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface StudentCurfewStatusDto {
+  enabled: boolean;
+  perStudentEnabled: boolean;
+  startTime: string;
+  endTime: string;
+  exempt: boolean;
+  unlockedTonight: boolean;
+  inWindowNow: boolean;
+  activeNow: boolean;
+  closesAtIso: string | null;
+  opensAtIso: string | null;
+  minutesUntilStart: number | null;
+  messageTh: string | null;
+}
+
+export function adminGetCurfewStudentsApi(ids: string[]) {
+  return apiJson<{
+    masterEnabled: boolean;
+    defaultStartTime: string;
+    students: Array<{
+      uid: string;
+      setting: StudentCurfewSettingDto;
+      status: StudentCurfewStatusDto;
+    }>;
+  }>(`/api/governance/admin/curfew-students?ids=${encodeURIComponent(ids.join(','))}`);
+}
+
+export function adminUpdateCurfewStudentApi(
+  uid: string,
+  patch: { enabled?: boolean; startTime?: string; endTime?: string; exempt?: boolean }
+) {
+  return apiJson<{
+    ok: boolean;
+    setting: StudentCurfewSettingDto;
+    status: StudentCurfewStatusDto;
+  }>(`/api/governance/admin/curfew-students/${encodeURIComponent(uid)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
 }
 
 export function fetchGovernanceSettingsApi() {

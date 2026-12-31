@@ -61,6 +61,13 @@ import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtil
 import { createSecurityHeadersMiddleware } from './securityHeaders.ts';
 import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
 import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
+import {
+  getCurfewStatus,
+  pauseStudentSessionsForCurfew,
+  resumeStudentSessionsAfterCurfew,
+} from './curfewService.ts';
+import { getSystemSettings } from './governanceService.ts';
+import { verifySessionTokenSignature } from './tursoAuth.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -476,6 +483,105 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   const requirePerm = (key: SecondaryAdminPermissionKey) =>
     requireSecondaryPermission(db, key, (req: AuthenticatedRequest) => req.authUser);
 
+
+  // Whole-system per-student curfew enforcement (server-side, Bangkok
+  // time). Every student API is rejected during their curfew window
+  // except the small allowlist needed to log in/out, read their own
+  // curfew status, and let a parent/admin unlock tonight. Admins
+  // (incl. secondary admins) and parents are never curfewed. When the
+  // curfew catches a student mid-set, in-progress sessions are frozen
+  // (answers already saved per question) and resumed afterwards with
+  // the timed deadline shifted by the frozen span.
+  const CURFEW_ALLOWLIST = new Set([
+    '/health',
+    '/system/version',
+    '/auth/login',
+    '/auth/register',
+    '/auth/bootstrap-super-admin',
+    '/auth/claim-owner-password',
+    '/auth/logout',
+    '/auth/me',
+    '/auth/request-password-reset',
+    '/auth/reset-password',
+    '/auth/username-lookup',
+    '/auth/bootstrap-status',
+    '/governance/status',
+    '/governance/curfew/unlock',
+  ]);
+  const curfewRoleCache = new Map<string, { role: string; expiresAt: number }>();
+  const curfewResumeCheckedAt = new Map<string, number>();
+  router.use(async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (CURFEW_ALLOWLIST.has(req.path)) return next();
+      const authHeader = req.headers.authorization;
+      let rawToken = '';
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        rawToken = authHeader.slice(7).trim();
+      } else {
+        rawToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+      }
+      if (!rawToken) return next(); // downstream auth returns 401
+
+      let uid = '';
+      let role = '';
+      if (rawToken.split('.').length === 3) {
+        const payload = verifySessionTokenSignature(rawToken);
+        if (!payload) return next();
+        uid = payload.uid;
+        const cached = curfewRoleCache.get(uid);
+        if (cached && cached.expiresAt > Date.now()) {
+          role = cached.role;
+        } else {
+          const tursoUser = await getTursoUser(uid).catch(() => null);
+          if (!tursoUser) return next(); // downstream auth decides
+          role = tursoUser.role;
+          curfewRoleCache.set(uid, { role, expiresAt: Date.now() + 60_000 });
+        }
+      } else {
+        const sessionRow = db
+          .prepare('SELECT user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?')
+          .get(sha256Hex(rawToken)) as
+          | { user_id: string; expires_at: string; revoked_at: string | null }
+          | undefined;
+        if (!sessionRow || sessionRow.revoked_at) return next();
+        const userRow = db
+          .prepare('SELECT id, role FROM users WHERE id = ?')
+          .get(sessionRow.user_id) as { id: string; role: string } | undefined;
+        if (!userRow) return next();
+        uid = userRow.id;
+        role = userRow.role;
+      }
+      if (role !== 'STUDENT') return next();
+
+      const settings = getSystemSettings(db);
+      const status = getCurfewStatus(db, {
+        uid,
+        role,
+        masterEnabled: settings.curfewEnabled,
+        defaultStartTime: `${String(settings.curfewStartHour).padStart(2, '0')}:00`,
+      });
+      if (status.activeNow) {
+        pauseStudentSessionsForCurfew(db, uid);
+        return res.status(403).json({
+          error: status.messageTh,
+          code: 'CURFEW_ACTIVE',
+          curfew: status,
+        });
+      }
+      // First allowed requests after curfew/unlock: unfreeze sessions.
+      const lastResumeCheck = curfewResumeCheckedAt.get(uid) ?? 0;
+      if (Date.now() - lastResumeCheck > 60_000) {
+        curfewResumeCheckedAt.set(uid, Date.now());
+        resumeStudentSessionsAfterCurfew(db, uid);
+      }
+      return next();
+    } catch {
+      // Never let curfew plumbing take the API down; downstream auth
+      // and route handlers still enforce their own checks.
+      return next();
+    }
+  });
+
   // Turso API mounted BEFORE legacy routes so migrated endpoints win
   // collisions (auth login/register/logout/me, admin users/audit/security).
   // Unmatched paths fall through to the legacy routes below.
@@ -489,7 +595,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   /* ==================== HEALTH & BOOTSTRAP ==================== */
   const serverStartedAt = new Date().toISOString();
   let serverAppVersion = '3.3.2';
-  let serverAppRevision = 'rev.18';
+  let serverAppRevision = 'rev.19';
   try {
     const pkgPath = path.resolve(process.cwd(), 'package.json');
     const pkgRaw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {

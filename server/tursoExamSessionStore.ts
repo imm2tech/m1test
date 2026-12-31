@@ -17,7 +17,7 @@ const COLUMNS = [
   'time_limit_sec','per_question_target_sec','is_paused','status','score',
   'total_questions','accuracy','avg_time_per_question_sec','started_at',
   'updated_at','completed_at','choice_orders_json','integrity_json',
-  'adaptive_meta_json',
+  'adaptive_meta_json','curfew_paused_at',
 ];
 
 export async function saveExamSessionRow(

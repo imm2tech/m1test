@@ -46,6 +46,7 @@ import {
   recordStudentSeenQuestions,
 } from './secureQuestionStore.ts';
 import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
+import { getCurfewStatus } from './curfewService.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -444,6 +445,16 @@ export interface AccessGateEvaluation {
     unlockedTonight: boolean;
     startHour: number;
     unlockInfo: { unlockedByRole: string; reason: string; createdAt: string } | null;
+    /** Per-student whole-system curfew (rev.19+). */
+    perStudentEnabled: boolean;
+    startTime: string;
+    endTime: string;
+    exempt: boolean;
+    inWindowNow: boolean;
+    closesAtIso: string | null;
+    opensAtIso: string | null;
+    minutesUntilStart: number | null;
+    messageTh: string | null;
   };
   grade: ReturnType<typeof getStudentGradeRecord>;
   countdown: ReturnType<typeof computeM1ExamCountdown>;
@@ -454,10 +465,14 @@ export interface AccessGateEvaluation {
 }
 
 /**
- * Authoritative Bangkok-time Access Gate for Daily Pretest (>=18:00) & Weekday Curfew (Mon–Fri >=20:00).
- * - Exempt roles: ADMIN, SUPER_ADMIN, PARENT
- * - Exempt action for curfew & pretest gate: 'daily_pretest' itself
- * - Finishing an already-in-progress session is NEVER blocked (enforced only on START endpoints)
+ * Authoritative Bangkok-time Access Gate for Daily Pretest (>=18:00) and
+ * the per-student whole-system curfew (default 20:00–05:00 every day,
+ * admin-adjustable per student; see curfewService.ts).
+ * - Exempt roles: ADMIN, SUPER_ADMIN (incl. secondary admins), PARENT
+ * - Curfew blocks every action including Daily Pretest; the global
+ *   curfew middleware in routes.ts enforces it on all student APIs.
+ * - In-progress sessions are frozen (answers already saved) and resume
+ *   after curfew with the timed deadline shifted by the frozen span.
  */
 export function evaluateAccessGate(
   db: DatabaseSync,
@@ -583,23 +598,17 @@ export function evaluateAccessGate(
     }
   }
 
-  const unlockRow = db
-    .prepare(
-      'SELECT unlocked_by_role, reason, created_at FROM curfew_unlocks WHERE student_user_id = ? AND bangkok_date = ? ORDER BY created_at DESC LIMIT 1'
-    )
-    .get(params.userId, clock.bangkokDate) as
-    | { unlocked_by_role: string; reason: string; created_at: string }
-    | undefined;
-
-  const unlockedTonight = Boolean(unlockRow);
+  const curfewStatus = getCurfewStatus(db, {
+    uid: params.userId,
+    role: params.role,
+    now,
+    masterEnabled: settings.curfewEnabled,
+    defaultStartTime: `${String(settings.curfewStartHour).padStart(2, '0')}:00`,
+  });
+  const unlockedTonight = curfewStatus.unlockedTonight;
   const pretestRequiredNow =
     !isExemptRole && settings.pretestEnabled && clock.hour >= settings.pretestStartHour && !passedToday;
-  const curfewActiveNow =
-    !isExemptRole &&
-    settings.curfewEnabled &&
-    clock.isWeekday &&
-    clock.hour >= settings.curfewStartHour &&
-    !unlockedTonight;
+  const curfewActiveNow = curfewStatus.activeNow;
 
   const isAdminRole = params.role === 'ADMIN' || params.role === 'SUPER_ADMIN';
   let systemLockedNow = false;
@@ -647,12 +656,12 @@ export function evaluateAccessGate(
     messageTh =
       gradePolicy.lockReasonTh ||
       `ผู้ดูแลระบบปิดใช้งานลานเกมสำหรับระดับชั้น ${getGradeThaiLabel(grade.effectiveGrade)} ชั่วคราว กรุณาทบทวนบทเรียนหรือทำแบบฝึกหัดก่อนครับ`;
+  } else if (action !== 'status' && curfewActiveNow) {
+    allowed = false;
+    blockReason = 'WEEKDAY_CURFEW_ACTIVE';
+    messageTh = curfewStatus.messageTh;
   } else if (action !== 'daily_pretest' && action !== 'status') {
-    if (curfewActiveNow) {
-      allowed = false;
-      blockReason = 'WEEKDAY_CURFEW_ACTIVE';
-      messageTh = `เข้าสู่ช่วงเคอร์ฟิววันจันทร์–ศุกร์ (หลัง ${String(settings.curfewStartHour).padStart(2, '0')}:00 น. เวลาไทย) ห้ามเริ่มเกมหรือข้อสอบใหม่จนกว่าผู้ปกครองหรือแอดมินจะปลดล็อกให้คืนนี้ (สามารถทำ Daily Pretest ได้ตามปกติ)`;
-    } else if (pretestRequiredNow) {
+    if (pretestRequiredNow) {
       allowed = false;
       blockReason = 'DAILY_PRETEST_REQUIRED';
       messageTh = `ตั้งแต่ ${String(settings.pretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวันระดับ${pretestPolicy.thaiLabel} (${pretestPassScore}/${pretestPolicy.totalQuestions} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
@@ -682,17 +691,20 @@ export function evaluateAccessGate(
       rewardXp: pretestPolicy.rewardXp,
     },
     curfew: {
-      enabled: settings.curfewEnabled,
+      enabled: curfewStatus.enabled,
       activeNow: curfewActiveNow,
       unlockedTonight,
-      startHour: settings.curfewStartHour,
-      unlockInfo: unlockRow
-        ? {
-            unlockedByRole: unlockRow.unlocked_by_role,
-            reason: unlockRow.reason,
-            createdAt: unlockRow.created_at,
-          }
-        : null,
+      startHour: Number(curfewStatus.startTime.slice(0, 2)),
+      unlockInfo: curfewStatus.unlockInfo,
+      perStudentEnabled: curfewStatus.perStudentEnabled,
+      startTime: curfewStatus.startTime,
+      endTime: curfewStatus.endTime,
+      exempt: curfewStatus.exempt,
+      inWindowNow: curfewStatus.inWindowNow,
+      closesAtIso: curfewStatus.closesAtIso,
+      opensAtIso: curfewStatus.opensAtIso,
+      minutesUntilStart: curfewStatus.minutesUntilStart,
+      messageTh: curfewStatus.messageTh,
     },
     grade,
     countdown,

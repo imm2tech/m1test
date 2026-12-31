@@ -49,6 +49,13 @@ import {
 import { normalizeStudentGradeLevel } from '../src/lib/gradePolicy.ts';
 import type { SubjectKey } from '../src/types/exam.ts';
 import { publicErrorMessage } from './publicError.ts';
+import {
+  getCurfewStatus,
+  getStudentCurfewSetting,
+  normalizeCurfewTime,
+  resumeStudentSessionsAfterCurfew,
+  upsertStudentCurfewSetting,
+} from './curfewService.ts';
 
 interface GovRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -278,6 +285,7 @@ export function createGovernanceEconomyRouter(
         studentUserId,
         reason: sanitizeText(body.reason || 'แอดมินปลดล็อกเคอร์ฟิวคืนนี้', 200),
       });
+      resumeStudentSessionsAfterCurfew(db, studentUserId);
       return res.json(result);
     }
 
@@ -292,6 +300,7 @@ export function createGovernanceEconomyRouter(
         pin: String(body.pin ?? ''),
         reason: sanitizeText(body.reason || '', 200),
       });
+      resumeStudentSessionsAfterCurfew(db, studentUserId);
       return res.json(result);
     } catch (err) {
       const msg = publicErrorMessage(err, 'ปลดล็อกเคอร์ฟิวไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
@@ -422,6 +431,78 @@ export function createGovernanceEconomyRouter(
         createdAt: String(r.created_at),
       })),
     });
+  });
+
+  // Per-student whole-system curfew settings + live status for admin.
+  // Student identities live in Turso, so the client passes the student
+  // ids it already lists; settings/status are computed here.
+  router.get('/governance/admin/curfew-students', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req, res) => {
+    const settings = getSystemSettings(db);
+    const defaultStartTime = `${String(settings.curfewStartHour).padStart(2, '0')}:00`;
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((id) => sanitizeText(id.trim(), 128))
+      .filter(Boolean)
+      .slice(0, 200);
+    res.json({
+      masterEnabled: settings.curfewEnabled,
+      defaultStartTime,
+      students: ids.map((uid) => ({
+        uid,
+        setting: getStudentCurfewSetting(db, uid, defaultStartTime),
+        status: getCurfewStatus(db, {
+          uid,
+          role: 'STUDENT',
+          masterEnabled: settings.curfewEnabled,
+          defaultStartTime,
+        }),
+      })),
+    });
+  });
+
+  router.put('/governance/admin/curfew-students/:uid', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const uid = sanitizeText(req.params.uid || '', 128);
+    if (!uid) return res.status(400).json({ error: 'กรุณาระบุรหัสนักเรียน' });
+    const body = (req.body ?? {}) as {
+      enabled?: unknown;
+      startTime?: unknown;
+      endTime?: unknown;
+      exempt?: unknown;
+    };
+    const settings = getSystemSettings(db);
+    const defaultStartTime = `${String(settings.curfewStartHour).padStart(2, '0')}:00`;
+    const current = getStudentCurfewSetting(db, uid, defaultStartTime);
+    const startTime =
+      body.startTime !== undefined ? normalizeCurfewTime(body.startTime, '') : current.startTime;
+    const endTime =
+      body.endTime !== undefined ? normalizeCurfewTime(body.endTime, '') : current.endTime;
+    if (!startTime || !endTime) {
+      return res.status(400).json({ error: 'เวลาเคอร์ฟิวต้องเป็นรูปแบบ HH:MM เช่น 20:00' });
+    }
+    if (startTime === endTime) {
+      return res.status(400).json({ error: 'เวลาเริ่มและเวลาสิ้นสุดเคอร์ฟิวต้องไม่เท่ากัน' });
+    }
+    const setting = upsertStudentCurfewSetting(
+      db,
+      uid,
+      {
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        startTime,
+        endTime,
+        exempt: typeof body.exempt === 'boolean' ? body.exempt : undefined,
+      },
+      p.id,
+      defaultStartTime
+    );
+    const status = getCurfewStatus(db, {
+      uid,
+      role: 'STUDENT',
+      masterEnabled: settings.curfewEnabled,
+      defaultStartTime,
+    });
+    if (!status.activeNow) resumeStudentSessionsAfterCurfew(db, uid);
+    return res.json({ ok: true, setting, status });
   });
 
   router.get('/governance/admin/curfew-unlocks', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (_req, res) => {

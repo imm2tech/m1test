@@ -5,6 +5,7 @@ import { fetchGovernanceStatus } from '../lib/governanceClient';
 export interface FunLabSummary {
   label: string;
   passedUnits: number;
+  todayUnits: number;
   totalUnits: number;
   bonusPassed: number;
   bonusTotal: number;
@@ -139,9 +140,13 @@ export default function StudentTopBar({
               </span>
               {funLabs.map((lab) => (
                 <span key={lab.label} className="shrink-0 whitespace-nowrap text-slate-600">
-                  {lab.label}{' '}
+                  {lab.label} ปลดล็อกถาวร{' '}
                   <span className="font-semibold text-slate-900">
                     {lab.passedUnits}/{lab.totalUnits}
+                  </span>
+                  {' · วันนี้ '}
+                  <span className={`font-semibold ${lab.todayUnits >= lab.totalUnits ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {lab.todayUnits}/{lab.totalUnits}
                   </span>
                   {lab.bonusTotal > 0 && (
                     <span className="text-slate-500">

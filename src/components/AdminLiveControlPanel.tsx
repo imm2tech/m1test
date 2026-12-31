@@ -2677,7 +2677,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                       พัฒนาการคณิตสนุกปูพื้นฐาน — {mathInspectUser.displayName}
                     </h3>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      @{mathInspectUser.username} · ผ่านแล้ว {mg.totalPassedUnits}/{mg.totalRequiredUnits} ด่าน ({mg.overallPercent}%)
+                      @{mathInspectUser.username} · ปลดล็อกถาวร {mg.totalPassedUnits}/{mg.totalRequiredUnits} ด่าน ({mg.overallPercent}%) · วันนี้ {mg.totalTodayUnits}/{mg.totalRequiredUnits}
                     </p>
                   </div>
                   <button
@@ -2693,7 +2693,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 3 Visual Labs */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 1: ห้องทดลองคณิตภาพ ({mg.labsPassedCount}/3)
+                      ส่วนที่ 1: ห้องทดลองคณิตภาพ (ปลดล็อกถาวร {mg.labsPassedCount}/3 · วันนี้ {mg.labsTodayCount}/3)
                     </div>
                     <div className="grid gap-2 sm:grid-cols-3">
                       {MATH_VISUAL_LABS.map((lab) => {
@@ -2724,7 +2724,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 5 Quest Stages Breakdown */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 2: บันไดไต่ระดับ 5 บทหลัก ({mg.stagesPassedCount}/5)
+                      ส่วนที่ 2: บันไดไต่ระดับ 5 บทหลัก (ปลดล็อกถาวร {mg.stagesPassedCount}/5 · วันนี้ {mg.stagesTodayCount}/5)
                     </div>
                     <div className="space-y-2">
                       {MATH_QUEST_STAGES.map((st) => {
@@ -2826,7 +2826,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                       พัฒนาการอังกฤษสนุกปูพื้นฐาน — {englishInspectUser.displayName}
                     </h3>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      @{englishInspectUser.username} · ผ่านแล้ว {eg.totalPassedUnits}/{eg.totalRequiredUnits} ด่าน ({eg.overallPercent}%)
+                      @{englishInspectUser.username} · ปลดล็อกถาวร {eg.totalPassedUnits}/{eg.totalRequiredUnits} ด่าน ({eg.overallPercent}%) · วันนี้ {eg.totalTodayUnits}/{eg.totalRequiredUnits}
                     </p>
                   </div>
                   <button
@@ -2842,7 +2842,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 3 Visual Labs */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 1: ห้องทดลองอังกฤษภาพ ({eg.labsPassedCount}/3)
+                      ส่วนที่ 1: ห้องทดลองอังกฤษภาพ (ปลดล็อกถาวร {eg.labsPassedCount}/3 · วันนี้ {eg.labsTodayCount}/3)
                     </div>
                     <div className="grid gap-2 sm:grid-cols-3">
                       {ENGLISH_VISUAL_LABS.map((lab) => {
@@ -2873,7 +2873,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 5 Quest Stages Breakdown */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 2: บันไดไต่ระดับอังกฤษ 5 บทหลัก ({eg.stagesPassedCount}/5)
+                      ส่วนที่ 2: บันไดไต่ระดับอังกฤษ 5 บทหลัก (ปลดล็อกถาวร {eg.stagesPassedCount}/5 · วันนี้ {eg.stagesTodayCount}/5)
                     </div>
                     <div className="space-y-2">
                       {ENGLISH_QUEST_STAGES.map((st) => {
@@ -2975,7 +2975,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                       พัฒนาการวิทย์สนุกปูพื้นฐาน — {scienceInspectUser.displayName}
                     </h3>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      @{scienceInspectUser.username} · ผ่านแล้ว {sg.totalPassedUnits}/{sg.totalRequiredUnits} ด่าน ({sg.overallPercent}%)
+                      @{scienceInspectUser.username} · ปลดล็อกถาวร {sg.totalPassedUnits}/{sg.totalRequiredUnits} ด่าน ({sg.overallPercent}%) · วันนี้ {sg.totalTodayUnits}/{sg.totalRequiredUnits}
                     </p>
                   </div>
                   <button
@@ -2991,7 +2991,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 3 Visual Labs */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 1: ห้องทดลองวิทย์ภาพ ({sg.labsPassedCount}/3)
+                      ส่วนที่ 1: ห้องทดลองวิทย์ภาพ (ปลดล็อกถาวร {sg.labsPassedCount}/3 · วันนี้ {sg.labsTodayCount}/3)
                     </div>
                     <div className="grid gap-2 sm:grid-cols-3">
                       {SCIENCE_VISUAL_LABS.map((lab) => {
@@ -3022,7 +3022,7 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
                   {/* 5 Quest Stages Breakdown */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-900">
-                      ส่วนที่ 2: บันไดไต่ระดับวิทย์ 5 บทหลัก ({sg.stagesPassedCount}/5)
+                      ส่วนที่ 2: บันไดไต่ระดับวิทย์ 5 บทหลัก (ปลดล็อกถาวร {sg.stagesPassedCount}/5 · วันนี้ {sg.stagesTodayCount}/5)
                     </div>
                     <div className="space-y-2">
                       {SCIENCE_QUEST_STAGES.map((st) => {

@@ -2,6 +2,7 @@
  * Science Fun Lab & 5-Stage Scaffolded Science Quest Curriculum + Progress Types
  * Pure TypeScript (zero DOM / Node imports) so both Vite client and Node server share canonical data & grading.
  */
+import { getBangkokDateKey } from './dateUtils.ts';
 
 export type ScienceVisualLabId = 'circuit_lab' | 'density_lab' | 'astronomy_lab';
 
@@ -709,6 +710,10 @@ export interface ScienceFoundationGateEvaluation {
   stagesTotal: number;
   totalPassedUnits: number;
   totalRequiredUnits: number;
+  /** ด่านที่ทำผ่านวันนี้ (เวลาไทย) แยกจากปลดล็อกถาวร */
+  labsTodayCount: number;
+  stagesTodayCount: number;
+  totalTodayUnits: number;
   bonusStagesPassedCount: number;
   bonusStagesTotal: number;
   overallPercent: number;
@@ -831,12 +836,17 @@ export function evaluateScienceFoundationGate(params: {
   progress: UserScienceFoundationProgress;
   mandatoryEnabled: boolean;
   mandatoryMessageTh?: string;
+  todayKey?: string;
 }): ScienceFoundationGateEvaluation {
   const { role, progress, mandatoryEnabled, mandatoryMessageTh } = params;
   const isExemptRole = role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'PARENT';
   const labsPassedCount = SCIENCE_VISUAL_LAB_IDS.filter((id) => progress.labs[id]?.passed).length;
   const stagesPassedCount = SCIENCE_REQUIRED_STAGE_IDS.filter((id) => progress.stages[id]?.passed).length;
   const bonusStagesPassedCount = SCIENCE_BONUS_STAGE_IDS.filter((id) => progress.stages[id]?.passed).length;
+  const todayKey = params.todayKey ?? getBangkokDateKey();
+  const labsTodayCount = SCIENCE_VISUAL_LAB_IDS.filter((id) => progress.labs[id]?.lastDailyPassedDate === todayKey).length;
+  const stagesTodayCount = SCIENCE_REQUIRED_STAGE_IDS.filter((id) => progress.stages[id]?.lastDailyPassedDate === todayKey).length;
+  const totalTodayUnits = labsTodayCount + stagesTodayCount;
   const labsTotal = SCIENCE_VISUAL_LAB_IDS.length;
   const stagesTotal = SCIENCE_REQUIRED_STAGE_IDS.length;
   const bonusStagesTotal = SCIENCE_BONUS_STAGE_IDS.length;
@@ -866,6 +876,9 @@ export function evaluateScienceFoundationGate(params: {
     stagesTotal,
     totalPassedUnits,
     totalRequiredUnits,
+    labsTodayCount,
+    stagesTodayCount,
+    totalTodayUnits,
     bonusStagesPassedCount,
     bonusStagesTotal,
     overallPercent,

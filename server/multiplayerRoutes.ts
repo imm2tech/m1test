@@ -9,7 +9,8 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
-import { evaluateAccessGate, getBangkokClockInfo, getStudentGradeRecord, recordAntiSpeedAlert } from './governanceService.ts';
+import { evaluateAccessGate, getBangkokClockInfo, getStudentGradeRecord, getSystemSettings, recordAntiSpeedAlert } from './governanceService.ts';
+import { getCurfewStatus } from './curfewService.ts';
 import { getGlobalLiveControlFromDb, getUserControlFromDb } from './userControlRoutes.ts';
 import { resolveEffectiveGameAccess } from '../src/lib/userControlTypes.ts';
 import {
@@ -1235,6 +1236,19 @@ export function createMultiplayerHub(
         }
         if (!isRoomMemberOrAdmin(room, principal)) {
           return rejectUpgrade(socket, 403, 'Forbidden');
+        }
+        // Whole-system curfew also covers the game WebSocket.
+        if (principal.role === 'STUDENT') {
+          const settings = getSystemSettings(db);
+          const curfew = getCurfewStatus(db, {
+            uid: principal.id,
+            role: principal.role,
+            masterEnabled: settings.curfewEnabled,
+            defaultStartTime: `${String(settings.curfewStartHour).padStart(2, '0')}:00`,
+          });
+          if (curfew.activeNow) {
+            return rejectUpgrade(socket, 403, 'Curfew active');
+          }
         }
         const subs = wsSubscribersByRoom.get(code);
         if (subs && subs.size >= MAX_WS_PER_ROOM) {

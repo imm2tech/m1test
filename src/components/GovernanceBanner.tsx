@@ -465,9 +465,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               )}
               <span>
-                {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && gate.pretest.passedToday
-                  ? `ผ่าน Daily Pretest วันนี้แล้ว (${gate.pretest.bestScoreToday ?? 0}/${gate.pretest.totalQuestions}) แต่ขณะนี้อยู่ในช่วงเคอร์ฟิวหลัง ${String(gate.curfew.startHour).padStart(2, '0')}:00 น. ต้องให้ผู้ปกครองหรือแอดมินปลดล็อกคืนนี้ก่อนเริ่มข้อสอบหรือเกมใหม่`
-                  : gate.messageTh}
+                {gate.messageTh}
               </span>
             </div>
             {gate.blockReason === 'DAILY_PRETEST_REQUIRED' && onStartDailyPretest && (
@@ -479,15 +477,23 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 เริ่ม Daily Pretest {gate.pretest.totalQuestions} ข้อทันที
               </button>
             )}
-            {gate.blockReason === 'WEEKDAY_CURFEW_ACTIVE' && !gate.pretest.passedToday && onStartDailyPretest && (
-              <button
-                type="button"
-                onClick={onStartDailyPretest}
-                className="rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold px-3 py-1.5"
-              >
-                ทำ Daily Pretest {gate.pretest.totalQuestions} ข้อ (อนุญาตช่วงเคอร์ฟิว)
-              </button>
-            )}
+          </div>
+        )}
+
+        {gate.curfew.enabled && !gate.isExemptRole && gate.curfew.startTime && (
+          <div className="mt-2.5 flex items-center gap-1.5 text-xs text-slate-600">
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>
+              {gate.curfew.exempt
+                ? 'เคอร์ฟิวของคุณถูกยกเว้นโดยผู้ดูแลระบบ'
+                : `เวลาเคอร์ฟิวของคุณ ${gate.curfew.startTime}–${gate.curfew.endTime} น. (เวลาไทย) ระบบจะปิดทั้งระบบในช่วงนี้${
+                    gate.curfew.minutesUntilStart !== null &&
+                    gate.curfew.minutesUntilStart !== undefined &&
+                    gate.curfew.minutesUntilStart <= 60
+                      ? ` · เหลืออีก ${gate.curfew.minutesUntilStart} นาที`
+                      : ''
+                  }`}
+            </span>
           </div>
         )}
 

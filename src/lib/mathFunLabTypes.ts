@@ -4,6 +4,7 @@
  *
  * Pure TypeScript with zero browser/DOM/Node imports so both server and client import it safely.
  */
+import { getBangkokDateKey } from './dateUtils.ts';
 
 export type MathVisualLabId = 'balance_scale' | 'pizza_fraction' | 'geometry_grid';
 export type MathQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5' | 'stage_6' | 'stage_7' | 'stage_8' | 'stage_9' | 'stage_10';
@@ -1198,6 +1199,10 @@ export interface MathFoundationGateEvaluation {
   stagesTotal: number;
   totalPassedUnits: number;
   totalRequiredUnits: number;
+  /** ด่านที่ทำผ่านวันนี้ (เวลาไทย) แยกจากปลดล็อกถาวร */
+  labsTodayCount: number;
+  stagesTodayCount: number;
+  totalTodayUnits: number;
   bonusStagesPassedCount: number;
   bonusStagesTotal: number;
   overallPercent: number;
@@ -1321,6 +1326,7 @@ export function evaluateMathFoundationGate(params: {
   progress: UserMathFoundationProgress | null | undefined;
   mandatoryEnabled?: boolean;
   mandatoryMessageTh?: string;
+  todayKey?: string;
 }): MathFoundationGateEvaluation {
   const mandatoryEnabled = params.mandatoryEnabled !== false;
   const isExemptRole =
@@ -1330,6 +1336,10 @@ export function evaluateMathFoundationGate(params: {
   const labsPassedCount = MATH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.passed).length;
   const stagesPassedCount = MATH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
   const bonusStagesPassedCount = MATH_BONUS_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const todayKey = params.todayKey ?? getBangkokDateKey();
+  const labsTodayCount = MATH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.lastDailyPassedDate === todayKey).length;
+  const stagesTodayCount = MATH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.lastDailyPassedDate === todayKey).length;
+  const totalTodayUnits = labsTodayCount + stagesTodayCount;
   const labsTotal = MATH_VISUAL_LAB_IDS.length;
   const stagesTotal = MATH_REQUIRED_STAGE_IDS.length;
   const bonusStagesTotal = MATH_BONUS_STAGE_IDS.length;
@@ -1354,6 +1364,9 @@ export function evaluateMathFoundationGate(params: {
     stagesTotal,
     totalPassedUnits,
     totalRequiredUnits,
+    labsTodayCount,
+    stagesTodayCount,
+    totalTodayUnits,
     bonusStagesPassedCount,
     bonusStagesTotal,
     overallPercent,

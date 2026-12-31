@@ -29,6 +29,8 @@ import {
   FlaskConical,
   Languages,
   HardDriveDownload,
+  Clock,
+  MoonStar,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -145,6 +147,8 @@ import {
 } from './lib/reminderEngine';
 import { ExamRunner } from './components/ExamRunner';
 import StudentTopBar from './components/StudentTopBar';
+import { fetchGovernanceStatus } from './lib/governanceClient';
+import type { AccessGateDto } from './lib/governanceClient';
 import { UnseenShortfallDialog } from './components/UnseenShortfallDialog';
 import { DashboardView } from './views/DashboardView';
 import { ExamCenterView } from './views/ExamCenterView';
@@ -476,6 +480,31 @@ export default function App() {
   const prevRunningSessionForUpdateRef = useRef<string | null>(runningSessionId);
 
   const isAdminRole = authUser?.role === 'ADMIN' || authUser?.role === 'SUPER_ADMIN';
+  // Per-student whole-system curfew: poll own status (server Bangkok
+  // time) so the warning banner and curfew screen appear on time even
+  // mid-set. Answers are saved server-side per question, so freezing
+  // the UI here loses nothing; the set resumes after curfew.
+  const [curfewState, setCurfewState] = useState<AccessGateDto['curfew'] | null>(null);
+  useEffect(() => {
+    if (!authUser || authUser.role !== 'STUDENT' || isOfflineUser(authUser)) {
+      setCurfewState(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void fetchGovernanceStatus('status')
+        .then((data) => {
+          if (!cancelled) setCurfewState(data.gate.curfew);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authUser?.id, authUser?.role]);
   const [offlinePackMeta, setOfflinePackMeta] = useState<OfflinePackMeta | null>(() =>
     getStoredOfflinePackMeta()
   );
@@ -3646,15 +3675,15 @@ export default function App() {
                       >
                         <span className="flex min-w-0 items-center gap-2.5">
                           <Icon className="h-4 w-4 shrink-0" />
-                          <span className="truncate">
+                          <span className="min-w-0 break-words leading-tight">
                             {item.key === 'question_bank'
                               ? `Question Bank (${db.questions.length})`
                               : item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
-                                ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                ? `${item.label} (ปลดล็อกถาวร ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ ${mathFoundationGate.totalTodayUnits}/${mathFoundationGate.totalRequiredUnits})`
                                 : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
-                                  ? `${item.label} (${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits})`
+                                  ? `${item.label} (ปลดล็อกถาวร ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ ${englishFoundationGate.totalTodayUnits}/${englishFoundationGate.totalRequiredUnits})`
                                   : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
-                                    ? `${item.label} (${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                    ? `${item.label} (ปลดล็อกถาวร ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ ${scienceFoundationGate.totalTodayUnits}/${scienceFoundationGate.totalRequiredUnits})`
                                     : item.label}
                           </span>
                         </span>
@@ -3750,13 +3779,13 @@ export default function App() {
                           >
                             <span className="flex min-w-0 items-center gap-3">
                               <Icon className="h-4 w-4 shrink-0" />
-                              <span className="truncate">
+                              <span className="min-w-0 break-words leading-tight">
                                 {item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
-                                  ? `${item.label} (${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                  ? `${item.label} (ปลดล็อกถาวร ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ ${mathFoundationGate.totalTodayUnits}/${mathFoundationGate.totalRequiredUnits})`
                                   : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
-                                    ? `${item.label} (${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits})`
+                                    ? `${item.label} (ปลดล็อกถาวร ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ ${englishFoundationGate.totalTodayUnits}/${englishFoundationGate.totalRequiredUnits})`
                                     : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
-                                      ? `${item.label} (${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                      ? `${item.label} (ปลดล็อกถาวร ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ ${scienceFoundationGate.totalTodayUnits}/${scienceFoundationGate.totalRequiredUnits})`
                                       : item.label}
                               </span>
                             </span>
@@ -3970,6 +3999,33 @@ export default function App() {
           </div>
         </header>
 
+        {authUser.role === 'STUDENT' &&
+          curfewState?.enabled &&
+          !curfewState.exempt &&
+          !curfewState.unlockedTonight &&
+          !curfewState.activeNow &&
+          curfewState.minutesUntilStart !== null &&
+          curfewState.minutesUntilStart !== undefined &&
+          curfewState.minutesUntilStart <= 15 && (
+            <div
+              className={`mx-auto mt-3 flex w-full max-w-[1200px] items-center gap-2.5 rounded-xl border px-4 py-3 text-xs sm:text-sm ${
+                curfewState.minutesUntilStart <= 5
+                  ? 'border-red-300 bg-red-50 text-red-950'
+                  : 'border-amber-300 bg-amber-50 text-amber-950'
+              }`}
+              role="alert"
+            >
+              <Clock className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>
+                  อีก {curfewState.minutesUntilStart} นาทีจะถึงเวลาเคอร์ฟิว ({curfewState.startTime} น.)
+                </strong>{' '}
+                ระบบจะปิดถึง {curfewState.endTime} น. ชุดที่ทำค้างไว้จะถูกบันทึกและพักไว้ให้
+                กลับมาทำต่อได้เมื่อระบบเปิดครับ
+              </span>
+            </div>
+          )}
+
         {authUser.role === 'STUDENT' && (
           <StudentTopBar
             displayName={db.profile.name || authUser.displayName}
@@ -3977,9 +4033,9 @@ export default function App() {
             streakDays={db.dailyPretest.currentStreak}
             pretestPassedToday={reminderEvaluation.dailyCompletedToday}
             funLabs={[
-              { label: 'คณิตสนุก', passedUnits: mathFoundationGate.totalPassedUnits, totalUnits: mathFoundationGate.totalRequiredUnits, bonusPassed: mathFoundationGate.bonusStagesPassedCount, bonusTotal: mathFoundationGate.bonusStagesTotal },
-              { label: 'อังกฤษสนุก', passedUnits: englishFoundationGate.totalPassedUnits, totalUnits: englishFoundationGate.totalRequiredUnits, bonusPassed: englishFoundationGate.bonusStagesPassedCount, bonusTotal: englishFoundationGate.bonusStagesTotal },
-              { label: 'วิทย์สนุก', passedUnits: scienceFoundationGate.totalPassedUnits, totalUnits: scienceFoundationGate.totalRequiredUnits, bonusPassed: scienceFoundationGate.bonusStagesPassedCount, bonusTotal: scienceFoundationGate.bonusStagesTotal },
+              { label: 'คณิตสนุก', passedUnits: mathFoundationGate.totalPassedUnits, todayUnits: mathFoundationGate.totalTodayUnits, totalUnits: mathFoundationGate.totalRequiredUnits, bonusPassed: mathFoundationGate.bonusStagesPassedCount, bonusTotal: mathFoundationGate.bonusStagesTotal },
+              { label: 'อังกฤษสนุก', passedUnits: englishFoundationGate.totalPassedUnits, todayUnits: englishFoundationGate.totalTodayUnits, totalUnits: englishFoundationGate.totalRequiredUnits, bonusPassed: englishFoundationGate.bonusStagesPassedCount, bonusTotal: englishFoundationGate.bonusStagesTotal },
+              { label: 'วิทย์สนุก', passedUnits: scienceFoundationGate.totalPassedUnits, todayUnits: scienceFoundationGate.totalTodayUnits, totalUnits: scienceFoundationGate.totalRequiredUnits, bonusPassed: scienceFoundationGate.bonusStagesPassedCount, bonusTotal: scienceFoundationGate.bonusStagesTotal },
             ]}
           />
         )}
@@ -4162,7 +4218,28 @@ export default function App() {
             </div>
           )}
 
-          {runningSession ? (
+          {authUser.role === 'STUDENT' && curfewState?.activeNow ? (
+            <div className="mx-auto flex w-full max-w-xl flex-col items-center gap-4 rounded-3xl border border-indigo-200 bg-indigo-50 px-6 py-12 text-center shadow-sm">
+              <MoonStar className="h-12 w-12 text-indigo-600" />
+              <h2 className="text-xl font-extrabold text-indigo-950">ถึงเวลาเคอร์ฟิวแล้ว</h2>
+              <p className="text-sm leading-relaxed text-indigo-900">
+                {curfewState.messageTh ||
+                  `ระบบปิดตั้งแต่ ${curfewState.startTime} น. ถึง ${curfewState.endTime} น. (เวลาไทย)`}
+              </p>
+              <p className="text-xs text-indigo-700">
+                ชุดที่ทำค้างไว้ถูกบันทึกและพักไว้ให้แล้ว ไม่เสียคะแนน
+                กลับมาทำต่อได้เมื่อระบบเปิดเวลา {curfewState.endTime} น.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-700"
+              >
+                <LogOut className="h-4 w-4" />
+                ออกจากระบบ
+              </button>
+            </div>
+          ) : runningSession ? (
             <ExamRunner
               session={runningSession}
               userRole={authUser.role}
@@ -4197,7 +4274,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านคณิตสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ ({mathFoundationGate.totalPassedUnits}/{mathFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านคณิตสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ปลดล็อกถาวร {mathFoundationGate.totalPassedUnits}/{mathFoundationGate.totalRequiredUnits} · วันนี้ {mathFoundationGate.totalTodayUnits}/{mathFoundationGate.totalRequiredUnits} ด่าน)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {mathFoundationGate.blockMessageTh}
@@ -4218,7 +4295,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านอังกฤษสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ ({englishFoundationGate.totalPassedUnits}/{englishFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านอังกฤษสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ปลดล็อกถาวร {englishFoundationGate.totalPassedUnits}/{englishFoundationGate.totalRequiredUnits} · วันนี้ {englishFoundationGate.totalTodayUnits}/{englishFoundationGate.totalRequiredUnits} ด่าน)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {englishFoundationGate.blockMessageTh}
@@ -4239,7 +4316,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านวิทย์สนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ ({scienceFoundationGate.totalPassedUnits}/{scienceFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านวิทย์สนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ปลดล็อกถาวร {scienceFoundationGate.totalPassedUnits}/{scienceFoundationGate.totalRequiredUnits} · วันนี้ {scienceFoundationGate.totalTodayUnits}/{scienceFoundationGate.totalRequiredUnits} ด่าน)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {scienceFoundationGate.blockMessageTh}

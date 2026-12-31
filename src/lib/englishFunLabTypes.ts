@@ -4,6 +4,7 @@
  *
  * Pure TypeScript with zero browser/DOM/Node imports so both server and client import it safely.
  */
+import { getBangkokDateKey } from './dateUtils.ts';
 
 export type EnglishVisualLabId = 'sentence_builder' | 'tense_timeline' | 'vocab_context';
 export type EnglishQuestStageId = 'stage_1' | 'stage_2' | 'stage_3' | 'stage_4' | 'stage_5' | 'stage_6' | 'stage_7' | 'stage_8' | 'stage_9' | 'stage_10';
@@ -663,6 +664,10 @@ export interface EnglishFoundationGateEvaluation {
   stagesTotal: number;
   totalPassedUnits: number;
   totalRequiredUnits: number;
+  /** ด่านที่ทำผ่านวันนี้ (เวลาไทย) แยกจากปลดล็อกถาวร */
+  labsTodayCount: number;
+  stagesTodayCount: number;
+  totalTodayUnits: number;
   bonusStagesPassedCount: number;
   bonusStagesTotal: number;
   overallPercent: number;
@@ -786,6 +791,7 @@ export function evaluateEnglishFoundationGate(params: {
   progress: UserEnglishFoundationProgress | null | undefined;
   mandatoryEnabled?: boolean;
   mandatoryMessageTh?: string;
+  todayKey?: string;
 }): EnglishFoundationGateEvaluation {
   const mandatoryEnabled = params.mandatoryEnabled !== false;
   const isExemptRole =
@@ -795,6 +801,10 @@ export function evaluateEnglishFoundationGate(params: {
   const labsPassedCount = ENGLISH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.passed).length;
   const stagesPassedCount = ENGLISH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
   const bonusStagesPassedCount = ENGLISH_BONUS_STAGE_IDS.filter((id) => p.stages[id]?.passed).length;
+  const todayKey = params.todayKey ?? getBangkokDateKey();
+  const labsTodayCount = ENGLISH_VISUAL_LAB_IDS.filter((id) => p.labs[id]?.lastDailyPassedDate === todayKey).length;
+  const stagesTodayCount = ENGLISH_REQUIRED_STAGE_IDS.filter((id) => p.stages[id]?.lastDailyPassedDate === todayKey).length;
+  const totalTodayUnits = labsTodayCount + stagesTodayCount;
   const labsTotal = ENGLISH_VISUAL_LAB_IDS.length;
   const stagesTotal = ENGLISH_REQUIRED_STAGE_IDS.length;
   const bonusStagesTotal = ENGLISH_BONUS_STAGE_IDS.length;
@@ -819,6 +829,9 @@ export function evaluateEnglishFoundationGate(params: {
     stagesTotal,
     totalPassedUnits,
     totalRequiredUnits,
+    labsTodayCount,
+    stagesTodayCount,
+    totalTodayUnits,
     bonusStagesPassedCount,
     bonusStagesTotal,
     overallPercent,
