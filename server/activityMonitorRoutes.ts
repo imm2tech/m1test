@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { bandwidthSummary } from './bandwidthStats.ts';
 import express from 'express';
 import { requireSecondaryPermission } from './secondaryAdminService.ts';
 import { verifyBase64FileSignature } from './fileSignature.ts';
@@ -110,7 +109,7 @@ const VALID_RESET_MODES = new Set(['RECALCULATE_LEGIT', 'RESET_TO_BASE', 'CUSTOM
 const BASE_STARTING_COINS = 90;
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
-const MAX_SNAPSHOT_CHARS = 400_000; // ~300 KB cap: client sends 1024px-wide JPEG q0.70 snapshots; headroom for photo-heavy screens
+const MAX_SNAPSHOT_CHARS = 1_500_000; // ~1.12 MB cap: 1600px-wide JPEG q0.85 snapshot, readable when zoomed
 const MAX_SNAPSHOTS_PER_USER = 20;
 const MAX_EVENTS_PER_USER = 500;
 const MAX_LEDGER_PER_USER = 500;
@@ -161,33 +160,6 @@ function clampNonNegativeInt(val: unknown, max: number): number {
   const n = Number(val);
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.min(max, Math.round(n));
-}
-
-const VALID_SNAPSHOT_STATES = new Set(['ok', 'failed', 'skipped']);
-const VALID_SNAPSHOT_REASONS = new Set([
-  'uploaded', 'tab_hidden', 'password_field', 'busy', 'throttled',
-  'capture_timeout', 'capture_failed', 'upload_failed', 'too_large',
-]);
-
-/** Whitelist-sanitize the client's snapshot status before storing/showing it. */
-function sanitizeSnapshotStatus(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  const state = typeof r.state === 'string' && VALID_SNAPSHOT_STATES.has(r.state) ? r.state : null;
-  const reason = typeof r.reason === 'string' && VALID_SNAPSHOT_REASONS.has(r.reason) ? r.reason : null;
-  if (!state || !reason) return null;
-  const at = typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)) ? r.at : new Date().toISOString();
-  const lastSuccessAt =
-    typeof r.lastSuccessAt === 'string' && Number.isFinite(Date.parse(r.lastSuccessAt))
-      ? r.lastSuccessAt
-      : null;
-  return JSON.stringify({
-    state,
-    reason,
-    at,
-    consecutiveFailures: clampNonNegativeInt(r.consecutiveFailures, 10_000),
-    lastSuccessAt,
-  });
 }
 
 export function createActivityMonitorRouter(
@@ -634,7 +606,6 @@ export function createActivityMonitorRouter(
       addGameRuns?: number;
       addPauseEvents?: number;
       gameProfileJson?: string | null;
-      snapshotStatusJson?: string | null;
     }
   ) => {
     const nowIso = new Date().toISOString();
@@ -660,8 +631,8 @@ export function createActivityMonitorRouter(
         `INSERT INTO user_presence (
           user_id, display_name, email, role, current_module, current_label,
           activity_state, total_active_sec, total_paused_sec, total_game_runs,
-          total_pause_events, game_profile_json, snapshot_status_json, last_seen_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          total_pause_events, game_profile_json, last_seen_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         principal.id,
         sanitizeText(principal.displayName || principal.email || 'ผู้ใช้งาน', 80),
@@ -675,7 +646,6 @@ export function createActivityMonitorRouter(
         clampNonNegativeInt(patch.addGameRuns, 100),
         clampNonNegativeInt(patch.addPauseEvents, 100),
         patch.gameProfileJson ?? null,
-        patch.snapshotStatusJson ?? null,
         nowIso,
         nowIso
       );
@@ -695,7 +665,6 @@ export function createActivityMonitorRouter(
            total_game_runs = total_game_runs + ?,
            total_pause_events = total_pause_events + ?,
            game_profile_json = COALESCE(?, game_profile_json),
-           snapshot_status_json = COALESCE(?, snapshot_status_json),
            last_seen_at = ?,
            updated_at = ?
        WHERE user_id = ?`
@@ -711,7 +680,6 @@ export function createActivityMonitorRouter(
       clampNonNegativeInt(patch.addGameRuns, 10),
       clampNonNegativeInt(patch.addPauseEvents, 10),
       patch.gameProfileJson ?? null,
-      patch.snapshotStatusJson ?? null,
       nowIso,
       nowIso,
       principal.id
@@ -934,7 +902,6 @@ export function createActivityMonitorRouter(
       addActiveSec: deltaActiveSec,
       addPausedSec: deltaPausedSec,
       gameProfileJson: gameProfile,
-      snapshotStatusJson: sanitizeSnapshotStatus(req.body?.snapshotStatus),
     });
 
     return res.json({ ok: true, recordedAt: new Date().toISOString() });
@@ -1538,13 +1505,6 @@ export function createActivityMonitorRouter(
     }
   );
 
-  router.get(
-    '/admin/bandwidth',
-    requireVerifiedUser,
-    requireAdminRole, requirePerm('canManageLiveControl'),
-    (_req: ActivityRequest, res) => res.json(bandwidthSummary(db)),
-  );
-
   // 5. Admin Overview: All users with live status, latest screen snapshot, play/pause totals, game/exam counts
   router.get(
     '/admin/activity/overview',
@@ -1557,7 +1517,7 @@ export function createActivityMonitorRouter(
         .prepare(
           `SELECT user_id, display_name, email, role, current_module, current_label,
                   activity_state, total_active_sec, total_paused_sec, total_game_runs,
-                  total_pause_events, last_seen_at, snapshot_status_json,
+                  total_pause_events, last_seen_at,
                   CAST(json_extract(game_profile_json, '$.coins') AS INTEGER) AS profile_coins,
                   CAST(json_extract(game_profile_json, '$.level') AS INTEGER) AS profile_level,
                   CAST(json_extract(game_profile_json, '$.bestTowerFloor') AS INTEGER) AS profile_tower,
@@ -1632,7 +1592,6 @@ export function createActivityMonitorRouter(
         .prepare(
           `SELECT user_id,
                   COUNT(*) as total_events,
-                  MAX(created_at) as last_event_at,
                   SUM(CASE WHEN category = 'INTEGRITY' THEN 1 ELSE 0 END) as integrity_events
            FROM user_activity_events
            GROUP BY user_id`
@@ -1719,12 +1678,8 @@ export function createActivityMonitorRouter(
           ? String(gm.last_game_at)
           : null;
         const msSinceSeen = lastSeenAt ? nowMs - new Date(lastSeenAt).getTime() : Number.POSITIVE_INFINITY;
+        const isOnline = msSinceSeen <= 65_000;
         const rawState = p ? String(p.activity_state || 'ACTIVE') : 'IDLE';
-        // Background tabs get their 15s interval throttled to ~1/min, so a
-        // 65s cutoff makes PAUSED users flicker online/offline. Give paused
-        // presence a steadier 150s window; it still displays as paused,
-        // never as actively online.
-        const isOnline = msSinceSeen <= (rawState === 'PAUSED' ? 150_000 : 65_000);
         const liveStatus: 'ONLINE' | 'PAUSED' | 'IN_EXAM' | 'IN_GAME' | 'OFFLINE' = !isOnline
           ? 'OFFLINE'
           : rawState === 'PAUSED'
@@ -1777,8 +1732,6 @@ export function createActivityMonitorRouter(
           gameProfile: parsedGameProfile,
           coinAnomaly,
           pendingCoinResetCount: pendingAdjCount,
-          snapshotStatus: p ? safeJsonParse(p.snapshot_status_json, null) : null,
-          lastEventAt: ev?.last_event_at ? String(ev.last_event_at) : null,
           latestSnapshot: snap
             ? {
                 id: String(snap.id),
@@ -1848,7 +1801,7 @@ export function createActivityMonitorRouter(
         .prepare(
           `SELECT user_id, display_name, email, role, current_module, current_label,
                   activity_state, total_active_sec, total_paused_sec, total_game_runs,
-                  total_pause_events, last_seen_at, updated_at, snapshot_status_json,
+                  total_pause_events, last_seen_at, updated_at,
                   CAST(json_extract(game_profile_json, '$.coins') AS INTEGER) AS profile_coins,
                   CAST(json_extract(game_profile_json, '$.level') AS INTEGER) AS profile_level,
                   CAST(json_extract(game_profile_json, '$.bestTowerFloor') AS INTEGER) AS profile_tower,
@@ -1991,7 +1944,6 @@ export function createActivityMonitorRouter(
               totalGameRuns: Number(presenceRow.total_game_runs || 0),
               totalPauseEvents: Number(presenceRow.total_pause_events || 0),
               gameProfile: parsedPresenceProfile,
-              snapshotStatus: safeJsonParse(presenceRow.snapshot_status_json, null),
               lastSeenAt: String(presenceRow.last_seen_at),
               updatedAt: String(presenceRow.updated_at),
             }
