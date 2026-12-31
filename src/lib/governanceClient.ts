@@ -122,6 +122,13 @@ export interface AccessGateDto {
     passScore: number;
     totalQuestions: number;
     startHour: number;
+    defaultStartHour?: number;
+    scheduleOverride?: {
+      date: string;
+      preset: string;
+      presetLabelTh: string;
+      note: string;
+    } | null;
     attemptsToday: number;
     bestScoreToday: number | null;
     gradeLevel?: 'P4' | 'P5' | 'P6';
@@ -400,6 +407,41 @@ export function adminUpdateCurfewStudentApi(
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+}
+
+export interface DailyPretestScheduleRowDto {
+  date: string;
+  startHour: number;
+  preset: 'all_day' | 'school_day' | 'holiday' | 'custom';
+  presetLabelTh: string;
+  note: string;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export function adminGetDailyScheduleApi() {
+  return apiJson<{
+    defaultStartHour: number;
+    presets: Array<{ key: string; labelTh: string; startHour: number }>;
+    schedule: DailyPretestScheduleRowDto[];
+  }>('/api/governance/admin/daily-schedule');
+}
+
+export function adminUpsertDailyScheduleApi(
+  date: string,
+  patch: { preset: string; startHour?: number; note?: string }
+) {
+  return apiJson<{ ok: boolean; row: DailyPretestScheduleRowDto }>(
+    `/api/governance/admin/daily-schedule/${encodeURIComponent(date)}`,
+    { method: 'PUT', body: JSON.stringify(patch) }
+  );
+}
+
+export function adminDeleteDailyScheduleApi(date: string) {
+  return apiJson<{ ok: boolean; deleted: boolean }>(
+    `/api/governance/admin/daily-schedule/${encodeURIComponent(date)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export function fetchGovernanceSettingsApi() {

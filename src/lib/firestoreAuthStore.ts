@@ -259,7 +259,7 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
     onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
     pretestVenues: normalizePretestVenues(DEFAULT_PRETEST_VENUES),
     pretestEnabled: true,
-    pretestStartHour: 18,
+    pretestStartHour: 5,
     pretestPassScore: 14,
     curfewEnabled: true,
     curfewStartHour: 20,

@@ -1094,7 +1094,7 @@ async function main(): Promise<void> {
         email: 'reg_student_outsider@example.com',
         role: 'STUDENT',
       });
-      // Daily Pretest gate blocks multiplayer after 18:00 Bangkok; record a
+      // Daily Pretest gate blocks multiplayer from the effective start hour; record a
       // pass for today so this test is not time-of-day dependent.
       const bangkokDate = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'Asia/Bangkok',

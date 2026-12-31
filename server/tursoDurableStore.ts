@@ -48,6 +48,7 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'parent_curfew_pins' },
   { table: 'curfew_unlocks', orderBy: 'created_at DESC', maxRows: 2000 },
   { table: 'student_curfew_settings' },
+  { table: 'daily_pretest_schedule' },
   { table: 'user_controls' },
   // Learning progress
   { table: 'user_learning_suite' },

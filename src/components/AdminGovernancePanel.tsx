@@ -48,7 +48,11 @@ import {
   GovernanceSettingsDto,
   StudentCurfewSettingDto,
   StudentCurfewStatusDto,
+  DailyPretestScheduleRowDto,
+  adminDeleteDailyScheduleApi,
   adminGetCurfewStudentsApi,
+  adminGetDailyScheduleApi,
+  adminUpsertDailyScheduleApi,
   adminGetCurfewUnlocksApi,
   adminUpdateCurfewStudentApi,
   adminGetSpeedAlertsApi,
@@ -83,7 +87,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
     m1SpecialExamDateP6: '2027-02-27',
     onetExamDateP6: '2027-01-30',
     pretestEnabled: true,
-    pretestStartHour: 18,
+    pretestStartHour: 5,
     pretestPassScore: 14,
     curfewEnabled: true,
     curfewStartHour: 20,
@@ -124,6 +128,12 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   const [curfewDrafts, setCurfewDrafts] = useState<
     Record<string, { startTime: string; endTime: string }>
   >({});
+
+  const [dailySchedule, setDailySchedule] = useState<DailyPretestScheduleRowDto[]>([]);
+  const [dailyScheduleDate, setDailyScheduleDate] = useState('');
+  const [dailySchedulePreset, setDailySchedulePreset] = useState('all_day');
+  const [dailyScheduleHour, setDailyScheduleHour] = useState(5);
+  const [dailyScheduleNote, setDailyScheduleNote] = useState('');
 
   const [pretestVenues, setPretestVenues] = useState<PretestVenue[]>([]);
   const [venueSchool, setVenueSchool] = useState('');
@@ -218,6 +228,55 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
   useEffect(() => {
     void loadCurfewStudents();
   }, [loadCurfewStudents]);
+
+  const loadDailySchedule = useCallback(async () => {
+    try {
+      const res = await adminGetDailyScheduleApi();
+      setDailySchedule(res.schedule);
+    } catch {
+      // Panel still usable for other governance settings.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDailySchedule();
+  }, [loadDailySchedule]);
+
+  const handleSaveDailySchedule = async () => {
+    if (!dailyScheduleDate) {
+      setErrorMsg('กรุณาเลือกวันที่ต้องการตั้งเวลา Daily Pretest');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await adminUpsertDailyScheduleApi(dailyScheduleDate, {
+        preset: dailySchedulePreset,
+        startHour: dailySchedulePreset === 'custom' ? dailyScheduleHour : undefined,
+        note: dailyScheduleNote.trim() || undefined,
+      });
+      await loadDailySchedule();
+      setNotice(`ตั้งเวลา Daily Pretest วันที่ ${dailyScheduleDate} เรียบร้อยแล้ว`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ตั้งเวลา Daily Pretest ไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteDailySchedule = async (date: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await adminDeleteDailyScheduleApi(date);
+      await loadDailySchedule();
+      setNotice(`ลบตารางวันที่ ${date} แล้ว กลับไปใช้ค่าเริ่มต้นทั้งวันตั้งแต่เช้า`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ลบตาราง Daily Pretest ไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCurfewPatch = async (
     uid: string,
@@ -673,7 +732,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Daily Pretest เริ่มเวลา (น.) / เกณฑ์ผ่าน (เต็ม 20)
+              Daily Pretest เวลาเริ่มเริ่มต้น (น.) / เกณฑ์ผ่าน (เต็ม 20) — ค่าเริ่มต้น 5 = ทั้งวันตั้งแต่เช้า ตั้งแยกรายวันได้ด้านล่าง
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -725,7 +784,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
               onChange={(e) => setSettings((s) => ({ ...s, pretestEnabled: e.target.checked }))}
               className="rounded border-slate-300"
             />
-            <span className="font-semibold text-slate-800">เปิดบังคับ Daily Pretest หลัง 18:00 น.</span>
+            <span className="font-semibold text-slate-800">เปิดบังคับ Daily Pretest ตั้งแต่เวลาเริ่มของแต่ละวัน (ค่าเริ่มต้น 05:00 น. ทั้งวัน)</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -747,6 +806,112 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
           <Save className="w-4 h-4" />
           บันทึกการตั้งค่าทั้งหมด
         </button>
+
+        <div className="border-t border-slate-200 pt-4 space-y-3">
+          <h5 className="text-sm font-extrabold text-slate-900">
+            ตารางเวลา Daily Pretest รายวัน (วันเรียน / โรงเรียนปิด / ปิดเทอม)
+          </h5>
+          <p className="text-xs text-slate-500">
+            ค่าเริ่มต้นทุกวันคือทั้งวันตั้งแต่ {String(settings.pretestStartHour).padStart(2, '0')}:00 น.
+            ตั้ง override เฉพาะวันที่ต้องการได้ เช่น วันเรียนปกติเริ่มเย็น วันหยุดเริ่มเช้า
+            เคอร์ฟิวยังปิดทั้งระบบเหนือเวลา Daily เสมอ
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">วันที่</label>
+              <input
+                type="date"
+                value={dailyScheduleDate}
+                onChange={(e) => setDailyScheduleDate(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">รูปแบบวัน</label>
+              <select
+                value={dailySchedulePreset}
+                onChange={(e) => setDailySchedulePreset(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="all_day">ทั้งวันตั้งแต่เช้า (05:00 น.)</option>
+                <option value="school_day">วันเรียนปกติ (18:00 น.)</option>
+                <option value="holiday">วันหยุด / ปิดเทอม (08:00 น.)</option>
+                <option value="custom">กำหนดเอง</option>
+              </select>
+            </div>
+            {dailySchedulePreset === 'custom' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">เริ่มเวลา (น.)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={dailyScheduleHour}
+                  onChange={(e) => setDailyScheduleHour(Number(e.target.value))}
+                  className="w-20 rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+            )}
+            <div className="min-w-[180px] flex-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">หมายเหตุ (ถ้ามี)</label>
+              <input
+                type="text"
+                value={dailyScheduleNote}
+                onChange={(e) => setDailyScheduleNote(e.target.value)}
+                placeholder="เช่น โรงเรียนปิดกีฬาสี / ปิดเทอม"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveDailySchedule()}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-sm font-bold px-4 py-2 whitespace-nowrap"
+            >
+              <Save className="w-4 h-4" /> บันทึกวันนี้
+            </button>
+          </div>
+          {dailySchedule.length === 0 ? (
+            <p className="text-xs text-slate-500">ยังไม่มีตารางรายวันล่วงหน้า ทุกวันใช้ค่าเริ่มต้นทั้งวันตั้งแต่เช้า</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {dailySchedule.map((row) => (
+                <li
+                  key={row.date}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">
+                    {row.date} · {row.presetLabelTh} · เริ่ม {String(row.startHour).padStart(2, '0')}:00 น.
+                    {row.note ? <span className="font-normal text-slate-600"> · {row.note}</span> : null}
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setDailyScheduleDate(row.date);
+                        setDailySchedulePreset(row.preset);
+                        setDailyScheduleHour(row.startHour);
+                        setDailyScheduleNote(row.note);
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      แก้ไข
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteDailySchedule(row.date)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 font-bold text-rose-700 hover:bg-rose-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> ลบ
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         <div className="border-t border-slate-200 pt-4 space-y-3">
           <h5 className="text-sm font-extrabold text-slate-900">

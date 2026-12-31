@@ -47,6 +47,7 @@ import {
 } from './secureQuestionStore.ts';
 import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
 import { getCurfewStatus } from './curfewService.ts';
+import { resolveDailyPretestStartHour } from './dailyPretestSchedule.ts';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -122,6 +123,8 @@ export interface SystemGovernanceSettings {
   onetExamDateP6: string;
   pretestEnabled: boolean;
   pretestStartHour: number;
+  /** One-time migration marker: 18:00 default -> all-day from 05:00. */
+  pretestStartMigrationVersion: number;
   pretestPassScore: number;
   curfewEnabled: boolean;
   curfewStartHour: number;
@@ -138,7 +141,8 @@ export const DEFAULT_GOVERNANCE_SETTINGS: SystemGovernanceSettings = {
   m1SpecialExamDateP6: DEFAULT_P6_M1_SPECIAL_EXAM_DATE,
   onetExamDateP6: DEFAULT_P6_ONET_EXAM_DATE,
   pretestEnabled: true,
-  pretestStartHour: 18,
+  pretestStartHour: 5,
+  pretestStartMigrationVersion: 1,
   pretestPassScore: 14,
   curfewEnabled: true,
   curfewStartHour: 20,
@@ -216,6 +220,8 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
         typeof parsed.pretestStartHour === 'number' && Number.isFinite(parsed.pretestStartHour)
           ? Math.max(0, Math.min(23, Math.floor(parsed.pretestStartHour)))
           : DEFAULT_GOVERNANCE_SETTINGS.pretestStartHour,
+      pretestStartMigrationVersion:
+        Number(parsed.pretestStartMigrationVersion) || 0,
       pretestPassScore:
         typeof parsed.pretestPassScore === 'number' && Number.isFinite(parsed.pretestPassScore)
           ? Math.max(1, Math.min(20, Math.floor(parsed.pretestPassScore)))
@@ -261,6 +267,29 @@ export function getSystemSettings(db: DatabaseSync): SystemGovernanceSettings {
         // successful settings write persists the marker.
       }
     }
+    // Owner-approved one-time migration: Daily Pretest applies all day
+    // from 05:00 (right after curfew ends) instead of waiting for 18:00,
+    // which left only an 18:00-20:00 window under the new curfew. Only the
+    // old 18:00 default is moved; any other stored hour is kept. The
+    // persisted marker stops this from overriding an admin who later
+    // deliberately sets an evening start again (per-date overrides live in
+    // daily_pretest_schedule and always win for their date).
+    if ((migratedSettings.pretestStartMigrationVersion || 0) < 1) {
+      if (migratedSettings.pretestStartHour === 18) {
+        migratedSettings.pretestStartHour = 5;
+      }
+      migratedSettings.pretestStartMigrationVersion = 1;
+      try {
+        persistGovernanceSettings(
+          db,
+          migratedSettings,
+          row.updated_by || 'system-migration',
+          new Date().toISOString()
+        );
+      } catch {
+        // Serve the migrated value now; next settings write persists it.
+      }
+    }
     return migratedSettings;
   } catch {
     return {
@@ -298,6 +327,12 @@ export function updateSystemSettings(
       typeof patch.pretestStartHour === 'number' && Number.isFinite(patch.pretestStartHour)
         ? Math.max(0, Math.min(23, Math.floor(patch.pretestStartHour)))
         : current.pretestStartHour,
+    // Marker is server-owned so an admin-set evening start is never
+    // migrated back to 05:00 on a later boot.
+    pretestStartMigrationVersion: Math.max(
+      current.pretestStartMigrationVersion || 0,
+      1
+    ),
     pretestPassScore:
       typeof patch.pretestPassScore === 'number' && Number.isFinite(patch.pretestPassScore)
         ? Math.max(1, Math.min(20, Math.floor(patch.pretestPassScore)))
@@ -432,7 +467,15 @@ export interface AccessGateEvaluation {
     passedToday: boolean;
     passScore: number;
     totalQuestions: number;
+    /** Effective start hour today (per-date override wins over default). */
     startHour: number;
+    defaultStartHour: number;
+    scheduleOverride: {
+      date: string;
+      preset: string;
+      presetLabelTh: string;
+      note: string;
+    } | null;
     attemptsToday: number;
     bestScoreToday: number | null;
     gradeLevel: GradeLevel;
@@ -465,7 +508,8 @@ export interface AccessGateEvaluation {
 }
 
 /**
- * Authoritative Bangkok-time Access Gate for Daily Pretest (>=18:00) and
+ * Authoritative Bangkok-time Access Gate for Daily Pretest (from the
+ * effective start hour: per-date override or 05:00 all-day default) and
  * the per-student whole-system curfew (default 20:00–05:00 every day,
  * admin-adjustable per student; see curfewService.ts).
  * - Exempt roles: ADMIN, SUPER_ADMIN (incl. secondary admins), PARENT
@@ -606,8 +650,16 @@ export function evaluateAccessGate(
     defaultStartTime: `${String(settings.curfewStartHour).padStart(2, '0')}:00`,
   });
   const unlockedTonight = curfewStatus.unlockedTonight;
+  // Per-date override (school day / holiday / custom) wins over the
+  // default start hour for today only. Curfew above still blocks first.
+  const dailySchedule = resolveDailyPretestStartHour(
+    db,
+    clock.bangkokDate,
+    settings.pretestStartHour
+  );
+  const effectivePretestStartHour = dailySchedule.startHour;
   const pretestRequiredNow =
-    !isExemptRole && settings.pretestEnabled && clock.hour >= settings.pretestStartHour && !passedToday;
+    !isExemptRole && settings.pretestEnabled && clock.hour >= effectivePretestStartHour && !passedToday;
   const curfewActiveNow = curfewStatus.activeNow;
 
   const isAdminRole = params.role === 'ADMIN' || params.role === 'SUPER_ADMIN';
@@ -664,7 +716,7 @@ export function evaluateAccessGate(
     if (pretestRequiredNow) {
       allowed = false;
       blockReason = 'DAILY_PRETEST_REQUIRED';
-      messageTh = `ตั้งแต่ ${String(settings.pretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวันระดับ${pretestPolicy.thaiLabel} (${pretestPassScore}/${pretestPolicy.totalQuestions} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
+      messageTh = `ตั้งแต่ ${String(effectivePretestStartHour).padStart(2, '0')}:00 น. เป็นต้นไป ต้องสอบผ่าน Daily Pretest ประจำวันระดับ${pretestPolicy.thaiLabel} (${pretestPassScore}/${pretestPolicy.totalQuestions} ข้อ) ก่อนเริ่มข้อสอบชุดอื่นหรือเล่นเกมทุกโหมด`;
     }
   }
 
@@ -683,7 +735,16 @@ export function evaluateAccessGate(
       passedToday,
       passScore: pretestPassScore,
       totalQuestions: pretestPolicy.totalQuestions,
-      startHour: settings.pretestStartHour,
+      startHour: effectivePretestStartHour,
+      defaultStartHour: settings.pretestStartHour,
+      scheduleOverride: dailySchedule.override
+        ? {
+            date: dailySchedule.override.date,
+            preset: dailySchedule.override.preset,
+            presetLabelTh: dailySchedule.override.presetLabelTh,
+            note: dailySchedule.override.note,
+          }
+        : null,
       attemptsToday: pretestRows.length,
       bestScoreToday,
       gradeLevel: grade.effectiveGrade,

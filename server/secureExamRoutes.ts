@@ -2194,7 +2194,7 @@ export function createSecureExamRouter(
         return res.status(400).json({ error: 'Invalid examination mode' });
       }
 
-      // Step 4 Server-Authoritative Access Gate: Daily Pretest (>=18:00) & Mon–Fri Curfew (>=20:00)
+      // Step 4 Server-Authoritative Access Gate: Daily Pretest (effective start hour) & curfew
       const accessGate = evaluateAccessGate(db, {
         userId: principal.id,
         role: principal.role,

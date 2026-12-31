@@ -158,7 +158,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
             Daily Pretest ประจำวัน (ครบ 6 วิชา)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            ชุดมาตรฐานปลดล็อกระบบหลัง {String(govPretest?.startHour ?? 18).padStart(2, '0')}:00 น. คือ{' '}
+            ชุดมาตรฐานปลดล็อกระบบ วันนี้เริ่มบังคับตั้งแต่ {String(govPretest?.startHour ?? 5).padStart(2, '0')}:00 น.{govPretest?.scheduleOverride ? ` (${govPretest.scheduleOverride.presetLabelTh})` : ''} คือ{' '}
             <strong className="text-slate-900">{requiredTotalQuestions} ข้อ</strong> (ต้องได้คะแนนอย่างน้อย{' '}
             <strong className="text-slate-900">{requiredPassScore}/{requiredTotalQuestions} ข้อ</strong>) หรือเลือกจำนวนข้ออื่นเพื่ออุ่นเครื่องสะสม Streak
           </p>

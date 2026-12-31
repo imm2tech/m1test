@@ -109,7 +109,7 @@ export function evaluateExamReminders(
     );
 
   const currentMinutes = getBangkokTimeMinutes(now);
-  const targetMinutes = parseTimeMinutes(dp.reminderTime || '18:00');
+  const targetMinutes = parseTimeMinutes(dp.reminderTime || '07:00');
   const minutesDiff = currentMinutes - targetMinutes;
   // Trigger reminder from 15 minutes before scheduled time onward until completed
   const isDailyDueNow = Boolean(dp.reminderEnabled) && !dailyCompletedToday && minutesDiff >= -15;

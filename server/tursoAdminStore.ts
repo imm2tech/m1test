@@ -846,7 +846,7 @@ export async function saveSystemSettings(
     pretestVenuesSeeded: true,
     pretestEnabled:
       settings.pretestEnabled !== undefined ? Boolean(settings.pretestEnabled) : current.pretestEnabled,
-    pretestStartHour: clampInt(settings.pretestStartHour, 0, 23, current.pretestStartHour ?? 18),
+    pretestStartHour: clampInt(settings.pretestStartHour, 0, 23, current.pretestStartHour ?? 5),
     pretestPassScore: clampInt(settings.pretestPassScore, 1, 20, current.pretestPassScore ?? 14),
     curfewEnabled:
       settings.curfewEnabled !== undefined ? Boolean(settings.curfewEnabled) : current.curfewEnabled,

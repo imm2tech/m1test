@@ -445,6 +445,15 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS daily_pretest_schedule (
+      date TEXT PRIMARY KEY,
+      start_hour INTEGER NOT NULL,
+      preset TEXT NOT NULL DEFAULT 'custom',
+      note TEXT NOT NULL DEFAULT '',
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS curfew_unlocks (
       id TEXT PRIMARY KEY,
       student_user_id TEXT NOT NULL,

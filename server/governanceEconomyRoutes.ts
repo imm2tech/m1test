@@ -56,6 +56,16 @@ import {
   resumeStudentSessionsAfterCurfew,
   upsertStudentCurfewSetting,
 } from './curfewService.ts';
+import {
+  DAILY_PRETEST_PRESETS,
+  deleteDailyPretestSchedule,
+  isValidScheduleDate,
+  listDailyPretestSchedule,
+  presetStartHour,
+  upsertDailyPretestSchedule,
+} from './dailyPretestSchedule.ts';
+import type { DailyPretestPresetKey } from './dailyPretestSchedule.ts';
+import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 
 interface GovRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -503,6 +513,66 @@ export function createGovernanceEconomyRouter(
     });
     if (!status.activeNow) resumeStudentSessionsAfterCurfew(db, uid);
     return res.json({ ok: true, setting, status });
+  });
+
+  // Daily Pretest per-date start-hour overrides (school day / holiday /
+  // custom). Default applies all day from the governance start hour.
+  router.get('/governance/admin/daily-schedule', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req, res) => {
+    const settings = getSystemSettings(db);
+    const from =
+      typeof req.query.from === 'string' && isValidScheduleDate(req.query.from)
+        ? req.query.from
+        : getBangkokDateKey(new Date());
+    res.json({
+      defaultStartHour: settings.pretestStartHour,
+      presets: DAILY_PRETEST_PRESETS,
+      schedule: listDailyPretestSchedule(db, from),
+    });
+  });
+
+  router.put('/governance/admin/daily-schedule/:date', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req: GovRequest, res) => {
+    const p = req.verifiedPrincipal!;
+    const date = sanitizeText(req.params.date || '', 10);
+    if (!isValidScheduleDate(date)) {
+      return res.status(400).json({ error: 'วันที่ต้องเป็นรูปแบบ YYYY-MM-DD' });
+    }
+    const body = (req.body ?? {}) as {
+      preset?: unknown;
+      startHour?: unknown;
+      note?: unknown;
+    };
+    const presetRaw = typeof body.preset === 'string' ? body.preset : 'custom';
+    const preset: DailyPretestPresetKey =
+      presetRaw === 'all_day' || presetRaw === 'school_day' || presetRaw === 'holiday'
+        ? presetRaw
+        : 'custom';
+    let startHour: number;
+    if (preset !== 'custom') {
+      startHour = presetStartHour(preset)!;
+    } else {
+      const n = Math.floor(Number(body.startHour));
+      if (!Number.isFinite(n) || n < 0 || n > 23) {
+        return res.status(400).json({ error: 'เวลาเริ่ม Daily ต้องเป็นชั่วโมง 0–23' });
+      }
+      startHour = n;
+    }
+    const row = upsertDailyPretestSchedule(db, {
+      date,
+      startHour,
+      preset,
+      note: sanitizeText(body.note || '', 120),
+      updatedBy: p.id,
+    });
+    return res.json({ ok: true, row });
+  });
+
+  router.delete('/governance/admin/daily-schedule/:date', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (req, res) => {
+    const date = sanitizeText(req.params.date || '', 10);
+    if (!isValidScheduleDate(date)) {
+      return res.status(400).json({ error: 'วันที่ต้องเป็นรูปแบบ YYYY-MM-DD' });
+    }
+    const deleted = deleteDailyPretestSchedule(db, date);
+    return res.json({ ok: true, deleted });
   });
 
   router.get('/governance/admin/curfew-unlocks', requireVerifiedUser, requireAdmin, requirePerm('canManageGovernance'), (_req, res) => {
