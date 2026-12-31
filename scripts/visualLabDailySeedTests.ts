@@ -100,8 +100,8 @@ const sig10 = sig(today);
 const sig20First10 = JSON.stringify(buildBalanceLevels(20, today).slice(0, 10).map((l) => [l.initialXCount, l.initialLeftConst, l.targetX]));
 check(sig10 !== sig20First10, 'long set is not short set + tail');
 // ป้ายสถานะ
-check(visualLabStatusLabel(true, '2026-12-30', '2026-12-30') === 'ปลดล็อกถาวรแล้ว · วันนี้ผ่านแล้ว ✓', 'label today passed');
-check(visualLabStatusLabel(true, '2026-12-29', '2026-12-30') === 'ปลดล็อกถาวรแล้ว · วันนี้ยังไม่ได้ทำ', 'label not today');
+check(visualLabStatusLabel(true, '2026-12-30', '2026-12-30') === 'ผ่านแล้ว · วันนี้ผ่านแล้ว ✓', 'label today passed');
+check(visualLabStatusLabel(true, '2026-12-29', '2026-12-30') === 'ผ่านแล้ว · วันนี้ยังไม่ได้ทำ', 'label not today');
 check(visualLabStatusLabel(false, null, '2026-12-30') === null, 'label not passed');
 
 console.log(failures === 0
