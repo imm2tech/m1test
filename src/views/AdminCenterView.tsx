@@ -109,6 +109,7 @@ import {
 } from '../lib/secondaryAdminTypes';
 import type { GlobalLiveControlRecord } from '../lib/userControlTypes';
 import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
+import { AdminTodayDashboardPanel } from '../components/AdminTodayDashboardPanel';
 import { AdminAssignmentsPanel } from '../components/AdminAssignmentsPanel';
 import FirestoreRestorePanel from '../components/FirestoreRestorePanel';
 import {
@@ -1265,6 +1266,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
 
       {/* ==================== TAB 000: EXECUTIVE OVERVIEW & ALL-IN-ONE STUDENT MANAGEMENT ==================== */}
       {tab === 'overview' && (
+        <>
+        <AdminTodayDashboardPanel />
         <AdminExecutiveOverviewPanel
           managedUsers={managedUsers}
           onUsersChanged={refreshAdminServerData}
@@ -1282,6 +1285,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             }
           }}
         />
+        </>
       )}
 
       {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
