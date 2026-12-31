@@ -48,6 +48,6 @@ export function shuffleWithRng<T>(rng: () => number, items: readonly T[]): T[] {
 export function visualLabStatusLabel(passed: boolean, lastDailyPassedDate?: string | null, todayKey: string = getBangkokDateKey()): string | null {
   if (!passed) return null;
   return lastDailyPassedDate === todayKey
-    ? 'ปลดล็อกถาวรแล้ว · วันนี้ผ่านแล้ว ✓'
-    : 'ปลดล็อกถาวรแล้ว · วันนี้ยังไม่ได้ทำ';
+    ? 'ผ่านแล้ว · วันนี้ผ่านแล้ว ✓'
+    : 'ผ่านแล้ว · วันนี้ยังไม่ได้ทำ';
 }

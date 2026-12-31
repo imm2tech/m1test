@@ -433,7 +433,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
       if (res.completionBonusAwarded > 0) {
         setBannerMsg({
           kind: 'success',
-          text: `สุดยอดเลย ${studentName}! ผ่านวิทย์สนุกปูพื้นฐานปลดล็อกถาวรครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ)`,
+          text: `สุดยอดเลย ${studentName}! ผ่านพื้นฐานวิทย์ครบ 8/8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ)`,
         });
       }
     } catch (err) {
@@ -471,7 +471,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
               {gate.isUnlocked
                 ? gate.isPassed
-                  ? `เก่งมาก ${studentName}! ปลดล็อกถาวรพื้นฐานวิทยาศาสตร์ครบทุกด่านแล้ว`
+                  ? `เก่งมาก ${studentName}! ผ่านพื้นฐานวิทยาศาสตร์ครบแล้ว`
                   : 'วิทย์สนุกปูพื้นฐาน — เลือกฝึกห้องทดลองหรือด่านที่สนใจได้เลย'
                 : 'ด่านบังคับ: ปูพื้นฐานวิทยาศาสตร์ให้เข้าใจจริงก่อนปลดล็อกลานเกมและห้องสอบ'}
             </h1>
@@ -491,7 +491,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 ) : (
                   <Lock className="h-4 w-4 text-amber-600" />
                 )}
-                ปลดล็อกถาวร
+                ผ่านพื้นฐานแล้ว
               </span>
               <span className="font-mono text-sm font-bold text-emerald-700">
                 {gate.totalPassedUnits} / {gate.totalRequiredUnits} ด่าน ({gate.overallPercent}%)
@@ -509,11 +509,11 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
             <div className="space-y-1 text-[11px] text-slate-600 tabular-nums">
               <div className="flex flex-wrap items-center justify-between gap-x-3">
-                <span>ห้องทดลองภาพ · ปลดล็อกถาวร {gate.labsPassedCount}/{gate.labsTotal}</span>
+                <span>ห้องทดลองภาพ · ผ่านแล้ว {gate.labsPassedCount}/{gate.labsTotal}</span>
                 <span>วันนี้ {gate.labsTodayCount}/{gate.labsTotal}</span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3">
-                <span>ด่านไต่ระดับ · ปลดล็อกถาวร {gate.stagesPassedCount}/{gate.stagesTotal}</span>
+                <span>ด่านไต่ระดับ · ผ่านแล้ว {gate.stagesPassedCount}/{gate.stagesTotal}</span>
                 <span>วันนี้ {gate.stagesTodayCount}/{gate.stagesTotal}</span>
               </div>
               <div className={`font-semibold ${gate.totalTodayUnits >= gate.totalRequiredUnits ? 'text-emerald-700' : 'text-amber-800'}`}>
@@ -528,7 +528,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             {gate.isUnlocked && nextBlockedLabLabel && onGoToNextBlockedLab ? (
               <div className="space-y-1.5 pt-1">
                 <div className="text-[11px] font-semibold text-amber-800">
-                  ปลดล็อกถาวรวิทย์ครบแล้ว! เหลือปลดล็อก "{nextBlockedLabLabel}" ต่อ
+                  ผ่านพื้นฐานวิทย์ครบแล้ว! เหลือผ่าน "{nextBlockedLabLabel}" ต่อ
                 </div>
                 <button
                   type="button"
@@ -583,7 +583,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              1. ห้องทดลองวิทย์ภาพ (ปลดล็อกถาวร {gate.labsPassedCount}/{gate.labsTotal} · วันนี้ {gate.labsTodayCount}/{gate.labsTotal})
+              1. ห้องทดลองวิทย์ภาพ (วันนี้ฝึก {gate.labsTodayCount}/{gate.labsTotal})
             </button>
             <button
               type="button"
@@ -594,7 +594,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              2. บันไดไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 5 ด่าน (ปลดล็อกถาวร {gate.stagesPassedCount}/{gate.stagesTotal} · วันนี้ {gate.stagesTodayCount}/{gate.stagesTotal} · พิเศษ {gate.bonusStagesPassedCount}/{gate.bonusStagesTotal})
+              2. บันไดไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 5 ด่าน (วันนี้ฝึก {gate.stagesTodayCount}/{gate.stagesTotal} · พิเศษ {gate.bonusStagesPassedCount}/{gate.bonusStagesTotal})
             </button>
           </div>
 
@@ -632,7 +632,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ปลดล็อกถาวรแล้วไม่ต้องปลดซ้ำ แต่โจทย์สุ่มชุดใหม่ทุกวัน)</p>
+                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ผ่านแล้วไม่ต้องผ่านซ้ำ โจทย์สุ่มชุดใหม่ทุกวัน)</p>
               </div>
               <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
@@ -656,7 +656,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             </div>
             {pendingLabCount !== null && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-                <span>เปลี่ยนเป็น <strong>{pendingLabCount} ข้อต่อห้อง</strong>? ชุดปัจจุบันจะเริ่มใหม่ที่ข้อ 1/{pendingLabCount} (สถานะปลดล็อกถาวรยังอยู่ครบ)</span>
+                <span>เปลี่ยนเป็น <strong>{pendingLabCount} ข้อต่อห้อง</strong>? ชุดปัจจุบันจะเริ่มใหม่ที่ข้อ 1/{pendingLabCount} (สถานะผ่านพื้นฐานยังอยู่ครบ)</span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
