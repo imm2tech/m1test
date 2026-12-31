@@ -140,11 +140,18 @@ export default function StudentTopBar({
               </span>
               {funLabs.map((lab) => (
                 <span key={lab.label} className="shrink-0 whitespace-nowrap text-slate-600">
-                  {lab.label} ปลดล็อกถาวร{' '}
-                  <span className="font-semibold text-slate-900">
-                    {lab.passedUnits}/{lab.totalUnits}
-                  </span>
-                  {' · วันนี้ '}
+                  {lab.label}{' '}
+                  {lab.passedUnits >= lab.totalUnits ? (
+                    <span className="font-semibold text-emerald-700">ผ่านพื้นฐานครบแล้ว</span>
+                  ) : (
+                    <>
+                      ผ่านพื้นฐาน{' '}
+                      <span className="font-semibold text-slate-900">
+                        {lab.passedUnits}/{lab.totalUnits}
+                      </span>
+                    </>
+                  )}
+                  {' · วันนี้ฝึก '}
                   <span className={`font-semibold ${lab.todayUnits >= lab.totalUnits ? 'text-emerald-700' : 'text-amber-700'}`}>
                     {lab.todayUnits}/{lab.totalUnits}
                   </span>
