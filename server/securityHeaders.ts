@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { isPreviewMockEnabled } from './previewEnv.ts';
 
 /**
  * Security headers for every response (static SPA, assets and API).
@@ -20,7 +21,10 @@ import type { NextFunction, Request, Response } from 'express';
  * are blob: documents opened separately, so these headers do not apply
  * to them.
  */
-export function buildContentSecurityPolicy(production: boolean): string {
+export function buildContentSecurityPolicy(
+  production: boolean,
+  previewMock = false
+): string {
   const scriptSrc = production
     ? "script-src 'self' https://accounts.google.com"
     : "script-src 'self' 'unsafe-inline' https://accounts.google.com";
@@ -41,7 +45,13 @@ export function buildContentSecurityPolicy(production: boolean): string {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'self'",
+    // AI Studio Preview embeds the app in an iframe on
+    // aistudio.google.com. Relax frame-ancestors only in preview-mock
+    // mode (local SQLite, no Turso, no Render — see previewEnv.ts);
+    // the real site always keeps 'self'.
+    previewMock
+      ? "frame-ancestors 'self' https://aistudio.google.com"
+      : "frame-ancestors 'self'",
   ].join('; ');
 }
 
@@ -71,14 +81,22 @@ function isHttpsRequest(req: Request): boolean {
   return typeof first === 'string' && first.split(',')[0].trim().toLowerCase() === 'https';
 }
 
-export function createSecurityHeadersMiddleware(options: { production?: boolean } = {}) {
+export function createSecurityHeadersMiddleware(
+  options: { production?: boolean; previewMock?: boolean } = {}
+) {
   const production = options.production ?? process.env.NODE_ENV !== 'development';
-  const csp = buildContentSecurityPolicy(production);
+  const previewMock = options.previewMock ?? isPreviewMockEnabled();
+  const csp = buildContentSecurityPolicy(production, previewMock);
   return function securityHeaders(req: Request, res: Response, next: NextFunction): void {
     res.removeHeader('X-Powered-By');
     res.setHeader('Content-Security-Policy', csp);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    // Browsers enforce the strictest of X-Frame-Options and CSP
+    // frame-ancestors, so preview must omit X-Frame-Options entirely
+    // for the AI Studio iframe to load. Real deployments keep it.
+    if (!previewMock) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', PERMISSIONS_POLICY);
     // allow-popups keeps the Google sign-in popup able to talk back.

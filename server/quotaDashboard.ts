@@ -123,25 +123,129 @@ async function tursoStats(): Promise<{
   }
 }
 
-function economyToday(db: DatabaseSync, dateKey: string) {
+interface EconomyToday {
+  maxCoins: number;
+  maxXp: number;
+  atCoinCap: number;
+  atXpCap: number;
+  users: number;
+  source: string;
+}
+
+interface CoinLedgerRow {
+  id?: unknown;
+  user_id?: unknown;
+  direction?: unknown;
+  source_type?: unknown;
+  delta_coins?: unknown;
+  delta_xp?: unknown;
+  created_at?: unknown;
+}
+
+function economyFromRows(
+  rows: CoinLedgerRow[],
+  startIso: string,
+  endIso: string,
+  source: string
+): EconomyToday {
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  const byUser = new Map<string, { coins: number; xp: number }>();
+  for (const row of rows) {
+    if (String(row.direction || '') !== 'EARN') continue;
+    const sourceType = String(row.source_type || '');
+    if (sourceType === 'legacy_wallet_migration' || sourceType === 'admin_reset') continue;
+    const createdMs = Date.parse(String(row.created_at || ''));
+    if (!Number.isFinite(createdMs) || createdMs < startMs || createdMs > endMs) continue;
+    const userId = String(row.user_id || '');
+    if (!userId) continue;
+    const entry = byUser.get(userId) ?? { coins: 0, xp: 0 };
+    entry.coins += Math.max(0, Number(row.delta_coins) || 0);
+    entry.xp += Math.max(0, Number(row.delta_xp) || 0);
+    byUser.set(userId, entry);
+  }
+  let maxCoins = 0;
+  let maxXp = 0;
+  let atCoinCap = 0;
+  let atXpCap = 0;
+  for (const entry of byUser.values()) {
+    maxCoins = Math.max(maxCoins, entry.coins);
+    maxXp = Math.max(maxXp, entry.xp);
+    if (entry.coins >= 600) atCoinCap += 1;
+    if (entry.xp >= 900) atXpCap += 1;
+  }
+  return { maxCoins, maxXp, atCoinCap, atXpCap, users: byUser.size, source };
+}
+
+function economyLocalRows(db: DatabaseSync, startIso: string, endIso: string): CoinLedgerRow[] {
   try {
-    const start = new Date(`${dateKey}T00:00:00+07:00`).toISOString();
-    const end = new Date(`${dateKey}T23:59:59.999+07:00`).toISOString();
-    const row = db.prepare(`
-      SELECT COALESCE(MAX(coins),0) AS max_coins, COALESCE(MAX(xp),0) AS max_xp,
-             COALESCE(SUM(CASE WHEN coins>=600 THEN 1 ELSE 0 END),0) AS at_coin_cap,
-             COALESCE(SUM(CASE WHEN xp>=900 THEN 1 ELSE 0 END),0) AS at_xp_cap,
-             COUNT(*) AS users
-      FROM (SELECT user_id,
-              SUM(CASE WHEN delta_coins>0 THEN delta_coins ELSE 0 END) AS coins,
-              SUM(CASE WHEN delta_xp>0 THEN delta_xp ELSE 0 END) AS xp
-            FROM user_coin_ledger
-            WHERE direction='EARN' AND source_type NOT IN ('legacy_wallet_migration','admin_reset')
-              AND created_at>=? AND created_at<=?
-            GROUP BY user_id)`).get(start, end) as Record<string, number>;
-    return { maxCoins: Number(row.max_coins), maxXp: Number(row.max_xp),
-      atCoinCap: Number(row.at_coin_cap), atXpCap: Number(row.at_xp_cap), users: Number(row.users) };
-  } catch { return null; }
+    return db.prepare(
+      `SELECT id, user_id, direction, source_type, delta_coins, delta_xp, created_at
+       FROM user_coin_ledger
+       WHERE created_at >= ? AND created_at <= ?`
+    ).all(startIso, endIso) as unknown as CoinLedgerRow[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Today's coin/XP maxima. The durable copy lives in Turso
+ * (durable_snapshots of user_coin_ledger, mirrored by
+ * tursoDurableStore); the local SQLite table is ephemeral on Render
+ * and reads empty after a deploy, which used to zero this panel.
+ * Read Turso first, then merge any local rows that have not been
+ * mirrored yet (deduplicated by ledger id, local copy wins).
+ */
+async function economyToday(db: DatabaseSync, dateKey: string): Promise<EconomyToday | null> {
+  const start = new Date(`${dateKey}T00:00:00+07:00`).toISOString();
+  const end = new Date(`${dateKey}T23:59:59.999+07:00`).toISOString();
+  const localRows = economyLocalRows(db, start, end);
+  const tursoConfigured = Boolean((process.env.TURSO_DATABASE_URL || '').trim());
+  if (tursoConfigured) {
+    try {
+      const client = getTursoClient();
+      const snap = await client.execute({
+        sql: 'SELECT rows_json FROM durable_snapshots WHERE table_name = ? ORDER BY chunk_index ASC',
+        args: ['user_coin_ledger'],
+      });
+      const merged = new Map<string, CoinLedgerRow>();
+      let snapshotRows = 0;
+      for (const chunk of snap.rows as unknown as Array<Record<string, unknown>>) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(chunk.rows_json || '[]'));
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed)) continue;
+        for (const row of parsed as CoinLedgerRow[]) {
+          snapshotRows += 1;
+          const key = row.id ? `id:${String(row.id)}` : `row:${snapshotRows}`;
+          merged.set(key, row);
+        }
+      }
+      for (const row of localRows) {
+        const key = row.id ? `id:${String(row.id)}` : `local:${merged.size}`;
+        merged.set(key, row);
+      }
+      return economyFromRows(
+        [...merged.values()],
+        start,
+        end,
+        snapshotRows > 0
+          ? 'บัญชีเหรียญถาวรใน Turso (durable_snapshots) รวมแถวในเครื่องที่ยังไม่ sync'
+          : 'บัญชีเหรียญในเครื่อง (Turso ยังไม่มี snapshot ของวันนี้)'
+      );
+    } catch {
+      // Turso read failed: local rows are the fallback below.
+    }
+  }
+  try {
+    return economyFromRows(localRows, start, end, 'บัญชีเหรียญในเครื่อง');
+  } catch {
+    return null;
+  }
 }
 
 export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): Promise<QuotaDashboard> {
@@ -154,7 +258,7 @@ export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): P
   const dist = distStats();
   const local = localSqliteBytes(db);
   const turso = await tursoStats();
-  const eco = economyToday(db, dateKey);
+  const eco = await economyToday(db, dateKey);
   const envNames = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'SESSION_SECRET', 'PRETEST_PASS_SECRET',
     'GEMINI_API_KEY', 'APP_URL', 'DEPLOYMENT_OWNER_EMAIL', 'OWNER_SETUP_CODE',
     'INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET', 'AUTH_DB_PATH', 'DURABLE_MIRROR'];
@@ -196,8 +300,8 @@ export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): P
       quotaItem({ id: 'pwa-cache', label: 'PWA precache', used: dist.precacheEntries, limit: null, unit: 'รายการ', resetLabel: 'อัปเดตเมื่อมีเวอร์ชันใหม่', source: 'service worker ของ build ปัจจุบัน', detail: 'เพดานไฟล์ต่อรายการ 6 MB · แคชจริงในเครื่องเด็กแต่ละเครื่องแอปวัดจากเซิร์ฟเวอร์ไม่ได้' }),
     ]},
     { id: 'economy', title: 'โควตาในระบบ (เหรียญ/XP รายวัน)', note: 'แยกจากโควตาบริการภายนอก เป็นเพดานรางวัลต่อเด็กต่อวัน', items: [
-      quotaItem({ id: 'coins-today-max', label: 'เหรียญสูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 600/วัน', used: eco?.maxCoins ?? null, limit: 600, unit: 'เหรียญ', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'บัญชีเหรียญในระบบ (ไม่รวมการย้ายยอดเดิม/แอดมินปรับยอด)', detail: eco ? `เด็กที่มีรายได้วันนี้ ${eco.users} คน · ถึงเพดานแล้ว ${eco.atCoinCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
-      quotaItem({ id: 'xp-today-max', label: 'XP สูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 900/วัน', used: eco?.maxXp ?? null, limit: 900, unit: 'XP', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'บัญชีเหรียญในระบบ', detail: eco ? `ถึงเพดานแล้ว ${eco.atXpCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+      quotaItem({ id: 'coins-today-max', label: 'เหรียญสูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 600/วัน', used: eco?.maxCoins ?? null, limit: 600, unit: 'เหรียญ', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? `${eco.source} (ไม่รวมการย้ายยอดเดิม/แอดมินปรับยอด)` : 'บัญชีเหรียญในระบบ', detail: eco ? `เด็กที่มีรายได้วันนี้ ${eco.users} คน · ถึงเพดานแล้ว ${eco.atCoinCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+      quotaItem({ id: 'xp-today-max', label: 'XP สูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 900/วัน', used: eco?.maxXp ?? null, limit: 900, unit: 'XP', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? eco.source : 'บัญชีเหรียญในระบบ', detail: eco ? `ถึงเพดานแล้ว ${eco.atXpCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
     ]},
   ];
 

@@ -21,6 +21,8 @@ import {
   bootstrapFirstSuperAdmin,
   claimOwnerSuperAdminBootstrap,
   getBootstrapStatus,
+  getPreviewStatus,
+  loginPreviewAccount,
   loginWithEmailPassword,
   logoutSession,
   registerWithEmailPassword,
@@ -104,6 +106,42 @@ export const AuthView: React.FC<AuthViewProps> = ({
       active = false;
     };
   }, []);
+
+  // AI Studio Preview / local mock accounts. The server reports
+  // previewMode=false on the real site, so this panel never renders
+  // for real students.
+  const [previewAccounts, setPreviewAccounts] = useState<
+    Array<{ username: string; labelTh: string; role: string; gradeLevel: string | null }>
+  >([]);
+  const [previewBusy, setPreviewBusy] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void getPreviewStatus()
+      .then((status) => {
+        if (active && status.previewMode) setPreviewAccounts(status.accounts);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  const handlePreviewLogin = async (username: string) => {
+    setPreviewBusy(username);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await loginPreviewAccount(username);
+      if (res.user) {
+        onAuthenticated(res.user);
+      } else {
+        setError(res.message || 'เข้าสู่ระบบบัญชีจำลองไม่สำเร็จ');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เข้าสู่ระบบบัญชีจำลองไม่สำเร็จ');
+    } finally {
+      setPreviewBusy(null);
+    }
+  };
 
   // Pending gate states (Email Verification OR One-Time Owner SUPER_ADMIN Bootstrap)
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(
@@ -481,7 +519,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         {/* Auth Card */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-          {bootstrapStatus && !bootstrapStatus.hasSuperAdmin && (
+          {bootstrapStatus && !bootstrapStatus.hasSuperAdmin && previewAccounts.length === 0 && (
             <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
@@ -652,6 +690,35 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   </button>
                 </form>
               )}
+            </div>
+          )}
+
+          {previewAccounts.length > 0 && (
+            <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 p-4 space-y-3">
+              <div>
+                <div className="text-xs font-bold text-sky-950">
+                  โหมด Preview (ข้อมูลจำลองเท่านั้น — ไม่เชื่อม Turso จริง)
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-sky-900">
+                  โหมด Preview ใช้ SQLite ในเครื่องและบัญชีจำลองเท่านั้น ไม่เชื่อมฐานข้อมูลจริง
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {previewAccounts.map((account) => (
+                  <button
+                    key={account.username}
+                    type="button"
+                    disabled={previewBusy !== null}
+                    onClick={() => void handlePreviewLogin(account.username)}
+                    className="min-h-[52px] rounded-lg border border-sky-300 bg-white px-3 py-2 text-left disabled:opacity-50 hover:bg-sky-100"
+                  >
+                    <span className="block text-xs font-bold text-slate-900">
+                      {previewBusy === account.username ? 'กำลังเข้าสู่ระบบ...' : account.labelTh}
+                    </span>
+                    <span className="block text-[11px] text-slate-500">@{account.username}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

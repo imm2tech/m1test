@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Client } from '@libsql/client';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
+import { isPreviewMockEnabled } from './previewEnv.ts';
 import {
   getTursoUser,
   isUsernameTaken,
@@ -38,9 +39,20 @@ import {
 const SESSION_TTL_REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
+let previewSessionSecret: string | null = null;
+
 function sessionSecret(): string {
   const secret = (process.env.SESSION_SECRET || process.env.PRETEST_PASS_SECRET || '').trim();
   if (secret) return secret;
+  // AI Studio Preview / local mock mode has no real secret and must
+  // never be given one. Mint a random per-process secret so preview
+  // sessions work; preview mode is impossible when Turso or Render
+  // env is present (see previewEnv.ts), so this cannot weaken the
+  // real site.
+  if (isPreviewMockEnabled()) {
+    previewSessionSecret ??= crypto.randomUUID();
+    return previewSessionSecret;
+  }
   if (process.env.NODE_ENV === 'production') {
     throw new Error('SESSION_SECRET (or PRETEST_PASS_SECRET) is not configured');
   }

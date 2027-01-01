@@ -6,6 +6,7 @@ import {
   adminRevokeSessions,
   bootstrapFirstSuperAdmin,
   claimOwnerPassword,
+  createSession,
   loginWithPassword,
   recoverPasswordWithCode,
   registerWithPassword,
@@ -87,6 +88,8 @@ import {
   handleFunLabIntegrityHeartbeat,
 } from './funLabIntegrity.ts';
 import { getSecondaryAdminPermissionsFromTurso } from './secondaryAdminService.ts';
+import { isPreviewMockEnabled } from './previewEnv.ts';
+import { ensurePreviewAccounts, findPreviewAccount } from './previewMode.ts';
 import type { SecondaryAdminPermissionKey } from '../src/lib/secondaryAdminTypes.ts';
 import {
   clearGameArenaRun,
@@ -311,6 +314,51 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   const isCredentialFailure = (err: unknown): boolean =>
     err instanceof Error && /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(err.message);
+
+  // AI Studio Preview / local mock accounts. The gate is re-checked
+  // on every request: with Turso or Render env present (the real
+  // site) status reports previewMode=false and login answers 404,
+  // so mock accounts can never appear or sign in there.
+  router.get('/preview/status', handle(async (_req, res) => {
+    if (!isPreviewMockEnabled()) {
+      res.json({ previewMode: false, accounts: [] });
+      return;
+    }
+    const accounts = await ensurePreviewAccounts();
+    res.json({
+      previewMode: true,
+      accounts: accounts.map((a) => ({
+        username: a.username,
+        labelTh: a.labelTh,
+        role: a.role,
+        gradeLevel: a.gradeLevel,
+      })),
+    });
+  }));
+
+  router.post('/preview/login', handle(async (req, res) => {
+    if (!isPreviewMockEnabled()) {
+      res.status(404).json({ error: 'ไม่พบเส้นทางนี้' });
+      return;
+    }
+    const account = findPreviewAccount(String(req.body?.username || ''));
+    if (!account) {
+      res.status(404).json({ error: 'ไม่พบบัญชีจำลองนี้' });
+      return;
+    }
+    await ensurePreviewAccounts();
+    const user = await getTursoUser(account.uid);
+    if (!user || user.status !== 'ACTIVE') {
+      res.status(503).json({ error: 'บัญชีจำลองยังไม่พร้อม กรุณาลองใหม่อีกครั้ง' });
+      return;
+    }
+    const session = await createSession(user.id, true, undefined, {
+      userAgent: String(req.headers['user-agent'] || ''),
+      ipAddress: clientIp(req),
+    });
+    setSessionCookie(req, res, session.token, session.expiresAt, true);
+    res.json({ token: session.token, expiresAt: session.expiresAt, user });
+  }));
 
   router.post('/auth/login', handle(async (req, res) => {
     const identifier = String(req.body?.identifier || '');

@@ -68,6 +68,7 @@ import {
 } from './curfewService.ts';
 import { getSystemSettings } from './governanceService.ts';
 import { verifySessionTokenSignature } from './tursoAuth.ts';
+import { isPreviewMockEnabled } from './previewEnv.ts';
 
 export const SESSION_COOKIE_NAME = 'smart_m1_sid';
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -146,7 +147,13 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   const router = express.Router();
   // API responses carry the same security headers even if this router is
   // mounted without server.ts in front of it.
-  router.use(createSecurityHeadersMiddleware({ production: true }));
+  // Preview-mock mode (AI Studio / local SQLite only) needs the dev
+  // CSP for Vite and the relaxed frame-ancestors; the middleware
+  // itself re-checks the preview gate, and real deployments keep
+  // production headers.
+  router.use(
+    createSecurityHeadersMiddleware({ production: !isPreviewMockEnabled() })
+  );
   router.use(createBandwidthMiddleware(db));
 
   const logAudit = (params: {
@@ -498,6 +505,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/auth/logout',
     '/auth/resolve-profile',
     '/bootstrap-status',
+    '/preview/status',
+    '/preview/login',
   ]);
   const mustChangeCache = new Map<string, { mustChange: boolean; expiresAt: number }>();
   router.use(async (req: Request, res: Response, next: NextFunction) => {
@@ -560,6 +569,8 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/auth/bootstrap-status',
     '/governance/status',
     '/governance/curfew/unlock',
+    '/preview/status',
+    '/preview/login',
   ]);
   const curfewRoleCache = new Map<string, { role: string; expiresAt: number }>();
   const curfewResumeCheckedAt = new Map<string, number>();

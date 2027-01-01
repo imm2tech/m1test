@@ -42,6 +42,8 @@ import {
   getBootstrapStatusFirestore,
   getCachedAuthUser,
   getMyPasswordProviderStatus,
+  getPreviewStatus,
+  loginPreviewAccount,
   getParentChildrenFirestore,
   getSharedQuestionsFirestore,
   getStudentLinksFirestore,
@@ -90,6 +92,8 @@ export const claimOwnerSuperAdminBootstrap = (): Promise<AuthUser> =>
 export const signInWithGooglePersistent = signInGooglePersistent;
 export const registerWithEmailPassword = registerEmailPasswordPersistent;
 export const loginWithEmailPassword = loginEmailPasswordPersistent;
+export { getPreviewStatus, loginPreviewAccount };
+export type { PreviewAccountInfo, PreviewStatus } from './firestoreAuthStore';
 export const bootstrapFirstSuperAdmin = bootstrapFirstSuperAdminPersistent;
 export const claimOwnerPassword = claimOwnerPasswordPersistent;
 export const resendVerificationEmail = resendVerificationEmailPersistent;

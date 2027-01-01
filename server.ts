@@ -29,6 +29,8 @@ import {
 import { createCompressionMiddleware } from './server/compression.ts';
 import { createSecurityHeadersMiddleware } from './server/securityHeaders.ts';
 import { createJsonBodyParser } from './server/bodyLimits.ts';
+import { isPreviewMockEnabled } from './server/previewEnv.ts';
+import { ensurePreviewAccounts } from './server/previewMode.ts';
 
 import type { MultiplayerHub } from './server/multiplayerRoutes.ts';
 
@@ -55,6 +57,13 @@ async function startServer() {
   try {
     await ensureTursoSchema();
     console.log('[turso] schema ready');
+    // AI Studio Preview / local mock accounts. The gate requires the
+    // local SQLite fallback (no Turso env) and no Render env, so this
+    // never seeds anything into the real database.
+    if (isPreviewMockEnabled()) {
+      await ensurePreviewAccounts();
+      console.log('[preview] mock accounts ready (local SQLite only, no Turso)');
+    }
   } catch (err) {
     console.error('[turso] schema init failed, Turso API will return errors:', err);
   }

@@ -858,6 +858,42 @@ export async function loginEmailPasswordPersistent(payload: {
   }
 }
 
+export interface PreviewAccountInfo {
+  username: string;
+  labelTh: string;
+  role: string;
+  gradeLevel: string | null;
+}
+
+export interface PreviewStatus {
+  previewMode: boolean;
+  accounts: PreviewAccountInfo[];
+}
+
+/**
+ * AI Studio Preview / local mock accounts. The server answers
+ * previewMode=false on the real site (Turso/Render env present), so
+ * the mock buttons never render there.
+ */
+export async function getPreviewStatus(): Promise<PreviewStatus> {
+  try {
+    const res = await fetch('/api/preview/status');
+    if (!res.ok) return { previewMode: false, accounts: [] };
+    const data = (await res.json().catch(() => ({}))) as Partial<PreviewStatus>;
+    return {
+      previewMode: data.previewMode === true,
+      accounts: Array.isArray(data.accounts) ? data.accounts : [],
+    };
+  } catch {
+    return { previewMode: false, accounts: [] };
+  }
+}
+
+export async function loginPreviewAccount(username: string): Promise<PersistentAuthResult> {
+  const res = await publicFetch<LoginResponse>('/api/preview/login', { username });
+  return acceptLogin(res, true);
+}
+
 /** One-time first-run SUPER_ADMIN setup when no SUPER_ADMIN exists yet. */
 export async function bootstrapFirstSuperAdminPersistent(payload: {
   username: string;
