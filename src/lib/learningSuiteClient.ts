@@ -76,6 +76,12 @@ async function suiteFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     parsed = { raw: text };
   }
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      // Session truly expired/revoked: tell the app shell so it goes
+      // to the login screen instead of showing "logged in" next to a
+      // contradictory login-required error box.
+      window.dispatchEvent(new CustomEvent('smart-m1:session-expired'));
+    }
     const msg =
       parsed && typeof parsed === 'object' && 'error' in parsed
         ? String((parsed as { error: unknown }).error ?? '')

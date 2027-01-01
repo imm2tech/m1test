@@ -941,9 +941,38 @@ export function createLearningSuiteRouter(
   };
 
   const requireVerifiedUser = async (req: SuiteReq, res: Response, next: NextFunction) => {
+    // Cookie and Bearer carry the SAME signed Turso session token.
+    // After a reload/update the in-memory Bearer copy is gone and only
+    // the HttpOnly cookie remains, so a 3-part token from either place
+    // must resolve against Turso auth_sessions (like every other
+    // router). The old code hashed the cookie and looked it up in the
+    // local SQLite sessions table, which is empty after deploy, so
+    // Sprint30/Game Arena answered 401 while the child was logged in.
+    const authHeaderEarly = req.headers.authorization;
+    const bearerToken =
+      typeof authHeaderEarly === 'string' && authHeaderEarly.startsWith('Bearer ')
+        ? authHeaderEarly.slice(7).trim()
+        : '';
     const cookies = parseCookies(req.headers.cookie);
-    const rawSid = cookies[options.sessionCookieName];
-    if (rawSid && rawSid.length >= 16) {
+    const cookieToken = cookies[options.sessionCookieName] || '';
+    const signedToken = [bearerToken, cookieToken].find(
+      (t) => t && t.split('.').length === 3
+    );
+    if (signedToken) {
+      try {
+        const principal = await resolveFbPrincipal(signedToken, {
+          tokenVerifier: verifyGoogleToken,
+        });
+        if (principal && principal.status === 'ACTIVE') {
+          req.verifiedPrincipal = principal;
+          return next();
+        }
+      } catch {
+        // fall through to legacy local session / 401 below
+      }
+    }
+    const rawSid = cookieToken;
+    if (rawSid && rawSid.length >= 16 && rawSid.split('.').length !== 3) {
       const tokenHash = sha256Hex(rawSid);
       const sess = db
         .prepare(
@@ -984,7 +1013,9 @@ export function createLearningSuiteRouter(
       }
     }
 
-    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ' });
+    return res
+      .status(401)
+      .json({ error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง', code: 'SESSION_EXPIRED' });
   };
 
   // Sprint30 is a P.6 O-NET / M.1 campaign: only P6 students (and admins

@@ -682,10 +682,39 @@ export function createAdminCommandRouter(
   };
 
   const requireVerifiedAdmin = async (req: AdminCmdReq, res: Response, next: NextFunction) => {
-    // 1) Try SQLite session cookie first
+    // 0) Signed Turso session token from cookie or Bearer (same token).
+    // After reload only the HttpOnly cookie remains; resolving it
+    // against the local SQLite sessions table always missed after
+    // deploy and locked the admin out of these routes.
     const cookies = parseCookies(req.headers.cookie);
-    const rawSid = cookies[options.sessionCookieName];
-    if (rawSid && rawSid.length >= 16) {
+    const cookieToken = cookies[options.sessionCookieName] || '';
+    const authHeaderEarly = req.headers.authorization;
+    const bearerToken =
+      typeof authHeaderEarly === 'string' && authHeaderEarly.startsWith('Bearer ')
+        ? authHeaderEarly.slice(7).trim()
+        : '';
+    const signedToken = [bearerToken, cookieToken].find(
+      (t) => t && t.split('.').length === 3
+    );
+    if (signedToken) {
+      try {
+        const principal = await resolveFbPrincipal(signedToken, {
+          tokenVerifier: verifyGoogleToken,
+        });
+        if (principal && principal.status === 'ACTIVE') {
+          if (principal.role !== 'ADMIN' && principal.role !== 'SUPER_ADMIN') {
+            return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบ (ADMIN / SUPER_ADMIN) เท่านั้น' });
+          }
+          req.verifiedPrincipal = principal;
+          return next();
+        }
+      } catch {
+        // fall through to legacy local session / Bearer handling below
+      }
+    }
+    // 1) Try legacy SQLite session cookie
+    const rawSid = cookieToken;
+    if (rawSid && rawSid.length >= 16 && rawSid.split('.').length !== 3) {
       const tokenHash = sha256Hex(rawSid);
       const sess = db
         .prepare(

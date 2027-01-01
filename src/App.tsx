@@ -1793,6 +1793,28 @@ export default function App() {
     setDb(createInitialDatabase());
   }, [activeModule, authUser]);
 
+  // A 401 from an authenticated API means the session really ended
+  // (expired/revoked/hidden). Go to the login screen cleanly instead
+  // of leaving the child "logged in" beside a login-required error.
+  useEffect(() => {
+    const onSessionExpired = () => {
+      if (!authUser) return;
+      authLandedUserIdRef.current = null;
+      clearCachedAccessToken();
+      setAuthUser(null);
+      setHydratedUserId(null);
+      setLegacyData(null);
+      setRunningSessionId(null);
+      setCompletedPreviewSession(null);
+      setMobileMenuOpen(false);
+      setGoogleUser(null);
+      setAccessToken(null);
+      setApiVerification(null);
+    };
+    window.addEventListener('smart-m1:session-expired', onSessionExpired);
+    return () => window.removeEventListener('smart-m1:session-expired', onSessionExpired);
+  }, [authUser]);
+
   const questionMap = useMemo(() => {
     const map = new Map<string, Question>();
     for (const q of db.questions) {

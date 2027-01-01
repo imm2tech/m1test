@@ -4311,7 +4311,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
       {/* Hero Companion & Status Strip (Single focal anchor) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
             <PetPortrait
               petName={profile.petName}
@@ -4430,29 +4430,29 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           </div>
 
           {/* Key Stats & Sound Control */}
-          <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 pt-4 lg:border-t-0 lg:pt-0">
-            <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 text-left sm:grid-cols-4 sm:text-right">
+          <div className="flex w-full flex-wrap items-center gap-x-6 gap-y-3 border-t border-slate-100 pt-4 xl:w-auto xl:border-t-0 xl:pt-0">
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-5 gap-y-2.5 text-left min-[480px]:grid-cols-4 xl:flex-none xl:text-right">
               <div>
-                <div className="text-xs text-slate-500">เหรียญสะสม</div>
-                <div className="mt-0.5 flex items-center gap-1 font-mono text-base font-bold text-amber-700 tabular-nums sm:justify-end">
+                <div className="whitespace-nowrap text-xs text-slate-500">เหรียญสะสม</div>
+                <div className="mt-0.5 flex items-center gap-1 break-words font-mono text-base font-bold text-amber-700 tabular-nums xl:justify-end">
                   <Coins className="h-4 w-4" />
                   {profile.coins}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">หอคอยสูงสุด</div>
+                <div className="whitespace-nowrap text-xs text-slate-500">หอคอยสูงสุด</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-indigo-700 tabular-nums">
                   ชั้น {profile.bestTowerFloor}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">จับคู่สูงสุด</div>
+                <div className="whitespace-nowrap text-xs text-slate-500">จับคู่สูงสุด</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-sky-700 tabular-nums">
                   {profile.bestMatchScore} แต้ม
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">บอสที่ชนะ</div>
+                <div className="whitespace-nowrap text-xs text-slate-500">บอสที่ชนะ</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-emerald-700 tabular-nums">
                   {Object.values(profile.bossDefeats).reduce((a, b) => a + b, 0)} ครั้ง
                 </div>
