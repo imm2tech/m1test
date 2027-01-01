@@ -7,6 +7,8 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
+import { adminListActiveSessions } from './tursoAuth.ts';
 import { getCurfewStatus } from './curfewService.ts';
 import {
   normalizeMathFoundationProgress,
@@ -132,20 +134,43 @@ const FOUNDATION_SOURCES = [
   },
 ];
 
+export interface TodayStudentSource {
+  id: string;
+  username: string;
+  display_name: string;
+}
+
+export interface TodayDashboardSource {
+  /** Student roster; when omitted the legacy local users table is used. */
+  students?: TodayStudentSource[];
+  /** Latest Turso auth-session last_seen_at per user id (ISO string). */
+  sessionLastSeenByUid?: Map<string, string>;
+}
+
 export function buildAdminTodayDashboard(
   db: DatabaseSync,
-  now: Date = new Date()
+  now: Date = new Date(),
+  source: TodayDashboardSource = {}
 ): AdminTodayDashboard {
   const dateKey = getBangkokDateKey(now);
   const { startIso, endIso } = bangkokDayBoundsIso(dateKey);
 
-  const students = db
-    .prepare(
-      `SELECT id, username, display_name FROM users
-       WHERE role = 'STUDENT' AND status = 'ACTIVE'
-       ORDER BY display_name ASC`
-    )
-    .all() as Array<{ id: string; username: string; display_name: string }>;
+  // Accounts live in Turso (Phase 3); the legacy local users table is
+  // ephemeral and empty after a deploy, which made this panel show
+  // 0 students while the cohort panel below it (Turso roster) showed
+  // every student. The live route passes the Turso roster in; the
+  // local table remains only as a local-dev fallback. No status
+  // filter: the cohort panel counts every STUDENT account (locked /
+  // suspended included), so both panels must count the same roster.
+  const students =
+    source.students ??
+    (db
+      .prepare(
+        `SELECT id, username, display_name FROM users
+         WHERE role = 'STUDENT'
+         ORDER BY display_name ASC`
+      )
+      .all() as TodayStudentSource[]);
 
   // Daily Pretest rows for today (bangkok_date is authoritative).
   const dailyRows = tableExists(db, 'daily_pretest_passes')
@@ -331,13 +356,27 @@ export function buildAdminTodayDashboard(
     const foundationTodayMax = foundation.reduce((sum, f) => sum + f.totalUnits, 0);
 
     const presence = presenceByUid.get(stu.id);
-    const lastSeenAt = presence ? String(presence.last_seen_at || '') : null;
+    const presenceSeenAt = presence ? String(presence.last_seen_at || '') : '';
     const rawState = presence ? String(presence.activity_state || '') : '';
-    const msSinceSeen = lastSeenAt ? nowMs - Date.parse(lastSeenAt) : Number.POSITIVE_INFINITY;
-    const isOnline = msSinceSeen <= (rawState === 'PAUSED' ? 150_000 : 65_000);
+    const msSincePresence = presenceSeenAt
+      ? nowMs - Date.parse(presenceSeenAt)
+      : Number.POSITIVE_INFINITY;
+    const presenceFresh = msSincePresence <= (rawState === 'PAUSED' ? 150_000 : 65_000);
+    // Presence heartbeat rows are ephemeral and vanish on deploy; the
+    // cohort panel therefore treats a Turso auth session seen within
+    // 5 minutes as online. Use the same truth here so the two panels
+    // agree on the online count.
+    const sessionSeenAt = source.sessionLastSeenByUid?.get(stu.id) ?? '';
+    const msSinceSession = sessionSeenAt
+      ? nowMs - Date.parse(sessionSeenAt)
+      : Number.POSITIVE_INFINITY;
+    const sessionFresh = msSinceSession <= 5 * 60_000;
+    const isOnline = presenceFresh || sessionFresh;
+    const lastSeenAt =
+      [presenceSeenAt, sessionSeenAt].filter(Boolean).sort().pop() ?? null;
     const presenceState: TodayStudentRow['presence']['state'] = !isOnline
       ? 'OFFLINE'
-      : rawState === 'PAUSED'
+      : presenceFresh && rawState === 'PAUSED'
         ? 'PAUSED'
         : 'ONLINE';
     const lastEvent = lastEventByUid.get(stu.id);
@@ -381,7 +420,7 @@ export function buildAdminTodayDashboard(
       foundationTodayMax,
       presence: {
         state: presenceState,
-        currentLabel: presence ? String(presence.current_label || '') : '',
+        currentLabel: presenceFresh ? String(presence?.current_label || '') : '',
         lastSeenAt: lastSeenAt || null,
         lastActivityTitle: lastEvent ? String(lastEvent.title || '') : null,
         lastActivityAt: lastEvent ? String(lastEvent.created_at || '') : null,
@@ -413,4 +452,49 @@ export function buildAdminTodayDashboard(
     },
     students: rows,
   };
+}
+
+/**
+ * Live builder used by the admin route: roster and online truth come
+ * from Turso — the same source as the cohort panel below this one
+ * (adminListUsers + adminListActiveSessions) — while today's Daily /
+ * foundation / activity detail comes from the local tables that are
+ * mirrored/restored from Turso. Falls back to the legacy local users
+ * table only when Turso has no users at all (local dev), mirroring
+ * computeCohortSnapshot in adminCommandRoutes.ts.
+ */
+export async function buildAdminTodayDashboardLive(
+  db: DatabaseSync,
+  now: Date = new Date()
+): Promise<AdminTodayDashboard> {
+  let students: TodayStudentSource[] | undefined;
+  try {
+    const turso = await adminListTursoUsers();
+    if (turso.users.length > 0) {
+      students = turso.users
+        .filter((u) => u.role === 'STUDENT')
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          display_name: u.displayName || u.username,
+        }))
+        .sort((a, b) => a.display_name.localeCompare(b.display_name, 'th'));
+    }
+  } catch {
+    students = undefined;
+  }
+
+  const sessionLastSeenByUid = new Map<string, string>();
+  try {
+    for (const sess of await adminListActiveSessions()) {
+      const prev = sessionLastSeenByUid.get(sess.userId);
+      if (!prev || sess.lastSeenAt > prev) {
+        sessionLastSeenByUid.set(sess.userId, sess.lastSeenAt);
+      }
+    }
+  } catch {
+    // Presence heartbeat alone still drives the online count.
+  }
+
+  return buildAdminTodayDashboard(db, now, { students, sessionLastSeenByUid });
 }

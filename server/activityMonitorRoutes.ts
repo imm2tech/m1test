@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { bandwidthSummary } from './bandwidthStats.ts';
-import { buildAdminTodayDashboard } from './todayDashboard.ts';
+import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import express from 'express';
 import { requireSecondaryPermission } from './secondaryAdminService.ts';
 import { verifyBase64FileSignature } from './fileSignature.ts';
@@ -1545,7 +1545,14 @@ export function createActivityMonitorRouter(
     '/admin/today-dashboard',
     requireVerifiedUser,
     requireAdminRole, requirePerm('canManageLiveControl'),
-    (_req: ActivityRequest, res) => res.json(buildAdminTodayDashboard(db)),
+    async (_req: ActivityRequest, res) => {
+      try {
+        return res.json(await buildAdminTodayDashboardLive(db));
+      } catch (err) {
+        console.error('[admin/today-dashboard] failed:', err);
+        return res.status(500).json({ error: 'โหลดข้อมูลวันนี้ไม่สำเร็จ' });
+      }
+    },
   );
 
   router.get(

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getTursoClient, resetTursoClient } from './tursoDb.ts';
+import { getTursoClient } from './tursoDb.ts';
 
 /**
  * Durable admin QC overrides for `protected_questions`.
@@ -146,15 +146,20 @@ async function readOverrides(): Promise<Map<string, { payload: OverridePayload; 
         });
         page = rs.rows as unknown as Row[];
       } catch (err) {
-        resetTursoClient();
+        // Never close/reset the shared Turso client here: this read also
+        // runs during live override sync, and closing the shared client
+        // fails every concurrent user request with "Client is closed"
+        // (seen 2026-12-31 07:47). The client's closeFetch already uses a
+        // fresh socket per request, so a plain retry is enough.
         if (attempt === 2) throw err;
         await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
       }
     }
     rows.push(...(page ?? []));
-    // The Turso socket dies after ~1.9 MB read on one connection; rotate
-    // the client periodically so no connection carries the whole table.
-    if ((offset / OVERRIDE_PAGE_SIZE) % 10 === 9) resetTursoClient();
+    // No periodic client rotation: getTursoClient() forces a fresh socket
+    // per request (connection: close), so no connection carries the whole
+    // table, and closing the shared client mid-sync would break live
+    // user requests that are using it at the same time.
     if (!page || page.length < OVERRIDE_PAGE_SIZE) break;
   }
   const map = new Map<string, { payload: OverridePayload; hash: string }>();
