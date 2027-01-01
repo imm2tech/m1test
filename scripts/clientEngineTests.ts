@@ -709,7 +709,9 @@ async function runClientEngineTests(): Promise<void> {
       {
         ...makeQuestion('qp1', 'math', 'เศษส่วน'),
         question: 'โจทย์ลับเฉพาะทดสอบ น้ำ 5/8 ถัง เติม 2 3/4 และ ½ วันที่ 12/05',
-        choices: ['1/2', '3/0', '1 1/4', '2'],
+        choices: ['ตัวเลือกลับเฉพาะทดสอบ', '3/0', '1 1/4', '2'],
+        hint: 'คำใบ้ลับเฉพาะทดสอบ',
+        explanation: 'คำอธิบายลับเฉพาะทดสอบ',
       },
     ],
     offlineCode: 'admin-code-123',
@@ -729,6 +731,9 @@ async function runClientEngineTests(): Promise<void> {
   });
   assert.ok(portableHtml.includes('.frac {'), 'Portable HTML CSS must define .frac styles');
   assert.ok(!portableHtml.includes('โจทย์ลับเฉพาะทดสอบ'), 'Portable HTML must not contain readable question text');
+  assert.ok(!portableHtml.includes('ตัวเลือกลับเฉพาะทดสอบ'), 'Portable HTML must not contain readable choices');
+  assert.ok(!portableHtml.includes('คำใบ้ลับเฉพาะทดสอบ'), 'Portable HTML must not contain readable hints');
+  assert.ok(!portableHtml.includes('คำอธิบายลับเฉพาะทดสอบ'), 'Portable HTML must not contain readable explanations');
   assert.ok(!portableHtml.includes('admin-code-123'), 'Portable HTML must not embed the offline code');
   assert.ok(portableHtml.includes('viewGate') && portableHtml.includes('unlockPackGate'), 'Portable HTML must gate on offline code before showing questions');
   assert.ok(portableHtml.includes('@media screen and (max-width: 640px)'), 'Portable HTML mobile CSS must be present');

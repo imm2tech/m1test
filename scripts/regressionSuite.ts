@@ -32,7 +32,19 @@ import {
   OFFLINE_VAULT_ITERATIONS,
   encryptOfflineAnswerVaultServer,
 } from '../server/offlinePackCrypto.ts';
-import { claimOwnerPassword, setUserPassword } from '../server/tursoAuth.ts';
+import {
+  claimOwnerPassword,
+  issuePasswordRecoveryCode,
+  loginWithPassword,
+  recoverPasswordWithCode,
+  registerWithPassword,
+  resolveSessionUser,
+  setUserPassword,
+} from '../server/tursoAuth.ts';
+import { adminSetUserAdminHidden } from '../server/tursoAdminStore.ts';
+import { buildAdminTodayDashboard } from '../server/todayDashboard.ts';
+import { grantServerReward } from '../server/economyService.ts';
+import { crossGradePairRewardFactor } from '../src/lib/crossGradeDuel.ts';
 import {
   decryptOfflineAnswerVault,
   decryptOfflinePayload,
@@ -2501,6 +2513,135 @@ async function main(): Promise<void> {
           }
         }
       }
+    });
+
+    await runTest('Daily sizes by grade 12/18/20, reuse same set, admin today sees pass', async () => {
+      const sizes = { P4: 12, P5: 18, P6: 20 } as const;
+      for (const grade of ['P4', 'P5', 'P6'] as const) {
+        const uid = `reg_daily_${grade.toLowerCase()}`;
+        const token = seedTestUserWithSession(db, {
+          id: uid, username: uid, email: `${uid}@example.com`, role: 'STUDENT', gradeLevel: grade,
+        });
+        const tdb = getTursoClient();
+        await ensureTursoSchema(tdb);
+        await tdb.execute({
+          sql: `INSERT OR REPLACE INTO users (uid, username, email, display_name, role, status, grade_level)
+                VALUES (?, ?, ?, ?, 'STUDENT', 'ACTIVE', ?)`,
+          args: [uid, uid, `${uid}@example.com`, uid, grade],
+        });
+        const start = () => fetch(`${baseUrl}/api/exam/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client', Cookie: `${SESSION_COOKIE_NAME}=${token}` },
+          // Client asks for 99 on purpose: server grade policy must win.
+          body: JSON.stringify({ mode: 'daily_pretest', title: 'Daily', subject: 'all', count: 99 }),
+        });
+        const first = await start();
+        assert.equal(first.status, 201, `${grade} daily start`);
+        const firstBody = (await first.json()) as { session: { id: string; totalQuestions?: number; questions?: unknown[] } };
+        const total = firstBody.session.totalQuestions ?? firstBody.session.questions?.length;
+        assert.equal(total, sizes[grade], `${grade} daily must be ${sizes[grade]} questions`);
+        const second = await start();
+        assert.equal(second.status, 200, `${grade} daily restart reuses`);
+        const secondBody = (await second.json()) as { session: { id: string }; reusedExistingDaily?: boolean };
+        assert.equal(secondBody.reusedExistingDaily, true);
+        assert.equal(secondBody.session.id, firstBody.session.id);
+      }
+      // A recorded pass today must show as passed in the admin today panel
+      // even though the local table is the only source seeded here.
+      const dateKey = getBangkokDateKey(new Date());
+      db.prepare(
+        `INSERT OR REPLACE INTO daily_pretest_passes
+           (id, student_user_id, bangkok_date, session_id, score, total_questions, passed, reward_granted, question_ids_json, created_at)
+         VALUES (?, 'reg_daily_p4', ?, 'reg-daily-pass-session', 11, 12, 1, 1, '[]', ?)`
+      ).run(`reg-daily-pass-${dateKey}`, dateKey, new Date().toISOString());
+      const panel = buildAdminTodayDashboard(db, new Date(), {
+        students: [{ id: 'reg_daily_p4', username: 'reg_daily_p4', display_name: 'reg_daily_p4', gradeLevel: 'P4' }],
+      });
+      const row = panel.students.find((r) => r.id === 'reg_daily_p4');
+      assert.equal(row?.daily.state, 'passed', 'admin today panel must show the Daily pass');
+    });
+
+    await runTest('Hidden account session revoked + login blocked; recovery code single-use', async () => {
+      const reg = await registerWithPassword({
+        username: 'reg_hide_recover', email: 'reg_hide_recover@example.com',
+        displayName: 'reg_hide_recover', password: 'First#Pass123',
+        role: 'STUDENT', gradeLevel: 'P4', parentalConsentAccepted: true,
+      });
+      const tdb = getTursoClient();
+      await tdb.execute({ sql: "UPDATE users SET status = 'ACTIVE' WHERE uid = ?", args: [reg.user.id] });
+      const login = await loginWithPassword('reg_hide_recover', 'First#Pass123', true);
+      assert.ok(await resolveSessionUser(login.token), 'session valid before hide');
+      const adminActor = { ...reg.user, id: 'reg_admin_actor', username: 'reg_admin_actor', role: 'SUPER_ADMIN' } as never;
+      await adminSetUserAdminHidden(adminActor, reg.user.id, true);
+      assert.equal(await resolveSessionUser(login.token), null, 'hiding must revoke existing sessions (401 path)');
+      await assert.rejects(() => loginWithPassword('reg_hide_recover', 'First#Pass123', true), /ซ่อน/);
+      await adminSetUserAdminHidden(adminActor, reg.user.id, false);
+      const issued = await issuePasswordRecoveryCode(reg.user.id, 'reg_admin_actor');
+      await assert.rejects(
+        () => recoverPasswordWithCode('reg_hide_recover', 'XXXX-XXXX-XXXX', 'Second#Pass123'),
+        /รหัสกู้คืนไม่ถูกต้อง/
+      );
+      const recovered = await recoverPasswordWithCode('reg_hide_recover', issued.recoveryCode, 'Second#Pass123');
+      assert.equal(recovered.canSignIn, true);
+      await assert.rejects(
+        () => recoverPasswordWithCode('reg_hide_recover', issued.recoveryCode, 'Third#Pass123'),
+        /รหัสกู้คืนไม่ถูกต้อง/,
+        'recovery code must be single-use'
+      );
+      await assert.rejects(() => loginWithPassword('reg_hide_recover', 'First#Pass123', true), /ไม่ถูกต้อง/);
+      assert.ok((await loginWithPassword('reg_hide_recover', 'Second#Pass123', true)).token, 'new password signs in');
+    });
+
+    await runTest('Sprint 30 grade gate: P5 progress/draw/save all 403, no questions', async () => {
+      const token = seedTestUserWithSession(db, {
+        id: 'reg_student_p5_sprint', username: 'reg_student_p5_sprint',
+        email: 'reg_student_p5_sprint@example.com', role: 'STUDENT', gradeLevel: 'P5',
+      });
+      const tdb = getTursoClient();
+      await ensureTursoSchema(tdb);
+      await tdb.execute({
+        sql: `INSERT OR REPLACE INTO users (uid, username, email, display_name, role, status, grade_level)
+              VALUES ('reg_student_p5_sprint', 'reg_student_p5_sprint', 'reg_student_p5_sprint@example.com', 'reg_student_p5_sprint', 'STUDENT', 'ACTIVE', 'P5')`,
+        args: [],
+      });
+      const headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client', Cookie: `${SESSION_COOKIE_NAME}=${token}` };
+      for (const [method, pathName, body] of [
+        ['GET', '/api/learning-suite/sprint30/progress', undefined],
+        ['POST', '/api/learning-suite/sprint30/draw', { day: 2 }],
+        ['POST', '/api/learning-suite/sprint30/save', { day: 2, drawSessionId: 'x', score: 8, total: 8 }],
+      ] as const) {
+        const res = await fetch(`${baseUrl}${pathName}`, {
+          method, headers, body: body ? JSON.stringify(body) : undefined,
+        });
+        assert.equal(res.status, 403, `P5 ${pathName} must be 403`);
+        const data = (await res.json()) as { code?: string; questions?: unknown[] };
+        assert.equal(data.code, 'SPRINT30_P6_ONLY');
+        assert.equal(data.questions, undefined, 'no P6 questions may leak to P5');
+      }
+    });
+
+    await runTest('Game rewards granted equals shown with caps; pair factor 100/50/25/0', async () => {
+      assert.deepEqual([0, 1, 2, 3, 9].map(crossGradePairRewardFactor), [1, 0.5, 0.25, 0, 0]);
+      const uid = 'reg_reward_wallet';
+      seedTestUserWithSession(db, {
+        id: uid, username: uid, email: `${uid}@example.com`, role: 'STUDENT', gradeLevel: 'P6',
+      });
+      const grant = (key: string, coins: number, xp: number) => grantServerReward(db, {
+        userId: uid, idempotencyKey: key, sourceType: 'cross_grade_duel',
+        sourceLabel: 'ดวลข้ามชั้น', requestedCoins: coins, requestedXp: xp,
+        bypassMinActivityCheck: true,
+      });
+      const first = grant('reg-duel-1', 70, 100);
+      assert.equal(first.grantedCoins, 70);
+      assert.equal(first.grantedXp, 100, 'XP shown must equal XP granted (never 102)');
+      assert.ok(first.wallet.coins >= 70, 'wallet must reflect granted coins');
+      assert.ok(first.wallet.xp >= 100, 'wallet must reflect granted XP');
+      const capped = grant('reg-duel-cap', 10_000, 10_000);
+      assert.ok(capped.grantedCoins <= 600, 'daily coin cap 600');
+      assert.ok(capped.grantedXp <= 900, 'daily XP cap 900');
+      assert.ok(capped.cappedReason, 'capped grant must carry a reason, never silent');
+      const dup = grant('reg-duel-1', 70, 100);
+      assert.equal(dup.duplicate, true, 'same event must not pay twice');
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
