@@ -2808,6 +2808,54 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 2e) There is/are/was/were frame — first noun after the blank + place.
+  // Built only from the printed sentence and the option pattern (never the
+  // correct index), so the frame points at what to count without naming
+  // the answer form.
+  const thereBePattern =
+    /there\s+(is|are|was|were)\b/i.test(t) ||
+    (Array.isArray(q.choices) &&
+      q.choices.some((c) => /^\s*there\s+(is|are|was|were)\b/i.test(c)));
+  if (thereBePattern && /_{2,}/.test(q.question)) {
+    const afterBlank = q.question.split(/_{2,}/).slice(1).join(' ').trim();
+    const placeMatch = afterBlank.match(
+      /^(.+?)\s+(in|on|at|under|behind|near|beside|above|below)\s+(.+?)[.?"”]*$/i
+    );
+    const nounPhraseRaw = (placeMatch ? placeMatch[1] : afterBlank.replace(/[.?"”]+$/, ''))
+      .split(/\s+and\s+/i)[0]
+      .split(/\s+\w+ing\b/i)[0]
+      .trim();
+    const placePhrase = placeMatch
+        ? `${placeMatch[2]} ${placeMatch[3].trim().replace(/\s+(yesterday|today|tomorrow|now)$/i, '')}`
+        : '';
+    if (nounPhraseRaw.length >= 2 && nounPhraseRaw.length <= 60) {
+      const lowerNoun = nounPhraseRaw.toLowerCase();
+      const plural =
+        /^(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|many|several)\b/.test(
+          lowerNoun
+        ) ||
+        /^[2-9]\d*\b/.test(lowerNoun) ||
+        (/\b[a-z]+s$/.test(lowerNoun) && !/\b(ss|us|is)$/.test(lowerNoun));
+      const singular = /^(a|an|one)\b/.test(lowerNoun) && !/^a lot of\b/.test(lowerNoun);
+      return {
+        type: 'english_scene',
+        data: {
+          mode: 'there_be_frame',
+          title: 'Count the First Noun',
+          nounPhrase: clip(nounPhraseRaw, 42),
+          countLabel: plural
+            ? 'มากกว่าหนึ่ง · plural'
+            : singular
+              ? 'หนึ่งเดียว · singular'
+              : 'นับจำนวนของคำนามตัวนี้',
+          plural,
+          placePhrase: clip(placePhrase, 42),
+          caption: 'กรอบไวยากรณ์ชี้คำนามตัวแรกหลังช่องว่างและสถานที่ (ไม่เฉลยคำตอบ)',
+        },
+      };
+    }
+  }
+
   // 3) English Time-Cue Timeline SVG for blank grammar sentences (zero tense-name / verb leak)
   if (/_{2,}/.test(q.question) && !/(?:^|\n|\s)[A-Z][a-zA-Z0-9]{0,14}\s*:\s*[“"]/.test(q.question)) {
     const cueMatch = q.question.match(

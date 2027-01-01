@@ -1810,6 +1810,56 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
       </svg>
     );
   }
+  if (data.mode === 'there_be_frame') {
+    const nounPhrase = str(data.nounPhrase, '');
+    const countLabel = str(data.countLabel, '');
+    const placePhrase = str(data.placePhrase, '');
+    const isPlural = data.plural === true;
+    const itemCount = isPlural ? 6 : 1;
+    return (
+      <svg viewBox="0 0 440 176" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="176" fill="#F8FAFC" rx="8" />
+        <text x="18" y="25" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        {/* Blank slot */}
+        <rect x="18" y="52" width="86" height="52" rx="9" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.8" strokeDasharray="5,3" />
+        <text x="61" y="83" textAnchor="middle" fill="#92400E" fontSize="16" fontWeight="800">____</text>
+        <text x="61" y="120" textAnchor="middle" fill="#475569" fontSize="10">ช่องว่าง</text>
+        <polygon points="112,78 126,71 126,85" fill="#64748B" />
+        {/* First noun after the blank, with countable items */}
+        <rect x="132" y="40" width="188" height="86" rx="9" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.8" />
+        <text x="226" y="58" textAnchor="middle" fill="#0F4C81" fontSize="10" fontWeight="700">
+          คำนามตัวแรกหลังช่องว่าง
+        </text>
+        {Array.from({ length: itemCount }).map((_, i) => {
+          const ix = isPlural ? 158 + (i % 3) * 52 : 204;
+          const iy = isPlural ? 68 + Math.floor(i / 3) * 24 : 68;
+          return (
+            <g key={i}>
+              <rect x={ix} y={iy} width="34" height="7" rx="2" fill="#B45309" />
+              <rect x={ix + 3} y={iy + 7} width="4" height="10" fill="#92400E" />
+              <rect x={ix + 27} y={iy + 7} width="4" height="10" fill="#92400E" />
+            </g>
+          );
+        })}
+        <text x="226" y="140" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">
+          {nounPhrase}
+        </text>
+        <rect x="166" y="148" width="120" height="20" rx="10" fill={isPlural ? '#DBEAFE' : '#FEF3C7'} stroke={isPlural ? '#0F4C81' : '#D97706'} strokeWidth="1.3" />
+        <text x="226" y="162" textAnchor="middle" fill={isPlural ? '#0F4C81' : '#92400E'} fontSize="10" fontWeight="800">
+          {countLabel}
+        </text>
+        {/* Place phrase */}
+        {placePhrase && (
+          <g>
+            <polygon points="328,78 342,71 342,85" fill="#64748B" />
+            <rect x="348" y="52" width="76" height="52" rx="9" fill="#ECFDF5" stroke="#0F766E" strokeWidth="1.5" />
+            <text x="386" y="70" textAnchor="middle" fill="#0F766E" fontSize="10" fontWeight="700">สถานที่</text>
+            <WrappedText x={386} y={86} maxWidth={68} fontSize={10.5} fill="#0F172A" fontWeight="700" text={placePhrase} />
+          </g>
+        )}
+      </svg>
+    );
+  }
   if (data.mode === 'vocab_context') {
     const word = str(data.word, '');
     const sentence = str(data.sentence, '');
