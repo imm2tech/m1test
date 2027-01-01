@@ -59,6 +59,7 @@ import {
   triggerFileDownload,
 } from '../lib/offlinePackStore';
 import { buildPortableOfflineHtml } from '../lib/portableHtmlPackBuilder';
+import { decryptOfflineAnswerVault } from '../lib/offlineVaultCrypto';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
@@ -251,7 +252,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       onPackUpdated?.(bundle.meta);
       setNotice({
         kind: 'ok',
-        text: `แพ็กและเข้ารหัส AES-256 สำเร็จ! บันทึกข้อสอบ ${bundle.meta.totalQuestions.toLocaleString()} ข้อ (ไม่มีเฉลยธรรมดาในเครื่อง) — ใช้รหัสออฟไลน์ของแอดมินรหัสเดียวกันนี้เปิดเฉลยตรวจคะแนนออฟไลน์`,
+        text: `แพ็กและเข้ารหัส AES-256 สำเร็จ! บันทึกข้อสอบ ${bundle.meta.totalQuestions.toLocaleString()} ข้อ (ไม่มีโจทย์หรือเฉลยธรรมดาในเครื่อง) — ใช้รหัสออฟไลน์ของแอดมินรหัสเดียวกันนี้เปิดเฉลยตรวจคะแนนออฟไลน์`,
       });
     } catch (err) {
       setNotice({
@@ -358,11 +359,25 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       if (!vault) {
         throw new Error('ไม่พบคลังเฉลยเข้ารหัสในชุดข้อสอบนี้');
       }
+      const codeCheck = validateOfflineCode();
+      if (!codeCheck.ok) {
+        throw new Error(
+          `กรุณาใส่รหัสออฟไลน์ของแอดมินในแท็บที่ 1 ก่อนสร้างไฟล์พกพา เพื่อเข้ารหัสข้อสอบทั้งชุด (${codeCheck.error})`
+        );
+      }
+      // Refuse to build a file whose answers do not open with this code
+      // (e.g. pack made before a code rotation).
+      try {
+        await decryptOfflineAnswerVault(vault, codeCheck.code);
+      } catch {
+        throw new Error('รหัสออฟไลน์นี้เปิดเฉลยของชุดปัจจุบันไม่ได้ อาจแพ็กด้วยรหัสเก่า กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบันก่อนสร้างไฟล์พกพา');
+      }
 
-      const html = buildPortableOfflineHtml({
+      const html = await buildPortableOfflineHtml({
         meta: bundle.meta,
         questions: bundle.questions,
         encryptedAnswerVault: vault,
+        offlineCode: codeCheck.code,
         studentName,
       });
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -373,7 +388,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       );
       setNotice({
         kind: 'ok',
-        text: `สร้างไฟล์พกพาแบบเข้ารหัส AES-256 (.html) บรรจุ ${bundle.questions.length.toLocaleString()} ข้อเรียบร้อย! เปิดดูโค้ดไม่เห็นเฉลย และตรวจผลออฟไลน์ได้ทันทีเมื่อกรอกรหัสออฟไลน์ของแอดมิน`,
+        text: `สร้างไฟล์พกพาแบบเข้ารหัสทั้งชุด AES-256 (.html) บรรจุ ${bundle.questions.length.toLocaleString()} ข้อเรียบร้อย! เปิดไฟล์ต้องใส่รหัสออฟไลน์ของแอดมินก่อนจึงเห็นโจทย์ เปิดดูโค้ดไม่เห็นโจทย์หรือเฉลย`,
       });
     } catch (err) {
       setNotice({
@@ -403,7 +418,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
       );
       setNotice({
         kind: 'ok',
-        text: 'ส่งออกไฟล์ชุดข้อสอบเข้ารหัส .smartm1pack.json สำเร็จ (ไม่มีเฉลยธรรมดาในไฟล์) พร้อมนำไปติดตั้งบนเครื่องนักเรียนได้ทันที',
+        text: 'ส่งออกไฟล์ชุดข้อสอบเข้ารหัส .smartm1pack.json สำเร็จ (ไม่มีโจทย์หรือเฉลยธรรมดาในไฟล์) พร้อมนำไปติดตั้งบนเครื่องนักเรียนได้ทันที',
       });
     } catch (err) {
       setNotice({
@@ -492,10 +507,10 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
               </span>
             </div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              ระบบพกพาออฟไลน์แบบเข้ารหัสเฉลย (Offline Pack &amp; Go)
+              ระบบพกพาออฟไลน์แบบเข้ารหัสข้อสอบทั้งชุด (Offline Pack &amp; Go)
             </h1>
             <p className="max-w-2xl text-sm text-slate-600">
-              สร้างชุดข้อสอบออฟไลน์พร้อมเข้ารหัสเฉลย AES-256 + ล็อกด้วยรหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบและเปิดเฉลย) ป้องกันการแอบดูเฉลยจากโค้ดหรือเบราว์เซอร์ 100% แต่ยังตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้อยู่ในที่ไม่มีอินเทอร์เน็ต
+              สร้างชุดข้อสอบออฟไลน์พร้อมเข้ารหัสทั้งชุด AES-256 + ล็อกด้วยรหัสออฟไลน์ของแอดมิน (รหัสเดียวกันกับหน้าเข้าสู่ระบบและเปิดเฉลย) ป้องกันการแอบดูโจทย์และเฉลยจากโค้ดหรือเบราว์เซอร์ แต่ยังตรวจคะแนนและดูเฉลยละเอียดได้ทันทีแม้อยู่ในที่ไม่มีอินเทอร์เน็ต
             </p>
           </div>
 
@@ -542,7 +557,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-            <div className="text-[11px] font-sans text-slate-500">สถานะการเข้ารหัสเฉลย</div>
+            <div className="text-[11px] font-sans text-slate-500">สถานะการเข้ารหัสทั้งชุด</div>
             <div
               className={`mt-1 text-sm font-sans font-bold ${
                 isInstalledEncrypted
@@ -601,7 +616,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
               key={item.key}
               type="button"
               onClick={() => setTab(item.key)}
-              className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-center text-xs font-semibold transition-colors ${
                 active
                   ? 'bg-white text-[#0F4C81] shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -624,7 +639,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 1) เลือกชุดข้อสอบและใส่รหัสออฟไลน์ของแอดมิน
               </h2>
               <p className="mt-1 text-xs text-slate-600">
-                เซิร์ฟเวอร์จะเข้ารหัสเฉลย คำอธิบาย และคำใบ้ทั้งหมดด้วยรหัสออฟไลน์ของแอดมิน ซึ่งเป็นรหัสเดียวกันกับที่ใช้ปลดล็อกเข้าโหมดออฟไลน์จากหน้าเข้าสู่ระบบ และใช้เปิดเฉลยหลังสอบ เพื่อไม่ให้มีเฉลยแบบอ่านออกได้หลงเหลืออยู่ในเครื่องหรือไฟล์พกพา
+                เซิร์ฟเวอร์จะเข้ารหัสข้อสอบทั้งชุด โจทย์ ตัวเลือก เฉลย คำอธิบาย และคำใบ้ทั้งหมดด้วยรหัสออฟไลน์ของแอดมิน ซึ่งเป็นรหัสเดียวกันกับที่ใช้ปลดล็อกเข้าโหมดออฟไลน์จากหน้าเข้าสู่ระบบ และใช้เปิดเฉลยหลังสอบ เพื่อไม่ให้มีโจทย์หรือเฉลยแบบอ่านออกได้หลงเหลืออยู่ในเครื่องหรือไฟล์พกพา
               </p>
             </div>
 
@@ -638,7 +653,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCode((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   {showCode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   {showCode ? 'ซ่อนรหัส' : 'แสดงรหัส'}
@@ -684,7 +699,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                     labelTh: 'ครบทั้งคลัง (Full)',
                     targetCount: 3440,
                     estimatedMb: 6.8,
-                    descTh: 'โหลดครบทั้งคลัง + แผนภาพ SVG + เข้ารหัสเฉลย 100%',
+                    descTh: 'โหลดครบทั้งคลัง + แผนภาพ SVG + เข้ารหัสทั้งชุด',
                   },
                 ]
               ).map((p) => {
@@ -921,17 +936,17 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 text-xs font-bold text-[#0F4C81]">
                 <FileCode2 className="h-4 w-4" />
-                ไฟล์เดียวเปิดได้ทันทีบนทุกเครื่อง · เข้ารหัสเฉลย AES-256
+                ไฟล์เดียวเปิดได้ทุกเครื่อง · เข้ารหัสข้อสอบทั้งชุด AES-256
               </div>
               <h2 className="text-lg font-bold text-slate-900">
                 สร้างไฟล์พกพาแบบเข้ารหัส (.html)
               </h2>
               <p className="text-xs leading-relaxed text-slate-600">
-                รวมคลังข้อสอบที่เข้ารหัสแล้ว ({isInstalledEncrypted && installedMeta ? installedMeta.totalQuestions.toLocaleString() : 'หรือโหลดใหม่ด้วยรหัสออฟไลน์แอดมินในแท็บ 1'} ข้อ) พร้อมระบบจับเวลา กระดาษทด และหน้าปลดล็อกตรวจคะแนนด้วยรหัสออฟไลน์ของแอดมิน
+                รวมคลังข้อสอบที่เข้ารหัสแล้ว ({isInstalledEncrypted && installedMeta ? installedMeta.totalQuestions.toLocaleString() : 'หรือโหลดใหม่ด้วยรหัสออฟไลน์แอดมินในแท็บ 1'} ข้อ) พร้อมระบบจับเวลา กระดาษทด เปิดไฟล์ต้องใส่รหัสออฟไลน์ของแอดมินก่อนจึงเห็นโจทย์ และใส่รหัสเดียวกันอีกครั้งเพื่อตรวจคะแนน
               </p>
               <ul className="space-y-1.5 pt-2 text-xs text-slate-700 list-disc pl-5">
                 <li>
-                  <b>ไม่มีเฉลยธรรมดาในไฟล์:</b> ต่อให้เปิดดูซอร์สโค้ด HTML หรือ DevTools ก็เห็นเพียงข้อมูลเข้ารหัส AES-256 อ่านไม่ออก
+                  <b>ไม่มีโจทย์หรือเฉลยธรรมดาในไฟล์:</b> โจทย์ ตัวเลือก คำใบ้ คำอธิบาย และเฉลยถูกเข้ารหัสทั้งชุด ต่อให้เปิดดูซอร์สโค้ด HTML หรือ DevTools ก็เห็นเพียงข้อมูลเข้ารหัส AES-256 อ่านไม่ออก
                 </li>
                 <li>
                   <b>ตรวจคะแนนออฟไลน์ได้ทันที:</b> หลังนักเรียนกดส่งข้อสอบ ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมินเพื่อถอดรหัสตรวจคะแนนและดูเฉลยละเอียดได้โดยไม่ต้องมีอินเทอร์เน็ต
@@ -1019,7 +1034,7 @@ export const OfflinePackView: React.FC<OfflinePackViewProps> = ({
                   title: 'คลังข้อสอบเข้ารหัส AES-256 + ล็อกรหัสผู้ปกครอง/ครู',
                   desc:
                     installedMeta && isInstalledEncrypted
-                      ? `เข้ารหัสแล้ว ${installedMeta.totalQuestions.toLocaleString()} ข้อ (${formatBytes(installedMeta.estimatedSizeBytes)}) · ไม่มีเฉลยธรรมดาในเครื่อง`
+                      ? `เข้ารหัสแล้ว ${installedMeta.totalQuestions.toLocaleString()} ข้อ (${formatBytes(installedMeta.estimatedSizeBytes)}) · ไม่มีโจทย์หรือเฉลยธรรมดาในเครื่อง`
                       : 'ยังไม่ได้แพ็กชุดเข้ารหัส — ไปแท็บ 1 ใส่รหัสออฟไลน์แอดมินแล้วกดแพ็กลงเครื่อง',
                 },
                 {

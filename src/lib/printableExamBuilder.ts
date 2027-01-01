@@ -149,9 +149,30 @@ function sanitizeInlineSvg(raw: string): string {
     .replace(/javascript\s*:/gi, '');
 }
 
+export function printableGradeLabel(grade: GradeLevel | 'all'): string {
+  if (grade === 'P4') return 'ประถมศึกษาปีที่ 4 (ป.4)';
+  if (grade === 'P5') return 'ประถมศึกษาปีที่ 5 (ป.5)';
+  if (grade === 'P6') return 'ประถมศึกษาปีที่ 6 (ป.6)';
+  return 'ทุกระดับชั้น (ป.4–ป.6)';
+}
+
 function buildFallbackCardIllustrationHtml(q: PrintableQuestionItem): string {
   const d = q.illustration_data;
   if (!d || typeof d !== 'object') return '';
+  if (q.illustration_type === 'chart_table') {
+    const title = typeof d.title === 'string' && d.title.trim() ? d.title : 'ตารางข้อมูลประกอบโจทย์';
+    const headers = Array.isArray(d.headers) ? d.headers.map((h) => String(h)) : [];
+    const rowsRaw = Array.isArray(d.rows) ? d.rows : [];
+    const rows = rowsRaw.map((r) => (Array.isArray(r) ? r.map((c) => String(c)) : [String(r)]));
+    if (headers.length === 0 && rows.length === 0) return '';
+    const headHtml = headers.length
+      ? `<thead><tr>${headers.map((h) => `<th>${formatMathFractionsHtml(h)}</th>`).join('')}</tr></thead>`
+      : '';
+    const bodyHtml = rows
+      .map((r) => `<tr>${r.map((c) => `<td>${formatMathFractionsHtml(c)}</td>`).join('')}</tr>`)
+      .join('');
+    return `<div class="q-card-illus q-chart-table"><div class="q-card-title">${escapeHtml(title)}</div><div class="table-scroll"><table class="q-table">${headHtml}<tbody>${bodyHtml}</tbody></table></div></div>`;
+  }
   if (q.illustration_type === 'english_scene') {
     const title = escapeHtml(typeof d.title === 'string' ? d.title : 'NOTICE');
     const lines = Array.isArray(d.lines) ? d.lines.map((l) => String(l)) : [];
@@ -251,11 +272,13 @@ export function buildPrintableExamHtml(
       </header>
       <div class="student-box">
         <div><strong>ชื่อ-นามสกุล:</strong> ${safeStudent}</div>
+        <div><strong>ระดับชั้น:</strong> ${escapeHtml(printableGradeLabel(sheet.gradeLevel))}</div>
         <div><strong>โรงเรียนเป้าหมาย:</strong> ${safeSchool}</div>
         <div><strong>วันที่สอบ:</strong> ${escapeHtml(dateTh)}</div>
+        <div><strong>รหัสชุด:</strong> ${safeSheetId}</div>
         <div><strong>คะแนนที่ได้:</strong> _________ / ${sheet.totalQuestions}</div>
       </div>
-      <p class="omr-hint">คำชี้แจง: ใช้ดินสอ 2B ฝนวงกลมตัวเลือก ก ข ค หรือ ง ให้เต็มวงเพียงข้อละ 1 คำตอบ</p>
+      <p class="omr-hint">คำชี้แจง: ใช้ดินสอ 2B ฝนวงกลมตัวเลือก ก ข ค หรือ ง ให้เต็มวงเพียงข้อละ 1 คำตอบ · เลขข้อ 1–${sheet.totalQuestions} ตรงกับกระดาษข้อสอบและแผ่นเฉลยชุดเดียวกัน</p>
       <div class="omr-grid">${omrRows}</div>
     </section>`
     : '';
@@ -429,6 +452,24 @@ export function buildPrintableExamHtml(
     .exp-item { border-bottom: 1px solid #e2e8f0; padding: 8px 0; break-inside: avoid; }
     .exp-head { font-size: 12.5px; color: #0f4c81; margin-bottom: 3px; }
     .exp-body { font-size: 12.5px; color: #334155; }
+    .table-scroll { overflow-x: auto; }
+    .q-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .q-table th, .q-table td { border: 1px solid #cbd5e1; padding: 5px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .q-table th { background: #f1f5f9; font-weight: 700; }
+    @media screen and (max-width: 640px) {
+      body { padding: 10px; font-size: 13px; }
+      .sheet-header { flex-direction: column; }
+      .meta-right { text-align: left; white-space: normal; }
+      .student-box { grid-template-columns: 1fr; }
+      .choices { grid-template-columns: 1fr; }
+      .omr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .key-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .toolbar { flex-direction: column; align-items: stretch; }
+    }
+    @media screen and (max-width: 400px) {
+      .omr-grid { grid-template-columns: 1fr; }
+      .key-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     @media print {
       body { padding: 0; }
       .toolbar { display: none !important; }
@@ -456,8 +497,10 @@ export function buildPrintableExamHtml(
 
       <div class="student-box">
         <div><strong>ชื่อ-นามสกุล:</strong> ${safeStudent}</div>
+        <div><strong>ระดับชั้น:</strong> ${escapeHtml(printableGradeLabel(sheet.gradeLevel))}</div>
         <div><strong>โรงเรียนเป้าหมาย:</strong> ${safeSchool}</div>
-        <div><strong>วันที่:</strong> ${escapeHtml(dateTh)}</div>
+        <div><strong>วันที่สอบ:</strong> ${escapeHtml(dateTh)}</div>
+        <div><strong>รหัสชุด:</strong> ${safeSheetId}</div>
         <div><strong>คะแนนที่ได้:</strong> _________ / ${sheet.totalQuestions}</div>
       </div>
 

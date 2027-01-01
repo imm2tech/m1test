@@ -66,7 +66,7 @@ import {
   resolveWalletSync,
 } from '../src/lib/gameRewardBalance';
 import { buildPortableOfflineHtml } from '../src/lib/portableHtmlPackBuilder';
-import { OFFLINE_VAULT_ALG, OFFLINE_VAULT_KDF } from '../src/lib/offlineVaultCrypto';
+import { OFFLINE_VAULT_ALG, OFFLINE_VAULT_KDF, decryptOfflinePayload } from '../src/lib/offlineVaultCrypto';
 import { generateGasIndexHtml } from '../src/lib/gasPackageBuilder';
 import { verbalizeMathForThaiSpeech } from '../src/lib/thaiSpeech';
 import { buildWeeklyReportCardHtml } from '../src/lib/weeklyReportHtml';
@@ -160,7 +160,7 @@ function makeMinimalDb(questions: Question[], history: ExamSession[], wrongBook:
   };
 }
 
-function runClientEngineTests(): void {
+async function runClientEngineTests(): Promise<void> {
   console.log('\n[2/2] Running Client Engine & XSS Safeguard Unit Tests...');
 
   const questions: Question[] = [
@@ -666,8 +666,37 @@ function runClientEngineTests(): void {
   assert.ok(!cardHtml.includes('<img src=x'), 'XSS img inside card illustration must be escaped');
   console.log('  PASS  buildPrintableExamHtml preserves non-SVG english_scene & thai_reading cards safely');
 
+  // 12b. chart_table must not vanish from A4 HTML; OMR header complete; mobile CSS
+  const tableSheet: PrintableExamSheetResponse = {
+    ...cardSheet,
+    sheetId: 'PRINT-TABLE1',
+    totalQuestions: 1,
+    questions: [{
+      number: 1, id: 'qt1', code: 'M1-MAT-012', subject: 'math', topic: 'ตารางข้อมูล',
+      subtopic: 'อ่านตาราง', difficulty: 'NORMAL', gradeLevel: 'P6',
+      question: 'จากตาราง วันที่ 12/05 นักเรียน ป.6/2 ตอบข้อใด',
+      choices: ['1/2', '2', '3', '4'], recommendedSeconds: 60, correctIndex: 0,
+      explanation: 'ดูตาราง',
+      illustration_type: 'chart_table',
+      illustration_data: { title: 'ตารางคะแนน', headers: ['ชื่อ', 'คะแนน'], rows: [['มะลิ', '18'], ['มังกร <b>', '15']] },
+    }],
+  };
+  const tableHtml = buildPrintableExamHtml(tableSheet, {
+    studentName: 'เด็กทดสอบ', targetSchool: 'โรงเรียนเป้าหมายทดสอบ',
+    includeOmrSheet: true, includeAnswerKey: true,
+  });
+  assert.ok(tableHtml.includes('q-chart-table') && tableHtml.includes('ตารางคะแนน'), 'chart_table must render in A4 HTML');
+  assert.ok(tableHtml.includes('มะลิ') && tableHtml.includes('18'), 'chart_table rows must render');
+  assert.ok(!tableHtml.includes('มังกร <b>'), 'chart_table cells must be escaped');
+  assert.ok(tableHtml.includes('ระดับชั้น:') && tableHtml.includes('ประถมศึกษาปีที่ 6'), 'grade must appear on sheet/OMR header');
+  assert.ok(tableHtml.includes('โรงเรียนเป้าหมายทดสอบ') && tableHtml.includes('PRINT-TABLE1'), 'target school and sheet id must appear');
+  assert.ok(tableHtml.includes('เลขข้อ 1–1 ตรงกับกระดาษข้อสอบและแผ่นเฉลย'), 'OMR numbering confirmation must appear');
+  assert.ok(tableHtml.includes('@media screen and (max-width: 640px)'), 'mobile CSS must be present');
+  assert.ok(tableHtml.includes('วันที่ 12/05') && tableHtml.includes('ป.6/2'), 'date/class must not become fractions');
+  console.log('  PASS  chart_table, OMR header, mobile CSS and date/class fraction guards');
+
   // 13. Portable Offline HTML inline <script> syntax + pure-DOM appendMathText fraction guards
-  const portableHtml = buildPortableOfflineHtml({
+  const portableHtml = await buildPortableOfflineHtml({
     meta: {
       packId: 'PACK-TEST1',
       createdAt: '2026-12-28T00:00:00.000Z',
@@ -679,10 +708,11 @@ function runClientEngineTests(): void {
     questions: [
       {
         ...makeQuestion('qp1', 'math', 'เศษส่วน'),
-        question: 'น้ำ 5/8 ถัง เติม 2 3/4 และ ½',
+        question: 'โจทย์ลับเฉพาะทดสอบ น้ำ 5/8 ถัง เติม 2 3/4 และ ½ วันที่ 12/05',
         choices: ['1/2', '3/0', '1 1/4', '2'],
       },
     ],
+    offlineCode: 'admin-code-123',
     encryptedAnswerVault: {
       alg: OFFLINE_VAULT_ALG,
       kdf: OFFLINE_VAULT_KDF,
@@ -698,6 +728,34 @@ function runClientEngineTests(): void {
     },
   });
   assert.ok(portableHtml.includes('.frac {'), 'Portable HTML CSS must define .frac styles');
+  assert.ok(!portableHtml.includes('โจทย์ลับเฉพาะทดสอบ'), 'Portable HTML must not contain readable question text');
+  assert.ok(!portableHtml.includes('admin-code-123'), 'Portable HTML must not embed the offline code');
+  assert.ok(portableHtml.includes('viewGate') && portableHtml.includes('unlockPackGate'), 'Portable HTML must gate on offline code before showing questions');
+  assert.ok(portableHtml.includes('@media screen and (max-width: 640px)'), 'Portable HTML mobile CSS must be present');
+  const packMatch = portableHtml.match(/const PACK = (\{.*?\});\nPACK\.questions/s);
+  assert.ok(packMatch, 'Portable HTML must embed encrypted PACK');
+  const embeddedPack = JSON.parse(packMatch![1]) as { encryptedQuestions: Parameters<typeof decryptOfflinePayload>[0]; questions?: unknown };
+  assert.equal(embeddedPack.questions, undefined, 'Embedded PACK must not carry plaintext questions');
+  const decryptedPack = JSON.parse(await decryptOfflinePayload(embeddedPack.encryptedQuestions, 'admin-code-123')) as { questions: Array<{ q: string }> };
+  assert.ok(decryptedPack.questions[0].q.includes('โจทย์ลับเฉพาะทดสอบ'), 'Correct code must decrypt the whole pack');
+  await assert.rejects(
+    () => decryptOfflinePayload(embeddedPack.encryptedQuestions, 'wrong-code-999'),
+    'Wrong code must be rejected'
+  );
+  await assert.rejects(
+    () => buildPortableOfflineHtml({
+      meta: { packId: 'PACK-DEMO', createdAt: '2026-12-28T00:00:00.000Z', preset: 'standard', totalQuestions: 1, pinHint: '', lockedBy: 'ผู้ดูแลทดสอบ' },
+      questions: [{ ...makeQuestion('offline-prac-001', 'math', 'สาธิต'), pool: 'OFFLINE_PRACTICE' } as Question],
+      offlineCode: 'admin-code-123',
+      encryptedAnswerVault: {
+        alg: OFFLINE_VAULT_ALG, kdf: OFFLINE_VAULT_KDF, iterations: 100_000,
+        saltB64: 'AAAAAAAAAAAAAAAAAAAAAA==', ivB64: 'AAAAAAAAAAAAAAAAAAAAAA==',
+        tagB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', ctB64: 'AA==',
+        keyCount: 1, lockedBy: 'ผู้ดูแลทดสอบ', lockedByRole: 'ADMIN', lockedAt: '2026-12-28T00:00:00.000Z',
+      },
+    }),
+    'Demo practice pool must not be exportable as a real pack'
+  );
   const scriptMatches = [...portableHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
   assert.ok(scriptMatches.length >= 1, 'Portable HTML must contain an inline <script> block');
   for (const sm of scriptMatches) {
@@ -1097,4 +1155,4 @@ function runClientEngineTests(): void {
   console.log('  PASS  passed Daily hides stale Daily set; mission moves on; failed Daily still retries');
 }
 
-runClientEngineTests();
+void runClientEngineTests();

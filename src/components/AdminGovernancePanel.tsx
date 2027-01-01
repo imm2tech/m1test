@@ -675,8 +675,8 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({
         <h4 className="text-sm font-extrabold text-slate-900">รหัสเข้าโหมดออฟไลน์ (แอดมินตั้ง)</h4>
         <p className="text-xs text-slate-500">รหัสเดียวใช้ทั้งปลดล็อกเข้าโหมดออฟไลน์ เข้ารหัสชุดข้อสอบ และเปิดเฉลยหลังสอบออฟไลน์ ไม่มี PIN แยก ระบบเก็บเฉพาะ hash บน Turso ไม่เก็บรหัสจริง หากเปลี่ยนรหัส ชุดข้อสอบที่แพ็กด้วยรหัสเก่าจะเปิดด้วยรหัสใหม่ไม่ได้ ต้องแพ็กชุดใหม่ทุกเครื่อง</p>
         <div className="flex flex-wrap gap-2">
-          <input type="password" value={offlineCode} onChange={(e)=>setOfflineCode(e.target.value)} placeholder="รหัสออฟไลน์ใหม่ 6–32 ตัวอักษร" maxLength={32} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" autoComplete="new-password" />
-          <button type="button" disabled={busy||offlineCode.trim().length<6||offlineCode.trim().length>32} onClick={async()=>{setBusy(true);setErrorMsg(null);try{await adminSetOfflineAccessCode(offlineCode);setOfflineCode('');setNotice('ตั้งรหัสออฟไลน์แล้ว');}catch(err){setErrorMsg(err instanceof Error?err.message:'ตั้งรหัสไม่สำเร็จ');}finally{setBusy(false);}}} className="rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">บันทึกรหัสออฟไลน์</button>
+          <input type="password" value={offlineCode} onChange={(e)=>setOfflineCode(e.target.value)} placeholder="รหัสออฟไลน์ใหม่ 6–32 ตัวอักษร" maxLength={32} className="min-h-[40px] w-full flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm sm:w-auto" autoComplete="new-password" />
+          <button type="button" disabled={busy||offlineCode.trim().length<6||offlineCode.trim().length>32} onClick={async()=>{setBusy(true);setErrorMsg(null);try{await adminSetOfflineAccessCode(offlineCode);setOfflineCode('');setNotice('ตั้งรหัสออฟไลน์แล้ว');}catch(err){setErrorMsg(err instanceof Error?err.message:'ตั้งรหัสไม่สำเร็จ');}finally{setBusy(false);}}} className="min-h-[40px] w-full rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 sm:w-auto">บันทึกรหัสออฟไลน์</button>
         </div>
       </div>
       {/* 1. Exam Date + Pretest + Curfew Policy */}

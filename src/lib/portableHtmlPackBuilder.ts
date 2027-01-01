@@ -3,11 +3,14 @@ import { OfflinePackMeta } from './offlinePackStore';
 import {
   EncryptedAnswerVault,
   buildPortableHtmlDecryptorScript,
+  encryptOfflinePayload,
 } from './offlineVaultCrypto';
 
 /**
- * Strictly sanitized portable question — contains ZERO answer keys, explanations, or hints.
- * All answer keys live exclusively inside the AES-256-CTR + HMAC-SHA256 encrypted vault.
+ * Compact portable question. The whole list (stems, choices, topics) is
+ * encrypted with the admin offline code before it is embedded, so the
+ * .html file contains no readable question text at all. Answer keys,
+ * explanations and hints additionally live only inside the encrypted vault.
  */
 interface CompactPortableQuestion {
   id: string;
@@ -29,21 +32,36 @@ function escapeJsonForInlineScript(value: unknown): string {
 }
 
 /**
- * Builds a 100% self-contained single-file HTML Pack & Go exam studio with
- * AES-256 encrypted answer vault + Parent/Teacher PIN unlock gate.
- * Zero plaintext answers exist anywhere inside the generated HTML file.
+ * Builds a 100% self-contained single-file HTML Pack & Go exam studio.
+ * The ENTIRE question pack (stems, choices, topics) plus the answer vault
+ * are AES-256 encrypted with the admin offline code: opening the file shows
+ * only a code gate, and no question or answer text is readable in the file
+ * before the code is entered. The same code is re-asked before grading.
  */
-export function buildPortableOfflineHtml(params: {
+export async function buildPortableOfflineHtml(params: {
   meta: Pick<OfflinePackMeta, 'packId' | 'createdAt' | 'preset' | 'totalQuestions' | 'pinHint' | 'lockedBy'>;
   questions: Question[];
   encryptedAnswerVault: EncryptedAnswerVault;
+  /** Admin offline code that encrypts the whole pack. Never embedded. */
+  offlineCode: string;
   studentName?: string;
-}): string {
+}): Promise<string> {
   if (!params.encryptedAnswerVault || !params.encryptedAnswerVault.ctB64) {
     throw new Error('ไม่สามารถสร้างไฟล์พกพาแบบไม่มีการเข้ารหัสเฉลยได้');
   }
+  const offlineCode = String(params.offlineCode || '').trim();
+  if (offlineCode.length < 6 || offlineCode.length > 32) {
+    throw new Error('กรุณาใส่รหัสออฟไลน์ของแอดมิน 6–32 ตัวอักษรก่อนสร้างไฟล์พกพา เพื่อเข้ารหัสข้อสอบทั้งชุด');
+  }
+  // Demo practice items must never be mixed into a real encrypted pack.
+  const realQuestions = params.questions.filter(
+    (q) => q.pool !== 'OFFLINE_PRACTICE' && !String(q.id).startsWith('offline-prac-')
+  );
+  if (realQuestions.length === 0) {
+    throw new Error('ไม่พบข้อสอบจริงสำหรับสร้างไฟล์พกพา ชุดฝึกสาธิตใช้สร้างไฟล์พกพาไม่ได้');
+  }
 
-  const compact: CompactPortableQuestion[] = params.questions.map((q) => ({
+  const compact: CompactPortableQuestion[] = realQuestions.map((q) => ({
     id: q.id,
     c: q.code,
     s: q.subject,
@@ -58,14 +76,18 @@ export function buildPortableOfflineHtml(params: {
     subjectLabels[k] = v.nameTh;
   }
 
+  const encryptedQuestions = await encryptOfflinePayload(
+    JSON.stringify({ questions: compact, subjectLabels }),
+    offlineCode
+  );
   const embeddedData = escapeJsonForInlineScript({
     packId: params.meta.packId,
     createdAt: params.meta.createdAt,
+    totalQuestions: compact.length,
     studentName: params.studentName || 'นักเรียน Pack & Go',
     pinHint: params.encryptedAnswerVault.pinHint || params.meta.pinHint || '',
     lockedBy: params.encryptedAnswerVault.lockedBy || params.meta.lockedBy || 'ผู้ดูแลระบบ',
-    subjectLabels,
-    questions: compact,
+    encryptedQuestions,
     vault: params.encryptedAnswerVault,
   });
 
@@ -196,6 +218,16 @@ export function buildPortableOfflineHtml(params: {
   table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
   th, td { border-bottom: 1px solid var(--border); padding: 10px 8px; text-align: left; vertical-align: top; }
   th { background: #F8FAFC; font-weight: 700; }
+  .table-scroll { overflow-x: auto; }
+  @media screen and (max-width: 640px) {
+    .wrap { padding: 10px; }
+    .card { padding: 14px; }
+    .topbar { padding: 14px; }
+    .grid { grid-template-columns: 1fr; }
+    .pin-panel { padding: 16px; }
+    .btn { width: 100%; }
+    .row .btn { flex: 1 1 auto; }
+  }
 </style>
 </head>
 <body>
@@ -204,7 +236,7 @@ export function buildPortableOfflineHtml(params: {
     <div>
       <h1>SMART M.1 EXAM MASTER — Encrypted Offline Pack &amp; Go</h1>
       <p id="packSubtitle">พร้อมใช้งาน 100% แบบไม่ต้องใช้อินเทอร์เน็ต</p>
-      <div class="lock-tag">🔒 เข้ารหัสเฉลย AES-256 · ล็อกการตรวจผลด้วยรหัสออฟไลน์ของแอดมิน (รหัสเดียวกัน)</div>
+      <div class="lock-tag">🔒 เข้ารหัสข้อสอบทั้งชุด AES-256 · ต้องใส่รหัสออฟไลน์ของแอดมินก่อนเริ่มทำ</div>
     </div>
     <div class="row">
       <button class="btn" id="btnHome" onclick="showHome()">หน้าหลักชุดข้อสอบ</button>
@@ -212,10 +244,26 @@ export function buildPortableOfflineHtml(params: {
     </div>
   </div>
 
+  <!-- OFFLINE CODE GATE: whole pack stays encrypted until code is entered -->
+  <section id="viewGate" class="card">
+    <div class="pin-panel">
+      <h2 style="margin:0 0 6px;font-size:20px;color:var(--brand);">🔒 ชุดข้อสอบออฟไลน์แบบเข้ารหัสทั้งชุด</h2>
+      <p class="muted" id="gateSummary" style="margin:0 0 14px;"></p>
+      <p id="gateHintLine" class="hide" style="margin:0 0 14px;padding:10px 12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:13px;"></p>
+      <label for="gateInput">รหัสออฟไลน์ของแอดมิน</label>
+      <input type="password" id="gateInput" autocomplete="off" placeholder="กรอกรหัสที่แอดมินตั้งไว้เพื่อเปิดชุดข้อสอบ..." onkeydown="if(event.key==='Enter') unlockPackGate()" />
+      <div id="gateError" class="err-box hide"></div>
+      <div class="row" style="margin-top:16px;">
+        <button class="btn btn-primary" id="btnGateUnlock" onclick="unlockPackGate()">ปลดล็อกและเริ่มใช้งานออฟไลน์</button>
+      </div>
+      <p class="muted" style="margin:12px 0 0;font-size:12px;">โจทย์และเฉลยทั้งหมดถูกเข้ารหัสไว้ในไฟล์นี้ จะถอดรหัสในหน่วยความจำชั่วคราวหลังใส่รหัสเท่านั้น และไม่บันทึกรหัสลงในเครื่อง</p>
+    </div>
+  </section>
+
   <!-- HOME / CONFIG -->
-  <section id="viewHome" class="card">
+  <section id="viewHome" class="card hide">
     <div class="shield-box">
-      <b>ระบบป้องกันการแอบดูเฉลยเปิดใช้งานอยู่:</b> เฉลยและคำอธิบายทั้งหมดถูกเข้ารหัสด้วยมาตรฐาน AES-256 ไม่สามารถเปิดดูจากโค้ดหรือเบราว์เซอร์ได้ นักเรียนสามารถทำข้อสอบออฟไลน์ได้ทันที และเมื่อส่งข้อสอบแล้วให้ <b>ผู้ปกครองหรือครูกรอกรหัสออฟไลน์ของแอดมิน</b> เพื่อตรวจคะแนนและดูเฉลยละเอียดได้ทันทีโดยไม่ต้องต่อเน็ต
+      <b>ข้อสอบทั้งชุดถูกเข้ารหัสไว้:</b> โจทย์ ตัวเลือก คำใบ้ คำอธิบาย และเฉลยทั้งหมดถูกเข้ารหัสด้วยมาตรฐาน AES-256 เปิดดูจากโค้ดหรือเบราว์เซอร์ไม่ได้ ต้องใส่รหัสออฟไลน์ของแอดมินก่อนเริ่มทำ และเมื่อส่งข้อสอบแล้วให้ <b>ผู้ปกครองหรือครูกรอกรหัสเดียวกัน</b> อีกครั้งเพื่อตรวจคะแนนและดูเฉลยละเอียดโดยไม่ต้องต่อเน็ต
     </div>
 
     <h2 style="margin:0 0 12px;font-size:18px;">ตั้งค่าชุดข้อสอบออฟไลน์</h2>
@@ -348,6 +396,9 @@ export function buildPortableOfflineHtml(params: {
 
 <script>
 const PACK = ${embeddedData};
+PACK.questions = [];
+PACK.subjectLabels = {};
+let packUnlocked = false;
 ${decryptorScript}
 const STORE_HIST_KEY = 'smart_m1_portable_hist_' + PACK.packId;
 const STORE_WRONG_KEY = 'smart_m1_portable_wrong_' + PACK.packId;
@@ -369,6 +420,56 @@ function saveJson(key, val) {
 function fmtSec(sec) {
   const m = Math.floor(sec / 60), s = sec % 60;
   return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+
+function initGate() {
+  document.getElementById('packSubtitle').textContent =
+    'รหัสชุด ' + PACK.packId + ' · บรรจุ ' + PACK.totalQuestions.toLocaleString() + ' ข้อ (เข้ารหัสทั้งชุด) · เข้ารหัสโดย ' + PACK.lockedBy;
+  document.getElementById('gateSummary').textContent =
+    'ไฟล์นี้บรรจุข้อสอบ ' + PACK.totalQuestions.toLocaleString() + ' ข้อแบบเข้ารหัสทั้งชุด กรุณาใส่รหัสออฟไลน์ของแอดมินก่อนเริ่มทำข้อสอบ';
+  const hintEl = document.getElementById('gateHintLine');
+  if (PACK.pinHint) {
+    hintEl.textContent = 'คำช่วยจำรหัสจากผู้ดูแลระบบ: ' + PACK.pinHint;
+    hintEl.classList.remove('hide');
+  }
+  initScratchpad();
+  setTimeout(() => document.getElementById('gateInput').focus(), 80);
+}
+
+async function unlockPackGate() {
+  const errEl = document.getElementById('gateError');
+  const btn = document.getElementById('btnGateUnlock');
+  const now = Date.now();
+  if (now < pinCooldownUntil) {
+    errEl.textContent = 'กรอกรหัสผิดหลายครั้ง กรุณารอ ' + Math.ceil((pinCooldownUntil - now) / 1000) + ' วินาทีแล้วลองใหม่อีกครั้ง';
+    errEl.classList.remove('hide');
+    return;
+  }
+  const code = document.getElementById('gateInput').value;
+  errEl.classList.add('hide');
+  btn.disabled = true;
+  btn.textContent = 'กำลังตรวจสอบรหัสและถอดรหัสชุดข้อสอบ...';
+  try {
+    const payload = await decryptVaultOffline(PACK.encryptedQuestions, code);
+    if (!payload || !Array.isArray(payload.questions) || payload.questions.length === 0) {
+      throw new Error('ชุดข้อสอบเข้ารหัสไม่สมบูรณ์ กรุณาสร้างไฟล์ใหม่');
+    }
+    PACK.questions = payload.questions;
+    PACK.subjectLabels = payload.subjectLabels || {};
+    packUnlocked = true;
+    wrongPinStreak = 0;
+    document.getElementById('gateInput').value = '';
+    init();
+    switchView('viewHome');
+  } catch (err) {
+    wrongPinStreak += 1;
+    if (wrongPinStreak >= 3) pinCooldownUntil = Date.now() + Math.min(15000, wrongPinStreak * 2000);
+    errEl.textContent = (err && err.message) ? err.message : 'รหัสออฟไลน์ไม่ถูกต้อง';
+    errEl.classList.remove('hide');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'ปลดล็อกและเริ่มใช้งานออฟไลน์';
+  }
 }
 
 function init() {
@@ -419,12 +520,13 @@ function refreshBadges() {
 }
 
 function switchView(id) {
-  ['viewHome', 'viewRunner', 'viewPinGate', 'viewResult', 'viewHistory'].forEach(v => {
+  ['viewGate', 'viewHome', 'viewRunner', 'viewPinGate', 'viewResult', 'viewHistory'].forEach(v => {
     document.getElementById(v).classList.toggle('hide', v !== id);
   });
 }
 
 function showHome() {
+  if (!packUnlocked) { switchView('viewGate'); return; }
   stopTimer();
   document.getElementById('resReviewList').innerHTML = '';
   refreshBadges();
@@ -496,7 +598,7 @@ function appendMathText(target, rawText) {
   let m;
   while ((m = re.exec(text)) !== null) {
     const full = m[0], whole = m[1], num = m[2] || m[4], den = m[3] || m[5];
-    const before = text.slice(Math.max(0, m.index - 14), m.index);
+    const before = text.slice(Math.max(0, m.index - 18), m.index);
     if (skipPrefix.test(before)) continue;
     if (whole && Number(num) >= Number(den)) continue;
     if (Number(den) === 0) continue;
@@ -678,6 +780,7 @@ function gradeAndShowResults(answerMap) {
 }
 
 function showHistory() {
+  if (!packUnlocked) { switchView('viewGate'); return; }
   stopTimer();
   const hist = loadJson(STORE_HIST_KEY, []);
   const wrap = document.getElementById('histTableWrap');
@@ -724,7 +827,10 @@ function showHistory() {
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
-    wrap.appendChild(table);
+    const scroll = document.createElement('div');
+    scroll.className = 'table-scroll';
+    scroll.appendChild(table);
+    wrap.appendChild(scroll);
   }
   switchView('viewHistory');
 }
@@ -765,7 +871,7 @@ function initScratchpad() {
   cv.addEventListener('touchstart', start, { passive: false }); cv.addEventListener('touchmove', move, { passive: false }); cv.addEventListener('touchend', end);
 }
 
-init();
+initGate();
 </script>
 </body>
 </html>`;
