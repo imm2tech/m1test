@@ -12,10 +12,15 @@ import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
+  areQuestionStemsNearDuplicates,
+  getAutomaticQuestionDecisions,
   getProtectedQuestionsByIds,
   getStudentQuestionExposureMap,
+  isQuestionAllowedForUsage,
   recordStudentSeenQuestions,
+  shuffleChoicesForDelivery,
 } from './secureQuestionStore.ts';
+import { sanitizeHint } from './questionBank/hintOverrides.ts';
 import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
 import type { GradeLevel, IllustrationType, SubjectKey } from '../src/types/exam.ts';
 import {
@@ -629,6 +634,7 @@ interface DrawSessionRecord {
   kind: DrawSessionKind;
   targetId: string;
   questionIds: string[];
+  choiceOrders: Record<string, [number, number, number, number]>;
   answers: Record<string, DrawSessionAnswerEntry>;
   lifelineUsedQuestionId: string | null;
   savedAt: string | null;
@@ -654,6 +660,7 @@ export function createLearningSuiteRouter(
       kind TEXT NOT NULL,
       target_id TEXT NOT NULL,
       question_ids_json TEXT NOT NULL,
+      choice_orders_json TEXT,
       answers_json TEXT NOT NULL DEFAULT '{}',
       lifeline_used_question_id TEXT,
       saved_at TEXT,
@@ -671,22 +678,70 @@ export function createLearningSuiteRouter(
     );
   `);
 
+  try {
+    const drawCols = db.prepare('PRAGMA table_info(learning_suite_draw_sessions)').all() as Array<{ name: string }>;
+    if (!drawCols.some((c) => c.name === 'choice_orders_json')) {
+      db.exec('ALTER TABLE learning_suite_draw_sessions ADD COLUMN choice_orders_json TEXT');
+    }
+  } catch {
+    // Fresh table creation above includes the column on new databases.
+  }
+
   const createDrawSession = (
     userId: string,
     kind: DrawSessionKind,
     targetId: string,
     questionIds: string[]
-  ): { drawSessionId: string; drawSessionExpiresAt: string } => {
+  ): {
+    drawSessionId: string;
+    drawSessionExpiresAt: string;
+    choiceOrders: Record<string, [number, number, number, number]>;
+  } => {
     const id = `ds_${crypto.randomUUID()}`;
     const nowMs = Date.now();
     const createdAt = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + DRAW_SESSION_TTL_MS).toISOString();
+    const bank = getProtectedQuestionsByIds(db, questionIds);
+    const choiceOrders: Record<string, [number, number, number, number]> = {};
+    for (const qid of questionIds) {
+      const q = bank.get(qid);
+      choiceOrders[qid] = q
+        ? shuffleChoicesForDelivery(q.choices, q.correctIndex).choiceOrder
+        : [0, 1, 2, 3];
+    }
     db.prepare(
       `INSERT INTO learning_suite_draw_sessions
-        (id, user_id, kind, target_id, question_ids_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, '{}', NULL, NULL, ?, ?)`
-    ).run(id, userId, kind, targetId, JSON.stringify(questionIds), createdAt, expiresAt);
-    return { drawSessionId: id, drawSessionExpiresAt: expiresAt };
+        (id, user_id, kind, target_id, question_ids_json, choice_orders_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, '{}', NULL, NULL, ?, ?)`
+    ).run(
+      id,
+      userId,
+      kind,
+      targetId,
+      JSON.stringify(questionIds),
+      JSON.stringify(choiceOrders),
+      createdAt,
+      expiresAt
+    );
+    return { drawSessionId: id, drawSessionExpiresAt: expiresAt, choiceOrders };
+  };
+
+  const displayedChoices = (
+    questionId: string,
+    choices: string[],
+    choiceOrders: Record<string, [number, number, number, number]>
+  ): string[] => {
+    const order = choiceOrders[questionId] ?? [0, 1, 2, 3];
+    return order.map((i) => choices[i] ?? '');
+  };
+  const displayedCorrectIndex = (
+    session: DrawSessionRecord,
+    questionId: string,
+    originalCorrectIndex: number
+  ): number => {
+    const order = session.choiceOrders[questionId] ?? [0, 1, 2, 3];
+    const idx = order.indexOf(originalCorrectIndex);
+    return idx >= 0 ? idx : originalCorrectIndex;
   };
 
   const loadDrawSession = (
@@ -698,7 +753,7 @@ export function createLearningSuiteRouter(
     if (!drawSessionId || !VALID_ID_REGEX.test(drawSessionId)) return null;
     const row = db
       .prepare(
-        `SELECT id, user_id, kind, target_id, question_ids_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at
+        `SELECT id, user_id, kind, target_id, question_ids_json, choice_orders_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at
          FROM learning_suite_draw_sessions
          WHERE id = ? AND user_id = ?`
       )
@@ -709,6 +764,7 @@ export function createLearningSuiteRouter(
           kind: DrawSessionKind;
           target_id: string;
           question_ids_json: string;
+          choice_orders_json: string | null;
           answers_json: string;
           lifeline_used_question_id: string | null;
           saved_at: string | null;
@@ -721,6 +777,7 @@ export function createLearningSuiteRouter(
     if (expectedKind && row.kind !== expectedKind) return null;
     if (expectedTargetId !== undefined && row.target_id !== expectedTargetId) return null;
     let questionIds: string[] = [];
+    let choiceOrders: Record<string, [number, number, number, number]> = {};
     let answers: Record<string, DrawSessionAnswerEntry> = {};
     try {
       const parsedIds = JSON.parse(row.question_ids_json);
@@ -729,6 +786,23 @@ export function createLearningSuiteRouter(
       }
     } catch {
       questionIds = [];
+    }
+    try {
+      const parsedOrders = JSON.parse(row.choice_orders_json || '{}');
+      if (parsedOrders && typeof parsedOrders === 'object' && !Array.isArray(parsedOrders)) {
+        for (const [qid, raw] of Object.entries(parsedOrders as Record<string, unknown>)) {
+          if (
+            Array.isArray(raw) &&
+            raw.length === 4 &&
+            raw.every((n) => Number.isInteger(n) && n >= 0 && n <= 3) &&
+            new Set(raw).size === 4
+          ) {
+            choiceOrders[qid] = raw as [number, number, number, number];
+          }
+        }
+      }
+    } catch {
+      choiceOrders = {};
     }
     try {
       const parsedAns = JSON.parse(row.answers_json);
@@ -744,6 +818,7 @@ export function createLearningSuiteRouter(
       kind: row.kind,
       targetId: row.target_id,
       questionIds,
+      choiceOrders,
       answers,
       lifelineUsedQuestionId: row.lifeline_used_question_id ?? null,
       savedAt: row.saved_at ?? null,
@@ -1534,7 +1609,7 @@ export function createLearningSuiteRouter(
     illustration_data_json: string | null;
   };
 
-  const pickUnseenFirst = <T extends { id: string }>(
+  const pickUnseenFirst = <T extends { id: string; question_text?: string }>(
     candidates: T[],
     exposureMap: ReturnType<typeof getStudentQuestionExposureMap>,
     limit: number
@@ -1549,10 +1624,22 @@ export function createLearningSuiteRouter(
         return (ea?.lastSeenOrder ?? 0) - (eb?.lastSeenOrder ?? 0);
       }
     );
-    return {
-      picked: [...unseen, ...seenSorted].slice(0, limit),
-      unseenCount: unseen.length,
-    };
+    const picked: T[] = [];
+    for (const candidate of [...unseen, ...seenSorted]) {
+      if (picked.length >= limit) break;
+      if (
+        candidate.question_text &&
+        picked.some(
+          (kept) =>
+            kept.question_text &&
+            areQuestionStemsNearDuplicates(kept.question_text, candidate.question_text!)
+        )
+      ) {
+        continue;
+      }
+      picked.push(candidate);
+    }
+    return { picked, unseenCount: unseen.length };
   };
 
   router.post(
@@ -1592,7 +1679,9 @@ export function createLearningSuiteRouter(
         )
         .all(spec.subject, ...allowedGrades) as Array<RawProtectedRow & { grade_level: string }>;
 
+      const decisions = getAutomaticQuestionDecisions(db);
       const validRows = rows.filter((r) => {
+        if (!decisions.get(r.id)?.practiceEligible) return false;
         if (!r.question_text || !r.choices_json) return false;
         if (typeof r.correct_index !== 'number' || r.correct_index < 0 || r.correct_index > 3) return false;
         try {
@@ -1618,7 +1707,7 @@ export function createLearningSuiteRouter(
       // Record globally so subsequent draws & exams rotate fresh unseen questions
       const pickedIds = picked.map((r) => r.id);
       recordStudentSeenQuestions(db, user.id, pickedIds);
-      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
+      const { drawSessionId, drawSessionExpiresAt, choiceOrders } = createDrawSession(
         user.id,
         'extra_lab',
         stageId,
@@ -1653,8 +1742,8 @@ export function createLearningSuiteRouter(
           subtopic: r.subtopic || '',
           difficulty: r.difficulty || 'NORMAL',
           question: r.question_text,
-          choices,
-          hint: r.hint || '',
+          choices: displayedChoices(r.id, choices, choiceOrders),
+          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index]),
           illustration_type: enriched.illustration_type || 'none',
           illustration_data: enriched.illustration_data || undefined,
         };
@@ -1716,7 +1805,9 @@ export function createLearningSuiteRouter(
         )
         .all(...subjectList) as Array<RawProtectedRow & { source_tag: string | null }>;
 
+      const decisions = getAutomaticQuestionDecisions(db);
       const validRows = allRows.filter((r) => {
+        if (!decisions.get(r.id)?.examEligible) return false;
         if (!r.question_text || !r.choices_json) return false;
         if (typeof r.correct_index !== 'number' || r.correct_index < 0 || r.correct_index > 3) return false;
         try {
@@ -1775,7 +1866,7 @@ export function createLearningSuiteRouter(
 
       const selectedIds = selectedRows.map((r) => r.id);
       recordStudentSeenQuestions(db, user.id, selectedIds);
-      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
+      const { drawSessionId, drawSessionExpiresAt, choiceOrders } = createDrawSession(
         user.id,
         'sprint30',
         String(spec.day),
@@ -1810,8 +1901,8 @@ export function createLearningSuiteRouter(
           subtopic: r.subtopic || '',
           difficulty: r.difficulty || 'NORMAL',
           question: r.question_text,
-          choices,
-          hint: r.hint || '',
+          choices: displayedChoices(r.id, choices, choiceOrders),
+          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index]),
           illustration_type: enriched.illustration_type || 'none',
           illustration_data: enriched.illustration_data || undefined,
           sourceTag: isOnetRow(r) ? 'O-NET ป.6' : 'สอบเข้า ม.1',
@@ -1957,13 +2048,13 @@ export function createLearningSuiteRouter(
           questionId,
           selectedIndex: existing.selectedIndex,
           isCorrect: existing.isCorrect,
-          correctIndex: q.correctIndex,
+          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
           explanation: q.explanation || '',
           alreadyAnswered: true,
         });
       }
 
-      const isCorrect = selectedIndex === q.correctIndex;
+      const isCorrect = selectedIndex === displayedCorrectIndex(session, questionId, q.correctIndex);
       const nowIso = new Date().toISOString();
       session.answers[questionId] = {
         selectedIndex,
@@ -1983,7 +2074,7 @@ export function createLearningSuiteRouter(
         questionId,
         selectedIndex,
         isCorrect,
-        correctIndex: q.correctIndex,
+        correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
         explanation: q.explanation || '',
       });
     }
@@ -2016,7 +2107,11 @@ export function createLearningSuiteRouter(
       if (!q || !q.active) {
         return res.status(404).json({ error: 'ไม่พบข้อสอบนี้ในคลัง' });
       }
-      const wrongIndices = secureShuffle([0, 1, 2, 3].filter((idx) => idx !== q.correctIndex))
+      const wrongIndices = secureShuffle(
+        [0, 1, 2, 3].filter(
+          (idx) => idx !== displayedCorrectIndex(session, questionId, q.correctIndex)
+        )
+      )
         .slice(0, 2)
         .sort((a, b) => a - b);
       db.prepare(
@@ -2077,6 +2172,7 @@ export function createLearningSuiteRouter(
       const items = qRows
         .filter(
           (q) =>
+            isQuestionAllowedForUsage(db, q, 'practice') &&
             q.active &&
             q.question &&
             Array.isArray(q.choices) &&
@@ -2094,15 +2190,17 @@ export function createLearningSuiteRouter(
             q.subject === 'social'
               ? q.subject
               : 'math';
+          const shuffled = shuffleChoicesForDelivery(q.choices, q.correctIndex);
           return {
             questionId: q.id,
             subject: subj,
             topic: q.topic || 'ทบทวนข้อที่เคยผิด',
             questionText: q.question,
-            choices: [q.choices[0], q.choices[1], q.choices[2], q.choices[3]],
-            correctIndex: q.correctIndex,
+            choices: shuffled.choices,
+            correctIndex: shuffled.correctIndex,
             hints: [
-              q.hint || 'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
+              sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex]) ||
+                'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
               q.explanation ? `แนวคิดหลัก: ${q.explanation.slice(0, 120)}` : 'ค่อยๆ แทนค่าตรวจคำตอบทีละขั้น',
             ],
             explanationTh: q.explanation || 'ทบทวนวิธีคิดจากคำตอบที่ถูกต้อง',
@@ -2188,8 +2286,15 @@ export function createLearningSuiteRouter(
           sql += ' AND (topic LIKE ? OR subtopic LIKE ? OR question_text LIKE ?)';
           params.push(like, like, like);
         }
+        const decisions = getAutomaticQuestionDecisions(db);
         const candidates = (db.prepare(sql).all(...params) as RawProtectedRow[]).filter((q) => {
+          if (!decisions.get(q.id)?.practiceEligible) return false;
           if (seenInBatch.has(q.id) || !q.question_text || !q.choices_json) return false;
+          if (
+            picked.some((kept) => areQuestionStemsNearDuplicates(kept.questionText, q.question_text))
+          ) {
+            return false;
+          }
           if (typeof q.correct_index !== 'number' || q.correct_index < 0 || q.correct_index > 3) return false;
           try {
             const c = JSON.parse(q.choices_json);
@@ -2254,12 +2359,15 @@ export function createLearningSuiteRouter(
 
       const pickedIds = picked.map((q) => q.id);
       recordStudentSeenQuestions(db, user.id, pickedIds);
-      const { drawSessionId, drawSessionExpiresAt } = createDrawSession(
+      const { drawSessionId, drawSessionExpiresAt, choiceOrders } = createDrawSession(
         user.id,
         'assignment',
         assignmentId,
         pickedIds
       );
+      for (const item of picked) {
+        item.choices = displayedChoices(item.id, item.choices, choiceOrders);
+      }
       return res.json({
         ok: true,
         drawSessionId,
@@ -2333,7 +2441,7 @@ export function createLearningSuiteRouter(
 
       const maxAttempts = assignment.maxAttemptsPerQuestion;
       const existing = session.answers[questionId];
-      const isCorrect = selectedIndex === q.correctIndex;
+      const isCorrect = selectedIndex === displayedCorrectIndex(session, questionId, q.correctIndex);
 
       if (existing?.locked) {
         return res.json({
@@ -2345,7 +2453,7 @@ export function createLearningSuiteRouter(
           maxAttempts,
           attemptsRemaining: 0,
           canRetry: false,
-          correctIndex: q.correctIndex,
+          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
           explanation: q.explanation || '',
           alreadyAnswered: true,
         });
@@ -2385,7 +2493,7 @@ export function createLearningSuiteRouter(
           maxAttempts,
           attemptsRemaining: 0,
           canRetry: false,
-          correctIndex: q.correctIndex,
+          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
           explanation: q.explanation || '',
         });
       }
@@ -2407,7 +2515,7 @@ export function createLearningSuiteRouter(
         maxAttempts,
         attemptsRemaining: maxAttempts - nextAttempt,
         canRetry: true,
-        hint: q.hint || '',
+        hint: sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex]),
       });
     }
   );
@@ -2481,7 +2589,10 @@ export function createLearningSuiteRouter(
         totalQuestions += 1;
         const lockedEntry = session.answers[qid]?.locked ? session.answers[qid] : null;
         const effectiveSel = lockedEntry ? lockedEntry.selectedIndex : answerByQuestion.get(qid);
-        if (effectiveSel !== undefined && effectiveSel === q.correctIndex) {
+        if (
+          effectiveSel !== undefined &&
+          effectiveSel === displayedCorrectIndex(session, qid, q.correctIndex)
+        ) {
           score += 1;
         } else {
           missedQuestionIds.push(qid);

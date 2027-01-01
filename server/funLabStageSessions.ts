@@ -14,9 +14,13 @@ import type {
 } from '../src/lib/funLabQuestionExpander.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
+  areQuestionStemsNearDuplicates,
+  getAutomaticQuestionDecisions,
   getStudentQuestionExposureMap,
   recordStudentSeenQuestions,
+  shuffleChoicesForDelivery,
 } from './secureQuestionStore.ts';
+import { sanitizeHint } from './questionBank/hintOverrides.ts';
 
 /**
  * Server-issued Fun Lab stage sets (math / science / english foundation).
@@ -153,7 +157,7 @@ function p4ChoicesPlausible(choices: string[], correctIndex: number): boolean {
 
 function bankHints(row: BankRow, subject: FunLabStageSubject): [string, string, string] {
   const topic = (row.topic || '').trim();
-  const bankHint = (row.hint || '').trim();
+  const bankHint = sanitizeHint(row.id, row.hint || '', (JSON.parse(row.choices_json) as string[])[row.correct_index] || '').trim();
   const approach =
     subject === 'math'
       ? 'อ่านโจทย์แล้วขีดเส้นใต้ตัวเลขสำคัญกับสิ่งที่โจทย์ถามก่อนเลือกวิธีคิด'
@@ -204,7 +208,9 @@ function pickBankQuestions(
     return grade === 'P6' || grade === 'P5';
   };
 
+  const decisions = getAutomaticQuestionDecisions(db);
   const valid = rows.filter((r) => {
+    if (!decisions.get(r.id)?.practiceEligible) return false;
     if (!gradeOk(r)) return false;
     if (!r.question_text || params.usedPrompts.has(r.question_text.trim())) return false;
     if (typeof r.correct_index !== 'number' || r.correct_index < 0 || r.correct_index > 3) return false;
@@ -244,6 +250,7 @@ function pickBankQuestions(
     for (const row of [...unseen, ...seen]) {
       if (picked.length >= params.needed) break;
       if (pickedIds.has(row.id)) continue;
+      if (picked.some((kept) => areQuestionStemsNearDuplicates(kept.question_text, row.question_text))) continue;
       pickedIds.add(row.id);
       picked.push(row);
     }
@@ -344,6 +351,12 @@ export function createFunLabStageSession(
     if (usedPrompts.has(item.promptTh.trim())) continue;
     usedPrompts.add(item.promptTh.trim());
     items.push({ ...item, source: 'generated' });
+  }
+
+  for (const item of items) {
+    const shuffled = shuffleChoicesForDelivery(item.choices, item.correctIndex);
+    item.choices = [...shuffled.choices];
+    item.correctIndex = shuffled.correctIndex;
   }
 
   const now = new Date();

@@ -520,6 +520,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       subject_filter TEXT NOT NULL DEFAULT 'all',
       grade_level TEXT NOT NULL DEFAULT 'P6',
       question_ids_json TEXT NOT NULL DEFAULT '[]',
+      choice_orders_json TEXT,
       current_index INTEGER NOT NULL DEFAULT 0,
       question_sent_at_ms INTEGER NOT NULL DEFAULT 0,
       answers_json TEXT NOT NULL DEFAULT '[]',
@@ -698,6 +699,12 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   }
   if (!colNames.has('curfew_paused_at')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN curfew_paused_at TEXT;');
+  }
+  const gameSessionCols = db
+    .prepare('PRAGMA table_info(server_game_sessions)')
+    .all() as Array<{ name: string }>;
+  if (!gameSessionCols.some((c) => c.name === 'choice_orders_json')) {
+    db.exec('ALTER TABLE server_game_sessions ADD COLUMN choice_orders_json TEXT;');
   }
 
   // Idempotent non-destructive migration: older databases created secure_exam_sessions

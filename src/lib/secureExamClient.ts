@@ -63,6 +63,12 @@ export interface PaginatedQuestionsResponse {
   includesAnswerKeys?: boolean;
 }
 
+export type AutomaticQuestionDecision =
+  | 'QUARANTINE'
+  | 'PRACTICE_ONLY'
+  | 'EXAM_ELIGIBLE_CONSENSUS'
+  | 'EXAM_ELIGIBLE_DETERMINISTIC';
+
 export interface AcademicQcFlaggedItem {
   questionId: string;
   code: string;
@@ -84,6 +90,16 @@ export interface AcademicQcFlaggedItem {
   issueCategories: string[];
   flags: string[];
   validatorEvidence: string;
+  automaticDecision: AutomaticQuestionDecision;
+  examEligible: boolean;
+  practiceEligible: boolean;
+  evidenceScore: number;
+  evidence: string[];
+  automaticReasonTh: string;
+  seenCount?: number;
+  answeredCount?: number;
+  wrongCount?: number;
+  wrongRate?: number;
 }
 
 export interface AcademicQcSummaryReport {
@@ -101,6 +117,12 @@ export interface AcademicQcSummaryReport {
   invalidDifficulties: number;
   approvedForExamCount: number;
   blockedFromExamCount: number;
+  automaticDecisionCounts: Record<AutomaticQuestionDecision, number>;
+  practiceOnlyCount: number;
+  consensusExamEligibleCount: number;
+  deterministicExamEligibleCount: number;
+  notTeacherReviewedCount: number;
+  automaticQueue: AcademicQcFlaggedItem[];
   byStatus: Record<AcademicQcStatus, number>;
   bySubject: Record<
     SubjectKey,
@@ -342,7 +364,7 @@ export async function bulkImportAdminQuestions(payload: {
   questions: BulkImportQuestionPayload[];
   sourceTag?: string;
   defaultGradeLevel?: GradeLevel;
-  defaultQcStatus?: 'REVIEW_REQUIRED' | 'APPROVED' | 'DRAFT';
+  defaultQcStatus?: 'REVIEW_REQUIRED' | 'DRAFT';
 }): Promise<{
   ok: boolean;
   importedCount: number;

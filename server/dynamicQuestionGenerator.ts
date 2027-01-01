@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Difficulty, GradeLevel, ProtectedQuestion, SubjectKey } from '../src/types/exam.ts';
 import { upgradeCustomExplanation } from './customExplanationUpgrade.ts';
+import {
+  runAcademicQualityControlAudit,
+  validateSemanticTemplateCompatibility,
+} from './academicQcValidator.ts';
 
 interface GeneratedDraft {
   subject: SubjectKey;
@@ -1419,7 +1423,9 @@ export function generateAndPersistFreshQuestions(
   const existingRows = db
     .prepare(`SELECT question_text FROM protected_questions WHERE subject IN (${placeholders})`)
     .all(...safeSubjects) as Array<{ question_text: string }>;
-  const existingStems = new Set<string>(existingRows.map((r) => r.question_text.trim().toLowerCase()));
+  const normalizeStem = (text: string) =>
+    text.normalize('NFKC').toLowerCase().replace(/[\s\u200b]+/g, '').replace(/[?？!！。.,;；:：'"“”‘’()（）[\]{}]/g, '');
+  const existingStems = new Set<string>(existingRows.map((r) => normalizeStem(r.question_text)));
 
   const insertStmt = db.prepare(`
     INSERT INTO protected_questions (
@@ -1427,7 +1433,7 @@ export function generateAndPersistFreshQuestions(
       question_text, choices_json, correct_index, accepted_answers_json, explanation, hint,
       recommended_seconds, active, illustration_type, illustration_data_json,
       explanation_illustration_data_json, qc_status, qc_notes_json, source_tag, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SECURE_EXAM', 'mcq', ?, ?, ?, NULL, ?, ?, ?, 1, 'none', NULL, NULL, 'AUTO_VALIDATED', '[]', ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SECURE_EXAM', 'mcq', ?, ?, ?, NULL, ?, ?, ?, ?, 'none', NULL, NULL, ?, ?, ?, ?, ?)
   `);
 
   const created: ProtectedQuestion[] = [];
@@ -1437,14 +1443,14 @@ export function generateAndPersistFreshQuestions(
   let attempts = 0;
 
   while (created.length < targetCount && attempts < maxAttempts) {
-    const subj = safeSubjects[created.length % safeSubjects.length];
+    const subj = safeSubjects[attempts % safeSubjects.length];
     const diff = safeDiffs[attempts % safeDiffs.length];
     attempts += 1;
 
     const draft = generateDraftForSubject(subj, params.gradeLevel, diff);
     if (!draft) continue;
 
-    const normStem = draft.question.trim().toLowerCase();
+    const normStem = normalizeStem(draft.question);
     if (existingStems.has(normStem)) continue;
     existingStems.add(normStem);
 
@@ -1466,6 +1472,36 @@ export function generateAndPersistFreshQuestions(
     const id = `q-dyn-${subj}-${params.gradeLevel.toLowerCase()}-${Date.now().toString(36)}-${randHex.toLowerCase()}`;
     const code = `DYN-${subjCode}-${params.gradeLevel}-${randHex}`;
 
+    const candidate: ProtectedQuestion = {
+      id,
+      code,
+      subject: draft.subject,
+      topic: draft.topic,
+      subtopic: draft.subtopic,
+      difficulty: draft.difficulty,
+      gradeLevel: draft.gradeLevel,
+      questionType: 'mcq',
+      question: draft.question,
+      choices: draft.choices,
+      correctIndex: draft.correctIndex,
+      explanation: detailedExplanation,
+      hint: draft.hint,
+      recommendedSeconds: draft.recommendedSeconds,
+      active: true,
+      illustration_type: 'none',
+      qcStatus: 'REVIEW_REQUIRED',
+      sourceTag: tag,
+    };
+    const compat = validateSemanticTemplateCompatibility(candidate);
+    const audit = runAcademicQualityControlAudit([candidate]).results[0];
+    const quarantined = !compat.compatible || audit?.automaticDecision === 'QUARANTINE';
+    const derivedStatus = quarantined ? 'REJECTED' : audit?.status ?? 'REVIEW_REQUIRED';
+    const derivedActive = quarantined ? 0 : 1;
+    const qcNotes = [
+      ...(audit ? [audit.automaticReasonTh, audit.validatorEvidence, ...audit.flags] : []),
+      ...compat.flags,
+    ];
+
     try {
       insertStmt.run(
         id,
@@ -1481,31 +1517,25 @@ export function generateAndPersistFreshQuestions(
         detailedExplanation,
         draft.hint,
         draft.recommendedSeconds,
+        derivedActive,
+        derivedStatus,
+        JSON.stringify(qcNotes.slice(0, 20)),
         tag,
         nowIso,
         nowIso
       );
 
-      created.push({
-        id,
-        code,
-        subject: draft.subject,
-        topic: draft.topic,
-        subtopic: draft.subtopic,
-        difficulty: draft.difficulty,
-        gradeLevel: draft.gradeLevel,
-        questionType: 'mcq',
-        question: draft.question,
-        choices: draft.choices,
-        correctIndex: draft.correctIndex,
-        explanation: detailedExplanation,
-        hint: draft.hint,
-        recommendedSeconds: draft.recommendedSeconds,
-        active: true,
-        illustration_type: 'none',
-        qcStatus: 'AUTO_VALIDATED',
-        sourceTag: tag,
-      });
+      // Fresh generated items are returned only after the automatic gate
+      // opens them for important exams. Practice-only/quarantined drafts are
+      // stored for the summary report but never handed to Daily/exam callers.
+      if (audit?.examEligible && !quarantined) {
+        created.push({
+          ...candidate,
+          active: true,
+          qcStatus: derivedStatus,
+          qcNotes,
+        });
+      }
     } catch {
       // Ignore rare unique-code collision and retry
     }

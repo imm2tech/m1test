@@ -28,6 +28,7 @@ import {
   getStudentQuestionExposureMap,
   recordStudentSeenQuestions,
   selectQuestionsWithShortfallAnalysis,
+  shuffleChoicesForDelivery,
   toSanitizedPublicQuestion,
 } from './secureQuestionStore.ts';
 import type { ProtectedQuestion, Question, SubjectKey } from '../src/types/exam.ts';
@@ -91,6 +92,7 @@ interface ActiveMultiplayerRoom {
   status: 'lobby' | 'playing' | 'finished';
   questionIds: string[];
   questionIdsByPlayer: Map<string, string[]>;
+  choiceOrdersByPlayer: Map<string, Map<string, [number, number, number, number]>>;
   requestedQuestionCount: number;
   winnerUserId: string | null;
   isDraw: boolean;
@@ -399,6 +401,25 @@ export function createMultiplayerHub(
     return getProtectedQuestionsByIds(db, [qId]).get(qId);
   };
 
+  const choiceOrderFor = (
+    room: ActiveMultiplayerRoom,
+    viewerUserId: string | undefined,
+    q: ProtectedQuestion
+  ): [number, number, number, number] => {
+    const key = viewerUserId || room.hostUserId;
+    let byQuestion = room.choiceOrdersByPlayer.get(key);
+    if (!byQuestion) {
+      byQuestion = new Map();
+      room.choiceOrdersByPlayer.set(key, byQuestion);
+    }
+    let order = byQuestion.get(q.id);
+    if (!order) {
+      order = shuffleChoicesForDelivery(q.choices, q.correctIndex).choiceOrder;
+      byQuestion.set(q.id, order);
+    }
+    return order;
+  };
+
   const serializeRoomForViewer = (room: ActiveMultiplayerRoom, viewerUserId?: string) => {
     const nowMs = Date.now();
     const playersArr = Array.from(room.players.values()).sort((a, b) => b.score - a.score);
@@ -416,7 +437,12 @@ export function createMultiplayerHub(
         // Strictly sanitized: ZERO correctIndex, ZERO explanation, ZERO hints before answer.
         // Cross-grade rooms resolve the question for the authenticated viewer only,
         // so each child receives own-grade questions and never the opponent's set.
-        currentQuestion = toSanitizedPublicQuestion(q);
+        const sanitized = toSanitizedPublicQuestion(q);
+        const order = choiceOrderFor(room, viewerUserId, q);
+        currentQuestion = {
+          ...sanitized,
+          choices: order.map((i) => sanitized.choices[i] ?? ''),
+        };
       }
       const viewerDurationMs = viewer?.durationMs ?? room.questionDurationMs;
       timeRemainingMs = Math.max(0, viewerDurationMs - (nowMs - room.questionStartedAtMs));
@@ -774,6 +800,7 @@ export function createMultiplayerHub(
           seenQuestionIds: new Set(getStudentQuestionExposureMap(db, p.id).keys()),
           exposureMap: getStudentQuestionExposureMap(db, p.id),
           shortfallResolution: 'include_review_repeats',
+          usageTier: 'practice',
         }).selected;
     if (mode !== 'cross_grade_duel' && selected.length === 0) {
       return res.status(404).json({ error: 'ไม่พบข้อสอบสำหรับสร้างห้องแข่งขัน' });
@@ -819,6 +846,7 @@ export function createMultiplayerHub(
       status: 'lobby',
       questionIds: selected.map((q) => q.id),
       questionIdsByPlayer: new Map(),
+      choiceOrdersByPlayer: new Map(),
       requestedQuestionCount: count,
       winnerUserId: null,
       isDraw: false,
@@ -942,6 +970,7 @@ export function createMultiplayerHub(
           seenQuestionIds: new Set(exposure.keys()),
           exposureMap: exposure,
           shortfallResolution: 'include_review_repeats',
+          usageTier: 'practice',
         });
         sets.set(player.userId, selection.selected.map((q) => q.id));
       }
@@ -1094,7 +1123,8 @@ export function createMultiplayerHub(
       typeof body.selectedIndex === 'number' && Number.isInteger(body.selectedIndex)
         ? body.selectedIndex
         : -1;
-    const isCorrect = !speedFlagged && selectedIndex === question.correctIndex;
+    const displayedCorrect = choiceOrderFor(room, p.id, question).indexOf(question.correctIndex);
+    const isCorrect = !speedFlagged && selectedIndex === displayedCorrect;
     const opponent = Array.from(room.players.values()).find(
       (pl) => !pl.isBot && pl.userId !== p.id
     );
@@ -1164,7 +1194,7 @@ export function createMultiplayerHub(
       pointsAwarded: points,
       pointsDelta: points,
       revealed,
-      correctIndex: revealed ? question.correctIndex : null,
+      correctIndex: revealed ? displayedCorrect : null,
       explanation: revealed ? question.explanation : '',
       room: serializeRoomForViewer(room, p.id),
     });

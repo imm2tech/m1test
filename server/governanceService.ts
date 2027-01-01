@@ -42,7 +42,10 @@ import {
   requiredDailyPretestPassScore,
 } from '../src/lib/pretestGradePolicy.ts';
 import {
+  areQuestionStemsNearDuplicates,
+  filterQuestionsByAutomaticPolicy,
   getStudentQuestionExposureMap,
+  isQuestionAllowedForUsage,
   recordStudentSeenQuestions,
 } from './secureQuestionStore.ts';
 import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
@@ -847,13 +850,13 @@ export function selectDailyPretestQuestions(
   ): ProtectedQuestion[] => {
     const diffClause = schoolCurriculumOnly ? " AND difficulty IN ('BASIC', 'NORMAL')" : '';
     const sql = matchGrade
-      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ?${diffClause} AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`
-      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ?${diffClause} AND qc_status IN ('APPROVED', 'PUBLISHED', 'AUTO_VALIDATED')`;
+      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ?${diffClause} AND qc_status != 'REJECTED'`
+      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ?${diffClause} AND qc_status != 'REJECTED'`;
     const rows = (
       matchGrade ? db.prepare(sql).all(subject, gradeLevel) : db.prepare(sql).all(subject)
     ) as Array<Record<string, unknown>>;
 
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: String(r.id),
       code: String(r.code),
       subject: r.subject as SubjectKey,
@@ -881,6 +884,9 @@ export function selectDailyPretestQuestions(
         : undefined,
       qcStatus: String(r.qc_status) as ProtectedQuestion['qcStatus'],
     }));
+    // Daily is an important set: deterministic proof or multi-evidence
+    // consensus only. Legacy APPROVED/PUBLISHED never opens it by itself.
+    return filterQuestionsByAutomaticPolicy(db, mapped, 'exam');
   };
 
   const shuffleInPlace = <T,>(arr: T[]): T[] => {
@@ -936,7 +942,9 @@ export function selectDailyPretestQuestions(
           allowedDifficulties: ['BASIC', 'NORMAL'],
           count: quota - unseenCurriculum.length + 2,
         });
-        unseenCurriculum.push(...fresh);
+        unseenCurriculum.push(
+          ...fresh.filter((q) => isQuestionAllowedForUsage(db, q, 'exam'))
+        );
       }
       tiers = [
         unseenCurriculum,
@@ -953,7 +961,7 @@ export function selectDailyPretestQuestions(
           allowedDifficulties: ['BASIC', 'NORMAL', 'HARD'],
           count: quota - unseenGrade.length + 2,
         });
-        unseenGrade.push(...fresh);
+        unseenGrade.push(...fresh.filter((q) => isQuestionAllowedForUsage(db, q, 'exam')));
       }
       const fallbackPool = shuffleInPlace(loadCandidates(subject, false, false));
       tiers = [
@@ -969,6 +977,7 @@ export function selectDailyPretestQuestions(
       for (const q of tier) {
         if (needed <= 0) break;
         if (pickedIds.has(q.id)) continue;
+        if (picked.some((kept) => areQuestionStemsNearDuplicates(kept.question, q.question))) continue;
         picked.push(q);
         pickedIds.add(q.id);
         needed -= 1;

@@ -66,6 +66,7 @@ import {
   revalidateProtectedQuestionsAdmin,
   selectQuestionsForExam,
   selectQuestionsWithShortfallAnalysis,
+  getAutomaticQuestionDecisions,
   toSanitizedPublicQuestion,
   updateQuestionQcStatusAdmin,
   upsertProtectedQuestionAdmin,
@@ -1961,7 +1962,9 @@ export function createSecureExamRouter(
       const id = sanitizeText(req.params.id, 128);
       const question = getProtectedQuestionById(db, id);
       if (!question) return res.status(404).json({ error: 'Question not found' });
-      const qcResult = runAcademicQualityControlAudit([question]).results[0];
+      const qcResult =
+        getAutomaticQuestionDecisions(db).get(question.id) ??
+        runAcademicQualityControlAudit([question]).results[0];
       return res.json({ question, qcResult });
     }
   );
@@ -2065,10 +2068,10 @@ export function createSecureExamRouter(
       };
 
       const rawDefaultQc = String(req.body?.defaultQcStatus || 'REVIEW_REQUIRED').toUpperCase() as AcademicQcStatus;
-      const defaultQcStatus: AcademicQcStatus =
-        rawDefaultQc === 'APPROVED' || rawDefaultQc === 'DRAFT' || rawDefaultQc === 'REVIEW_REQUIRED'
-          ? rawDefaultQc
-          : 'REVIEW_REQUIRED';
+      // Imported labels never approve an item; the automatic gate derives
+      // quarantine / practice-only / exam eligibility from the content.
+      const defaultQcStatus: AcademicQcStatus = 'REVIEW_REQUIRED';
+      void rawDefaultQc;
       const batchSourceTag = sanitizeText(req.body?.sourceTag || 'BULK_IMPORT', 80);
 
       const imported: ProtectedQuestion[] = [];
@@ -2140,8 +2143,7 @@ export function createSecureExamRouter(
             recommendedSeconds: Math.max(15, Math.min(300, Number(item.recommendedSeconds) || 60)),
             active: item.active !== false,
             illustration_type: 'none',
-            qcStatus:
-              item.qcStatus && VALID_QC_STATUSES.has(item.qcStatus) ? item.qcStatus : defaultQcStatus,
+            qcStatus: defaultQcStatus,
             sourceTag,
           });
           imported.push(saved);
@@ -2160,13 +2162,26 @@ export function createSecureExamRouter(
         targetId: batchSourceTag,
         status: imported.length > 0 ? 'SUCCESS' : 'FAILURE',
         ipAddress: getClientIp(req),
-        detail: `Bulk imported ${imported.length}/${rawList.length} questions (qcStatus=${defaultQcStatus}, source=${batchSourceTag})`,
+        detail: `Bulk imported ${imported.length}/${rawList.length} questions (automatic QC, source=${batchSourceTag})`,
       });
 
+      const decisions = getAutomaticQuestionDecisions(db);
+      const automaticDecisionCounts = {
+        QUARANTINE: 0,
+        PRACTICE_ONLY: 0,
+        EXAM_ELIGIBLE_CONSENSUS: 0,
+        EXAM_ELIGIBLE_DETERMINISTIC: 0,
+      };
+      for (const q of imported) {
+        const d = decisions.get(q.id);
+        if (d) automaticDecisionCounts[d.automaticDecision] += 1;
+        else automaticDecisionCounts.QUARANTINE += 1;
+      }
       return res.status(imported.length > 0 ? 201 : 400).json({
         ok: imported.length > 0,
         importedCount: imported.length,
         skippedCount: errors.length,
+        automaticDecisionCounts,
         errors,
         imported,
       });

@@ -44,8 +44,10 @@ import {
   getStudentQuestionExposureMap,
   recordStudentSeenQuestions,
   selectQuestionsForExam,
+  shuffleChoicesForDelivery,
   toSanitizedPublicQuestion,
 } from './secureQuestionStore.ts';
+import { sanitizeHint } from './questionBank/hintOverrides.ts';
 import { normalizeStudentGradeLevel } from '../src/lib/gradePolicy.ts';
 import type { SubjectKey } from '../src/types/exam.ts';
 import { publicErrorMessage } from './publicError.ts';
@@ -839,6 +841,42 @@ export function createGovernanceEconomyRouter(
   });
 
   /* ==================== SERVER-JUDGED SINGLE-PLAYER GAME SESSIONS ==================== */
+  const parseGameChoiceOrders = (
+    raw: unknown
+  ): Record<string, [number, number, number, number]> => {
+    try {
+      const parsed = JSON.parse(String(raw || '{}')) as Record<string, unknown>;
+      const out: Record<string, [number, number, number, number]> = {};
+      for (const [qid, value] of Object.entries(parsed)) {
+        if (
+          Array.isArray(value) &&
+          value.length === 4 &&
+          value.every((n) => Number.isInteger(n) && n >= 0 && n <= 3) &&
+          new Set(value).size === 4
+        ) {
+          out[qid] = value as [number, number, number, number];
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
+  const gameDisplayedQuestion = (
+    q: ReturnType<typeof toSanitizedPublicQuestion>,
+    orders: Record<string, [number, number, number, number]>
+  ) => {
+    const order = orders[q.id] ?? [0, 1, 2, 3];
+    return { ...q, choices: order.map((i) => q.choices[i] ?? '') };
+  };
+  const gameDisplayedCorrect = (
+    q: { id: string; correctIndex: number },
+    orders: Record<string, [number, number, number, number]>
+  ): number => {
+    const order = orders[q.id] ?? [0, 1, 2, 3];
+    const idx = order.indexOf(q.correctIndex);
+    return idx >= 0 ? idx : q.correctIndex;
+  };
 
   router.post('/game-session/start', requireVerifiedUser, (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
@@ -876,6 +914,7 @@ export function createGovernanceEconomyRouter(
       count,
       seenQuestionIds,
       exposureMap,
+      usageTier: 'practice',
     });
     if (selected.length === 0) {
       return res.status(404).json({ error: 'ไม่พบข้อสอบสำหรับโหมดเกมนี้' });
@@ -886,12 +925,16 @@ export function createGovernanceEconomyRouter(
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
+    const choiceOrders: Record<string, [number, number, number, number]> = {};
+    for (const q of selected) {
+      choiceOrders[q.id] = shuffleChoicesForDelivery(q.choices, q.correctIndex).choiceOrder;
+    }
     db.prepare(`
       INSERT INTO server_game_sessions (
-        id, user_id, game_mode, subject_filter, grade_level, question_ids_json,
+        id, user_id, game_mode, subject_filter, grade_level, question_ids_json, choice_orders_json,
         current_index, question_sent_at_ms, answers_json, powerups_used_json,
         speed_alerts, status, started_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 'in_progress', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 'in_progress', ?, ?)
     `).run(
       sessionId,
       p.id,
@@ -899,6 +942,7 @@ export function createGovernanceEconomyRouter(
       subjectFilter,
       grade.effectiveGrade,
       JSON.stringify(selected.map((q) => q.id)),
+      JSON.stringify(choiceOrders),
       nowMs,
       nowIso,
       nowIso
@@ -909,7 +953,7 @@ export function createGovernanceEconomyRouter(
       gameMode,
       totalQuestions: selected.length,
       currentIndex: 0,
-      question: toSanitizedPublicQuestion(selected[0]),
+      question: gameDisplayedQuestion(toSanitizedPublicQuestion(selected[0]), choiceOrders),
       wallet: getServerWalletDto(db, p.id),
     });
   });
@@ -950,7 +994,9 @@ export function createGovernanceEconomyRouter(
       typeof body.selectedIndex === 'number' && Number.isInteger(body.selectedIndex)
         ? body.selectedIndex
         : -1;
-    const isCorrect = !speedFlagged && selectedIndex === question.correctIndex;
+    const choiceOrders = parseGameChoiceOrders(row.choice_orders_json);
+    const displayedCorrect = gameDisplayedCorrect(question, choiceOrders);
+    const isCorrect = !speedFlagged && selectedIndex === displayedCorrect;
 
     let speedAlerts = Number(row.speed_alerts || 0);
     if (speedFlagged) {
@@ -990,11 +1036,13 @@ export function createGovernanceEconomyRouter(
       isCorrect,
       speedFlagged,
       elapsedMs,
-      correctIndex: question.correctIndex,
+      correctIndex: displayedCorrect,
       explanation: question.explanation,
       currentIndex: nextIndex,
       hasNext: !finished,
-      nextQuestion: nextQ ? toSanitizedPublicQuestion(nextQ) : null,
+      nextQuestion: nextQ
+        ? gameDisplayedQuestion(toSanitizedPublicQuestion(nextQ), choiceOrders)
+        : null,
       speedAlerts,
     });
   });
@@ -1036,11 +1084,14 @@ export function createGovernanceEconomyRouter(
       let eliminatedIndices: number[] | undefined;
       let hint: string | undefined;
       if (key === 'fiftyFifty' && currentQ) {
-        const wrongs = [0, 1, 2, 3].filter((idx) => idx !== currentQ.correctIndex);
+        const orders = parseGameChoiceOrders(row.choice_orders_json);
+        const wrongs = [0, 1, 2, 3].filter(
+          (idx) => idx !== gameDisplayedCorrect(currentQ, orders)
+        );
         eliminatedIndices = wrongs.slice(0, 2);
       }
       if (key === 'hintRadar' && currentQ) {
-        hint = currentQ.hint;
+        hint = sanitizeHint(currentQ.id, currentQ.hint || '', currentQ.choices[currentQ.correctIndex]);
       }
 
       return res.json({

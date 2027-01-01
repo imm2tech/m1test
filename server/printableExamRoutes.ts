@@ -15,11 +15,14 @@ import type {
 import type { DbUserRow } from './db.ts';
 import { sha256Hex } from './authCrypto.ts';
 import {
+  dedupeQuestionsForDelivery,
   ensureProtectedQuestionBankSeeded,
   getProtectedQuestionsByIds,
   getStudentQuestionExposureMap,
+  isQuestionAllowedForUsage,
   recordStudentSeenQuestions,
   selectQuestionsWithShortfallAnalysis,
+  shuffleChoicesForDelivery,
 } from './secureQuestionStore.ts';
 import {
   resolveFirebaseBearerPrincipal,
@@ -350,13 +353,15 @@ export function createPrintableExamRouter(
       let selected: ProtectedQuestion[] = [];
       if (requestedQuestionIds.length > 0) {
         const byId = getProtectedQuestionsByIds(db, requestedQuestionIds);
+        const requestedTier = preset === 'wrong_book' ? 'practice' : 'exam';
         for (const id of requestedQuestionIds) {
           const found = byId.get(id);
-          if (found && found.active !== false) {
+          if (found && isQuestionAllowedForUsage(db, found, requestedTier)) {
             selected.push(found);
           }
           if (selected.length >= count) break;
         }
+        selected = dedupeQuestionsForDelivery(selected);
       } else {
         const quotas = buildPresetQuotas(preset, count);
         const subjectsFilter = quotas
@@ -382,6 +387,7 @@ export function createPrintableExamRouter(
           seenQuestionIds: exposureMap ? new Set(exposureMap.keys()) : new Set<string>(),
           exposureMap,
           shortfallResolution: 'include_review_repeats',
+          usageTier: preset === 'wrong_book' ? 'practice' : 'exam',
         });
         selected = result.selected;
         if (principal.role === 'STUDENT' && selected.length > 0) {
@@ -429,6 +435,7 @@ export function createPrintableExamRouter(
       const estimatedMinutes = Math.max(10, Math.round(totalSeconds / 60));
 
       const items: PrintableExamQuestionItem[] = selected.map((q, idx) => {
+        const shuffled = shuffleChoicesForDelivery(q.choices, q.correctIndex);
         const base: PrintableExamQuestionItem = {
           number: idx + 1,
           id: q.id,
@@ -439,13 +446,13 @@ export function createPrintableExamRouter(
           difficulty: q.difficulty,
           gradeLevel: q.gradeLevel ?? 'P6',
           question: q.question,
-          choices: q.choices,
+          choices: shuffled.choices,
           recommendedSeconds: q.recommendedSeconds || 60,
           illustration_type: q.illustration_type ?? 'none',
           illustration_data: q.illustration_data,
         };
         if (includeKeyNow) {
-          base.correctIndex = q.correctIndex;
+          base.correctIndex = shuffled.correctIndex;
           base.explanation = q.explanation;
         }
         return base;

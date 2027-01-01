@@ -1,5 +1,10 @@
 import assert from 'node:assert';
 import { runAcademicQualityControlAudit } from '../server/academicQcValidator.ts';
+import {
+  dedupeQuestionsForDelivery,
+  shuffleChoicesForDelivery,
+} from '../server/secureQuestionStore.ts';
+import { sanitizeHint } from '../server/questionBank/hintOverrides.ts';
 import type { ProtectedQuestion } from '../src/types/exam.ts';
 
 // Regression tests for the 2027-01-01 question-bank quality audit fixes.
@@ -183,6 +188,94 @@ function flagsOf(q: ProtectedQuestion): string[] {
     late2Result.flags.some((f) => f.includes('Near-duplicate') || f.includes('Exact duplicate')),
     `near-duplicate beyond index 1200 must be scanned, got: ${late2Result.flags.join(' | ')}`
   );
+}
+
+
+// 9. Automatic policy: equivalent choices quarantine even with legacy APPROVED.
+{
+  const { results } = runAcademicQualityControlAudit([
+    makeQuestion({
+      qcStatus: 'APPROVED',
+      choices: ['7/8', '0.865', '85%', '17/20'],
+      explanation: 'คิดก่อน: แปลงเป็นทศนิยม\nคำตอบ: 7/8',
+    }),
+  ]);
+  assert.equal(results[0].automaticDecision, 'QUARANTINE');
+  assert.equal(results[0].examEligible, false);
+  assert.equal(results[0].practiceEligible, false);
+}
+
+// 10. Solver contradiction quarantines; solver proof opens important exams.
+{
+  const wrong = runAcademicQualityControlAudit([
+    makeQuestion({
+      question: '25 + 15 มีค่าเท่ากับข้อใด',
+      choices: ['40', '35', '45', '50'],
+      correctIndex: 1,
+      explanation: 'คิดก่อน: บวกหลักหน่วยและหลักสิบ\nคำตอบ: 35',
+      hint: 'บวกหลักหน่วยก่อนแล้วจึงบวกหลักสิบ',
+    }),
+  ]).results[0];
+  assert.equal(wrong.automaticDecision, 'QUARANTINE');
+
+  const right = runAcademicQualityControlAudit([
+    makeQuestion({
+      question: '25 + 15 มีค่าเท่ากับข้อใด',
+      choices: ['40', '35', '45', '50'],
+      correctIndex: 0,
+      explanation: 'คิดก่อน: บวกหลักหน่วยและหลักสิบ\nคำตอบ: 40',
+      hint: 'บวกหลักหน่วยก่อนแล้วจึงบวกหลักสิบ',
+    }),
+  ]).results[0];
+  assert.equal(right.automaticDecision, 'EXAM_ELIGIBLE_DETERMINISTIC');
+  assert.equal(right.examEligible, true);
+}
+
+// 11. Qualitative item with a warning is practice-only; clean multi-evidence
+// qualitative item can enter important exams without a teacher label.
+{
+  const warned = runAcademicQualityControlAudit([
+    makeQuestion({
+      subject: 'thai',
+      topic: 'คำราชาศัพท์',
+      subtopic: 'คำราชาศัพท์',
+      gradeLevel: 'P6',
+      question: 'ข้อใดใช้คำสำหรับพระภิกษุสงฆ์ได้ถูกต้องทั้งหมด',
+      choices: ['ถวายภัตตาหาร', 'ประชวร', 'บรรทม', 'สวรรคต'],
+      explanation: 'คิดก่อน: แยกคำพระสงฆ์ออกจากราชาศัพท์\nคำตอบ: ถวายภัตตาหาร',
+      hint: 'คำตอบคือถวายภัตตาหารเพราะเป็นคำสำหรับพระสงฆ์',
+    }),
+  ]).results[0];
+  assert.equal(warned.automaticDecision, 'PRACTICE_ONLY');
+  assert.equal(warned.practiceEligible, true);
+  assert.equal(warned.examEligible, false);
+  assert.ok(!sanitizeHint('test-q', 'คำตอบคือถวายภัตตาหาร', 'ถวายภัตตาหาร').includes('ถวายภัตตาหาร'));
+
+  const clean = runAcademicQualityControlAudit([
+    makeQuestion({
+      subject: 'thai',
+      topic: 'คำราชาศัพท์',
+      subtopic: 'คำราชาศัพท์',
+      gradeLevel: 'P6',
+      question: 'ข้อใดใช้คำสำหรับพระภิกษุสงฆ์ได้ถูกต้องทั้งหมด',
+      choices: ['ถวายภัตตาหาร', 'ประชวร', 'บรรทม', 'สวรรคต'],
+      explanation: 'คิดก่อน: แยกคำพระสงฆ์ออกจากราชาศัพท์\nคำตอบ: ถวายภัตตาหาร',
+      hint: 'แยกคำสำหรับพระสงฆ์ออกจากคำสำหรับพระมหากษัตริย์',
+    }),
+  ]).results[0];
+  assert.equal(clean.automaticDecision, 'EXAM_ELIGIBLE_CONSENSUS');
+  assert.match(clean.automaticReasonTh, /ไม่ใช่ครูตรวจ/);
+}
+
+// 12. One delivered set keeps one canonical duplicate and shuffling keeps key.
+{
+  const a = makeQuestion({ id: 'dup-a' });
+  const b = makeQuestion({ id: 'dup-b' });
+  assert.equal(dedupeQuestionsForDelivery([a, b]).length, 1);
+  const shuffled = shuffleChoicesForDelivery(['ก', 'ข', 'ค', 'ง'], 2, () => 0);
+  assert.equal(shuffled.choices[shuffled.correctIndex], 'ค');
+  const positionSafe = shuffleChoicesForDelivery(['ก', 'ข', 'ถูกทุกข้อ', 'ง'], 2, () => 0);
+  assert.deepEqual(positionSafe.choiceOrder, [0, 1, 2, 3]);
 }
 
 console.log('questionQualityAuditTests: PASS');

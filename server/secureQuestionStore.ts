@@ -73,12 +73,11 @@ import { SOCIAL_EXPLANATION_UPGRADE_ALL } from './questionBank/socialExplanation
 import { APTITUDE_EXPLANATION_UPGRADE_ALL } from './questionBank/aptitudeExplanationUpgradeAll.ts';
 import {
   runAcademicQualityControlAudit,
+  type AutomaticQuestionDecision,
+  type QuestionQcResult,
   validateSemanticTemplateCompatibility,
 } from './academicQcValidator.ts';
-import type {
-  AcademicQcSummaryReport,
-  QuestionQcResult,
-} from './academicQcValidator.ts';
+import type { AcademicQcSummaryReport } from './academicQcValidator.ts';
 import { buildSanitizedStructuredPrompt } from '../src/lib/ruleAnswerGrader.ts';
 
 export type ExamTrackCategory = 'all' | 'pretest' | 'general' | 'gifted';
@@ -2278,6 +2277,178 @@ function shuffleArrayInPlace<T>(arr: T[]): T[] {
   return arr;
 }
 
+
+export type QuestionUsageTier = 'exam' | 'practice';
+
+const automaticDecisionCache = new WeakMap<
+  DatabaseSync,
+  { signature: string; byId: Map<string, QuestionQcResult> }
+>();
+
+function automaticDecisionSignature(db: DatabaseSync): string {
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(MAX(updated_at), '') AS max_updated,
+                COALESCE(SUM(active), 0) AS active_total,
+                COALESCE(SUM(CASE WHEN qc_status = 'REJECTED' THEN 1 ELSE 0 END), 0) AS rejected_total,
+                COALESCE(SUM(LENGTH(question_text) + LENGTH(choices_json) + LENGTH(explanation) + LENGTH(hint) + correct_index), 0) AS content_size
+         FROM protected_questions`
+      )
+      .get() as { total: number; max_updated: string; active_total: number; rejected_total: number; content_size: number };
+    return `${row.total}|${row.max_updated}|${row.active_total}|${row.rejected_total}|${row.content_size}`;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/**
+ * One automatic decision for every row currently in the bank. Legacy
+ * APPROVED/PUBLISHED values are inputs to the audit only; they never count
+ * as teacher review and never open an important exam by themselves.
+ */
+export function getAutomaticQuestionDecisions(
+  db: DatabaseSync
+): Map<string, QuestionQcResult> {
+  ensureProtectedQuestionBankSeeded(db);
+  const signature = automaticDecisionSignature(db);
+  const cached = automaticDecisionCache.get(db);
+  if (cached && cached.signature === signature) return cached.byId;
+  const rows = db
+    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
+    .all() as unknown as ProtectedQuestionRow[];
+  const questions = rows.map(rowToProtectedQuestion);
+  const audit = runAcademicQualityControlAudit(questions);
+  const byId = new Map(audit.results.map((r) => [r.questionId, r]));
+  automaticDecisionCache.set(db, { signature, byId });
+  return byId;
+}
+
+export function automaticDecisionForQuestion(
+  db: DatabaseSync,
+  question: Pick<ProtectedQuestion, 'id' | 'active' | 'qcStatus'>
+): QuestionQcResult | null {
+  if (!question.active || question.qcStatus === 'REJECTED') return null;
+  return getAutomaticQuestionDecisions(db).get(question.id) ?? null;
+}
+
+export function isQuestionAllowedForUsage(
+  db: DatabaseSync,
+  question: Pick<ProtectedQuestion, 'id' | 'active' | 'qcStatus'>,
+  tier: QuestionUsageTier
+): boolean {
+  const decision = automaticDecisionForQuestion(db, question);
+  if (!decision) return false;
+  return tier === 'exam' ? decision.examEligible : decision.practiceEligible;
+}
+
+export function filterQuestionsByAutomaticPolicy<T extends ProtectedQuestion>(
+  db: DatabaseSync,
+  questions: T[],
+  tier: QuestionUsageTier
+): T[] {
+  const decisions = getAutomaticQuestionDecisions(db);
+  return questions.filter((q) => {
+    if (!q.active || q.qcStatus === 'REJECTED') return false;
+    const d = decisions.get(q.id);
+    return Boolean(d && (tier === 'exam' ? d.examEligible : d.practiceEligible));
+  });
+}
+
+export function normalizeQuestionStemForDedupe(text: string): string {
+  return String(text || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\u200b]+/g, '')
+    .replace(/[?？!！。.,،;；:：'"“”‘’()（）[\]{}]/g, '');
+}
+
+function stemTokenSet(text: string): Set<string> {
+  const normalized = String(text || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  const words = normalized.split(/\s+/).filter((w) => w.length >= 2);
+  if (words.length >= 4) return new Set(words);
+  const compact = normalized.replace(/\s+/g, '');
+  const grams = new Set<string>();
+  for (let i = 0; i + 3 <= compact.length; i += 1) grams.add(compact.slice(i, i + 3));
+  return grams;
+}
+
+export function areQuestionStemsNearDuplicates(a: string, b: string): boolean {
+  if (normalizeQuestionStemForDedupe(a) === normalizeQuestionStemForDedupe(b)) return true;
+  const left = stemTokenSet(a);
+  const right = stemTokenSet(b);
+  if (left.size < 4 || right.size < 4) return false;
+  let intersection = 0;
+  for (const token of left) if (right.has(token)) intersection += 1;
+  const union = left.size + right.size - intersection;
+  return union > 0 && intersection / union >= 0.92;
+}
+
+/** Keep one canonical stem and no near-duplicate pair inside one delivered set. */
+export function dedupeQuestionsForDelivery<T extends ProtectedQuestion>(questions: T[]): T[] {
+  const out: T[] = [];
+  const stems = new Set<string>();
+  for (const q of questions) {
+    const stem = normalizeQuestionStemForDedupe(q.question);
+    if (!stem || stems.has(stem)) continue;
+    if (out.some((kept) => areQuestionStemsNearDuplicates(kept.question, q.question))) continue;
+    stems.add(stem);
+    out.push(q);
+  }
+  return out;
+}
+
+const POSITION_DEPENDENT_CHOICE =
+  /(ถูกทุกข้อ|ผิดทุกข้อ|ถูกทั้ง|ข้อ\s*[กขคงabcd]\s*(และ|กับ|หรือ)|all of the above|none of the above|both [abcd] and [abcd])/i;
+
+export function canShuffleQuestionChoices(choices: readonly string[]): boolean {
+  return choices.length === 4 && !choices.some((c) => POSITION_DEPENDENT_CHOICE.test(String(c || '')));
+}
+
+export interface ShuffledChoiceDelivery {
+  choices: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  /** displayed index -> original index */
+  choiceOrder: [number, number, number, number];
+}
+
+/**
+ * Shuffle choices for one delivery while keeping the key attached to the
+ * original choice text. Position-dependent choices stay in authored order.
+ */
+export function shuffleChoicesForDelivery(
+  choices: readonly string[],
+  correctIndex: number,
+  random: () => number = Math.random
+): ShuffledChoiceDelivery {
+  const safeChoices = [0, 1, 2, 3].map((i) => String(choices[i] ?? '')) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const safeCorrect = Math.max(0, Math.min(3, Math.floor(correctIndex) || 0)) as 0 | 1 | 2 | 3;
+  const order: [number, number, number, number] = [0, 1, 2, 3];
+  if (canShuffleQuestionChoices(safeChoices)) {
+    for (let i = order.length - 1; i > 0; i -= 1) {
+      const j = Math.max(0, Math.min(i, Math.floor(random() * (i + 1))));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+  }
+  return {
+    choices: order.map((i) => safeChoices[i]) as [string, string, string, string],
+    correctIndex: order.indexOf(safeCorrect) as 0 | 1 | 2 | 3,
+    choiceOrder: order,
+  };
+}
+
+export type { AutomaticQuestionDecision, QuestionQcResult };
+
 /**
  * Picks up to `limit` items while diversifying topics (round-robin across topics)
  * and randomizing order within each topic bucket.
@@ -2301,7 +2472,10 @@ function pickTopicDiversified(pool: ProtectedQuestion[], limit: number, excludeI
       if (picked.length >= limit) break;
       if (round < bucket.length) {
         const q = bucket[round];
-        if (!excludeIds.has(q.id)) {
+        if (
+          !excludeIds.has(q.id) &&
+          !picked.some((kept) => areQuestionStemsNearDuplicates(kept.question, q.question))
+        ) {
           picked.push(q);
           excludeIds.add(q.id);
           addedInRound = true;
@@ -2418,9 +2592,11 @@ function fetchEligibleQuestions(
     gradeLevel: GradeLevel | null;
     examTrack: ExamTrackCategory | null;
     sourceTag?: string | null;
+    usageTier?: QuestionUsageTier;
   }
 ): ProtectedQuestion[] {
   const { subject, subjects, difficulty, gradeLevel, examTrack, sourceTag } = params;
+  const usageTier = params.usageTier ?? 'exam';
   const activeSubjectSubset =
     Array.isArray(subjects) && subjects.length > 0 ? Array.from(new Set(subjects)) : null;
   const cleanSourceTag = typeof sourceTag === 'string' && sourceTag.trim() ? sourceTag.trim() : null;
@@ -2463,7 +2639,7 @@ function fetchEligibleQuestions(
     const rows = db
       .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
       .all(...binds) as unknown as ProtectedQuestionRow[];
-    return rows.map(rowToProtectedQuestion);
+    return filterQuestionsByAutomaticPolicy(db, rows.map(rowToProtectedQuestion), usageTier);
   }
 
   const conditions = ['active = 1', "qc_status != 'REJECTED'"];
@@ -2493,7 +2669,7 @@ function fetchEligibleQuestions(
   const rows = db
     .prepare(`SELECT * FROM protected_questions WHERE ${conditions.join(' AND ')}`)
     .all(...binds) as unknown as ProtectedQuestionRow[];
-  return rows.map(rowToProtectedQuestion);
+  return filterQuestionsByAutomaticPolicy(db, rows.map(rowToProtectedQuestion), usageTier);
 }
 
 export interface StudentQuestionExposure {
@@ -2723,6 +2899,8 @@ export function selectQuestionsWithShortfallAnalysis(
     seenQuestionIds?: ReadonlySet<string>;
     exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
     shortfallResolution?: UnseenShortfallResolution;
+    /** Explicit automatic-quality tier; defaults from mode. */
+    usageTier?: QuestionUsageTier;
     /** โควตาข้อรายวิชาเป๊ะ ๆ เช่น โครงสร้าง Pretest NTUN */
     subjectQuotas?: Partial<Record<SubjectKey, number>>;
   }
@@ -2737,6 +2915,7 @@ export function selectQuestionsWithShortfallAnalysis(
   const sourceTagFilter =
     typeof params.sourceTag === 'string' && params.sourceTag.trim() ? params.sourceTag.trim() : null;
   const secureMode = isSecureExamMode(params.mode);
+  const usageTier: QuestionUsageTier = params.usageTier ?? (secureMode ? 'exam' : 'practice');
   const resolution: UnseenShortfallResolution = params.shortfallResolution ?? 'require_confirm';
   const activeSubjects =
     Array.isArray(params.subjects) && params.subjects.length > 0
@@ -2763,8 +2942,11 @@ export function selectQuestionsWithShortfallAnalysis(
     const ordered: ProtectedQuestion[] = [];
     for (const id of boundedIds) {
       const q = map.get(id);
-      if (q && q.active && q.qcStatus !== 'REJECTED') ordered.push(q);
+      if (q && isQuestionAllowedForUsage(db, q, usageTier)) ordered.push(q);
     }
+    const dedupedOrdered = dedupeQuestionsForDelivery(ordered);
+    ordered.length = 0;
+    ordered.push(...dedupedOrdered);
     if (ordered.length === 0) {
       return { status: 'no_eligible_questions', selected: [], distributionRule };
     }
@@ -2778,6 +2960,7 @@ export function selectQuestionsWithShortfallAnalysis(
     gradeLevel: gradeFilter,
     examTrack: track,
     sourceTag: sourceTagFilter,
+    usageTier,
   });
 
   if (eligible.length === 0) {
@@ -2812,7 +2995,7 @@ export function selectQuestionsWithShortfallAnalysis(
       count: neededFresh,
     });
     for (const fq of freshlyGenerated) {
-      if (!seenSet.has(fq.id)) {
+      if (!seenSet.has(fq.id) && isQuestionAllowedForUsage(db, fq, usageTier)) {
         unseenPool.push(fq);
         eligible.push(fq);
       }
@@ -3141,6 +3324,7 @@ export function pickNextAdaptiveQuestion(
       difficulty: diff,
       gradeLevel: gradeFilter,
       examTrack: null,
+      usageTier: 'practice',
     }).filter((q) => !params.excludeIds.has(q.id));
 
     if (pool.length === 0) continue;
@@ -3166,7 +3350,12 @@ export function pickNextAdaptiveQuestion(
       gradeLevel: genGrade,
       allowedDifficulties: [safeDiff],
       count: 4,
-    }).filter((q) => !params.excludeIds.has(q.id) && !seenSet.has(q.id));
+    }).filter(
+      (q) =>
+        !params.excludeIds.has(q.id) &&
+        !seenSet.has(q.id) &&
+        isQuestionAllowedForUsage(db, q, 'practice')
+    );
     if (freshAdaptive.length > 0) {
       return freshAdaptive[0];
     }
@@ -3210,6 +3399,7 @@ export function selectQuestionsForExam(
     requestedQuestionIds?: string[];
     seenQuestionIds?: ReadonlySet<string>;
     exposureMap?: ReadonlyMap<string, StudentQuestionExposure>;
+    usageTier?: QuestionUsageTier;
   }
 ): ProtectedQuestion[] {
   const hasExposure = Boolean(params.seenQuestionIds || params.exposureMap);
@@ -3223,6 +3413,7 @@ export function selectQuestionsForExam(
     requestedQuestionIds: params.requestedQuestionIds,
     seenQuestionIds: params.seenQuestionIds ?? new Set<string>(),
     exposureMap: params.exposureMap,
+    usageTier: params.usageTier ?? 'exam',
     shortfallResolution: hasExposure ? 'include_review_repeats' : 'use_unseen_only',
   });
   return analysis.selected;
@@ -3234,30 +3425,51 @@ export function upsertProtectedQuestionAdmin(
 ): ProtectedQuestion {
   ensureProtectedQuestionBankSeeded(db);
 
-  // Phase 3 Strict Template Compatibility Gate: reject incompatible subject/topic/subtopic/illustration pairs
+  // Automatic gate: audit the candidate in full-bank context so duplicates,
+  // equivalent choices and solver contradictions quarantine it immediately.
+  // Caller-supplied APPROVED/PUBLISHED/AUTO_VALIDATED labels are ignored.
+  const candidate: ProtectedQuestion = {
+    ...question,
+    qcStatus: 'REVIEW_REQUIRED',
+    active: true,
+  };
+  const singleAudit = runAcademicQualityControlAudit([candidate]).results[0];
   const compat = validateSemanticTemplateCompatibility(question);
-  if (!compat.compatible) {
-    throw new Error(`Semantic template validation rejected: ${compat.flags.join('; ')}`);
-  }
-
-  // Run single-question deterministic QC check
-  const singleAudit = runAcademicQualityControlAudit([question]).results[0];
-  if (singleAudit && singleAudit.issueCategories.includes('INCORRECT_ANSWER')) {
-    throw new Error(`Deterministic answer check failed: ${singleAudit.flags.join('; ')}`);
-  }
+  const duplicateRows = db
+    .prepare(
+      'SELECT id, question_text, choices_json FROM protected_questions WHERE id != ? AND active = 1'
+    )
+    .all(question.id) as Array<{ id: string; question_text: string; choices_json: string }>;
+  const exactDuplicate = duplicateRows.find(
+    (row) =>
+      normalizeQuestionStemForDedupe(row.question_text) ===
+        normalizeQuestionStemForDedupe(question.question) &&
+      row.choices_json === JSON.stringify(question.choices)
+  );
+  const nearDuplicate = duplicateRows.find((row) =>
+    areQuestionStemsNearDuplicates(row.question_text, question.question)
+  );
 
   const nowIso = new Date().toISOString();
   const qcStatus: AcademicQcStatus =
-    question.qcStatus && question.qcStatus !== 'DRAFT'
-      ? question.qcStatus
-      : singleAudit?.status ?? 'REVIEW_REQUIRED';
-  const qcNotes =
-    question.qcNotes && question.qcNotes.length > 0
-      ? question.qcNotes
-      : singleAudit
-        ? [singleAudit.validatorEvidence, ...singleAudit.flags]
-        : [];
-  const activeVal = qcStatus === 'REJECTED' ? 0 : question.active ? 1 : 0;
+    !compat.compatible ||
+    exactDuplicate ||
+    singleAudit?.automaticDecision === 'QUARANTINE'
+      ? 'REJECTED'
+      : nearDuplicate
+        ? 'REVIEW_REQUIRED'
+        : singleAudit?.status ?? 'REVIEW_REQUIRED';
+  const qcNotes = [
+    ...(singleAudit
+      ? [singleAudit.automaticReasonTh, singleAudit.validatorEvidence, ...singleAudit.flags]
+      : []),
+    ...compat.flags,
+    ...(exactDuplicate ? [`Exact duplicate of ${exactDuplicate.id}; quarantined automatically`] : []),
+    ...(nearDuplicate && !exactDuplicate
+      ? [`Near-duplicate of ${nearDuplicate.id}; practice-only automatically`]
+      : []),
+  ];
+  const activeVal = qcStatus === 'REJECTED' ? 0 : question.active === false ? 0 : 1;
 
   const existing = db
     .prepare('SELECT id FROM protected_questions WHERE id = ?')
@@ -3363,20 +3575,29 @@ export function updateQuestionQcStatusAdmin(
   if (note && note.trim()) {
     notes.unshift(`[${new Date().toISOString().slice(0, 10)}] ${note.trim().slice(0, 240)}`);
   }
-  // Automatically block REJECTED questions from exams; re-enable active when APPROVED/PUBLISHED
-  const activeVal =
-    qcStatus === 'REJECTED'
-      ? 0
-      : qcStatus === 'APPROVED' || qcStatus === 'PUBLISHED' || qcStatus === 'AUTO_VALIDATED'
-        ? 1
-        : existing.active
-          ? 1
-          : 0;
+  // Emergency quarantine remains available, but no manual status can approve
+  // an item past the automatic gate. Any other request re-derives the status.
+  if (qcStatus !== 'REJECTED') {
+    const derived = revalidateProtectedQuestionsAdmin(db, questionId).updatedQuestion;
+    if (derived && note?.trim()) {
+      const derivedNotes = [
+        `[${new Date().toISOString().slice(0, 10)}] ${note.trim().slice(0, 240)}`,
+        ...(derived.qcNotes ?? []),
+      ];
+      db.prepare(
+        'UPDATE protected_questions SET qc_notes_json = ?, updated_at = ? WHERE id = ?'
+      ).run(JSON.stringify(derivedNotes.slice(0, 20)), new Date().toISOString(), questionId);
+      cachedQcReport = null;
+      return getProtectedQuestionById(db, questionId);
+    }
+    return derived ?? null;
+  }
+  notes.unshift('กักฉุกเฉินโดยผู้ดูแล ระบบอัตโนมัติจะไม่เปิดใช้จนกว่าจะแก้เนื้อข้อและตรวจผ่าน');
   db.prepare(`
     UPDATE protected_questions
-    SET qc_status = ?, qc_notes_json = ?, active = ?, updated_at = ?
+    SET qc_status = 'REJECTED', qc_notes_json = ?, active = 0, updated_at = ?
     WHERE id = ?
-  `).run(qcStatus, JSON.stringify(notes.slice(0, 20)), activeVal, new Date().toISOString(), questionId);
+  `).run(JSON.stringify(notes.slice(0, 20)), new Date().toISOString(), questionId);
   cachedQcReport = null;
   return getProtectedQuestionById(db, questionId);
 }
@@ -3387,7 +3608,7 @@ export function revalidateProtectedQuestionsAdmin(
 ): { report: AcademicQcSummaryReport; updatedQuestion?: ProtectedQuestion | null } {
   ensureProtectedQuestionBankSeeded(db);
   const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC LIMIT 5000')
+    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
     .all() as unknown as ProtectedQuestionRow[];
   const questions = rows.map(rowToProtectedQuestion);
   const audit = runAcademicQualityControlAudit(questions);
@@ -3405,9 +3626,25 @@ export function revalidateProtectedQuestionsAdmin(
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    const previousById = new Map(questions.map((q) => [q.id, q]));
     for (const r of targetResults) {
-      const notes = [r.validatorEvidence, ...r.flags];
-      const activeVal = r.status === 'REJECTED' ? 0 : 1;
+      const notes = [r.automaticReasonTh, r.validatorEvidence, ...r.flags];
+      const previous = previousById.get(r.questionId);
+      const activeVal =
+        r.status === 'REJECTED'
+          ? 0
+          : previous && !previous.active && previous.qcStatus !== 'REJECTED'
+            ? 0
+            : 1;
+      // Selection uses the computed decision, so avoid rewriting thousands
+      // of unchanged rows (and durable overrides) on every full revalidate.
+      if (
+        previous &&
+        previous.qcStatus === r.status &&
+        Boolean(previous.active) === Boolean(activeVal)
+      ) {
+        continue;
+      }
       updateStmt.run(r.status, JSON.stringify(notes.slice(0, 20)), activeVal, nowIso, r.questionId);
     }
     db.exec('COMMIT');
@@ -3420,11 +3657,83 @@ export function revalidateProtectedQuestionsAdmin(
     throw err;
   }
 
-  cachedQcReport = audit.report;
+  cachedQcReport = enrichAutomaticQueueStats(db, audit.report);
   return {
-    report: audit.report,
+    report: cachedQcReport,
     updatedQuestion: questionId ? getProtectedQuestionById(db, questionId) : undefined,
   };
+}
+
+
+function enrichAutomaticQueueStats(
+  db: DatabaseSync,
+  report: AcademicQcSummaryReport
+): AcademicQcSummaryReport {
+  const stats = new Map<string, { seen: number; answered: number; wrong: number }>();
+  const ensure = (id: string) => {
+    const current = stats.get(id) ?? { seen: 0, answered: 0, wrong: 0 };
+    stats.set(id, current);
+    return current;
+  };
+  try {
+    ensureStudentSeenTable(db);
+    const seenRows = db
+      .prepare(
+        'SELECT question_id, SUM(seen_count) AS total FROM student_seen_questions GROUP BY question_id'
+      )
+      .all() as Array<{ question_id: string; total: number }>;
+    for (const row of seenRows) ensure(row.question_id).seen = Number(row.total) || 0;
+  } catch {
+    // Queue remains useful without exposure stats.
+  }
+  try {
+    const sessionRows = db
+      .prepare(
+        `SELECT attempts_json FROM secure_exam_sessions
+         WHERE attempts_json IS NOT NULL AND attempts_json != '{}'
+         ORDER BY updated_at DESC LIMIT 1000`
+      )
+      .all() as Array<{ attempts_json: string }>;
+    for (const row of sessionRows) {
+      let attempts: Record<string, { isCorrect?: boolean; selectedIndex?: number | null }> = {};
+      try {
+        attempts = JSON.parse(row.attempts_json || '{}') as typeof attempts;
+      } catch {
+        continue;
+      }
+      for (const [id, attempt] of Object.entries(attempts)) {
+        if (!attempt || attempt.selectedIndex === null || attempt.selectedIndex === undefined) continue;
+        const current = ensure(id);
+        current.answered += 1;
+        if (attempt.isCorrect === false) current.wrong += 1;
+      }
+    }
+  } catch {
+    // Queue remains useful without answer stats.
+  }
+  const automaticQueue = report.automaticQueue
+    .map((item) => {
+      const current = stats.get(item.questionId);
+      const answeredCount = current?.answered ?? 0;
+      const wrongCount = current?.wrong ?? 0;
+      return {
+        ...item,
+        seenCount: current?.seen ?? 0,
+        answeredCount,
+        wrongCount,
+        wrongRate: answeredCount > 0 ? wrongCount / answeredCount : 0,
+      };
+    })
+    .sort((a, b) => {
+      const rank = (r: QuestionQcResult) => (r.automaticDecision === 'QUARANTINE' ? 0 : 1);
+      return (
+        rank(a) - rank(b) ||
+        (b.seenCount ?? 0) - (a.seenCount ?? 0) ||
+        (b.wrongRate ?? 0) - (a.wrongRate ?? 0) ||
+        b.flags.length - a.flags.length
+      );
+    });
+  return { ...report, automaticQueue };
 }
 
 export function getOrComputeAcademicQcReport(db: DatabaseSync, forceRefresh = false): AcademicQcSummaryReport {
@@ -3432,12 +3741,12 @@ export function getOrComputeAcademicQcReport(db: DatabaseSync, forceRefresh = fa
   if (cachedQcReport && !forceRefresh) return cachedQcReport;
 
   const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC LIMIT 5000')
+    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
     .all() as unknown as ProtectedQuestionRow[];
   const questions = rows.map(rowToProtectedQuestion);
   const audit = runAcademicQualityControlAudit(questions);
-  cachedQcReport = audit.report;
-  return audit.report;
+  cachedQcReport = enrichAutomaticQueueStats(db, audit.report);
+  return cachedQcReport;
 }
 
 export function invalidateAcademicQcReportCache(): void {

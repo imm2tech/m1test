@@ -21,6 +21,12 @@ export type QcIssueCategory =
   | 'AMBIGUITY'
   | 'CHOICE_LENGTH_BIAS';
 
+export type AutomaticQuestionDecision =
+  | 'QUARANTINE'
+  | 'PRACTICE_ONLY'
+  | 'EXAM_ELIGIBLE_CONSENSUS'
+  | 'EXAM_ELIGIBLE_DETERMINISTIC';
+
 export interface QuestionQcResult {
   questionId: string;
   code: string;
@@ -42,6 +48,16 @@ export interface QuestionQcResult {
   issueCategories: QcIssueCategory[];
   flags: string[];
   validatorEvidence: string;
+  automaticDecision: AutomaticQuestionDecision;
+  examEligible: boolean;
+  practiceEligible: boolean;
+  evidenceScore: number;
+  evidence: string[];
+  automaticReasonTh: string;
+  seenCount?: number;
+  answeredCount?: number;
+  wrongCount?: number;
+  wrongRate?: number;
 }
 
 export interface AcademicQcSummaryReport {
@@ -59,6 +75,12 @@ export interface AcademicQcSummaryReport {
   invalidDifficulties: number;
   approvedForExamCount: number;
   blockedFromExamCount: number;
+  automaticDecisionCounts: Record<AutomaticQuestionDecision, number>;
+  practiceOnlyCount: number;
+  consensusExamEligibleCount: number;
+  deterministicExamEligibleCount: number;
+  notTeacherReviewedCount: number;
+  automaticQueue: QuestionQcResult[];
   byStatus: Record<AcademicQcStatus, number>;
   bySubject: Record<
     SubjectKey,
@@ -1431,6 +1453,7 @@ export function runAcademicQualityControlAudit(
       });
       if (equivalentPair) {
         multipleEquivalentChoiceFlags += 1;
+        hasCriticalFailure = true;
         issueCategories.add('AMBIGUITY');
         flags.push(
           `Multiple choices evaluate to the same numerical value (choices ${equivalentPair[0] + 1} and ${equivalentPair[1] + 1})`
@@ -1510,6 +1533,7 @@ export function runAcademicQualityControlAudit(
         normalizeTextForSim(finalText) !== normalizeTextForSim(correctText)
       ) {
         incorrectExplanations += 1;
+        hasCriticalFailure = true;
         issueCategories.add('INCORRECT_EXPLANATION');
         flags.push(
           `Explanation final answer "${finalText}" does not match marked choice "${correctText}"`
@@ -1614,6 +1638,7 @@ export function runAcademicQualityControlAudit(
       const expWarnings = checkExplanationArithmeticEquations(q.explanation);
       if (expWarnings.length > 0) {
         incorrectExplanations += 1;
+        hasCriticalFailure = true;
         issueCategories.add('INCORRECT_EXPLANATION');
         flags.push(...expWarnings.slice(0, 2));
         deterministicVerified = false;
@@ -1630,12 +1655,46 @@ export function runAcademicQualityControlAudit(
     // - If previously explicitly REJECTED by human SME => preserve REJECTED
     // - Else if independently proved by deterministic solver with zero flags => AUTO_VALIDATED
     // - Else => REVIEW_REQUIRED (NEVER fabricate human academic verification!)
+    // Automatic policy (no teacher/admin per-item approval):
+    // - proven defects are quarantined;
+    // - deterministic solver proof opens important exams;
+    // - qualitative items open important exams only when every independent
+    //   structural/semantic/explanation/duplicate/hint/choice-bias check agrees;
+    // - every other non-defective item is practice-only.
+    // Legacy APPROVED/PUBLISHED labels are never trusted as teacher review.
+    const blockingWarnings = flags.filter(
+      (f) => f !== 'Spacing/punctuation check recommended'
+    );
+    const evidence: string[] = [];
+    if (structuralPassed) evidence.push('โครงสร้างโจทย์และตัวเลือกผ่าน');
+    if (semantic.topicConsistent && semantic.subtopicConsistent) evidence.push('วิชา หัวข้อ และระดับชั้นสอดคล้อง');
+    if (semantic.diagramConsistent) evidence.push('ภาพประกอบสอดคล้องหรือไม่ขัดโจทย์');
+    if (!exactDup && !nearDup) evidence.push('ไม่ซ้ำและไม่ใกล้ซ้ำกับข้ออื่น');
+    if (!flags.some((f) => f.includes('Hint contains'))) evidence.push('คำใบ้ต้นทางไม่หลุดเฉลย');
+    if (!flags.some((f) => f.toLowerCase().includes('choice length') || f.toLowerCase().includes('longest choice'))) {
+      evidence.push('ตัวเลือกไม่เอียงด้วยความยาว');
+    }
+    if (deterministicVerified) evidence.push('ตัวแก้โจทย์อิสระยืนยันเฉลย');
+    const automaticDecision: AutomaticQuestionDecision =
+      hasCriticalFailure || q.qcStatus === 'REJECTED'
+        ? 'QUARANTINE'
+        : deterministicVerified && blockingWarnings.length === 0
+          ? 'EXAM_ELIGIBLE_DETERMINISTIC'
+          : blockingWarnings.length === 0 && structuralPassed && answerVerified !== false
+            ? 'EXAM_ELIGIBLE_CONSENSUS'
+            : 'PRACTICE_ONLY';
+    const automaticReasonTh =
+      automaticDecision === 'QUARANTINE'
+        ? 'กักอัตโนมัติจากทุกชุด เพราะพิสูจน์ได้ว่าบกพร่อง'
+        : automaticDecision === 'EXAM_ELIGIBLE_DETERMINISTIC'
+          ? 'ใช้ในชุดตัดสินได้ ตัวแก้โจทย์อิสระยืนยันเฉลยแล้ว ไม่ใช่ครูตรวจ'
+          : automaticDecision === 'EXAM_ELIGIBLE_CONSENSUS'
+            ? 'ใช้ในชุดตัดสินได้จากหลักฐานหลายทางตรงกัน ไม่ใช่ครูตรวจ'
+            : 'ใช้เฉพาะฝึก หลักฐานยังไม่พอสำหรับชุดตัดสิน ไม่ใช่ครูตรวจ';
     let status: AcademicQcStatus = 'REVIEW_REQUIRED';
-    if (hasCriticalFailure || q.qcStatus === 'REJECTED') {
+    if (automaticDecision === 'QUARANTINE') {
       status = 'REJECTED';
-    } else if (q.qcStatus === 'APPROVED' || q.qcStatus === 'PUBLISHED') {
-      status = q.qcStatus;
-    } else if (deterministicVerified && flags.length === 0) {
+    } else if (automaticDecision === 'EXAM_ELIGIBLE_DETERMINISTIC') {
       status = 'AUTO_VALIDATED';
     } else {
       status = 'REVIEW_REQUIRED';
@@ -1672,14 +1731,38 @@ export function runAcademicQualityControlAudit(
       issueCategories: Array.from(issueCategories),
       flags,
       validatorEvidence,
+      automaticDecision,
+      examEligible:
+        automaticDecision === 'EXAM_ELIGIBLE_DETERMINISTIC' ||
+        automaticDecision === 'EXAM_ELIGIBLE_CONSENSUS',
+      practiceEligible: automaticDecision !== 'QUARANTINE',
+      evidenceScore: evidence.length,
+      evidence,
+      automaticReasonTh,
     });
   }
 
   const flaggedItems = results.filter((r) => r.flags.length > 0 || r.status === 'REJECTED');
-  const validatedQuestions = byStatus.AUTO_VALIDATED + byStatus.APPROVED + byStatus.PUBLISHED;
-  const reviewRequiredQuestions = byStatus.REVIEW_REQUIRED + byStatus.DRAFT;
-  const blockedFromExamCount = byStatus.REJECTED;
-  const approvedForExamCount = questions.length - blockedFromExamCount;
+  const automaticDecisionCounts: Record<AutomaticQuestionDecision, number> = {
+    QUARANTINE: 0,
+    PRACTICE_ONLY: 0,
+    EXAM_ELIGIBLE_CONSENSUS: 0,
+    EXAM_ELIGIBLE_DETERMINISTIC: 0,
+  };
+  for (const r of results) automaticDecisionCounts[r.automaticDecision] += 1;
+  const validatedQuestions =
+    automaticDecisionCounts.EXAM_ELIGIBLE_DETERMINISTIC +
+    automaticDecisionCounts.EXAM_ELIGIBLE_CONSENSUS;
+  const reviewRequiredQuestions = automaticDecisionCounts.PRACTICE_ONLY;
+  const blockedFromExamCount = automaticDecisionCounts.QUARANTINE;
+  const approvedForExamCount = validatedQuestions;
+  const automaticQueue = [...results]
+    .filter((r) => r.automaticDecision === 'QUARANTINE' || r.automaticDecision === 'PRACTICE_ONLY')
+    .sort((a, b) => {
+      const rank = (r: QuestionQcResult) => (r.automaticDecision === 'QUARANTINE' ? 0 : 1);
+      return rank(a) - rank(b) || b.flags.length - a.flags.length || a.code.localeCompare(b.code);
+    })
+    .slice(0, 200);
 
   return {
     results,
@@ -1698,6 +1781,12 @@ export function runAcademicQualityControlAudit(
       invalidDifficulties,
       approvedForExamCount,
       blockedFromExamCount,
+      automaticDecisionCounts,
+      practiceOnlyCount: automaticDecisionCounts.PRACTICE_ONLY,
+      consensusExamEligibleCount: automaticDecisionCounts.EXAM_ELIGIBLE_CONSENSUS,
+      deterministicExamEligibleCount: automaticDecisionCounts.EXAM_ELIGIBLE_DETERMINISTIC,
+      notTeacherReviewedCount: questions.length,
+      automaticQueue,
       byStatus,
       bySubject,
       structuralErrors,
@@ -1712,7 +1801,7 @@ export function runAcademicQualityControlAudit(
       flaggedItems,
       allItems: results,
       honestDisclosure:
-        'V3.0.5 Semantic & Deterministic QC Engine strictly separates structural checks from academic verification. Every question is validated for template compatibility (Subject+Topic+Subtopic+Illustration), answer leaks, cross-subject duplicates, and independent deterministic recalculation where mathematically/spatially decidable. Only deterministically verified items with zero warnings receive AUTO_VALIDATED; qualitative/conceptual items remain REVIEW_REQUIRED for qualified human SME approval. Any REJECTED item is automatically blocked from all exam sessions.',
+        'ระบบตัดสินอัตโนมัติทั้งหมด ไม่รอครูและไม่รอแอดมินกดรายข้อ ข้อพิสูจน์บกพร่องถูกกักจากทุกชุด ข้อคำนวณได้ต้องผ่านตัวแก้โจทย์อิสระ ข้อท่องจำ/ภาษาเข้าชุดตัดสินเฉพาะเมื่อหลักฐานโครงสร้าง หัวข้อ ภาพ คำอธิบาย ความซ้ำ คำใบ้ และตัวเลือกตรงกันทุกทาง ข้ออื่นใช้เฉพาะฝึก ป้ายทั้งหมดเป็นผลตรวจอัตโนมัติ ไม่ใช่ครูตรวจ',
     },
   };
 }

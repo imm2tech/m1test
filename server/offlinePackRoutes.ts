@@ -22,10 +22,14 @@ import type {
 import type { DbUserRow } from './db.ts';
 import { sha256Hex } from './authCrypto.ts';
 import {
+  dedupeQuestionsForDelivery,
   ensureProtectedQuestionBankSeeded,
+  getAutomaticQuestionDecisions,
   getQuestionBankAggregateStats,
   getStudentQuestionExposureMap,
+  shuffleChoicesForDelivery,
 } from './secureQuestionStore.ts';
+import { sanitizeHint } from './questionBank/hintOverrides.ts';
 import { withMathScienceIllustration } from './questionBank/questionIllustrationEnricher.ts';
 import {
   resolveFirebaseBearerPrincipal,
@@ -182,7 +186,7 @@ function rowToFullQuestion(row: RawProtectedQuestionRow): Question {
     correctIndex,
     acceptedAnswers: safeJsonParse<string[] | undefined>(row.accepted_answers_json, undefined),
     explanation: row.explanation || '',
-    hint: row.hint || '',
+    hint: sanitizeHint(row.id, row.hint || '', choices[correctIndex]),
     recommendedSeconds: Number(row.recommended_seconds) || 55,
     active: Boolean(row.active),
     pool: 'OFFLINE_PRACTICE',
@@ -426,7 +430,7 @@ export function createOfflinePackRouter(
       const subjectPlaceholders = subjects.map(() => '?').join(',');
       const whereParts = [
         'active = 1',
-        `qc_status IN ('APPROVED', 'AUTO_VALIDATED', 'PUBLISHED')`,
+        `qc_status != 'REJECTED'`,
         `subject IN (${subjectPlaceholders})`,
       ];
       const sqlParams: Array<string | number> = [...subjects];
@@ -451,14 +455,16 @@ export function createOfflinePackRouter(
         )
         .all(...sqlParams) as unknown as RawProtectedQuestionRow[];
 
+      const decisions = getAutomaticQuestionDecisions(db);
+      const eligibleRows = rows.filter((r) => decisions.get(r.id)?.examEligible);
       const exposureMap = getStudentQuestionExposureMap(db, principal.id);
       let selectedRows: RawProtectedQuestionRow[];
-      if (preset === 'full' || rows.length <= targetCap) {
-        selectedRows = rows;
+      if (preset === 'full' || eligibleRows.length <= targetCap) {
+        selectedRows = eligibleRows;
       } else {
         const buckets = new Map<string, RawProtectedQuestionRow[]>();
         for (const subj of subjects) buckets.set(subj, []);
-        for (const r of rows) {
+        for (const r of eligibleRows) {
           const list = buckets.get(r.subject);
           if (list) list.push(r);
         }
@@ -496,7 +502,12 @@ export function createOfflinePackRouter(
         }
       }
 
-      const fullQuestions = selectedRows.map(rowToFullQuestion);
+      const fullQuestions = dedupeQuestionsForDelivery(
+        selectedRows.map(rowToFullQuestion) as never[]
+      ).map((q) => {
+        const shuffled = shuffleChoicesForDelivery(q.choices, q.correctIndex);
+        return { ...q, choices: shuffled.choices, correctIndex: shuffled.correctIndex };
+      });
       const { sanitizedQuestions, encryptedAnswerVault } = await encryptOfflineAnswerVaultServer({
         questions: fullQuestions,
         pin: pinCheck.pin,

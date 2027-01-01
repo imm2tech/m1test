@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Ban,
-  CheckCircle2,
   Eye,
   Filter,
   Image as ImageIcon,
@@ -14,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AcademicQcStatus,
   CHOICE_LABELS,
   DIFFICULTY_LABELS,
   DIFFICULTY_ORDER,
@@ -38,7 +35,6 @@ import {
   previewAdminQuestionWithdrawal,
   revalidateAdminQuestions,
   saveAdminQuestion,
-  updateAdminQuestionQcStatus,
 } from '../lib/secureExamClient';
 import { QuestionIllustration } from './QuestionIllustration';
 
@@ -57,13 +53,11 @@ const ILLUSTRATION_TYPES: IllustrationType[] = [
   'aptitude_pattern',
 ];
 
-const QC_STATUS_BADGE: Record<AcademicQcStatus, { label: string; cls: string }> = {
-  AUTO_VALIDATED: { label: 'AUTO_VALIDATED', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  APPROVED: { label: 'APPROVED', cls: 'bg-sky-50 text-[#0F4C81] border-sky-200' },
-  PUBLISHED: { label: 'PUBLISHED', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-  REVIEW_REQUIRED: { label: 'REVIEW_REQUIRED', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
-  DRAFT: { label: 'DRAFT', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-  REJECTED: { label: 'REJECTED (BLOCKED)', cls: 'bg-red-50 text-red-700 border-red-200' },
+const DECISION_BADGE: Record<string, { label: string; cls: string }> = {
+  EXAM_ELIGIBLE_DETERMINISTIC: { label: 'ชุดตัดสิน · ตัวแก้โจทย์ยืนยัน', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  EXAM_ELIGIBLE_CONSENSUS: { label: 'ชุดตัดสิน · หลักฐานหลายทาง', cls: 'bg-sky-50 text-[#0F4C81] border-sky-200' },
+  PRACTICE_ONLY: { label: 'เฉพาะฝึก · ยังไม่ผ่านครู', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  QUARANTINE: { label: 'กักอัตโนมัติ', cls: 'bg-red-50 text-red-700 border-red-200' },
 };
 
 export const AcademicQualityControlPanel: React.FC = () => {
@@ -76,7 +70,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
   // Table Filters
   const [search, setSearch] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<SubjectKey | 'all'>('all');
-  const [statusFilter, setStatusFilter] = useState<AcademicQcStatus | 'all' | 'flagged'>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [illustratedOnly, setIllustratedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 20;
@@ -196,7 +190,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
       const res = await revalidateAdminQuestions();
       setReport(res.report);
       setNotice(
-        `ตรวจสอบคุณภาพข้อสอบทั้ง ${res.report.totalQuestions} ข้อเรียบร้อยแล้ว · ไม่ถูกบล็อก ${res.report.approvedForExamCount} ข้อ (รอครูตรวจ ${res.report.reviewRequiredQuestions} ข้อ) · ถูกบล็อก ${res.report.blockedFromExamCount} ข้อ`
+        `ตัดสินอัตโนมัติทั้ง ${res.report.totalQuestions} ข้อแล้ว · ใช้ชุดตัดสิน ${res.report.approvedForExamCount} ข้อ · เฉพาะฝึก ${res.report.practiceOnlyCount} ข้อ · กัก ${res.report.blockedFromExamCount} ข้อ · รอครูตรวจ ${res.report.reviewRequiredQuestions} ข้อ · ไม่ใช่ครูตรวจ`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบซ้ำทั้งคลังข้อสอบได้');
@@ -219,38 +213,6 @@ export const AcademicQualityControlPanel: React.FC = () => {
       setError(err instanceof Error ? err.message : 'โหลดรายละเอียดข้อสอบไม่สำเร็จ');
     } finally {
       setModalBusy(false);
-    }
-  };
-
-  const handleQuickQcStatus = async (questionId: string, nextStatus: AcademicQcStatus) => {
-    setBusyAction(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await updateAdminQuestionQcStatus(
-        questionId,
-        nextStatus,
-        nextStatus === 'APPROVED'
-          ? 'Approved by academic reviewer in Academic Quality Control Center'
-          : nextStatus === 'REJECTED'
-            ? 'Rejected & blocked from exam pools by academic reviewer'
-            : `Updated status to ${nextStatus}`
-      );
-      await loadReport(true);
-      if (editingQuestion && editingQuestion.id === questionId) {
-        const refreshed = await fetchAdminQuestionById(questionId);
-        setEditingQuestion(refreshed.question);
-        setEditingQc(refreshed.qcResult);
-      }
-      setNotice(
-        nextStatus === 'REJECTED'
-          ? `ระงับและบล็อกข้อสอบ ${questionId} จากระบบสอบทั้งหมดแล้ว`
-          : `อัปเดตสถานะข้อสอบ ${questionId} เป็น ${nextStatus} เรียบร้อยแล้ว`
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'อัปเดตสถานะ QC ไม่สำเร็จ');
-    } finally {
-      setBusyAction(false);
     }
   };
 
@@ -292,7 +254,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
       if (subjectFilter !== 'all' && item.subject !== subjectFilter) return false;
       if (statusFilter === 'flagged') {
         if (item.flags.length === 0 && item.status !== 'REJECTED') return false;
-      } else if (statusFilter !== 'all' && item.status !== statusFilter) {
+      } else if (statusFilter !== 'all' && item.automaticDecision !== statusFilter) {
         return false;
       }
       if (illustratedOnly && (!item.illustrationType || item.illustrationType === 'none')) {
@@ -333,11 +295,11 @@ export const AcademicQualityControlPanel: React.FC = () => {
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-5 w-5 text-[#0F4C81]" />
               <h2 className="text-base font-bold text-slate-900">
-                ACADEMIC QUALITY CONTROL — ศูนย์ตรวจสอบคุณภาพทางวิชาการและแผนภาพ ({APP_VERSION_TAG})
+                คุณภาพคลังข้อสอบอัตโนมัติ — ไม่รอครู ไม่รอแอดมินกดรายข้อ ({APP_VERSION_TAG})
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              ตรวจสอบความสอดคล้องของวิชา หัวข้อ หัวข้อย่อย แผนภาพ SVG ตัวเลขคำนวณ และข้อสอบซ้ำ · ข้อสอบที่ไม่ผ่านเกณฑ์ (REJECTED) จะถูกบล็อกจากการสุ่มเข้าชุดสอบโดยอัตโนมัติ
+              ระบบตัดสินเองทั้งหมด: ข้อบกพร่องถูกกัก ข้อคำนวณได้ต้องผ่านตัวแก้โจทย์ ข้อท่องจำ/ภาษาเข้าชุดตัดสินเฉพาะหลักฐานหลายทางตรงกัน ข้ออื่นใช้เฉพาะฝึก · ป้ายทั้งหมดไม่ใช่ครูตรวจ
             </p>
           </div>
 
@@ -358,7 +320,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              {busyAction ? 'กำลังตรวจสอบทั้งคลัง...' : 'Revalidate All 600 Questions'}
+              {busyAction ? 'กำลังตัดสินทั้งคลัง...' : 'ตัดสินอัตโนมัติทั้งคลัง'}
             </button>
           </div>
         </div>
@@ -384,25 +346,25 @@ export const AcademicQualityControlPanel: React.FC = () => {
                   {report.totalQuestions}
                 </div>
                 <div className="mt-0.5 text-[10px] text-emerald-700">
-                  ไม่ถูกบล็อก {report.approvedForExamCount} · บล็อก {report.blockedFromExamCount}
+                  ชุดตัดสิน {report.approvedForExamCount} · เฉพาะฝึก {report.practiceOnlyCount} · กัก {report.blockedFromExamCount} · รอครูตรวจ {report.reviewRequiredQuestions}
                 </div>
               </div>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
-                <div className="text-[11px] text-emerald-800">ผ่านการตรวจสอบ (Validated)</div>
+                <div className="text-[11px] text-emerald-800">ใช้ในชุดตัดสินได้</div>
                 <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
                   {report.validatedQuestions}
                 </div>
                 <div className="mt-0.5 text-[10px] text-emerald-700">
-                  Auto {report.byStatus.AUTO_VALIDATED} · SME {report.byStatus.APPROVED + report.byStatus.PUBLISHED}
+                  ตัวแก้โจทย์ {report.deterministicExamEligibleCount} · หลักฐานหลายทาง {report.consensusExamEligibleCount}
                 </div>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
-                <div className="text-[11px] text-amber-800">รอผู้เชี่ยวชาญตรวจ (Review)</div>
+                <div className="text-[11px] text-amber-800">ใช้เฉพาะฝึก</div>
                 <div className="mt-1 font-mono text-xl font-bold text-amber-800 tabular-nums">
                   {report.reviewRequiredQuestions}
                 </div>
                 <div className="mt-0.5 text-[10px] text-amber-700">
-                  ข้อสอบเชิงแนวคิด/ภาษา
+                  หลักฐานยังไม่พอ · ยังไม่ผ่านครู
                 </div>
               </div>
               <div className={`rounded-lg border p-3 ${report.incorrectAnswers > 0 ? 'border-red-300 bg-red-50' : 'border-slate-200 bg-white'}`}>
@@ -467,6 +429,29 @@ export const AcademicQualityControlPanel: React.FC = () => {
         )}
       </div>
 
+      {report && report.automaticQueue.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-6">
+          <h3 className="text-sm font-semibold text-slate-900">
+            คิวอัตโนมัติเรียงตามความเสี่ยงและเด็กเจอบ่อย ({report.automaticQueue.length} ข้อแรก)
+          </h3>
+          <p className="mt-1 text-xs text-slate-600">
+            ระบบกักหรือจำกัดเฉพาะฝึกให้แล้ว ไม่ต้องกดอนุมัติรายข้อ รายการนี้ไว้ดูสรุปเท่านั้น
+          </p>
+          <div className="mt-3 space-y-2">
+            {report.automaticQueue.slice(0, 20).map((item) => (
+              <div key={item.questionId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white bg-white px-3 py-2 text-xs">
+                <span className="font-mono font-semibold">{item.code}</span>
+                <span>{item.automaticReasonTh}</span>
+                <span className="text-slate-500">
+                  เด็กเจอ {item.seenCount ?? 0} · ตอบผิด {item.wrongCount ?? 0}/{item.answeredCount ?? 0}
+                  {item.answeredCount ? ` (${Math.round((item.wrongRate ?? 0) * 100)}%)` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Filterable Question Audit Table */}
       <div className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -501,15 +486,15 @@ export const AcademicQualityControlPanel: React.FC = () => {
 
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as AcademicQcStatus | 'all' | 'flagged')}
+              onChange={(e) => setStatusFilter(e.target.value)}
               className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800"
             >
-              <option value="all">ทุกสถานะ QC</option>
-              <option value="flagged">เฉพาะที่มีคำเตือน / REJECTED</option>
-              <option value="AUTO_VALIDATED">AUTO_VALIDATED</option>
-              <option value="APPROVED">APPROVED</option>
-              <option value="REVIEW_REQUIRED">REVIEW_REQUIRED</option>
-              <option value="REJECTED">REJECTED (ถูกบล็อก)</option>
+              <option value="all">ทุกผลตัดสินอัตโนมัติ</option>
+              <option value="flagged">เฉพาะที่มีคำเตือน / กัก</option>
+              <option value="EXAM_ELIGIBLE_DETERMINISTIC">ชุดตัดสิน · ตัวแก้โจทย์ยืนยัน</option>
+              <option value="EXAM_ELIGIBLE_CONSENSUS">ชุดตัดสิน · หลักฐานหลายทาง</option>
+              <option value="PRACTICE_ONLY">เฉพาะฝึก</option>
+              <option value="QUARANTINE">กักอัตโนมัติ</option>
             </select>
 
             <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-700">
@@ -532,14 +517,14 @@ export const AcademicQualityControlPanel: React.FC = () => {
                 <th className="px-3 py-2.5">รหัส / วิชา</th>
                 <th className="px-3 py-2.5">หัวข้อ / หัวข้อย่อย</th>
                 <th className="px-3 py-2.5">เทมเพลต / ภาพประกอบ</th>
-                <th className="px-3 py-2.5">สถานะ QC</th>
+                <th className="px-3 py-2.5">ผลตัดสินอัตโนมัติ</th>
                 <th className="px-3 py-2.5">หลักฐานการตรวจสอบ / คำเตือน</th>
                 <th className="px-3 py-2.5 text-right">การจัดการ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pagedItems.map((item) => {
-                const badge = QC_STATUS_BADGE[item.status] ?? QC_STATUS_BADGE.REVIEW_REQUIRED;
+                const badge = DECISION_BADGE[item.automaticDecision] ?? DECISION_BADGE.PRACTICE_ONLY;
                 return (
                   <tr key={item.questionId} className={item.status === 'REJECTED' ? 'bg-red-50/40' : ''}>
                     <td className="px-3 py-2.5 align-top">
@@ -568,6 +553,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-3 py-2.5 align-top max-w-xs">
+                      <div className="text-[11px] font-medium text-slate-800">{item.automaticReasonTh}</div>
                       <div className="text-[11px] text-slate-700">{item.validatorEvidence}</div>
                       {item.flags.length > 0 && (
                         <div className="mt-1 space-y-0.5">
@@ -590,28 +576,6 @@ export const AcademicQualityControlPanel: React.FC = () => {
                           <Eye className="h-3.5 w-3.5" />
                           ตรวจ/แก้ไข
                         </button>
-                        {item.status !== 'APPROVED' && (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleQuickQcStatus(item.questionId, 'APPROVED')}
-                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                            title="อนุมัติข้อสอบ"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                        {item.status !== 'REJECTED' && (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void handleQuickQcStatus(item.questionId, 'REJECTED')}
-                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
-                            title="ระงับและบล็อกจากการสอบ"
-                          >
-                            <Ban className="h-3.5 w-3.5" />
-                          </button>
-                        )}
                         <button
                           type="button"
                           disabled={busyAction}
@@ -879,10 +843,11 @@ export const AcademicQualityControlPanel: React.FC = () => {
 
                 {editingQc && (
                   <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
-                    <div className="font-semibold text-slate-800">ผลการตรวจสอบ Semantic & Deterministic QC</div>
+                    <div className="font-semibold text-slate-800">ผลตัดสินอัตโนมัติ</div>
                     <div className="mt-1 font-mono text-[11px] text-slate-500">
                       Template: {editingQc.templateId}
                     </div>
+                    <p className="mt-1 font-medium text-slate-800">{editingQc.automaticReasonTh}</p>
                     <p className="mt-1 text-slate-700">{editingQc.validatorEvidence}</p>
                     {editingQc.flags.length > 0 && (
                       <ul className="mt-2 list-disc pl-4 text-red-700 space-y-0.5">
@@ -898,27 +863,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
 
             {/* Modal Footer Actions */}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={modalBusy || busyAction}
-                  onClick={() => void handleQuickQcStatus(editingQuestion.id, 'APPROVED')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  อนุมัติ (Approve)
-                </button>
-                <button
-                  type="button"
-                  disabled={modalBusy || busyAction}
-                  onClick={() => void handleQuickQcStatus(editingQuestion.id, 'REJECTED')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
-                >
-                  <Ban className="h-4 w-4" />
-                  ระงับ & บล็อกจากการสอบ (Reject)
-                </button>
-              </div>
-
+              <div className="text-xs text-slate-600">บันทึกแล้วระบบจะตัดสินอัตโนมัติใหม่ ไม่ต้องกดอนุมัติ</div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
