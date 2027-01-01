@@ -1860,6 +1860,49 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
       </svg>
     );
   }
+  if (data.mode === 'comparison_bars') {
+    const subjectLabel = str(data.subjectLabel, '');
+    const scopeLabel = str(data.scopeLabel, '');
+    const scopeKind = str(data.scopeKind, 'check');
+    // Generic descending bars: no bar carries a name, so the picture shows
+    // the comparison scope without naming which form fits the blank.
+    const bars = [
+      { x: 52, h: 74, fill: '#0F4C81' },
+      { x: 128, h: 58, fill: '#2E86AB' },
+      { x: 204, h: 44, fill: '#7FB3D5' },
+      { x: 280, h: 32, fill: '#B9D6EA' },
+    ];
+    return (
+      <svg viewBox="0 0 440 188" className="h-auto w-full" role="img" aria-label={title}>
+        <rect width="440" height="188" fill="#F8FAFC" rx="8" />
+        <text x="18" y="25" fill="#0F4C81" fontSize="12.5" fontWeight="700">{title}</text>
+        {subjectLabel && (
+          <text x="18" y="44" fill="#334155" fontSize="11" fontWeight="600">
+            {subjectLabel} · ____
+          </text>
+        )}
+        {/* Rank marker above the tallest generic bar */}
+        <circle cx="74" cy="56" r="11" fill="#F59E0B" />
+        <text x="74" y="60" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="800">1</text>
+        {bars.map((b, i) => (
+          <g key={i}>
+            <rect x={b.x} y={148 - b.h} width="44" height={b.h} rx="5" fill={b.fill} />
+            <text x={b.x + 22} y="163" textAnchor="middle" fill="#475569" fontSize="10">
+              {scopeKind === 'pair' && i > 1 ? '' : `กลุ่ม ${i + 1}`}
+            </text>
+          </g>
+        ))}
+        <line x1="36" y1="148" x2="348" y2="148" stroke="#94A3B8" strokeWidth="1.6" />
+        {/* Scope card */}
+        <rect x="352" y="58" width="76" height="90" rx="9" fill="#FFFBEB" stroke="#D97706" strokeWidth="1.5" />
+        <text x="390" y="78" textAnchor="middle" fill="#92400E" fontSize="10" fontWeight="700">ขอบเขต</text>
+        <WrappedText x={390} y={96} maxWidth={68} fontSize={11} fill="#0F172A" fontWeight="800" text={scopeLabel} />
+        <text x="220" y="181" textAnchor="middle" fill="#475569" fontSize="10.5">
+          เบาะแส than = เทียบสองสิ่ง · เทียบทั้งกลุ่ม = อันดับสุดของกลุ่ม
+        </text>
+      </svg>
+    );
+  }
   if (data.mode === 'vocab_context') {
     const word = str(data.word, '');
     const sentence = str(data.sentence, '');

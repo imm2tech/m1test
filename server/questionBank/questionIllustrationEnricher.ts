@@ -2856,6 +2856,38 @@ function enrichEnglish(q: Q): EnrichedIllustration | null {
     }
   }
 
+  // 2f) Comparative / superlative bars — scope of comparison, no answer name.
+  // Detected from topic, stem scope cues, or the option pattern (never the
+  // correct index). Bars are generic so no bar is labelled as the answer.
+  const comparisonPattern =
+    /(comparative|superlative|ขั้นกว่า|ขั้นสุด)/i.test(t) ||
+    (/\bthan\b/i.test(q.question) && /_{2,}/.test(q.question)) ||
+    (/\b(in the world|on earth|of all)\b/i.test(q.question) && /_{2,}/.test(q.question)) ||
+    (Array.isArray(q.choices) &&
+      q.choices.some((c) => /\b(the\s+\w+est|the\s+most\s+\w+|more\s+\w+\s+than|\w+er\s+than)\b/i.test(c)));
+  if (comparisonPattern && /_{2,}/.test(q.question)) {
+    const wholeGroup = /\b(in the world|on earth|of all|in the class|in our school|in thailand)\b/i.test(
+      q.question
+    );
+    const twoWay = /\bthan\b/i.test(q.question);
+    const subjectMatch = q.question.match(/^(.{2,42}?)\s+(?:is|are|was|were)\s+_{2,}/i);
+    return {
+      type: 'english_scene',
+      data: {
+        mode: 'comparison_bars',
+        title: 'Comparing: Two or the Whole Group?',
+        subjectLabel: subjectMatch ? clip(subjectMatch[1].trim(), 42) : '',
+        scopeLabel: wholeGroup
+          ? 'เทียบกับทั้งหมดในกลุ่ม'
+          : twoWay
+            ? 'เทียบกันสองสิ่ง'
+            : 'ดูขอบเขตกลุ่มที่เทียบ',
+        scopeKind: wholeGroup ? 'group' : twoWay ? 'pair' : 'check',
+        caption: 'แท่งเปรียบเทียบขอบเขตการเทียบ (ไม่เฉลยคำตอบ)',
+      },
+    };
+  }
+
   // 3) English Time-Cue Timeline SVG for blank grammar sentences (zero tense-name / verb leak)
   if (/_{2,}/.test(q.question) && !/(?:^|\n|\s)[A-Z][a-zA-Z0-9]{0,14}\s*:\s*[“"]/.test(q.question)) {
     const cueMatch = q.question.match(
