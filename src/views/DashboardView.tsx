@@ -64,6 +64,7 @@ import {
 import { computeP3MasteryReport } from '../lib/masteryEngine';
 import { buildStudyPlanOverview } from '../lib/studyPlanner';
 import { getBangkokDateKey, getBangkokWeekBounds } from '../lib/dateUtils';
+import { formatBankCount, useQuestionBankStats } from '../lib/questionBankStats';
 import { summarizeSessionAttempts } from '../lib/reportMetrics';
 import {
   getVisibleActiveSessions,
@@ -385,6 +386,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }).length;
   }, [db.questions, filterGrade, filterSubject, filterDifficulty]);
 
+  const bankStats = useQuestionBankStats();
   const gradeBankCounts = useMemo(() => {
     const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
     for (const q of db.questions) {
@@ -763,7 +765,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </>
               ) : (
                 <>
-                  {isP4 ? `ปูพื้นฐานครบ 6 วิชาหลักระดับ ป.4 (${gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทให้แน่น สนุก และสม่ำเสมอทุกวัน` : `ปูพื้นฐานครบ 6 วิชาหลักระดับ ${GRADE_LEVEL_LABELS[currentGrade]} (${gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทเพื่อเตรียมความพร้อมล่วงหน้าสู่ระดับ ป.6 และสนามสอบเข้า ม.1`}
+                  {isP4 ? `ปูพื้นฐานครบ 6 วิชาหลักระดับ ป.4 (${formatBankCount(bankStats?.byGradeLevel[currentGrade])} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทให้แน่น สนุก และสม่ำเสมอทุกวัน` : `ปูพื้นฐานครบ 6 วิชาหลักระดับ ${GRADE_LEVEL_LABELS[currentGrade]} (${formatBankCount(bankStats?.byGradeLevel[currentGrade])} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทเพื่อเตรียมความพร้อมล่วงหน้าสู่ระดับ ป.6 และสนามสอบเข้า ม.1`}
                 </>
               )}
             </p>
@@ -1434,7 +1436,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     : 'border border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
                 }`}
               >
-                ทุกระดับชั้น ป.4–ป.6 ({gradeBankCounts.P4 + gradeBankCounts.P5 + gradeBankCounts.P6})
+                ทุกระดับชั้น ป.4–ป.6 ({formatBankCount(bankStats?.activeCount)})
               </button>
               {GRADE_LEVEL_ORDER.map((g) => (
                 <button
@@ -1447,7 +1449,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       : 'border border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
                   }`}
                 >
-                  {GRADE_LEVEL_LABELS[g]} ({gradeBankCounts[g]})
+                  {GRADE_LEVEL_LABELS[g]} ({formatBankCount(bankStats?.byGradeLevel[g])})
                 </button>
               ))}
             </div>

@@ -134,6 +134,7 @@ export interface QuestionBankAggregateStats {
   bySubject: Record<SubjectKey, number>;
   byDifficulty: Record<Difficulty, number>;
   byGradeLevel: Record<GradeLevel, number>;
+  byGradeSubject: Record<GradeLevel, Record<SubjectKey, number>>;
   byQcStatus: Record<AcademicQcStatus, number>;
 }
 
@@ -2106,6 +2107,21 @@ export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAgg
     byGradeLevel[normalized] = (byGradeLevel[normalized] ?? 0) + r.cnt;
   }
 
+  const byGradeSubject: Record<GradeLevel, Record<SubjectKey, number>> = {
+    P4: { math: 0, science: 0, english: 0, thai: 0, social: 0, aptitude: 0 },
+    P5: { math: 0, science: 0, english: 0, thai: 0, social: 0, aptitude: 0 },
+    P6: { math: 0, science: 0, english: 0, thai: 0, social: 0, aptitude: 0 },
+  };
+  const gradeSubjectRows = db
+    .prepare(
+      'SELECT grade_level, subject, COUNT(*) as cnt FROM protected_questions WHERE active = 1 GROUP BY grade_level, subject'
+    )
+    .all() as Array<{ grade_level: string | null; subject: SubjectKey; cnt: number }>;
+  for (const r of gradeSubjectRows) {
+    const g = normalizeGradeLevel(r.grade_level);
+    if (r.subject in byGradeSubject[g]) byGradeSubject[g][r.subject] += r.cnt;
+  }
+
   return {
     total: totals.total || 0,
     activeCount: totals.activeCount || 0,
@@ -2114,6 +2130,7 @@ export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAgg
     bySubject,
     byDifficulty,
     byGradeLevel,
+    byGradeSubject,
     byQcStatus,
   };
 }

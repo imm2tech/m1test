@@ -57,6 +57,7 @@ export interface QuestionBankAggregateStats {
   bySubject: Record<SubjectKey, number>;
   byDifficulty: Record<Difficulty, number>;
   byGradeLevel?: Record<GradeLevel, number>;
+  byGradeSubject?: Record<GradeLevel, Record<SubjectKey, number>>;
   byQcStatus: Record<AcademicQcStatus, number>;
 }
 

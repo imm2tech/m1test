@@ -29,7 +29,7 @@ import {
   normalizePretestVenues,
 } from './gradePolicy';
 import { normalizeCalendarDateYmd } from './dateUtils';
-import { loginErrorMessage, parseRetryAfterSeconds } from './loginRateLimitPolicy';
+import { apiErrorMessage, loginErrorMessage, parseRetryAfterSeconds } from './loginRateLimitPolicy';
 
 /**
  * Phase 3: own username/password auth on Turso. No Firebase.
@@ -94,7 +94,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const retryAfterSeconds = parseRetryAfterSeconds(data, res.headers.get('Retry-After'));
-    const err = new Error(loginErrorMessage(res.status, data.error, retryAfterSeconds)) as Error & {
+    const err = new Error(apiErrorMessage(res.status, data.error, retryAfterSeconds)) as Error & {
       status?: number;
       retryAfterSeconds?: number | null;
       code?: string;

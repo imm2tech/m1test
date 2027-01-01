@@ -312,6 +312,9 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   const PARENT_LINK_RULE: RateLimitRule = { limit: 10, windowMs: 10 * 60_000, lockMs: 5 * 60_000 };
   const ACCOUNT_DELETE_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
   const RECOVERY_CODE_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
+  // Cloud sync has its OWN bucket, keyed by user — never the login
+  // buckets, so syncing can never lock a child out of logging in.
+  const SYNC_RULE: RateLimitRule = { limit: 181, windowMs: 60_000, lockMs: 30_000 };
 
   const sendRateLimited = (res: Response, retryAfterSeconds: number, prefix = 'พยายามเข้าสู่ระบบผิดหลายครั้ง'): void => {
     const secs = Math.max(1, Math.ceil(retryAfterSeconds));
@@ -693,6 +696,15 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     requireFirebase,
     requireActiveUser,
     handle(async (req, res) => {
+      const hit = await recordRateLimitHit(`sync:v1:${req.verified!.sub}`, SYNC_RULE);
+      if (!hit.allowed) {
+        res.setHeader('Retry-After', String(hit.retryAfterSeconds));
+        return res.status(429).json({
+          error: 'ซิงก์ข้อมูลถี่เกินไปชั่วคราว ระบบจะลองซิงก์ใหม่อัตโนมัติ',
+          code: 'SYNC_RATE_LIMITED',
+          retryAfterSeconds: hit.retryAfterSeconds,
+        });
+      }
       const result = await saveStudentState(req.verified!.sub, req.body || {});
       res.json(result);
     })

@@ -148,6 +148,8 @@ import {
 import { ExamRunner } from './components/ExamRunner';
 import StudentTopBar from './components/StudentTopBar';
 import { foundationDailyTarget } from './lib/foundationDailyTarget';
+import { isRetryableSyncStatus, syncRetryDelayMs } from './lib/loginRateLimitPolicy';
+import { formatBankCount, useQuestionBankStats } from './lib/questionBankStats';
 import { fetchGovernanceStatus } from './lib/governanceClient';
 import type { AccessGateDto } from './lib/governanceClient';
 import { UnseenShortfallDialog } from './components/UnseenShortfallDialog';
@@ -530,6 +532,11 @@ export default function App() {
   const [scienceFoundationLoaded, setScienceFoundationLoaded] = useState(false);
   const autoRedirectedMathRef = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const syncRetryAttemptRef = useRef(0);
+  const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
+  const questionBankStats = useQuestionBankStats();
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
 
@@ -1559,15 +1566,29 @@ export default function App() {
   }, [isAdminRole]);
 
   const flushStudentStateToCloud = useCallback(
-    async (snapshot?: AppDatabase): Promise<boolean> => {
+    async (snapshot?: AppDatabase, manual = false): Promise<boolean> => {
       if (!authUser || hydratedUserId !== authUser.id) return false;
       if (authUser.role === 'PARENT') return true;
+      if (manual) {
+        if (syncRetryTimerRef.current !== null) {
+          window.clearTimeout(syncRetryTimerRef.current);
+          syncRetryTimerRef.current = null;
+        }
+        syncRetryAttemptRef.current = 0;
+      }
+      // One sync at a time; a newer state arriving mid-flight is queued
+      // and flushed right after, so nothing is lost or sent twice.
+      if (syncInFlightRef.current) {
+        syncQueuedRef.current = true;
+        return false;
+      }
       const target = snapshot ?? dbRef.current;
       saveLocalOfflineStudentState(authUser.id, target);
       if (isOfflineUser(authUser) || isBrowserOffline()) {
         setCloudSyncError(null);
         return true;
       }
+      syncInFlightRef.current = true;
       try {
         await saveStudentState({
           profile: target.profile,
@@ -1578,36 +1599,49 @@ export default function App() {
           studyPlan: target.studyPlan,
           targetSchools: target.targetSchools,
         });
+        syncRetryAttemptRef.current = 0;
         setCloudSyncError(null);
         markAllOfflineSyncItemsSynced();
         return true;
       } catch (err) {
-        // Right after login the first flush can race session setup and fail
-        // with "Invalid or expired session"; retry once silently before
-        // alarming the user with the sync banner.
-        try {
-          await new Promise((resolve) => window.setTimeout(resolve, 2000));
-          await saveStudentState({
-            profile: target.profile,
-            activeSessions: target.activeSessions,
-            history: target.history,
-            wrongBook: target.wrongBook,
-            dailyPretest: target.dailyPretest,
-            studyPlan: target.studyPlan,
-            targetSchools: target.targetSchools,
-          });
-          setCloudSyncError(null);
-          markAllOfflineSyncItemsSynced();
-          return true;
-        } catch {
-          // fall through to the banner below
+        const status =
+          err && typeof err === 'object' && 'status' in err
+            ? Number((err as { status?: unknown }).status) || null
+            : null;
+        const retryAfterSeconds =
+          err && typeof err === 'object' && 'retryAfterSeconds' in err
+            ? Number((err as { retryAfterSeconds?: unknown }).retryAfterSeconds) || null
+            : null;
+        console.error('[Cloud Sync] Failed to save student state/history:', err);
+        if (isRetryableSyncStatus(status)) {
+          // Keep the data queued locally and retry with backoff. The
+          // PUT is version-checked/idempotent, so a retry can never
+          // duplicate history; the session is never cut for syncing.
+          const delayMs = syncRetryDelayMs(syncRetryAttemptRef.current, retryAfterSeconds);
+          syncRetryAttemptRef.current += 1;
+          if (syncRetryTimerRef.current !== null) {
+            window.clearTimeout(syncRetryTimerRef.current);
+          }
+          syncRetryTimerRef.current = window.setTimeout(() => {
+            syncRetryTimerRef.current = null;
+            void flushStudentStateToCloud();
+          }, delayMs);
+          setCloudSyncError(
+            `บันทึกขึ้นคลาวด์ยังไม่สำเร็จชั่วคราว ข้อมูลยังเก็บอยู่ในเครื่องนี้ไม่หาย ระบบจะลองซิงก์ใหม่อัตโนมัติใน ${Math.round(delayMs / 1000)} วินาที`
+          );
+        } else {
+          const detail = err instanceof Error ? err.message : '';
+          setCloudSyncError(
+            `ไม่สามารถบันทึกข้อมูลและประวัติการสอบขึ้นระบบคลาวด์ได้ชั่วคราว${detail ? ` (${detail})` : ''} กรุณากดปุ่มซิงก์อีกครั้ง`
+          );
         }
-        console.error('[Firestore Sync] Failed to save student state/history:', err);
-        const detail = err instanceof Error ? err.message : '';
-        setCloudSyncError(
-          `ไม่สามารถบันทึกข้อมูลและประวัติการสอบขึ้นระบบคลาวด์ได้ชั่วคราว${detail ? ` (${detail})` : ''} กรุณากดปุ่มซิงก์อีกครั้ง`
-        );
         return false;
+      } finally {
+        syncInFlightRef.current = false;
+        if (syncQueuedRef.current) {
+          syncQueuedRef.current = false;
+          void flushStudentStateToCloud();
+        }
       }
     },
     [authUser, hydratedUserId]
@@ -3833,7 +3867,7 @@ export default function App() {
                           <Icon className="h-4 w-4 shrink-0" />
                           <span className="min-w-0 break-words leading-tight">
                             {item.key === 'question_bank'
-                              ? `Question Bank (${db.questions.length})`
+                              ? `Question Bank (${formatBankCount(questionBankStats?.activeCount)})`
                               : item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
                                 ? `${item.label} (ผ่านพื้นฐาน ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${mathFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                 : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
@@ -4269,7 +4303,7 @@ export default function App() {
                   disabled={retryingCloudSync}
                   onClick={() => {
                     setRetryingCloudSync(true);
-                    void flushStudentStateToCloud().finally(() => setRetryingCloudSync(false));
+                    void flushStudentStateToCloud(undefined, true).finally(() => setRetryingCloudSync(false));
                   }}
                   className="rounded-md bg-amber-700 px-2.5 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
                 >

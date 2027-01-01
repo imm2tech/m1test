@@ -120,7 +120,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [pageSize] = useState(25);
 
   const [items, setItems] = useState<Question[]>([]);
-  const [total, setTotal] = useState(db.questions.length);
+  const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [stats, setStats] = useState<QuestionBankAggregateStats | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
@@ -331,15 +331,15 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           <p className="mt-1 text-xs text-slate-600 sm:text-sm">
             ทั้งหมด{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
-              {stats?.total ?? db.questions.length}
+              {stats ? stats.total.toLocaleString('th-TH') : 'ไม่ทราบ'}
             </span>{' '}
             ข้อ · เปิดใช้งาน{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
-              {stats?.activeCount ?? db.questions.filter((q) => q.active).length}
+              {stats ? stats.activeCount.toLocaleString('th-TH') : 'ไม่ทราบ'}
             </span>{' '}
             ข้อ · Retired (ปิดใช้งาน){' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
-              {stats ? Math.max(0, stats.total - stats.activeCount) : db.questions.filter((q) => !q.active).length}
+              {stats ? Math.max(0, stats.total - stats.activeCount).toLocaleString('th-TH') : 'ไม่ทราบ'}
             </span>{' '}
             ข้อ · Published{' '}
             <span className="font-mono font-semibold text-indigo-700 tabular-nums">
@@ -407,7 +407,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            คลังข้อสอบหลัก ({stats?.total ?? db.questions.length})
+            คลังข้อสอบหลัก ({stats ? stats.total.toLocaleString('th-TH') : 'ไม่ทราบ'})
           </button>
           <button
             type="button"
@@ -599,7 +599,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 aria-label="กรองตามวิชา"
                 className="min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-[#0F4C81]"
               >
-                <option value="all">ทุกวิชา ({stats?.total ?? db.questions.length})</option>
+                <option value="all">ทุกวิชา ({stats ? stats.total.toLocaleString('th-TH') : 'ไม่ทราบ'})</option>
                 {SUBJECTS.map((s) => (
                   <option key={s.key} value={s.key}>
                     {s.nameTh} ({stats?.bySubject[s.key] ?? 0})
@@ -662,7 +662,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 <strong className="font-mono text-slate-900 tabular-nums">{total}</strong> ข้อ
                 จากคลังทั้งหมด{' '}
                 <strong className="font-mono text-slate-900 tabular-nums">
-                  {stats?.total ?? db.questions.length}
+                  {stats ? stats.total.toLocaleString('th-TH') : 'ไม่ทราบ'}
                 </strong>{' '}
                 ข้อ (หน้า {page}/{totalPages} · มีแผนภาพในหน้านี้{' '}
                 <strong className="font-mono text-[#0F4C81] tabular-nums">

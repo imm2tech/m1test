@@ -697,6 +697,20 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     });
   });
 
+  // Counts only (no question text/answers): every screen shows the
+  // real server bank size by grade/subject instead of the local seed.
+  router.get('/question-bank/stats', (_req, res) => {
+    const stats = getQuestionBankAggregateStats(db);
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.json({
+      total: stats.total,
+      activeCount: stats.activeCount,
+      byGradeLevel: stats.byGradeLevel,
+      bySubject: stats.bySubject,
+      byGradeSubject: stats.byGradeSubject,
+    });
+  });
+
   router.get('/system/version', (_req, res) => {
     const stats = getQuestionBankAggregateStats(db);
     const retiredCount = Math.max(0, stats.total - stats.activeCount);

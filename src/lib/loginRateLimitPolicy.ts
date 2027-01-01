@@ -126,3 +126,41 @@ export function loginErrorMessage(
 export function shouldShowPasswordTypingTip(tab: string, errorStatus: number | null): boolean {
   return tab === 'login' && errorStatus === 401;
 }
+
+/**
+ * Generic authenticated-API error text. A 429 on sync/exam/etc. is NOT a
+ * login failure and must never say "เข้าสู่ระบบบ่อยเกินไป" — that wording
+ * is reserved for the login form (loginErrorMessage above).
+ */
+export function apiErrorMessage(
+  status: number,
+  bodyError: unknown,
+  retryAfterSeconds: number | null
+): string {
+  if (typeof bodyError === 'string' && bodyError.trim()) return bodyError;
+  if (status === 429) {
+    return retryAfterSeconds
+      ? `คำขอถี่เกินไปชั่วคราว กรุณารออีก ${formatRetryWaitTh(retryAfterSeconds)}แล้วลองใหม่`
+      : 'คำขอถี่เกินไปชั่วคราว กรุณารอสักครู่แล้วลองใหม่';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'เซิร์ฟเวอร์ตอบสนองช้าชั่วคราว กรุณาลองใหม่อีกครั้ง';
+  }
+  return `HTTP ${status}`;
+}
+
+/** Sync failures worth an automatic spaced retry (never a 401/403). */
+export function isRetryableSyncStatus(status: number | null | undefined): boolean {
+  return status == null || [408, 425, 429, 500, 502, 503, 504].includes(status);
+}
+
+/** Backoff for the cloud-sync queue: 5s, 15s, 30s, 60s, then 120s. */
+export function syncRetryDelayMs(
+  attempt: number,
+  retryAfterSeconds?: number | null
+): number {
+  const steps = [5_000, 15_000, 30_000, 60_000, 120_000];
+  const base = steps[Math.min(Math.max(attempt, 0), steps.length - 1)];
+  const hinted = retryAfterSeconds ? retryAfterSeconds * 1000 : 0;
+  return Math.min(Math.max(base, hinted), 180_000);
+}

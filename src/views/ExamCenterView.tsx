@@ -48,6 +48,7 @@ import { FullMockPretestArena } from '../components/FullMockPretestArena';
 import { PrintableExamModal } from '../components/PrintableExamModal';
 import { NTUN_SIMULATOR_STRUCTURES } from '../lib/gradePolicy';
 import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
+import { formatBankCount, useQuestionBankStats } from '../lib/questionBankStats';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
@@ -133,6 +134,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const [sessionToDelete, setSessionToDelete] = useState<ExamSession | null>(null);
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
 
+  const bankStats = useQuestionBankStats();
   const gradeCounts = useMemo(() => {
     const counts: Record<GradeLevel, number> = { P4: 0, P5: 0, P6: 0 };
     for (const q of db.questions) {
@@ -381,7 +383,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             </p>
           </div>
           <span className="rounded-md bg-teal-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-800">
-            {isP4 ? `ป.4 (${gradeCounts.P4} ข้อ)` : `ป.4 (${gradeCounts.P4} ข้อ) · ป.5 (${gradeCounts.P5} ข้อ) · ป.6 (${gradeCounts.P6} ข้อ)`}
+            {isP4 ? `ป.4 (${formatBankCount(bankStats?.byGradeLevel.P4)} ข้อ)` : `ป.4 (${formatBankCount(bankStats?.byGradeLevel.P4)} ข้อ) · ป.5 (${formatBankCount(bankStats?.byGradeLevel.P5)} ข้อ) · ป.6 (${formatBankCount(bankStats?.byGradeLevel.P6)} ข้อ)`}
           </span>
         </div>
 
@@ -394,7 +396,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   ระดับชั้นประถมศึกษาปีที่ 4 (ป.4)
                 </span>
                 <span className="rounded bg-teal-100 px-2 py-0.5 font-mono text-[10px] font-bold text-teal-800">
-                  ครบ 6 วิชา · {gradeCounts.P4} ข้อ
+                  ครบ 6 วิชา · {formatBankCount(bankStats?.byGradeLevel.P4)} ข้อ
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
@@ -476,7 +478,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   ระดับชั้นประถมศึกษาปีที่ 5 (ป.5)
                 </span>
                 <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                  ครบ 6 วิชา · {gradeCounts.P5} ข้อ
+                  ครบ 6 วิชา · {formatBankCount(bankStats?.byGradeLevel.P5)} ข้อ
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
@@ -564,7 +566,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             </p>
           </div>
           <span className="rounded-md bg-indigo-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-900">
-            {isP4 ? `อังกฤษ ป.4 ${englishGradeCounts.P4} ข้อ` : `อังกฤษทั้งหมด ${englishGradeCounts.P4 + englishGradeCounts.P5 + englishGradeCounts.P6} ข้อ (ป.4: ${englishGradeCounts.P4} · ป.5: ${englishGradeCounts.P5} · ป.6: ${englishGradeCounts.P6})`}
+            {isP4 ? `อังกฤษ ป.4 ${formatBankCount(bankStats?.byGradeSubject.P4.english)} ข้อ` : `อังกฤษทั้งหมด ${formatBankCount(bankStats?.bySubject.english)} ข้อ (ป.4: ${formatBankCount(bankStats?.byGradeSubject.P4.english)} · ป.5: ${formatBankCount(bankStats?.byGradeSubject.P5.english)} · ป.6: ${formatBankCount(bankStats?.byGradeSubject.P6.english)})`}
           </span>
         </div>
 
@@ -617,7 +619,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-slate-900">{card.title}</span>
                     <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${card.badge}`}>
-                      {avail} ข้อ
+                      {formatBankCount(bankStats?.byGradeSubject[card.grade].english)} ข้อ
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{card.focus}</p>
@@ -643,7 +645,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                     className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 break-words text-center"
                   >
                     <Award className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                    สายแข็ง EP/Gifted {epChallengeCount} ข้อ (เฉพาะ ยาก+โอลิมปิก · คลัง {epHardAvail} ข้อ)
+                    สายแข็ง EP/Gifted {epChallengeCount} ข้อ (เฉพาะ ยาก+โอลิมปิก)
                   </button>
                   )}
                   <button
