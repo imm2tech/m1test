@@ -522,7 +522,7 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
 
 function parseNumericChoice(
   choice: string
-): { value: number; hasUnit: boolean; isPercent: boolean; rawSign?: 'profit' | 'loss' } | null {
+): { value: number; hasUnit: boolean; isPercent: boolean; unit?: string; rawSign?: 'profit' | 'loss' } | null {
   const cleaned = choice.trim().replace(/,/g, '');
 
   // Profit / Loss percent choices like "กำไร 4%" / "ขาดทุน 4%" / "เท่าทุน (0%)"
@@ -578,13 +578,14 @@ function parseNumericChoice(
 
   // Number with common Thai/SI units (supports leading label like "หน้า 6", "เหลือ 45 นาที")
   const numWithUnit = cleaned.match(
-    /^(?:หน้า\s*|ประมาณ\s*)?(-?\d+(?:\.\d+)?)(?:\s*(?:ซม\.|ม\.|กม\.|บาท|คน|วัน|ชั่วโมง|ชม\.|นาที|วินาที|ลิตร|ตร\.ซม\.|ตร\.ม\.|ลบ\.ซม\.|องศา|°|กิโลกรัม|กก\.|กรัม|g\/cm³|กรัม\/ลบ\.ซม\.|ชิ้น|เล่ม|ข้อ|ตัว|ใบ|ผล|เมตร|เซนติเมตร|แผ่น|นัด|ครั้ง|ปี|นิวตัน|N|แอมแปร์|A|โอห์ม|Ω|โวลต์|V|แคลอรี|cal|กิโลแคลอรี|kcal|คะแนน|จุด|รูป|ลูก|กม\.\/ชม\.|ม\.\/วินาที|กม\.\/ชั่วโมง))?$/i
+    /^(?:หน้า\s*|ประมาณ\s*)?(-?\d+(?:\.\d+)?)(?:\s*(ซม\.|ม\.|กม\.|บาท|คน|วัน|ชั่วโมง|ชม\.|นาที|วินาที|ลิตร|ตร\.ซม\.|ตร\.ม\.|ลบ\.ซม\.|องศา|°|กิโลกรัม|กก\.|กรัม|g\/cm³|กรัม\/ลบ\.ซม\.|ชิ้น|เล่ม|ข้อ|ตัว|ใบ|ผล|เมตร|เซนติเมตร|แผ่น|นัด|ครั้ง|ปี|นิวตัน|N|แอมแปร์|A|โอห์ม|Ω|โวลต์|V|แคลอรี|cal|กิโลแคลอรี|kcal|คะแนน|จุด|รูป|ลูก|กม\.\/ชม\.|ม\.\/วินาที|กม\.\/ชั่วโมง))?$/i
   );
   if (numWithUnit) {
     return {
       value: Number(numWithUnit[1]),
       hasUnit: numWithUnit[0].trim() !== numWithUnit[1],
       isPercent: false,
+      unit: numWithUnit[2] ? numWithUnit[2].toLowerCase() : undefined,
     };
   }
   return null;
@@ -1182,7 +1183,7 @@ function checkExplanationArithmeticEquations(explanation: string): string[] {
     // Skip partial sub-expressions, chained operations ("32 + 27 − 16 = 59 − 16 = 43"), mixed fractions ("6/4 = 1 1/2"), percentages ("1/4 = 25%"), fraction-divisions, or remainders
     if (
       /[)*×/÷+\-−(]\s*$/.test(before) ||
-      /^\s*[\/×÷*%+\-−]/.test(after) ||
+      /^\s*[\/×÷*%+\-−²³^]/.test(after) ||
       /^\s+\d+\/\d+/.test(after) ||
       /เศษ/.test(after) ||
       (/\d+\/\d+\s*[÷×]/.test(m[1]) || /[÷×]\s*\d+\/\d+/.test(m[1]))
@@ -1272,27 +1273,70 @@ export function runAcademicQualityControlAudit(
     illSigMap.set(q.id, illSig);
     numSigMap.set(q.id, numSig);
     ngramsById.set(q.id, buildNgrams(norm, 3));
-    const exactKey = illSig ? `${norm}||${illSig}` : norm;
+    // Exact-duplicate key is the normalized stem alone: including the
+    // illustration signature let identical stems with different diagrams
+    // (or none) escape detection entirely.
     if (norm.length >= 16) {
-      const existing = firstByNormStem.get(exactKey);
+      const existing = firstByNormStem.get(norm);
       if (existing && existing !== q.id) {
-        exactDuplicateMap.set(q.id, existing);
-        nearDuplicatePairs.push({ idA: existing, idB: q.id, similarity: 1, exact: true });
+        const existingQ = questions.find((item) => item.id === existing);
+        const sameChoiceSet =
+          existingQ !== undefined &&
+          [...existingQ.choices].map((c) => normalizeTextForSim(c)).sort().join('||') ===
+            [...q.choices].map((c) => normalizeTextForSim(c)).sort().join('||');
+        if (sameChoiceSet) {
+          exactDuplicateMap.set(q.id, existing);
+          nearDuplicatePairs.push({ idA: existing, idB: q.id, similarity: 1, exact: true });
+        } else if (!nearDuplicateMap.has(q.id)) {
+          // Same stem, different choice sets (e.g. reused across grades):
+          // flag for human review instead of silently passing or hard-blocking.
+          nearDuplicateMap.set(q.id, { otherId: existing, sim: 1 });
+          nearDuplicatePairs.push({ idA: existing, idB: q.id, similarity: 1, exact: false });
+        }
       } else {
-        firstByNormStem.set(exactKey, q.id);
+        firstByNormStem.set(norm, q.id);
       }
     }
   }
 
-  // Pairwise n-gram scan (all subjects, cross-subject included, bounded to 1,200 questions per pass)
+  // Near-duplicate n-gram scan over the FULL bank. Candidate pairs come from
+  // an inverted index of shared 3-grams (posting lists capped so template
+  // boilerplate cannot explode the pair count), replacing the old
+  // first-1,200-questions slice that left most of the bank unscanned.
   // Distinct diagram payloads or distinct quantitative parameter sets are valid parameterized variations, not duplicates.
-  const boundedAll = questions.slice(0, 1200);
-  for (let i = 0; i < boundedAll.length; i += 1) {
+  const candidatePairs = new Set<string>();
+  {
+    const postings = new Map<string, number[]>();
+    questions.forEach((q, idx) => {
+      for (const gram of ngramsById.get(q.id) ?? []) {
+        const list = postings.get(gram);
+        if (list) list.push(idx);
+        else postings.set(gram, [idx]);
+      }
+    });
+    const sharedCounts = new Map<string, number>();
+    for (const list of postings.values()) {
+      if (list.length > 60) continue;
+      for (let x = 0; x < list.length; x += 1) {
+        for (let y = x + 1; y < list.length; y += 1) {
+          const key = `${list[x]}:${list[y]}`;
+          sharedCounts.set(key, (sharedCounts.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    for (const [key, shared] of sharedCounts) {
+      if (shared >= 8) candidatePairs.add(key);
+    }
+  }
+  const boundedAll = questions;
+  for (const pairKey of candidatePairs) {
+    const [i, j] = pairKey.split(':').map(Number);
+    {
     const a = boundedAll[i];
     const ngA = ngramsById.get(a.id)!;
     const illA = illSigMap.get(a.id) ?? '';
     const numA = numSigMap.get(a.id) ?? '';
-    for (let j = i + 1; j < boundedAll.length; j += 1) {
+    {
       const b = boundedAll[j];
       if (exactDuplicateMap.get(b.id) === a.id) continue;
       // Different diagram data => distinct visual problem
@@ -1320,6 +1364,7 @@ export function runAcademicQualityControlAudit(
           nearDuplicateMap.set(b.id, { otherId: a.id, sim: rounded });
         }
       }
+    }
     }
   }
 
@@ -1367,14 +1412,29 @@ export function runAcademicQualityControlAudit(
       flags.push('Missing or too-short explanation');
     }
 
-    // 2. Multiple-equivalent numeric choice ambiguity check
+    // 2. Multiple-equivalent numeric choice ambiguity check.
+    // Pair-wise (not only when every choice is numeric) and unit-aware:
+    // percent choices normalize to a ratio so "85%" collides with "17/20"
+    // and "0.85", while "5 เมตร" never collides with "5 เซนติเมตร".
     const parsedChoices = q.choices.map((c) => parseNumericChoice(c));
-    if (parsedChoices.every((p) => p !== null)) {
-      const vals = parsedChoices.map((p) => `${p!.isPercent ? 'pct' : 'num'}:${Number(p!.value.toFixed(6))}`);
-      if (new Set(vals).size < 4) {
+    {
+      const seenNumeric = new Map<string, number>();
+      let equivalentPair: [number, number] | null = null;
+      parsedChoices.forEach((p, idx) => {
+        if (!p || equivalentPair) return;
+        const family = p.isPercent ? 'ratio' : p.unit ? `unit:${p.unit}` : 'ratio';
+        const normalized = p.isPercent ? p.value / 100 : p.value;
+        const key = `${family}:${Number(normalized.toFixed(6))}`;
+        const prev = seenNumeric.get(key);
+        if (prev !== undefined) equivalentPair = [prev, idx];
+        else seenNumeric.set(key, idx);
+      });
+      if (equivalentPair) {
         multipleEquivalentChoiceFlags += 1;
         issueCategories.add('AMBIGUITY');
-        flags.push('Multiple choices evaluate to the same numerical value');
+        flags.push(
+          `Multiple choices evaluate to the same numerical value (choices ${equivalentPair[0] + 1} and ${equivalentPair[1] + 1})`
+        );
       }
     }
 
@@ -1426,6 +1486,49 @@ export function runAcademicQualityControlAudit(
     // 5. Formatting / Punctuation cleanliness check
     if (/\s{2,}/.test(q.question) || /\?\?/.test(q.question)) {
       flags.push('Spacing/punctuation check recommended');
+    }
+
+    // 5b. Hint must not contain the correct choice verbatim (answer leak).
+    // Display layers may override hints, but the stored bank should be clean;
+    // warning only, never a hard block on its own.
+    {
+      const correctText = (q.choices[q.correctIndex] ?? '').trim();
+      if (correctText.length >= 4 && q.hint && q.hint.includes(correctText)) {
+        issueCategories.add('AMBIGUITY');
+        flags.push('Hint contains the correct choice verbatim (answer leak in stored hint)');
+      }
+    }
+
+    // 5c. Explanation final-answer line must agree with the marked choice.
+    {
+      const finalLines = [...(q.explanation ?? '').matchAll(/^คำตอบ:\s*(.+)$/gm)];
+      const finalText = finalLines.length > 0 ? finalLines[finalLines.length - 1][1].trim() : '';
+      const correctText = (q.choices[q.correctIndex] ?? '').trim();
+      if (
+        finalText &&
+        correctText &&
+        normalizeTextForSim(finalText) !== normalizeTextForSim(correctText)
+      ) {
+        incorrectExplanations += 1;
+        issueCategories.add('INCORRECT_EXPLANATION');
+        flags.push(
+          `Explanation final answer "${finalText}" does not match marked choice "${correctText}"`
+        );
+      }
+    }
+
+    // 5d. Topic/subtopic grade label must match the question grade level,
+    // so a ป.6 topic cannot silently sit in the ป.4 pool (or vice versa).
+    if (q.gradeLevel) {
+      const gradeInTopic = `${q.topic} ${q.subtopic}`.match(/ป\.([456])/);
+      if (gradeInTopic && `P${gradeInTopic[1]}` !== q.gradeLevel) {
+        incorrectTopics += 1;
+        hasCriticalFailure = true;
+        issueCategories.add('INCORRECT_TOPIC');
+        flags.push(
+          `Topic grade ป.${gradeInTopic[1]} does not match question gradeLevel ${q.gradeLevel}`
+        );
+      }
     }
 
     // 6. Phase 4 Independent Deterministic Verification

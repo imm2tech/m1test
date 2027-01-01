@@ -196,7 +196,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
       const res = await revalidateAdminQuestions();
       setReport(res.report);
       setNotice(
-        `ตรวจสอบคุณภาพข้อสอบทั้ง ${res.report.totalQuestions} ข้อเรียบร้อยแล้ว · ผ่าน/พร้อมสอบ ${res.report.approvedForExamCount} ข้อ · ถูกบล็อก ${res.report.blockedFromExamCount} ข้อ`
+        `ตรวจสอบคุณภาพข้อสอบทั้ง ${res.report.totalQuestions} ข้อเรียบร้อยแล้ว · ไม่ถูกบล็อก ${res.report.approvedForExamCount} ข้อ (รอครูตรวจ ${res.report.reviewRequiredQuestions} ข้อ) · ถูกบล็อก ${res.report.blockedFromExamCount} ข้อ`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบซ้ำทั้งคลังข้อสอบได้');
@@ -384,7 +384,7 @@ export const AcademicQualityControlPanel: React.FC = () => {
                   {report.totalQuestions}
                 </div>
                 <div className="mt-0.5 text-[10px] text-emerald-700">
-                  พร้อมสอบ {report.approvedForExamCount} · บล็อก {report.blockedFromExamCount}
+                  ไม่ถูกบล็อก {report.approvedForExamCount} · บล็อก {report.blockedFromExamCount}
                 </div>
               </div>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
