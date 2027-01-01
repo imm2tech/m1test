@@ -174,6 +174,7 @@ import {
 } from './views/V30ModulesView';
 import { AuthView } from './views/AuthView';
 import { AccountSecurityView } from './views/AccountSecurityView';
+import { SelfPasswordPanel } from './components/AdminPasswordModals';
 const GameArenaView = React.lazy(() =>
   import('./views/GameArenaView').then((m) => ({ default: m.GameArenaView }))
 );
@@ -397,6 +398,7 @@ function inspectLegacyPreAuthRecords(): {
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [forcedPasswordChanged, setForcedPasswordChanged] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [pendingAuthState, setPendingAuthState] = useState<PersistentAuthResult | null>(null);
   const [firestoreOfflineMsg, setFirestoreOfflineMsg] = useState<string | null>(null);
@@ -1104,6 +1106,9 @@ export default function App() {
 
   // Hydrate strictly isolated per-user state from the authenticated backend (with seamless Offline Vault hydration)
   const hydrateUserWorkspace = useCallback(async (user: AuthUser) => {
+    // Temporary-password login: do not load any workspace data until
+    // the user has set their own password (server gate enforces too).
+    if (user.mustChangePassword && !isOfflineUser(user)) return;
     const freshBase = createInitialDatabase();
     const savedCloud =
       user.role === 'ADMIN' || user.role === 'SUPER_ADMIN' ? loadSavedAdminCloudConfig() : null;
@@ -1703,6 +1708,7 @@ export default function App() {
       if (!isOfflineUser(user)) {
         saveLastAuthenticatedUserForOffline(user);
       }
+      setForcedPasswordChanged(false);
       setAuthUser(user);
       setRunningSessionId(null);
       setCompletedPreviewSession(null);
@@ -3621,6 +3627,50 @@ export default function App() {
         />
         <OfflineIndicator packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0} />
       </>
+    );
+  }
+
+  // Forced change after an admin temporary-password reset. The server
+  // gate blocks every other API too; this screen is the only way in.
+  if (authUser.mustChangePassword && !isOfflineUser(authUser)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-8">
+        <div className="w-full max-w-lg space-y-4">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <div className="font-bold">ตั้งรหัสผ่านของตนเองก่อนใช้งานต่อ</div>
+            <p className="mt-1 text-xs leading-relaxed">
+              คุณเข้าสู่ระบบด้วยรหัสผ่านชั่วคราวที่แอดมินรีเซ็ตให้
+              กรุณากรอกรหัสชั่วคราวในช่องรหัสผ่านเดิม แล้วตั้งรหัสใหม่ที่จำได้และไม่บอกผู้อื่น
+              เมื่อบันทึกสำเร็จ ระบบจะให้เข้าสู่ระบบอีกครั้งด้วยรหัสใหม่
+            </p>
+          </div>
+          {forcedPasswordChanged ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-center space-y-3">
+              <p className="text-sm font-bold text-emerald-900">ตั้งรหัสผ่านใหม่สำเร็จ</p>
+              <p className="text-xs text-emerald-800">กรุณาเข้าสู่ระบบอีกครั้งด้วยรหัสผ่านใหม่ของตนเอง</p>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                ไปหน้าเข้าสู่ระบบ
+              </button>
+            </div>
+          ) : (
+            <SelfPasswordPanel
+              title="ตั้งรหัสผ่านของตนเอง"
+              onSuccess={() => setForcedPasswordChanged(true)}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="mx-auto block text-xs font-semibold text-slate-600 underline"
+          >
+            ออกจากระบบ
+          </button>
+        </div>
+      </div>
     );
   }
 

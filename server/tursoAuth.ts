@@ -283,6 +283,14 @@ export async function loginWithPassword(
   if (!(await verifyPassword(String(password || ''), hash, salt))) {
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
   }
+  if (
+    Number(row.must_change_password || 0) === 1 &&
+    typeof row.temporary_password_expires_at === 'string' &&
+    row.temporary_password_expires_at &&
+    new Date(row.temporary_password_expires_at).getTime() <= Date.now()
+  ) {
+    throw new Error('รหัสผ่านชั่วคราวหมดอายุแล้ว กรุณาติดต่อผู้ดูแลระบบเพื่อออกรหัสชั่วคราวหรือรหัสกู้คืนใหม่');
+  }
   const user = rowToUser(row);
   if (user.adminHidden && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
     throw new Error('บัญชีนี้ถูกซ่อนและปิดการเข้าใช้งานโดยผู้ดูแลระบบ ข้อมูลเดิมยังอยู่ครบ กรุณาติดต่อผู้ดูแลระบบ');
@@ -426,7 +434,8 @@ export async function verifyUserPassword(
 export async function setUserPassword(
   uid: string,
   newPassword: string,
-  db: Client = getTursoClient()
+  db: Client = getTursoClient(),
+  options: { mustChangePassword?: boolean; temporaryExpiresAt?: string | null } = {}
 ): Promise<void> {
   await ensureTursoSchema(db);
   // Privileged accounts get the stricter policy (10+ chars, no common
@@ -442,10 +451,133 @@ export async function setUserPassword(
   const { hash, salt } = await hashPassword(newPassword);
   const now = nowIso();
   await db.execute({
-    sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
-    args: [hash, salt, now, uid],
+    sql: `UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password',
+            must_change_password = ?, temporary_password_expires_at = ?, updated_at = ?
+          WHERE uid = ?`,
+    args: [
+      hash,
+      salt,
+      options.mustChangePassword ? 1 : 0,
+      options.mustChangePassword ? options.temporaryExpiresAt ?? null : null,
+      now,
+      uid,
+    ],
+  });
+  // Any password change kills every existing session of THIS account
+  // only; other accounts are untouched.
+  await revokeAllSessions(uid, db);
+}
+
+export const TEMPORARY_PASSWORD_TTL_MS = 24 * 60 * 60 * 1000;
+export const RECOVERY_CODE_TTL_MS = 30 * 60 * 1000;
+
+const UNAMBIGUOUS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomCodeChars(length: number): string {
+  const bytes = crypto.randomBytes(length);
+  let raw = '';
+  for (let i = 0; i < length; i++) raw += UNAMBIGUOUS_ALPHABET[bytes[i] % UNAMBIGUOUS_ALPHABET.length];
+  return raw;
+}
+
+/** Kid-typable temporary password, e.g. K7MP-4QXN-9TBD (14 chars). */
+export function generateTemporaryPassword(): string {
+  const raw = randomCodeChars(12);
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+export function normalizeRecoveryCode(raw: string): string {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function recoveryCodeHash(uid: string, normalizedCode: string): string {
+  // Bound to the account so a code issued for one user can never be
+  // replayed against another username.
+  return sha256Hex(`password-recovery:${uid}:${normalizedCode}`);
+}
+
+/**
+ * Issues a one-time recovery code for an account. Only the hash is
+ * stored; the plain code is returned once for the admin to hand over.
+ * Issuing a new code invalidates every older unused code and revokes
+ * the account's sessions, so a forgotten-password account cannot stay
+ * signed in elsewhere while the code is outstanding.
+ */
+export async function issuePasswordRecoveryCode(
+  uid: string,
+  createdByUid: string,
+  db: Client = getTursoClient()
+): Promise<{ recoveryCode: string; expiresAt: string }> {
+  await ensureTursoSchema(db);
+  const raw = randomCodeChars(12);
+  const recoveryCode = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + RECOVERY_CODE_TTL_MS).toISOString();
+  await db.execute({
+    sql: 'UPDATE password_recovery_codes SET used_at = ? WHERE user_uid = ? AND used_at IS NULL',
+    args: [now, uid],
+  });
+  await db.execute({
+    sql: `INSERT INTO password_recovery_codes (code_hash, user_uid, created_by_uid, expires_at, used_at, created_at)
+          VALUES (?, ?, ?, ?, NULL, ?)`,
+    args: [recoveryCodeHash(uid, raw), uid, createdByUid, expiresAt, now],
   });
   await revokeAllSessions(uid, db);
+  return { recoveryCode, expiresAt };
+}
+
+/**
+ * Redeems an admin-issued recovery code and sets the user's own new
+ * password. There is deliberately no way to start this without the
+ * code: knowing a username alone resets nothing. Hidden/suspended
+ * accounts may still set a new password, but no session is issued and
+ * sign-in stays blocked until an admin shows/reactivates the account.
+ */
+export async function recoverPasswordWithCode(
+  identifier: string,
+  recoveryCode: string,
+  newPassword: string,
+  db: Client = getTursoClient()
+): Promise<{ ok: true; message: string; canSignIn: boolean }> {
+  await ensureTursoSchema(db);
+  const generic = new Error('ชื่อผู้ใช้หรือรหัสกู้คืนไม่ถูกต้อง รหัสอาจหมดอายุหรือถูกใช้ไปแล้ว กรุณาติดต่อผู้ดูแลระบบ');
+  const row = await findUserRowByIdentifier(identifier, db);
+  const normalized = normalizeRecoveryCode(recoveryCode);
+  if (!row || normalized.length !== 12) throw generic;
+  const user = rowToUser(row);
+  const passwordError = validatePasswordForRole(newPassword || '', user.role);
+  if (passwordError) throw new Error(passwordError);
+  const codeHash = recoveryCodeHash(user.id, normalized);
+  const now = nowIso();
+  // Atomically claim the code first so the same code cannot be spent
+  // twice by parallel requests.
+  const claimed = await db.execute({
+    sql: `UPDATE password_recovery_codes SET used_at = ?
+          WHERE code_hash = ? AND user_uid = ? AND used_at IS NULL AND expires_at > ?`,
+    args: [now, codeHash, user.id, now],
+  });
+  if (Number(claimed.rowsAffected || 0) !== 1) throw generic;
+  try {
+    await setUserPassword(user.id, newPassword, db, { mustChangePassword: false });
+  } catch (err) {
+    // Give the code back if the password write itself failed.
+    await db.execute({
+      sql: 'UPDATE password_recovery_codes SET used_at = NULL WHERE code_hash = ? AND used_at = ?',
+      args: [codeHash, now],
+    }).catch(() => undefined);
+    throw err;
+  }
+  await writeAudit(db, user.id, user.role, 'PASSWORD_RECOVERED_WITH_CODE', user.id, `Password reset with admin-issued recovery code for ${user.username}`);
+  const canSignIn =
+    user.status === 'ACTIVE' &&
+    !(user.adminHidden && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN');
+  return {
+    ok: true,
+    canSignIn,
+    message: canSignIn
+      ? 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่'
+      : 'ตั้งรหัสผ่านใหม่สำเร็จ แต่บัญชียังถูกซ่อนหรือระงับอยู่ กรุณาติดต่อผู้ดูแลระบบเพื่อเปิดใช้งานก่อนเข้าสู่ระบบ',
+  };
 }
 
 /**

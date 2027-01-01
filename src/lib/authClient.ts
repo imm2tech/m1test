@@ -21,6 +21,7 @@ import {
   adminGetStudentInsightFirestore,
   adminListParentLinksFirestore,
   adminListUsersFirestore,
+  adminResetUserPasswordFirestore,
   adminSendUserPasswordResetFirestore,
   adminSetParentLinkStatusFirestore,
   adminSetUserRoleFirestore,
@@ -51,6 +52,7 @@ import {
   loginEmailPasswordPersistent,
   logoutPersistent,
   queueAdminQuestionsFirestore,
+  recoverPasswordWithCodeFirestore,
   registerEmailPasswordPersistent,
   rejectAdminQuestionFirestore,
   reloadEmailVerificationStatusPersistent,
@@ -192,6 +194,16 @@ export const adminUpdateUserDisplayName = (userId: string, displayName: string) 
   adminUpdateUserDisplayNameFirestore(userId, displayName);
 export const adminSendUserPasswordReset = (userId: string, newPassword?: string) =>
   adminSendUserPasswordResetFirestore(userId, newPassword);
+export const adminResetUserPassword = (
+  userId: string,
+  options: { mode: 'temporary' | 'recovery-code'; newPassword?: string }
+) => adminResetUserPasswordFirestore(userId, options);
+export type { AdminPasswordResetReceipt } from './firestoreAuthStore';
+export const recoverPasswordWithCode = (payload: {
+  identifier: string;
+  recoveryCode: string;
+  newPassword: string;
+}) => recoverPasswordWithCodeFirestore(payload);
 export const adminSetUsername = (userId: string, username: string) =>
   adminSetUsernameFirestore(userId, username);
 export const adminSetUserEmail = (userId: string, email: string) =>

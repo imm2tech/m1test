@@ -516,19 +516,59 @@ export async function adminUpdateUserDisplayNameFirestore(
     { method: 'POST', body: JSON.stringify({ displayName }) }
   );
 }
+export interface AdminPasswordResetReceipt {
+  ok: boolean;
+  mode: 'temporary' | 'recovery-code';
+  username: string;
+  message: string;
+  /** Plain secret returned once by the server; keep only in the modal. */
+  temporaryPassword?: string;
+  recoveryCode?: string;
+  expiresAt: string;
+  canSignIn: boolean;
+}
+
+export async function adminResetUserPasswordFirestore(
+  userId: string,
+  options: { mode: 'temporary' | 'recovery-code'; newPassword?: string }
+): Promise<AdminPasswordResetReceipt> {
+  return apiFetch<AdminPasswordResetReceipt>(
+    `/api/admin/users/${encodeURIComponent(userId)}/password-reset`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: options.mode,
+        ...(options.mode === 'temporary' && options.newPassword
+          ? { newPassword: options.newPassword }
+          : {}),
+      }),
+    }
+  );
+}
+
+/** Back-compat name; now a temporary reset with forced change. The
+ *  plain temporary password is NOT put in the message, so it cannot
+ *  leak into admin logs that record success messages. */
 export async function adminSendUserPasswordResetFirestore(
   userId: string,
   newPassword?: string
 ): Promise<{ ok: boolean; message?: string }> {
-  // Phase 3: no email reset link. Admin sets a new password directly;
-  // when none is supplied we generate one and return it in the message.
-  const password = newPassword && newPassword.length >= 6 ? newPassword : generateStrongPassword(10);
-  const res = await apiFetch<{ ok: boolean; message: string }>(
-    `/api/admin/users/${encodeURIComponent(userId)}/set-password`,
-    { method: 'POST', body: JSON.stringify({ newPassword: password }) }
-  );
-  return { ok: true, message: `${res.message} รหัสผ่านชั่วคราว: ${password}` };
+  const res = await adminResetUserPasswordFirestore(userId, {
+    mode: 'temporary',
+    newPassword: newPassword && newPassword.length >= 6 ? newPassword : undefined,
+  });
+  return { ok: true, message: res.message };
 }
+
+/** Redeem an admin-issued one-time recovery code (forgot-password tab). */
+export async function recoverPasswordWithCodeFirestore(payload: {
+  identifier: string;
+  recoveryCode: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; message: string; canSignIn: boolean }> {
+  return publicFetch('/api/auth/reset-password', payload);
+}
+
 export async function adminCreateUserWithPasswordFirestore(payload: {
   username: string;
   email: string;
@@ -906,11 +946,15 @@ export function getMyPasswordProviderStatus(): {
   hasPasswordProvider: boolean;
   hasGoogleProvider: boolean;
   email: string | null;
+  role: string | null;
+  mustChangePassword: boolean;
 } {
   return {
     hasPasswordProvider: Boolean(cachedCurrentUser),
     hasGoogleProvider: false,
     email: cachedCurrentUser?.email ?? null,
+    role: cachedCurrentUser?.role ?? null,
+    mustChangePassword: Boolean(cachedCurrentUser?.mustChangePassword),
   };
 }
 
@@ -921,7 +965,10 @@ export async function setOrChangeMyPasswordFirestore(payload: {
   if (!hasActiveSession() || !cachedCurrentUser) {
     throw new Error('กรุณาเข้าสู่ระบบก่อนตั้งหรือแก้ไขรหัสผ่าน');
   }
-  if (payload.newPassword.length < 6) throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  const minLength =
+    cachedCurrentUser.role === 'ADMIN' || cachedCurrentUser.role === 'SUPER_ADMIN' ? 10 : 6;
+  if (payload.newPassword.length < minLength)
+    throw new Error(`รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย ${minLength} ตัวอักษร`);
   if (payload.newPassword.length > 128) throw new Error('รหัสผ่านใหม่ต้องไม่เกิน 128 ตัวอักษร');
   const res = await apiFetch<{ ok: boolean; message: string }>('/api/auth/set-password', {
     method: 'POST',

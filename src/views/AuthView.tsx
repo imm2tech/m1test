@@ -24,6 +24,7 @@ import {
   loginWithEmailPassword,
   logoutSession,
   registerWithEmailPassword,
+  recoverPasswordWithCode,
   reloadEmailVerificationStatus,
 } from '../lib/authClient';
 import {
@@ -119,6 +120,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
 
+  // Forgot password: admin-issued one-time recovery code only. There is
+  // no reset by username/email alone.
+  const [recoveryUsername, setRecoveryUsername] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
+  const [showRecoveryPassword, setShowRecoveryPassword] = useState(false);
+
   // Register form (strictly STUDENT or PARENT — ADMIN/SUPER_ADMIN cannot self-register)
   const [regRole, setRegRole] = useState<'STUDENT' | 'PARENT'>('STUDENT');
   const [regGradeLevel, setRegGradeLevel] = useState<'P4' | 'P5' | 'P6'>('P6');
@@ -193,6 +202,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
       handleAuthResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecoveryCodeReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (recoveryNewPassword.length < 6) {
+      setError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร (บัญชีแอดมินอย่างน้อย 10 ตัว)');
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setError('รหัสผ่านใหม่และการยืนยันไม่ตรงกัน');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await recoverPasswordWithCode({
+        identifier: recoveryUsername.trim(),
+        recoveryCode: recoveryCode.trim(),
+        newPassword: recoveryNewPassword,
+      });
+      setRecoveryCode('');
+      setRecoveryNewPassword('');
+      setRecoveryConfirmPassword('');
+      setLoginEmail(recoveryUsername.trim().toLowerCase());
+      setNotice(res.message);
+      setTab('login');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านใหม่ไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -960,20 +1001,93 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </form>
           )}
 
-          {/* TAB 3: FORGOT PASSWORD — contact admin (no self-service reset) */}
+          {/* TAB 3: FORGOT PASSWORD — admin-issued one-time recovery code */}
           {tab === 'recovery' && (
             <div className="mt-5 space-y-3.5">
               <div className="flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50 p-3.5 text-xs leading-relaxed text-sky-900">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="space-y-1.5">
-                  <p className="font-semibold">ระบบไม่มีการรีเซ็ตรหัสผ่านเองทางอีเมล</p>
+                  <p className="font-semibold">ลืมรหัสผ่าน ต้องให้แอดมินออกรหัสกู้คืนให้ก่อน</p>
                   <p>
-                    หากลืมรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบ (ADMIN / SUPER_ADMIN)
-                    แจ้งชื่อผู้ใช้ของคุณ ผู้ดูแลระบบจะตั้งรหัสผ่านใหม่ให้ในหน้า Admin Center
-                    จากนั้นเข้าสู่ระบบด้วยรหัสผ่านใหม่ได้ทันที
+                    ระบบไม่รีเซ็ตรหัสผ่านจากชื่อผู้ใช้หรืออีเมลอย่างเดียว
+                    กรุณาติดต่อผู้ดูแลระบบหรือผู้ปกครอง แจ้งชื่อผู้ใช้
+                    แอดมินจะออกรหัสกู้คืนใช้ครั้งเดียวภายใน 30 นาที
+                    หรือรหัสผ่านชั่วคราวให้ แล้วนำมากรอกที่นี่เพื่อตั้งรหัสของตนเอง
                   </p>
                 </div>
               </div>
+              <form onSubmit={handleRecoveryCodeReset} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">ชื่อผู้ใช้</label>
+                  <input
+                    required
+                    type="text"
+                    autoComplete="username"
+                    value={recoveryUsername}
+                    onChange={(e) => setRecoveryUsername(e.target.value)}
+                    placeholder="เช่น mali หรือ mung"
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    รหัสกู้คืนจากแอดมิน (ใช้ครั้งเดียว)
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    autoComplete="one-time-code"
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
+                    placeholder="XXXX-XXXX-XXXX"
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm tracking-widest outline-none focus:border-[#0F4C81]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    รหัสผ่านใหม่ของตนเอง (อย่างน้อย 6 ตัวอักษร)
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      required
+                      type={showRecoveryPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={recoveryNewPassword}
+                      onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                      placeholder="ตั้งรหัสที่จำได้ ไม่บอกผู้อื่น"
+                      className="min-h-[42px] w-full rounded-lg border border-slate-200 py-2 pl-3 pr-16 text-sm outline-none focus:border-[#0F4C81]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRecoveryPassword((v) => !v)}
+                      className="absolute right-1.5 top-1/2 inline-flex min-h-[32px] -translate-y-1/2 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {showRecoveryPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      {showRecoveryPassword ? 'ซ่อน' : 'ดู'}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">ยืนยันรหัสผ่านใหม่</label>
+                  <input
+                    required
+                    type={showRecoveryPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={recoveryConfirmPassword}
+                    onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                    placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  {busy ? 'กำลังตั้งรหัสผ่านใหม่...' : 'ใช้รหัสกู้คืนตั้งรหัสผ่านใหม่'}
+                </button>
+              </form>
               <button
                 type="button"
                 onClick={() => {
@@ -981,7 +1095,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   setError(null);
                   setNotice(null);
                 }}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <LogIn className="h-4 w-4" />
                 กลับไปเข้าสู่ระบบ

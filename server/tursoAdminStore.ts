@@ -18,7 +18,13 @@ import {
 import type { TursoAuthUser, TursoRole, TursoStatus } from './tursoStore.ts';
 import { hashPassword, validateEmail, validatePasswordForRole, validateUsername } from './authCrypto.ts';
 import { isDeploymentOwnerEmail } from './ownerEmail.ts';
-import { revokeAllSessions } from './tursoAuth.ts';
+import {
+  generateTemporaryPassword,
+  issuePasswordRecoveryCode,
+  revokeAllSessions,
+  setUserPassword,
+  TEMPORARY_PASSWORD_TTL_MS,
+} from './tursoAuth.ts';
 
 /**
  * Phase 2 admin domain logic on Turso.
@@ -303,47 +309,110 @@ export async function adminUpdateDisplayName(
   return { ok: true, user: { ...target, displayName: cleanName, updatedAt: now } };
 }
 
-/** Authorizes a password-reset send; the email itself is sent client-side via Firebase Auth. */
-export async function adminAuthorizePasswordReset(
+export type AdminPasswordResetMode = 'temporary' | 'recovery-code';
+
+export interface AdminPasswordResetResult {
+  ok: true;
+  mode: AdminPasswordResetMode;
+  username: string;
+  message: string;
+  /** Shown to the admin exactly once; never stored or logged in plain text. */
+  temporaryPassword?: string;
+  recoveryCode?: string;
+  expiresAt: string;
+  /** Hidden/suspended/pending accounts can be reset but still cannot sign in. */
+  canSignIn: boolean;
+}
+
+/**
+ * Admin password reset for one account.
+ * - temporary: sets a random (or admin-chosen) temporary password that
+ *   expires in 24h and forces the user to choose their own password at
+ *   first sign-in.
+ * - recovery-code: issues a one-time code (30 minutes, hash-only in
+ *   Turso) the user redeems on the forgot-password screen to set their
+ *   own password. Knowing a username alone can never start a reset.
+ * Either way only the target account's sessions are revoked.
+ */
+export async function adminResetUserPassword(
   actor: TursoAuthUser,
   targetUid: string,
+  options: { mode?: string; newPassword?: string } = {},
   db: Client = getTursoClient()
-) {
+): Promise<AdminPasswordResetResult> {
   await ensureTursoSchema(db);
   const target = await requireTarget(targetUid, db);
   assertCanManageTarget(actor, target);
-  if (!target.email) throw new Error('บัญชีนี้ไม่มีอีเมลสำหรับส่งลิงก์รีเซ็ตรหัสผ่าน');
+  if (target.id === actor.id) {
+    throw new Error('บัญชีของตนเองให้ใช้เมนูจัดการรหัสผ่านและกรอกรหัสผ่านเดิม ไม่ใช้การรีเซ็ตให้ผู้อื่น');
+  }
+  const mode: AdminPasswordResetMode = options.mode === 'recovery-code' ? 'recovery-code' : 'temporary';
+  const canSignIn =
+    target.status === 'ACTIVE' &&
+    !(target.adminHidden && target.role !== 'ADMIN' && target.role !== 'SUPER_ADMIN');
+  const blockedNote = canSignIn
+    ? ''
+    : ' บัญชียังถูกซ่อนหรือระงับอยู่ จึงยังเข้าสู่ระบบไม่ได้จนกว่าแอดมินจะแสดงหรือเปิดใช้งานบัญชี';
+  if (mode === 'recovery-code') {
+    const issued = await issuePasswordRecoveryCode(target.id, actor.id, db);
+    await writeAudit(
+      db,
+      actor,
+      'ADMIN_ISSUE_RECOVERY_CODE',
+      target.id,
+      `Issued one-time password recovery code for ${target.username} (expires ${issued.expiresAt})`
+    );
+    return {
+      ok: true,
+      mode,
+      username: target.username,
+      message: `ออกรหัสกู้คืนให้ ${target.username} สำเร็จ ใช้ได้ครั้งเดียวภายใน 30 นาที${blockedNote}`,
+      recoveryCode: issued.recoveryCode,
+      expiresAt: issued.expiresAt,
+      canSignIn,
+    };
+  }
+  const temporaryPassword = String(options.newPassword || '').trim() || generateTemporaryPassword();
+  const passwordError = validatePasswordForRole(temporaryPassword, target.role);
+  if (passwordError) throw new Error(passwordError);
+  const expiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS).toISOString();
+  await setUserPassword(target.id, temporaryPassword, db, {
+    mustChangePassword: true,
+    temporaryExpiresAt: expiresAt,
+  });
+  // A temporary password supersedes any outstanding recovery code.
+  await db.execute({
+    sql: 'UPDATE password_recovery_codes SET used_at = ? WHERE user_uid = ? AND used_at IS NULL',
+    args: [nowIso(), target.id],
+  }).catch(() => undefined);
   await writeAudit(
     db,
     actor,
-    'ADMIN_SEND_PASSWORD_RESET',
+    'ADMIN_RESET_PASSWORD_TEMPORARY',
     target.id,
-    `Authorized Firebase password reset link for ${target.email}`
+    `Reset temporary password for ${target.username} (expires ${expiresAt}, must change at first sign-in)`
   );
-  return { ok: true, email: target.email.trim().toLowerCase() };
+  return {
+    ok: true,
+    mode,
+    username: target.username,
+    message: `รีเซ็ตรหัสผ่านชั่วคราวให้ ${target.username} สำเร็จ ใช้ได้ภายใน 24 ชั่วโมงและต้องเปลี่ยนรหัสเมื่อเข้าสู่ระบบครั้งแรก${blockedNote}`,
+    temporaryPassword,
+    expiresAt,
+    canSignIn,
+  };
 }
 
-/** Admin sets/resets a user's own password (phase 3, no Firebase email link). */
+/** Back-compat wrapper: old set-password callers now get a temporary
+ *  password with forced change instead of a permanent admin-known one. */
 export async function adminSetUserPassword(
   actor: TursoAuthUser,
   targetUid: string,
   newPassword: string,
   db: Client = getTursoClient()
 ) {
-  await ensureTursoSchema(db);
-  const target = await requireTarget(targetUid, db);
-  assertCanManageTarget(actor, target);
-  const passwordError = validatePasswordForRole(newPassword || '', target.role);
-  if (passwordError) throw new Error(passwordError);
-  const { hash, salt } = await hashPassword(newPassword);
-  const now = nowIso();
-  await db.execute({
-    sql: "UPDATE users SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ? WHERE uid = ?",
-    args: [hash, salt, now, target.id],
-  });
-  await revokeAllSessions(target.id, db);
-  await writeAudit(db, actor, 'ADMIN_SET_PASSWORD', target.id, `Set password for ${target.username}`);
-  return { ok: true, message: `ตั้งรหัสผ่านใหม่ให้ ${target.username} สำเร็จ` };
+  const result = await adminResetUserPassword(actor, targetUid, { mode: 'temporary', newPassword }, db);
+  return { ok: true, message: result.message, expiresAt: result.expiresAt, canSignIn: result.canSignIn };
 }
 
 export async function adminCreateUserRecord(
@@ -443,6 +512,7 @@ export async function adminDeleteUser(
   await db.batch(
     [
       { sql: 'DELETE FROM auth_sessions WHERE user_uid = ?', args: [target.id] },
+      { sql: 'DELETE FROM password_recovery_codes WHERE user_uid = ?', args: [target.id] },
       { sql: 'DELETE FROM assignment_submissions WHERE student_id = ?', args: [target.id] },
       { sql: 'DELETE FROM exam_sessions WHERE owner_user_id = ?', args: [target.id] },
       { sql: 'DELETE FROM integrity_events WHERE uid = ?', args: [target.id] },

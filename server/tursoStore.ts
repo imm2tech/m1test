@@ -37,6 +37,10 @@ export interface TursoAuthUser {
   /** Hidden from admin student panels/counters. Explicit admin toggle wins;
    *  unset defaults hide ADMIN/SUPER_ADMIN and test accounts. */
   adminHidden: boolean;
+  /** True after an admin temporary-password reset until the user sets
+   *  their own password. The API gate blocks everything except
+   *  me / set-password / logout while this is set. */
+  mustChangePassword: boolean;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
@@ -135,6 +139,7 @@ export function rowToUser(row: Row): TursoAuthUser {
     ...(effective ? { gradeAcademicYear: effective.storedAcademicYear } : {}),
     gradeLocked: Number(row.grade_locked ?? 1) === 1,
     adminHidden: resolveAdminHidden(row),
+    mustChangePassword: Number(row.must_change_password || 0) === 1,
     createdAt: String(row.created_at || nowIso()),
     updatedAt: String(row.updated_at || nowIso()),
     lastLoginAt: typeof row.last_login_at === 'string' ? row.last_login_at : null,

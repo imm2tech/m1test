@@ -7,6 +7,7 @@ import {
   bootstrapFirstSuperAdmin,
   claimOwnerPassword,
   loginWithPassword,
+  recoverPasswordWithCode,
   registerWithPassword,
   resolveLoginAccountId,
   resolveSessionUser,
@@ -44,7 +45,7 @@ import {
 } from './tursoStore.ts';
 import type { FirestoreImportPayload, TursoAuthUser } from './tursoStore.ts';
 import {
-  adminAuthorizePasswordReset,
+  adminResetUserPassword,
   adminDeleteUser,
   adminCreateUserRecord,
   adminSetUsername,
@@ -252,7 +253,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
             .json({ error: 'ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น' });
         }
         const message = rawMessage;
-        const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสผ่านเดิมไม่ถูกต้อง|รหัสผ่านไม่ถูกต้อง/.test(message)
+        const code = /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสผ่านเดิมไม่ถูกต้อง|รหัสผ่านไม่ถูกต้อง|รหัสกู้คืนไม่ถูกต้อง/.test(message)
           ? 401
           : /รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(message)
             ? 403
@@ -282,6 +283,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   const PARENT_INVITE_RULE: RateLimitRule = { limit: 11, windowMs: 60 * 60_000 };
   const PARENT_LINK_RULE: RateLimitRule = { limit: 10, windowMs: 10 * 60_000, lockMs: 5 * 60_000 };
   const ACCOUNT_DELETE_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
+  const RECOVERY_CODE_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
 
   const sendRateLimited = (res: Response, retryAfterSeconds: number, prefix = 'พยายามเข้าสู่ระบบผิดหลายครั้ง'): void => {
     const secs = Math.max(1, Math.ceil(retryAfterSeconds));
@@ -474,8 +476,13 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
       }
       await clearRateLimit(bucket);
+      if (String(req.body?.newPassword || '') === current) {
+        throw new Error('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิมหรือรหัสชั่วคราว กรุณาตั้งรหัสของตนเอง');
+      }
     }
-    await setUserPassword(user.id, String(req.body?.newPassword || ''));
+    await setUserPassword(user.id, String(req.body?.newPassword || ''), undefined, {
+      mustChangePassword: false,
+    });
     clearSessionCookie(req, res);
     res.json({ ok: true, message: 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง' });
   }));
@@ -508,8 +515,41 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     });
   router.post('/auth/request-email-verification', legacyAuthGone);
   router.post('/auth/verify-email', legacyAuthGone);
+  // No self-service reset by username/email: an admin must issue a
+  // one-time recovery code first (Admin Center), then it is redeemed
+  // here. Guessing a username alone can never reset a password.
   router.post('/auth/request-password-reset', legacyAuthGone);
-  router.post('/auth/reset-password', legacyAuthGone);
+  router.post('/auth/reset-password', handle(async (req, res) => {
+    const identifier = String(req.body?.identifier || '');
+    const uid = await resolveLoginAccountId(identifier).catch(() => null);
+    const buckets = [
+      { bucket: `recovery:pair:${clientIp(req)}:${uid ? `uid:${uid}` : `id:${identifier.trim().toLowerCase()}`}`, rule: RECOVERY_CODE_RULE },
+      { bucket: `recovery:account:${uid ? `uid:${uid}` : `id:${identifier.trim().toLowerCase()}`}`, rule: RECOVERY_CODE_RULE },
+    ];
+    const peek = await peekRateLimits(buckets);
+    if (!peek.allowed) {
+      sendRateLimited(res, peek.retryAfterSeconds, 'กรอกรหัสกู้คืนผิดหลายครั้ง');
+      return;
+    }
+    try {
+      const result = await recoverPasswordWithCode(
+        identifier,
+        String(req.body?.recoveryCode || ''),
+        String(req.body?.newPassword || '')
+      );
+      await Promise.all(buckets.map((b) => clearRateLimit(b.bucket)));
+      res.json(result);
+    } catch (err) {
+      if (err instanceof Error && /รหัสกู้คืนไม่ถูกต้อง/.test(err.message)) {
+        const hit = await recordRateLimitHits(buckets);
+        if (!hit.allowed) {
+          sendRateLimited(res, hit.retryAfterSeconds, 'กรอกรหัสกู้คืนผิดหลายครั้ง');
+          return;
+        }
+      }
+      throw err;
+    }
+  }));
 
   // Username -> email lookup is retired: phase 3 logs in with the
   // username directly, so handing the account email to anyone who
@@ -755,7 +795,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   }));
 
   router.post('/admin/users/:uid/password-reset', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
-    res.json(await adminAuthorizePasswordReset(req.tursoUser!, req.params.uid));
+    res.json(await adminResetUserPassword(req.tursoUser!, req.params.uid, {
+      mode: String(req.body?.mode || 'temporary'),
+      newPassword: typeof req.body?.newPassword === 'string' ? req.body.newPassword : undefined,
+    }));
   }));
 
   router.delete('/admin/users/:uid', requireFirebase, requireAdmin, handle(async (req, res) => {

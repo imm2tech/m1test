@@ -484,6 +484,58 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     requireSecondaryPermission(db, key, (req: AuthenticatedRequest) => req.authUser);
 
 
+  // Forced password change gate: after an admin temporary-password
+  // reset the account may only read itself, set its own password, or
+  // log out. Every other API (exam, games, admin, legacy routers) is
+  // blocked server-side until the temporary password is replaced.
+  // Cache is keyed by session id: a reset revokes old sessions, so a
+  // cached "false" can never carry into the post-reset login.
+  const MUST_CHANGE_ALLOWLIST = new Set([
+    '/health',
+    '/system/version',
+    '/auth/me',
+    '/auth/set-password',
+    '/auth/logout',
+    '/auth/resolve-profile',
+    '/bootstrap-status',
+  ]);
+  const mustChangeCache = new Map<string, { mustChange: boolean; expiresAt: number }>();
+  router.use(async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (MUST_CHANGE_ALLOWLIST.has(req.path)) return next();
+      const authHeader = req.headers.authorization;
+      let rawToken = '';
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        rawToken = authHeader.slice(7).trim();
+      } else {
+        rawToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+      }
+      if (!rawToken || rawToken.split('.').length !== 3) return next();
+      const payload = verifySessionTokenSignature(rawToken);
+      if (!payload) return next();
+      const cached = mustChangeCache.get(payload.sid);
+      let mustChange: boolean;
+      if (cached && cached.expiresAt > Date.now()) {
+        mustChange = cached.mustChange;
+      } else {
+        const tursoUser = await getTursoUser(payload.uid).catch(() => null);
+        if (!tursoUser) return next(); // downstream auth decides
+        mustChange = tursoUser.mustChangePassword;
+        if (mustChangeCache.size > 5000) mustChangeCache.clear();
+        mustChangeCache.set(payload.sid, { mustChange, expiresAt: Date.now() + 60_000 });
+      }
+      if (mustChange) {
+        return res.status(403).json({
+          error: 'กรุณาตั้งรหัสผ่านของตนเองก่อนใช้งานต่อ รหัสชั่วคราวใช้ได้เฉพาะครั้งแรก',
+          code: 'MUST_CHANGE_PASSWORD',
+        });
+      }
+      return next();
+    } catch {
+      return next();
+    }
+  });
+
   // Whole-system per-student curfew enforcement (server-side, Bangkok
   // time). Every student API is rejected during their curfew window
   // except the small allowlist needed to log in/out, read their own
@@ -501,6 +553,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     '/auth/claim-owner-password',
     '/auth/logout',
     '/auth/me',
+    '/auth/set-password',
     '/auth/request-password-reset',
     '/auth/reset-password',
     '/auth/username-lookup',

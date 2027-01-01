@@ -304,6 +304,17 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_updated ON auth_rate_limits(updated_at)`,
+  // One-time admin-issued password recovery codes. Only a SHA-256 hash
+  // bound to the account uid is stored; the plain code is shown once.
+  `CREATE TABLE IF NOT EXISTS password_recovery_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_uid TEXT NOT NULL,
+    created_by_uid TEXT,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_password_recovery_user ON password_recovery_codes(user_uid, used_at, expires_at)`,
 ];
 
 /** Idempotent schema creation; safe to call on every server start. */
@@ -325,6 +336,8 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
           'ALTER TABLE users ADD COLUMN password_salt TEXT',
           // NULL = never toggled (role/test defaults apply); 0/1 = admin choice.
           'ALTER TABLE users ADD COLUMN admin_hidden INTEGER',
+          'ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0',
+          'ALTER TABLE users ADD COLUMN temporary_password_expires_at TEXT',
           'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
           'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
           "ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL'",

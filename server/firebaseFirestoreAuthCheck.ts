@@ -9,6 +9,7 @@ export interface VerifiedExamPrincipal {
   status: AccountStatus;
   gradeLevel?: 'P4' | 'P5' | 'P6';
   gradeAcademicYear?: number;
+  mustChangePassword?: boolean;
   authSource: 'firebase' | 'sqlite_session' | 'turso_session';
 }
 
@@ -39,6 +40,7 @@ export async function resolveFirebaseBearerPrincipal(
     status: user.status as AccountStatus,
     gradeLevel: user.gradeLevel,
     gradeAcademicYear: user.gradeAcademicYear,
+    mustChangePassword: user.mustChangePassword,
     authSource: 'turso_session',
   };
 }

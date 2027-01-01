@@ -15,7 +15,8 @@ import {
 import { AuthUser } from '../types/auth';
 import {
   adminCreateUserWithPassword,
-  adminSendUserPasswordReset,
+  adminResetUserPassword,
+  type AdminPasswordResetReceipt,
   generateSecurePassword,
   getMyPasswordStatus,
   setOrChangeMyPassword,
@@ -390,8 +391,17 @@ export const SelfPasswordPanel: React.FC<SelfPasswordPanelProps> = ({
     setError(null);
     setSuccessMsg(null);
 
-    if (newPassword.length < 10) {
-      setError('รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม');
+    const minLength = status.role === 'ADMIN' || status.role === 'SUPER_ADMIN' ? 10 : 6;
+    if (newPassword.length < minLength) {
+      setError(
+        minLength === 10
+          ? 'รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม'
+          : 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร'
+      );
+      return;
+    }
+    if (currentPassword && newPassword === currentPassword) {
+      setError('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิมหรือรหัสชั่วคราว กรุณาตั้งรหัสของตนเอง');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -602,6 +612,12 @@ interface AdminUserPasswordActionModalProps {
   onOpenCreateUser: () => void;
 }
 
+/**
+ * Admin password reset, two steps: choose mode -> confirm target and
+ * consequences -> secret shown once in this modal only. The success
+ * message handed to onSuccess (which Admin Center logs) never contains
+ * the temporary password or recovery code.
+ */
 export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModalProps> = ({
   targetUser,
   currentUserId,
@@ -609,50 +625,76 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
   onSuccess,
 }) => {
   const isSelf = Boolean(targetUser && targetUser.id === currentUserId);
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [mode, setMode] = useState<'temporary' | 'recovery-code'>('temporary');
+  const [customPassword, setCustomPassword] = useState('');
+  const [confirmCustom, setConfirmCustom] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<AdminPasswordResetReceipt | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (targetUser) {
-      setNewPassword('');
-      setConfirmPassword('');
+      setMode('temporary');
+      setCustomPassword('');
+      setConfirmCustom('');
       setShowPassword(false);
+      setConfirming(false);
       setBusy(false);
       setError(null);
-      setSuccessMsg(null);
+      setReceipt(null);
+      setCopied(false);
     }
   }, [targetUser]);
 
   if (!targetUser) return null;
+  const minLength =
+    targetUser.role === 'ADMIN' || targetUser.role === 'SUPER_ADMIN' ? 10 : 6;
+  const secret = receipt?.temporaryPassword || receipt?.recoveryCode || '';
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleConfirmReset = async () => {
     setError(null);
-    setSuccessMsg(null);
-    if (newPassword.length < 10) {
-      setError('รหัสผ่านผู้ดูแลระบบต้องมีความยาวอย่างน้อย 10 ตัวอักษรและไม่ใช้รหัสยอดนิยม');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError('รหัสผ่านใหม่และการยืนยันไม่ตรงกัน');
-      return;
+    if (mode === 'temporary' && customPassword) {
+      if (customPassword.length < minLength) {
+        setError(`รหัสชั่วคราวต้องมีความยาวอย่างน้อย ${minLength} ตัวอักษร`);
+        return;
+      }
+      if (customPassword !== confirmCustom) {
+        setError('รหัสชั่วคราวและการยืนยันไม่ตรงกัน');
+        return;
+      }
     }
     setBusy(true);
     try {
-      const res = await adminSendUserPasswordReset(targetUser.id, newPassword);
-      const msg = res.message || `ตั้งรหัสผ่านใหม่ให้ ${targetUser.displayName} สำเร็จ`;
-      setSuccessMsg(msg);
-      onSuccess(msg);
-      setNewPassword('');
-      setConfirmPassword('');
+      const res = await adminResetUserPassword(targetUser.id, {
+        mode,
+        newPassword: mode === 'temporary' && customPassword ? customPassword : undefined,
+      });
+      setReceipt(res);
+      setCustomPassword('');
+      setConfirmCustom('');
+      setConfirming(false);
+      onSuccess(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ตั้งรหัสผ่านใหม่ไม่สำเร็จ');
+      setError(err instanceof Error ? err.message : 'รีเซ็ตรหัสผ่านไม่สำเร็จ');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!secret) return;
+    try {
+      await navigator.clipboard.writeText(
+        receipt?.mode === 'recovery-code'
+          ? `ชื่อผู้ใช้: ${targetUser.username}\nรหัสกู้คืน (ใช้ครั้งเดียวภายใน 30 นาที): ${secret}`
+          : `ชื่อผู้ใช้: ${targetUser.username}\nรหัสผ่านชั่วคราว (ใช้ภายใน 24 ชั่วโมง ต้องเปลี่ยนเมื่อเข้าสู่ระบบครั้งแรก): ${secret}`
+      );
+      setCopied(true);
+    } catch {
+      // clipboard fallback ignored safely; admin can read it on screen
     }
   };
 
@@ -669,16 +711,18 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">จัดการรหัสผ่านผู้ใช้</h3>
+              <h3 className="text-base font-bold text-slate-900">รีเซ็ตรหัสผ่านผู้ใช้</h3>
               <p className="text-xs text-slate-600">
-                {targetUser.displayName} (@{targetUser.username}) · {targetUser.email}
+                {targetUser.displayName} (@{targetUser.username}) · {targetUser.role}
+                {targetUser.adminHidden ? ' · บัญชีถูกซ่อน' : ''}
+                {targetUser.status !== 'ACTIVE' ? ` · ${targetUser.status}` : ''}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="ปิดหน้าต่างจัดการรหัสผ่าน"
+            aria-label="ปิดหน้าต่างรีเซ็ตรหัสผ่าน"
             className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
           >
             <X className="h-4 w-4" />
@@ -691,77 +735,178 @@ export const AdminUserPasswordActionModal: React.FC<AdminUserPasswordActionModal
             <span>{error}</span>
           </div>
         )}
-        {successMsg && (
-          <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-        )}
 
         {isSelf ? (
           <SelfPasswordPanel
             title="ตั้ง / เปลี่ยนรหัสผ่านบัญชีของฉัน"
             compactModal
-            onSuccess={(msg) => {
-              setSuccessMsg(msg);
-              onSuccess(msg);
-            }}
+            onSuccess={onSuccess}
           />
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-3 text-xs">
-            <p className="text-slate-600">
-              ตั้งรหัสผ่านใหม่ให้ผู้ใช้โดยตรง ระบบไม่มีการส่งอีเมลรีเซ็ตรหัสผ่าน
-              แจ้งรหัสผ่านใหม่ให้ผู้ใช้ทราบด้วยตนเอง ผู้ใช้จะใช้ชื่อผู้ใช้กับรหัสผ่านใหม่เข้าสู่ระบบได้ทันที
-            </p>
-            <div>
-              <label className="block font-medium text-slate-700">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร) *</label>
-              <div className="relative mt-1">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  autoComplete="new-password"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500"
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
+        ) : receipt ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2 text-xs text-emerald-950">
+              <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                {receipt.message}
+              </div>
+              <p className="text-emerald-800">
+                แสดงครั้งเดียวเท่านั้น ปิดหน้าต่างนี้แล้วระบบจะไม่แสดงอีก
+                ส่งให้เจ้าของบัญชีหรือผู้ปกครองโดยตรง ไม่ส่งในแชทกลุ่ม
+              </p>
+              <div className="rounded-lg border border-emerald-200 bg-white p-3 font-mono text-sm space-y-1">
+                <div>ชื่อผู้ใช้: <strong>@{targetUser.username}</strong></div>
+                <div>
+                  {receipt.mode === 'recovery-code' ? 'รหัสกู้คืน' : 'รหัสผ่านชั่วคราว'}:{' '}
+                  <strong className="text-base text-[#0F4C81]">{secret}</strong>
+                </div>
+                <div className="text-xs text-slate-600">
+                  หมดอายุ {new Date(receipt.expiresAt).toLocaleString('th-TH')}
+                  {receipt.mode === 'temporary'
+                    ? ' · เข้าสู่ระบบครั้งแรกต้องตั้งรหัสของตนเองก่อนใช้งานต่อ'
+                    : ' · ใช้ได้ครั้งเดียวที่แท็บลืมรหัสผ่าน'}
+                </div>
+                {!receipt.canSignIn && (
+                  <div className="text-xs font-semibold text-amber-800">
+                    บัญชียังถูกซ่อนหรือระงับอยู่ ตั้งรหัสใหม่ได้แต่ยังเข้าสู่ระบบไม่ได้จนกว่าแอดมินจะแสดงหรือเปิดใช้งานบัญชี
+                  </div>
+                )}
               </div>
             </div>
-            <div>
-              <label className="block font-medium text-slate-700">ยืนยันรหัสผ่านใหม่ *</label>
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                autoComplete="new-password"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                ปิดหน้าต่าง
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
+              >
+                <Copy className="h-4 w-4" />
+                {copied ? 'คัดลอกเรียบร้อยแล้ว' : 'คัดลอกให้เจ้าของบัญชี'}
+              </button>
+            </div>
+          </div>
+        ) : confirming ? (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2 text-amber-950">
+              <div className="flex items-center gap-2 font-bold">
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+                ยืนยันก่อนรีเซ็ต ตรวจชื่อบัญชีให้ถูกคน
+              </div>
+              <p>
+                บัญชี: <strong>{targetUser.displayName} (@{targetUser.username})</strong>
+              </p>
+              <p>
+                {mode === 'temporary'
+                  ? 'รหัสเดิมจะใช้ไม่ได้ทันที เซสชันเดิมของบัญชีนี้ทุกอุปกรณ์จะถูกตัด รหัสชั่วคราวใช้ได้ 24 ชั่วโมงและบังคับเปลี่ยนรหัสเมื่อเข้าสู่ระบบครั้งแรก'
+                  : 'จะออกรหัสกู้คืนใช้ครั้งเดียวภายใน 30 นาที เซสชันเดิมของบัญชีนี้ทุกอุปกรณ์จะถูกตัด รหัสเดิมยังใช้ได้จนกว่าจะใช้รหัสกู้คืนตั้งรหัสใหม่'}
+              </p>
+              <p>บัญชีอื่นไม่กระทบ ข้อมูลการเรียนไม่หาย</p>
             </div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
                 disabled={busy}
+                onClick={() => setConfirming(false)}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                กลับไปแก้ไข
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmReset()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-red-700 px-5 py-2 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                <KeyRound className="h-4 w-4" />
+                {busy ? 'กำลังรีเซ็ต...' : `ยืนยันรีเซ็ตให้ @${targetUser.username}`}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3.5 text-xs">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setMode('temporary')}
+                className={`rounded-xl border p-3 text-left ${mode === 'temporary' ? 'border-[#0F4C81] bg-sky-50' : 'border-slate-200 bg-white'}`}
+              >
+                <div className="font-bold text-slate-900">รหัสผ่านชั่วคราว</div>
+                <p className="mt-1 text-slate-600">
+                  ระบบสุ่มให้ ใช้ได้ 24 ชั่วโมง เข้าครั้งแรกต้องตั้งรหัสของตนเอง
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('recovery-code')}
+                className={`rounded-xl border p-3 text-left ${mode === 'recovery-code' ? 'border-[#0F4C81] bg-sky-50' : 'border-slate-200 bg-white'}`}
+              >
+                <div className="font-bold text-slate-900">รหัสกู้คืนครั้งเดียว</div>
+                <p className="mt-1 text-slate-600">
+                  เด็กนำไปกรอกแท็บลืมรหัสผ่านภายใน 30 นาที แล้วตั้งรหัสของตนเอง
+                </p>
+              </button>
+            </div>
+            {mode === 'temporary' && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+                <p className="text-slate-600">
+                  ปล่อยว่างไว้ให้ระบบสุ่มรหัสชั่วคราวให้ หรือกำหนดเองอย่างน้อย {minLength} ตัวอักษร
+                </p>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={customPassword}
+                    onChange={(e) => setCustomPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="ปล่อยว่าง = สุ่มให้อัตโนมัติ"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pr-10 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                {customPassword && (
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmCustom}
+                    onChange={(e) => setConfirmCustom(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="ยืนยันรหัสชั่วคราวอีกครั้ง"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  />
+                )}
+              </div>
+            )}
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
                 onClick={onClose}
                 className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 ปิด
               </button>
               <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setConfirming(true);
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
               >
                 <KeyRound className="h-4 w-4" />
-                {busy ? 'กำลังตั้งรหัสผ่าน...' : 'ตั้งรหัสผ่านใหม่'}
+                ตรวจและยืนยันรีเซ็ต
               </button>
             </div>
-          </form>
+          </div>
         )}
       </div>
     </div>
