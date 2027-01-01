@@ -2947,10 +2947,46 @@ export function selectQuestionsWithShortfallAnalysis(
     const dedupedOrdered = dedupeQuestionsForDelivery(ordered);
     ordered.length = 0;
     ordered.push(...dedupedOrdered);
+    // Weak-point / practice drills promise a fixed size (e.g. 10). If the
+    // quality policy or near-duplicate guard removed requested items, top
+    // up from the eligible pool (same grade, same subjects/topics first,
+    // unseen first) so the delivered set matches the promised count.
+    // Wrong-book retests are exact sets and are never topped up.
+    if (
+      ordered.length > 0 &&
+      ordered.length < safeCount &&
+      (params.mode === 'weak_point' || params.mode === 'practice' || params.mode === 'learning')
+    ) {
+      const topUpGrade = gradeFilter ?? ordered[0].gradeLevel ?? null;
+      const wantedSubjects = new Set(ordered.map((q) => q.subject));
+      const wantedTopics = new Set(ordered.map((q) => `${q.subject}::${q.topic}`));
+      const seenForTopUp = params.seenQuestionIds ?? new Set<string>();
+      const pool = fetchEligibleQuestions(db, {
+        subject: 'all',
+        difficulty: diffFilter,
+        gradeLevel: topUpGrade,
+        examTrack: track,
+        sourceTag: sourceTagFilter,
+        usageTier,
+      }).filter((q) => !ordered.some((kept) => kept.id === q.id));
+      pool.sort((a, b) => {
+        const score = (q: ProtectedQuestion) =>
+          (wantedTopics.has(`${q.subject}::${q.topic}`) ? 0 : wantedSubjects.has(q.subject) ? 1 : 2) * 2 +
+          (seenForTopUp.has(q.id) ? 1 : 0);
+        return score(a) - score(b) || a.code.localeCompare(b.code);
+      });
+      for (const candidate of pool) {
+        if (ordered.length >= safeCount) break;
+        // Same delivery dedupe as the requested ids themselves, so a
+        // top-up item can never repeat or near-duplicate a kept stem.
+        const merged = dedupeQuestionsForDelivery([...ordered, candidate]);
+        if (merged.length === ordered.length + 1) ordered.push(candidate);
+      }
+    }
     if (ordered.length === 0) {
       return { status: 'no_eligible_questions', selected: [], distributionRule };
     }
-    return { status: 'ok', selected: ordered, distributionRule };
+    return { status: 'ok', selected: ordered.slice(0, safeCount), distributionRule };
   }
 
   const eligible = fetchEligibleQuestions(db, {

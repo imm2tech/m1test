@@ -159,6 +159,39 @@ export function printableGradeLabel(grade: GradeLevel | 'all'): string {
 function buildFallbackCardIllustrationHtml(q: PrintableQuestionItem): string {
   const d = q.illustration_data;
   if (!d || typeof d !== 'object') return '';
+  if (q.illustration_type === 'chart_table' && d.kind === 'pie' && Array.isArray(d.slices) && d.slices.length >= 2) {
+    const title = typeof d.title === 'string' && d.title.trim() ? d.title : 'แผนภูมิรูปวงกลม';
+    const slices = d.slices as Array<{ label?: unknown; pct?: unknown; isUnknown?: unknown }>;
+    const colors = ['#0284C7', '#16A34A', '#F59E0B', '#DB2777', '#7C3AED', '#0D9488', '#EA580C', '#64748B'];
+    const total = slices.reduce((sum, sl) => sum + Math.max(0, Number(sl.pct) || 0), 0) || 100;
+    const cx = 110;
+    const cy = 104;
+    const r = 84;
+    let angle = -90;
+    const parts: string[] = [];
+    const legend: string[] = [];
+    slices.forEach((sl, i) => {
+      const pct = Math.max(0, Number(sl.pct) || 0);
+      const sweep = (pct / total) * 360;
+      const a0 = (angle * Math.PI) / 180;
+      const a1 = ((angle + sweep) * Math.PI) / 180;
+      angle += sweep;
+      const x0 = cx + r * Math.cos(a0);
+      const y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1);
+      const y1 = cy + r * Math.sin(a1);
+      const large = sweep > 180 ? 1 : 0;
+      const unknown = Boolean(sl.isUnknown);
+      parts.push(
+        `<path d="M ${cx} ${cy} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${unknown ? '#FEF3C7' : colors[i % colors.length]}" stroke="#fff" stroke-width="2"${unknown ? ' stroke-dasharray="6 3"' : ''}/>`
+      );
+      legend.push(
+        `<div><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${unknown ? '#FEF3C7' : colors[i % colors.length]};border:1px solid #94a3b8"></span> ${escapeHtml(String(sl.label ?? ''))} ${unknown ? '?%' : `${pct}%`}</div>`
+      );
+    });
+    const totalLabel = typeof d.totalLabel === 'string' ? d.totalLabel : 'ทั้งวงกลม 100%';
+    return `<div class="q-card-illus q-chart-table"><div class="q-card-title">${escapeHtml(title)}</div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><svg viewBox="0 0 220 208" width="220" height="208" role="img" aria-label="${escapeHtml(title)}">${parts.join('')}</svg><div>${legend.join('')}<div style="color:#475569">${escapeHtml(totalLabel)}</div></div></div></div>`;
+  }
   if (q.illustration_type === 'chart_table') {
     const title = typeof d.title === 'string' && d.title.trim() ? d.title : 'ตารางข้อมูลประกอบโจทย์';
     const headers = Array.isArray(d.headers) ? d.headers.map((h) => String(h)) : [];

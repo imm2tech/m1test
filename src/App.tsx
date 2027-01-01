@@ -428,6 +428,8 @@ export default function App() {
   const [completedPreviewSession, setCompletedPreviewSession] = useState<ExamSession | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
+  const examLaunchInFlightRef = useRef(false);
+  const [examLaunchRetry, setExamLaunchRetry] = useState<(() => void) | null>(null);
   const [pretestFeedback, setPretestFeedback] = useState<{
     passed: boolean;
     score: number;
@@ -2286,8 +2288,12 @@ export default function App() {
         excludeQuestionIds?: string[];
       },
       shortfallResolution?: UnseenShortfallResolution
-    ) => {
+    ): Promise<boolean> => {
+      if (examLaunchInFlightRef.current) return false;
+      examLaunchInFlightRef.current = true;
       setExamErrorBanner(null);
+      setExamLaunchRetry(null);
+      try {
       const clientSeenIds =
         !params.questionIds || params.questionIds.length === 0
           ? Array.from(
@@ -2314,7 +2320,7 @@ export default function App() {
           ...effectiveParams,
           seenQuestionIds: clientSeenIds,
         });
-        return;
+        return true;
       }
 
       try {
@@ -2350,6 +2356,7 @@ export default function App() {
         }));
         setRunningSessionId(res.session.id);
         setMobileMenuOpen(false);
+        return true;
       } catch (err) {
         const typedErr = err as Error & {
           status?: number;
@@ -2365,7 +2372,7 @@ export default function App() {
             params: effectiveParams,
             proposal: typedErr.shortfall,
           });
-          return;
+          return false;
         }
         const rawMsg = err instanceof Error ? err.message : '';
         const isNetworkDrop =
@@ -2379,11 +2386,18 @@ export default function App() {
             ...effectiveParams,
             seenQuestionIds: clientSeenIds,
           });
-          return;
+          return true;
         }
         const msg = rawMsg || 'ไม่สามารถสร้างชุดข้อสอบจากเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
+        setExamLaunchRetry(() => () => {
+          void launchServerExam(params, shortfallResolution);
+        });
         appendLog('ERROR', 'SecureExamEngine', 'START_SESSION_FAIL', msg);
+        return false;
+      }
+      } finally {
+        examLaunchInFlightRef.current = false;
       }
     },
     [
@@ -2593,13 +2607,19 @@ export default function App() {
     mode: ExamModeType,
     title: string,
     questionIds: string[]
-  ) => {
-    const validIds = questionIds.filter((id) => !id.startsWith('q-off-'));
-    if (validIds.length === 0) return;
-    void launchServerExam({
+  ): Promise<boolean> => {
+    const validIds = Array.from(
+      new Set(questionIds.filter((id) => id && !id.startsWith('q-off-')))
+    );
+    if (validIds.length === 0) {
+      setExamErrorBanner('ยังไม่มีข้อจุดอ่อนที่ใช้ได้ กรุณาทำชุดประเมินก่อน');
+      return Promise.resolve(false);
+    }
+    return launchServerExam({
       mode,
       title,
       subject: 'all',
+      gradeLevel: normalizeGradeLevel(db.profile.grade),
       questionIds: validIds,
       count: validIds.length,
       timeLimitSec: null,
@@ -4343,13 +4363,31 @@ export default function App() {
           {examErrorBanner && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
               <span>{examErrorBanner}</span>
-              <button
-                type="button"
-                onClick={() => setExamErrorBanner(null)}
-                className="font-semibold underline"
-              >
-                ปิด
-              </button>
+              <span className="flex shrink-0 items-center gap-3">
+                {examLaunchRetry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retry = examLaunchRetry;
+                      setExamLaunchRetry(null);
+                      retry();
+                    }}
+                    className="font-bold underline"
+                  >
+                    ลองใหม่
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamErrorBanner(null);
+                    setExamLaunchRetry(null);
+                  }}
+                  className="font-semibold underline"
+                >
+                  ปิด
+                </button>
+              </span>
             </div>
           )}
 

@@ -51,12 +51,15 @@ export const ThaiAudioBar: React.FC<ThaiAudioBarProps> = ({
       stopThaiSpeech();
       setSpeaking(false);
     }
+    setMissingNotice(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
 
   if (!supported || !text.trim()) return null;
 
-  const isMissingVoice = voiceState === 'missing' || missingNotice;
+  // Only warn about a missing Thai voice AFTER the child pressed play and
+  // it failed; a permanent amber badge clutters every question screen.
+  const isMissingVoice = missingNotice;
 
   const handleTogglePlay = () => {
     if (speaking) {

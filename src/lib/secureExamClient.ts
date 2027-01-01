@@ -214,6 +214,9 @@ async function apiJson<T>(
       data?: Record<string, unknown>;
     };
     err.status = res.status;
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smart-m1:session-expired'));
+    }
     err.data = data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined;
     if (typeof data?.code === 'string') {
       err.code = data.code;
@@ -438,7 +441,7 @@ export async function createSecureExamSession(payload: {
   return apiJson('/api/exam/sessions', {
     method: 'POST',
     body: payload,
-    timeoutMs: 12000,
+    timeoutMs: 45000,
   });
 }
 

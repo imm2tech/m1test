@@ -1562,8 +1562,78 @@ function renderHumanBodySvg(data: Record<string, unknown>): React.ReactNode {
 
 /* ---- CHART / TABLE ---- */
 
+const PIE_COLORS = ['#0284C7', '#16A34A', '#F59E0B', '#DB2777', '#7C3AED', '#0D9488', '#EA580C', '#64748B'];
+
+function renderPieChartSvg(data: Record<string, unknown>): React.ReactNode {
+  const title = str(data.title, 'แผนภูมิรูปวงกลม');
+  const slices = (Array.isArray(data.slices) ? data.slices : []) as Array<{
+    label: string;
+    pct: number | null;
+    isUnknown?: boolean;
+  }>;
+  const total = slices.reduce((sum, sl) => sum + Math.max(0, num(sl.pct, 0)), 0) || 100;
+  const cx = 150;
+  const cy = 128;
+  const r = 92;
+  let angle = -90;
+  const paths = slices.map((sl, i) => {
+    const pct = Math.max(0, num(sl.pct, 0));
+    const sweep = (pct / total) * 360;
+    const a0 = (angle * Math.PI) / 180;
+    const a1 = ((angle + sweep) * Math.PI) / 180;
+    angle += sweep;
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const large = sweep > 180 ? 1 : 0;
+    const mid = (a0 + a1) / 2;
+    const lx = cx + r * 0.62 * Math.cos(mid);
+    const ly = cy + r * 0.62 * Math.sin(mid);
+    return (
+      <g key={i}>
+        <path
+          d={`M ${cx} ${cy} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z`}
+          fill={sl.isUnknown ? '#FEF3C7' : PIE_COLORS[i % PIE_COLORS.length]}
+          stroke="#FFFFFF"
+          strokeWidth="2"
+          strokeDasharray={sl.isUnknown ? '6 3' : undefined}
+        />
+        <text x={lx} y={ly} textAnchor="middle" dominantBaseline="middle" fill={sl.isUnknown ? '#92400E' : '#FFFFFF'} fontSize="13" fontWeight="700">
+          {sl.isUnknown ? '?' : `${pct}%`}
+        </text>
+      </g>
+    );
+  });
+  const legendY = 52;
+  const H = Math.max(248, legendY + slices.length * 24 + 34);
+  return (
+    <svg viewBox={`0 0 420 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+      <rect width="420" height={H} fill="#F8FAFC" rx="8" />
+      <text x="18" y="26" fill="#0F172A" fontSize="13" fontWeight="600">{title}</text>
+      {paths}
+      <text x={cx} y={cy + r + 20} textAnchor="middle" fill="#475569" fontSize="11">
+        {str(data.totalLabel, 'ทั้งวงกลม 100%')}
+      </text>
+      {slices.map((sl, i) => (
+        <g key={`legend-${i}`}>
+          <rect x="268" y={legendY + i * 24 - 10} width="12" height="12" rx="2"
+            fill={sl.isUnknown ? '#FEF3C7' : PIE_COLORS[i % PIE_COLORS.length]}
+            stroke={sl.isUnknown ? '#D97706' : 'none'} strokeDasharray={sl.isUnknown ? '3 2' : undefined} />
+          <text x="286" y={legendY + i * 24} fill="#1E293B" fontSize="11.5">
+            {sl.label} {sl.isUnknown ? '?%' : `${num(sl.pct, 0)}%`}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
 function renderChartTableSvg(data: Record<string, unknown>): React.ReactNode {
   const title = str(data.title, 'ตารางและแผนภูมิข้อมูล');
+  if (data.kind === 'pie' && Array.isArray(data.slices) && data.slices.length >= 2) {
+    return renderPieChartSvg(data);
+  }
   const bars = Array.isArray(data.bars)
     ? (data.bars as Array<{ label: string; value: number; isUnknown?: boolean }>)
     : null;

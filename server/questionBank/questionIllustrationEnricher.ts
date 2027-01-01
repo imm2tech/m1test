@@ -202,6 +202,60 @@ function givenDataTable(q: Q, title: string): EnrichedIllustration {
   return table(title, ['จัดข้อมูลก่อนคิด', 'รายละเอียด'], rows);
 }
 
+
+/* ------------------------------------------------------------ PIE CHART */
+/**
+ * Real pie chart from the label/percent pairs printed in the question
+ * ("อ่านหนังสือ 35%, เล่นกีฬา 30%, วาดภาพ 20% และที่เหลือเล่นดนตรี").
+ * The remainder slice is drawn at its true angle but labelled '?' so the
+ * asked percent/count is never printed. Falls back to the scaffold table
+ * when fewer than two labelled percents can be read safely.
+ */
+export function pieChartDiagram(q: Q): EnrichedIllustration | null {
+  const text = q.question.replace(/\s+/g, ' ');
+  const slices: Array<{ label: string; pct: number | null; isUnknown?: boolean }> = [];
+  const pctRe = /(\d+(?:\.\d+)?)\s*%/g;
+  let m: RegExpExecArray | null;
+  let prevEnd = 0;
+  while ((m = pctRe.exec(text)) !== null) {
+    const pct = Number(m[1]);
+    if (!(pct > 0 && pct < 100)) continue;
+    let label = text.slice(prevEnd, m.index);
+    prevEnd = m.index + m[0].length;
+    // Keep only the segment naming this slice.
+    label = label.split(/พบว่า|แบ่งเป็น|ดังนี้|คือ|ได้แก่|,/).pop() ?? label;
+    label = label
+      .replace(/^.*?(?:นักเรียน|ครอบครัวหนึ่ง|ทั้งหมด|รวม|จำนวน)\s*[\d,]+\s*(?:คน|บาท)?\s*/u, '')
+      .replace(/^(?:และ|กับ|ส่วน|คิดเป็น|เป็น|มี|ชอบ|ที่ชอบ)\s*/u, '')
+      .replace(/(?:คิดเป็น|เป็น|มีจำนวน|จำนวน|ร้อยละ)\s*$/u, '')
+      .trim();
+    if (!label || label.length > 28 || /\d/.test(label)) continue;
+    if (slices.some((sl) => sl.label === label)) continue;
+    slices.push({ label: clip(label, 22), pct });
+  }
+  if (slices.length < 2) return null;
+  const givenSum = slices.reduce((sum, sl) => sum + (sl.pct ?? 0), 0);
+  if (givenSum >= 100) return null;
+  const remainder = Math.round((100 - givenSum) * 10) / 10;
+  const remMatch = text.match(/ที่เหลือ(?:เป็น)?\s*([^,.;]+?)(?=\s+(?:มี|กี่|เท่า|คิดเป็น|ครอบครัว|นักเรียน)|$)/u);
+  const remLabel = remMatch ? clip(remMatch[1].trim(), 22) : 'ส่วนที่เหลือ';
+  slices.push({ label: remLabel || 'ส่วนที่เหลือ', pct: remainder, isUnknown: true });
+  const totalMatch = text.match(/(\d[\d,]*)\s*(คน|บาท)/u);
+  const totalLabel = totalMatch ? `ทั้งหมด ${totalMatch[1]} ${totalMatch[2]}` : 'ทั้งวงกลม 100%';
+  return {
+    type: 'chart_table',
+    data: {
+      kind: 'pie',
+      title: 'แผนภูมิรูปวงกลมจากโจทย์',
+      slices,
+      totalLabel,
+      headers: ['ส่วนของแผนภูมิ', 'ร้อยละ'],
+      rows: slices.map((sl) => [sl.label, sl.isUnknown ? '?%' : `${sl.pct}%`]),
+      caption: 'แผนภูมิรูปวงกลมแบ่งส่วนตามร้อยละในโจทย์ ส่วนที่ถามเป็น ? (แตะเพื่อขยาย)',
+    },
+  };
+}
+
 /* ----------------------------------------------------------- MOTION */
 
 function askKind(q: Q): 'time' | 'distance' | 'speed' | 'other' {
@@ -980,13 +1034,17 @@ function enrichMath(q: Q): EnrichedIllustration {
     if (fd) return fd;
   }
 
-  // Pie charts are statistics, not circle geometry.
+  // Pie charts are statistics, not circle geometry: draw the real pie
+  // from the labelled percents in the question, remainder as '?'.
   if (has(t, 'แผนภูมิวงกลม', 'แผนภูมิรูปวงกลม')) {
-    return table('อ่านแผนภูมิรูปวงกลม', ['ส่วนของแผนภูมิ', 'คิดอย่างไร'], [
-      ['ทั้งวงกลม', 'คิดเป็น 100%'],
-      ['ส่วนที่โจทย์ถาม', 'ร้อยละของส่วนนั้น = ?'],
-      ['จำนวนจริง', 'ร้อยละ × จำนวนทั้งหมด ÷ 100'],
-    ]);
+    return (
+      pieChartDiagram(q) ??
+      table('อ่านแผนภูมิรูปวงกลม', ['ส่วนของแผนภูมิ', 'คิดอย่างไร'], [
+        ['ทั้งวงกลม', 'คิดเป็น 100%'],
+        ['ส่วนที่โจทย์ถาม', 'ร้อยละของส่วนนั้น = ?'],
+        ['จำนวนจริง', 'ร้อยละ × จำนวนทั้งหมด ÷ 100'],
+      ])
+    );
   }
 
   // Statistics before sequence/probability/fraction traps.

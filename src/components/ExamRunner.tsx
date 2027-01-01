@@ -82,6 +82,7 @@ import {
   isPracticeTimerFrozen,
   questionTimerLabelTh,
   setTimerLabelTh,
+  averageAnsweredSeconds,
 } from '../lib/questionTimer';
 import { ThaiAudioBar } from './ThaiAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
@@ -4417,7 +4418,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             {/* Work Time vs Break Time Live Readout */}
             <div className="mt-3 hidden grid-cols-2 gap-2 sm:grid">
               <div className="rounded-lg border border-sky-200/80 bg-sky-50/60 px-2.5 py-2">
-                <div className="text-[10px] font-medium text-slate-600">{secureMode ? 'เวลาสอบรวมยังเดิน' : practiceTimerFrozen ? 'เวลารวมหยุดระหว่างอ่านเฉลย' : 'เวลาทำข้อสอบ'}</div>
+                <div className="text-[10px] font-medium text-slate-600">{secureMode ? 'เวลาทำทั้งชุด · ยังเดิน' : practiceTimerFrozen ? 'เวลาทำทั้งชุด · หยุดอ่านเฉลย' : 'เวลาทำทั้งชุด'}</div>
                 <div className="mt-0.5 font-mono text-xs font-bold text-[#0F4C81] tabular-nums">
                   {formatMinutesSecondsTh(session.elapsedSec)}
                 </div>
@@ -4432,7 +4433,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 }`}
               >
                 <div className="text-[10px] font-medium text-slate-600">
-                  {session.isPaused ? 'กำลังพัก' : 'เวลาพักรวม'}
+                  {session.isPaused ? 'กำลังพักอยู่' : 'เวลาพักรวม (ไม่นับทำข้อสอบ)'}
                 </div>
                 <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
                   {secureMode && (session.pausedDurationSec ?? 0) === 0
@@ -4556,9 +4557,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span>เวลาเฉลี่ยขณะนี้</span>
+                <span>เวลาเฉลี่ยข้อที่ตอบแล้ว</span>
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {Math.round(session.elapsedSec / Math.max(1, answeredCount || 1))} วินาที/ข้อ
+                  {averageAnsweredSeconds(
+                    session.questionIds.map((id) => {
+                      const a = session.attempts[id];
+                      return {
+                        answered: Boolean(
+                          a &&
+                            (a.selectedIndex !== null ||
+                              Boolean(a.textAnswer && a.textAnswer.trim()) ||
+                              hasStructuredAnswerValue(a.structuredAnswer))
+                        ),
+                        timeSpentSec: a?.timeSpentSec ?? 0,
+                      };
+                    })
+                  )}{' '}
+                  วินาที/ข้อ
                 </span>
               </div>
             </div>

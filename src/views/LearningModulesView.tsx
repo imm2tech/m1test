@@ -14,6 +14,7 @@ import {
   Clock,
   Send,
   Trash2,
+  Loader2,
 } from 'lucide-react';
 import {
   LineChart,
@@ -76,7 +77,10 @@ import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosi
 /* ==================== 1. WEAK POINT MODULE ==================== */
 interface WeakPointViewProps {
   db: AppDatabase;
-  onStartTargetedDrill: (title: string, questionIds: string[]) => void;
+  onStartTargetedDrill: (
+    title: string,
+    questionIds: string[]
+  ) => Promise<boolean> | boolean | void;
 }
 
 export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargetedDrill }) => {
@@ -101,6 +105,31 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
 
   const weakTopics = sortedTopics.filter((t) => t.status === 'weak');
   const weakQuestionIds = Array.from(new Set(weakTopics.flatMap((t) => t.questionIds)));
+  const [launchingKey, setLaunchingKey] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [lastLaunch, setLastLaunch] = useState<{ key: string; title: string; ids: string[] } | null>(null);
+
+  const launchDrill = async (key: string, title: string, ids: string[]) => {
+    if (launchingKey !== null) return;
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      setLaunchError('ยังไม่มีข้อจุดอ่อนที่ใช้ได้ กรุณาทำชุดประเมินก่อน');
+      return;
+    }
+    setLastLaunch({ key, title, ids: uniqueIds });
+    setLaunchingKey(key);
+    setLaunchError(null);
+    try {
+      const started = await onStartTargetedDrill(title, uniqueIds);
+      if (started === false) {
+        setLaunchError('สร้างชุดจุดอ่อนไม่สำเร็จ เซิร์ฟเวอร์อาจช้าหรือขัดข้องชั่วคราว');
+      }
+    } catch {
+      setLaunchError('สร้างชุดจุดอ่อนไม่สำเร็จ เซิร์ฟเวอร์อาจช้าหรือขัดข้องชั่วคราว');
+    } finally {
+      setLaunchingKey(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -116,6 +145,7 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
 
         <button
           type="button"
+          disabled={launchingKey !== null}
           onClick={() => {
             const ids =
               weakQuestionIds.length > 0
@@ -124,21 +154,46 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
                     .filter((q) => q.difficulty === 'HARD' || q.difficulty === 'EXPERT')
                     .map((q) => q.id)
                     .slice(0, 10);
-            onStartTargetedDrill(
+            void launchDrill(
+              'main',
               weakQuestionIds.length > 0
                 ? `ฝึกเจาะลึกจุดอ่อน (${ids.length} ข้อ)`
                 : `ชุดประเมินจุดอ่อนเบื้องต้น (${ids.length} ข้อ)`,
               ids
             );
           }}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
         >
-          <Play className="h-4 w-4" />
-          {weakQuestionIds.length > 0
-            ? `เริ่มฝึกเฉพาะจุดอ่อน (${Math.min(15, weakQuestionIds.length)} ข้อ)`
-            : 'เริ่มทำชุดประเมินหาจุดอ่อน (10 ข้อ)'}
+          {launchingKey === 'main' ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Play className="h-4 w-4" />
+          )}
+          {launchingKey === 'main'
+            ? 'กำลังสร้างชุด…'
+            : weakQuestionIds.length > 0
+              ? `เริ่มฝึกเฉพาะจุดอ่อน (${Math.min(15, weakQuestionIds.length)} ข้อ)`
+              : 'เริ่มทำชุดประเมินหาจุดอ่อน (10 ข้อ)'}
         </button>
       </div>
+
+      {launchError && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800" role="alert">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" /> {launchError}
+          </span>
+          {lastLaunch && (
+            <button
+              type="button"
+              disabled={launchingKey !== null}
+              onClick={() => void launchDrill(lastLaunch.key, lastLaunch.title, lastLaunch.ids)}
+              className="font-bold underline disabled:opacity-60"
+            >
+              ลองใหม่
+            </button>
+          )}
+        </div>
+      )}
 
       <SmartRevisionCard db={db} onStartTargetedDrill={onStartTargetedDrill} compact />
 
@@ -207,23 +262,38 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onStartTargetedDrill(`ฝึกบท ${t.topic}`, t.questionIds)}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                        disabled={launchingKey !== null}
+                        onClick={() =>
+                          void launchDrill(`topic-${t.subject}-${t.topic}`, `ฝึกบท ${t.topic}`, t.questionIds)
+                        }
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
                       >
-                        ฝึก ({t.questionIds.length})
+                        {launchingKey === `topic-${t.subject}-${t.topic}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        {launchingKey === `topic-${t.subject}-${t.topic}`
+                          ? 'กำลังสร้างชุด…'
+                          : `ฝึก (${t.questionIds.length})`}
                       </button>
                       {unseenIds.length > 0 && t.attempted > 0 && (
                         <button
                           type="button"
+                          disabled={launchingKey !== null}
                           onClick={() =>
-                            onStartTargetedDrill(
+                            void launchDrill(
+                              `unseen-${t.subject}-${t.topic}`,
                               `ยืนยันความเข้าใจบท ${t.topic} (ข้อใหม่)`,
                               unseenIds.slice(0, 8)
                             )
                           }
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
                         >
-                          ข้อใหม่ ({Math.min(8, unseenIds.length)})
+                          {launchingKey === `unseen-${t.subject}-${t.topic}` ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : null}
+                          {launchingKey === `unseen-${t.subject}-${t.topic}`
+                            ? 'กำลังสร้างชุด…'
+                            : `ข้อใหม่ (${Math.min(8, unseenIds.length)})`}
                         </button>
                       )}
                     </div>

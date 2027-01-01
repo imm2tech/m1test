@@ -1,11 +1,11 @@
-import React, { useMemo } from 'react';
-import { Clock, Play, RotateCcw, Sparkles } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Clock, Loader2, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { AppDatabase } from '../types/exam';
 import { buildSmartRevisionPlan } from '../lib/smartRevisionEngine';
 
 interface SmartRevisionCardProps {
   db: AppDatabase;
-  onStartTargetedDrill?: (title: string, questionIds: string[]) => void;
+  onStartTargetedDrill?: (title: string, questionIds: string[]) => Promise<boolean> | boolean | void;
   compact?: boolean;
 }
 
@@ -16,18 +16,37 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
 }) => {
   const plan10 = useMemo(() => buildSmartRevisionPlan(db, 10), [db]);
   const plan5 = useMemo(() => buildSmartRevisionPlan(db, 5), [db]);
+  const [launching, setLaunching] = useState<10 | 5 | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const lastCountRef = useRef<10 | 5>(10);
 
   if (!onStartTargetedDrill || plan10.questionIds.length === 0) {
     return null;
   }
 
-  const handleLaunch = (count: 10 | 5) => {
+  const handleLaunch = async (count: 10 | 5) => {
+    if (launching !== null) return;
     const chosen = count === 10 ? plan10 : plan5;
-    if (chosen.questionIds.length === 0) return;
+    if (chosen.questionIds.length === 0) {
+      setLaunchError('ยังไม่มีข้อจุดอ่อนที่ใช้ได้ กรุณาทำชุดประเมินก่อน');
+      return;
+    }
+    lastCountRef.current = count;
+    setLaunching(count);
+    setLaunchError(null);
     const title = chosen.isPersonalized
       ? `ทบทวนจุดอ่อนอัตโนมัติประจำวัน (${chosen.questionIds.length} ข้อ)`
       : `ชุดประเมินพื้นฐานอัตโนมัติ (${chosen.questionIds.length} ข้อ)`;
-    onStartTargetedDrill(title, chosen.questionIds);
+    try {
+      const started = await onStartTargetedDrill(title, chosen.questionIds);
+      if (started === false) {
+        setLaunchError('สร้างชุดจุดอ่อนไม่สำเร็จ เซิร์ฟเวอร์อาจช้าหรือขัดข้องชั่วคราว');
+      }
+    } catch {
+      setLaunchError('สร้างชุดจุดอ่อนไม่สำเร็จ เซิร์ฟเวอร์อาจช้าหรือขัดข้องชั่วคราว');
+    } finally {
+      setLaunching(null);
+    }
   };
 
   return (
@@ -104,24 +123,41 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => handleLaunch(10)}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+            disabled={launching !== null}
+            onClick={() => void handleLaunch(10)}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
           >
-            <Play className="h-4 w-4" />
-            เริ่มทบทวนอัตโนมัติ {plan10.questionIds.length} ข้อ
+            {launching === 10 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+            {launching === 10 ? 'กำลังสร้างชุด…' : `เริ่มทบทวนอัตโนมัติ ${plan10.questionIds.length} ข้อ`}
           </button>
           {plan5.questionIds.length >= 5 && plan10.questionIds.length > 5 && (
             <button
               type="button"
-              onClick={() => handleLaunch(5)}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              disabled={launching !== null}
+              onClick={() => void handleLaunch(5)}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-slate-500" />
-              แบบสั้น 5 ข้อ
+              {launching === 5 ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5 text-slate-500" />}
+              {launching === 5 ? 'กำลังสร้างชุด…' : 'แบบสั้น 5 ข้อ'}
             </button>
           )}
         </div>
       </div>
+      {launchError && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800" role="alert">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5" /> {launchError}
+          </span>
+          <button
+            type="button"
+            disabled={launching !== null}
+            onClick={() => void handleLaunch(lastCountRef.current)}
+            className="font-bold underline disabled:opacity-60"
+          >
+            ลองใหม่
+          </button>
+        </div>
+      )}
     </section>
   );
 };

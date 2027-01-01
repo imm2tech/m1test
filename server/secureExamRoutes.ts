@@ -2570,7 +2570,10 @@ export function createSecureExamRouter(
         unseenShortfall = selection.unseenShortfall;
         sessionTotalQuestions = selected.length;
         if (selection.status === 'no_eligible_questions' || selected.length === 0) {
-          return res.status(400).json({ error: 'No active questions matched the requested criteria' });
+          return res.status(400).json({
+            error: 'ไม่พบข้อสอบที่ใช้ได้ในชุดนี้ ข้อเดิมอาจถูกกักโดยระบบคุณภาพอัตโนมัติ กรุณาลองชุดอื่น',
+            code: 'NO_ELIGIBLE_QUESTIONS',
+          });
         }
       }
 
@@ -2590,10 +2593,19 @@ export function createSecureExamRouter(
       const secureMode = guidedFunMode ? false : isSecureExamMode(mode);
       const nowIso = new Date().toISOString();
       const sessionId = `SES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const rawTitle = sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
+      // The delivered set size is the truth: if quality filtering shrank a
+      // requested set and it could not be topped up, retitle with the real
+      // count instead of promising e.g. 10 while serving 9.
+      const requestedTotal = requestedQuestionIds?.length ?? 0;
+      const syncedTitle =
+        requestedTotal > 0 && sessionTotalQuestions !== requestedTotal
+          ? `${rawTitle.replace(/\(\d+\s*ข้อ\)/, `(${sessionTotalQuestions} ข้อ)`)} · จัดได้ ${sessionTotalQuestions} ข้อจากคลังที่เปิดใช้`
+          : rawTitle.replace(/\(\d+\s*ข้อ\)/, `(${sessionTotalQuestions} ข้อ)`);
       const title =
         mode === 'daily_pretest'
           ? `Daily Pretest ${getDailyPretestPolicy(principal.gradeLevel ?? studentGradeRecord?.effectiveGrade).thaiLabel} (${sessionTotalQuestions} ข้อ · ครบ 6 วิชา)`
-          : sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
+          : syncedTitle;
       const baseTimeLimitSec =
         guidedFunMode === 'P4_FULL' && mode === 'daily_pretest'
           ? null
