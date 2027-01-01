@@ -2270,13 +2270,32 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
   }
 
   // 4) Globe Grid (Equator / Latitude / Longitude / Meridian)
-  if (has(q.question, 'เส้นศูนย์สูตร', 'ละติจูด', 'ลองจิจูด', 'เส้นเมริเดียน', 'เส้นสมมติที่ลากในแนวนอน', 'เส้นสมมติที่ลากในแนวตั้ง')) {
-    const focusAxis = has(q.question, 'แนวนอน', 'เหนือ-ใต้', 'เส้นศูนย์สูตร', 'ละติจูด')
-      ? 'horizontal'
-      : 'vertical';
+  // Match on topic/subtopic too: many items describe the line (pole-to-pole,
+  // time zones) without naming latitude/longitude in the question text, and
+  // those must still get the real globe instead of a generic text-box frame.
+  const geoText = `${q.topic} ${q.subtopic} ${q.question}`;
+  if (
+    has(
+      geoText,
+      'เส้นศูนย์สูตร',
+      'ละติจูด',
+      'ลองจิจูด',
+      'เส้นเมริเดียน',
+      'เมริเดียน',
+      'เมอริเดียน',
+      'เส้นสมมติ',
+      'ขั้วโลกเหนือ',
+      'ขั้วโลกใต้',
+      'เขตเวลามาตรฐาน',
+      'เขตเวลา',
+      'เวลามาตรฐาน',
+      'เส้นแบ่งเขตวัน',
+      'ทรอปิก',
+      'พิกัดภูมิศาสตร์'
+    )
+  ) {
     return concept('เส้นโครงข่ายพิกัดภูมิศาสตร์บนลูกโลก', 'globe_grid_scene', {
-      focusAxis,
-      note: 'สังเกตแนวเส้นสมมติรอบโลก (แนวนอนขนานเส้นศูนย์สูตร vs แนวตั้งเชื่อมขั้วโลก) → ชื่อเส้น = ?',
+      note: 'เทียบทิศของเส้นในโจทย์กับภาพ: วนรอบโลกในแนวนอน หรือเชื่อมขั้วเหนือกับขั้วใต้ แล้วจึงเลือกชื่อเส้น',
     });
   }
 
@@ -2552,13 +2571,11 @@ function enrichSocial(q: Q): EnrichedIllustration | null {
     });
   }
 
-  // 20) Globe / Latitude / Longitude / Climate & Time zones
-  if (has(q.question, 'เส้นสมมติ', 'ละติจูด', 'ลองจิจูด', 'เส้นศูนย์สูตร', 'เมอริเดียน', 'เขตภูมิอากาศ', 'เวลาของโลก')) {
-    return concept('แผนผังเส้นสมมติบนลูกโลกและแผนที่', 'structure_slots_scene', {
-      heading: 'แนวนอน (ละติจูด) • แนวตั้ง (ลองจิจูด)',
-      count: 3,
-      prefix: 'ประเด็น',
-      note: 'แยกให้ออกว่าเส้นใดแบ่งซีกโลก/ภูมิอากาศ และเส้นใดใช้คำนวณเวลาโลกที่ต่างกัน',
+  // 20) Climate zones / world time still belong on the real globe, never on
+  // a generic text-box frame.
+  if (has(q.question, 'เขตภูมิอากาศ', 'เวลาของโลก')) {
+    return concept('เส้นโครงข่ายพิกัดภูมิศาสตร์บนลูกโลก', 'globe_grid_scene', {
+      note: 'เทียบทิศของเส้นในโจทย์กับภาพ: วนรอบโลกในแนวนอน หรือเชื่อมขั้วเหนือกับขั้วใต้ แล้วจึงเลือกชื่อเส้น',
     });
   }
   if (has(q.question, 'สัญลักษณ์', 'แผนที่ท่องเที่ยว', 'แผนที่นำทาง', 'แอปพลิเคชันแผนที่')) {

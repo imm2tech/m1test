@@ -2524,37 +2524,63 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
   }
 
   if (variant === 'globe_grid_scene') {
-    const isHorizontal = str(data.focusAxis, 'horizontal') === 'horizontal';
-    const cx = 136;
-    const cy = 112;
-    const r = 56;
-    const contentBottom = 184;
+    // Real globe: orange parallels run horizontally around the Earth,
+    // purple meridians curve from the north pole to the south pole.
+    // Both families are labelled and drawn with equal weight so the learner
+    // compares the direction described in the question instead of being
+    // handed the answer by a highlighted axis.
+    const cx = 142;
+    const cy = 122;
+    const r = 66;
+    const contentBottom = 206;
     const H = contentBottom + noteBlockH(note);
     return (
       <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
+        <defs>
+          <clipPath id="globeGridClip">
+            <circle cx={cx} cy={cy} r={r} />
+          </clipPath>
+        </defs>
         <rect width="440" height={H} fill="#F8FAFC" rx="8" />
         <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="600" anchor="start" text={title} />
-        <circle cx={cx} cy={cy} r={r} fill="#E0F2FE" stroke="#0F4C81" strokeWidth="2.2" />
-        {/* Horizontal parallels */}
-        <line x1={cx - r} y1={cy} x2={cx + r} y2={cy} stroke={isHorizontal ? '#DC2626' : '#64748B'} strokeWidth={isHorizontal ? '2.6' : '1.4'} />
-        <ellipse cx={cx} cy={cy - 24} rx="49" ry="7" fill="none" stroke={isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
-        <ellipse cx={cx} cy={cy + 24} rx="49" ry="7" fill="none" stroke={isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
-        {/* Vertical meridians */}
-        <line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke={!isHorizontal ? '#DC2626' : '#64748B'} strokeWidth={!isHorizontal ? '2.6' : '1.4'} />
-        <ellipse cx={cx} cy={cy} rx="26" ry={r} fill="none" stroke={!isHorizontal ? '#D97706' : '#94A3B8'} strokeWidth={!isHorizontal ? '2' : '1.2'} strokeDasharray="4,3" />
-        <text x={cx} y={cy - 62} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">ขั้วโลกเหนือ</text>
-        <text x={cx} y={cy + 70} textAnchor="middle" fill="#0F4C81" fontSize="11" fontWeight="700">ขั้วโลกใต้</text>
-        <rect x="228" y="64" width="190" height="92" rx="10" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
-        <WrappedText
-          x={323}
-          y={94}
-          maxWidth={172}
-          fontSize={12}
-          fill="#92400E"
-          fontWeight="700"
-          text={isHorizontal ? 'แนวเส้นสีแดงลากแนวนอนรอบโลก' : 'แนวเส้นสีแดงลากแนวตั้งเชื่อมขั้วโลก'}
-        />
-        <text x="323" y="136" textAnchor="middle" fill="#0F172A" fontSize="13.5" fontWeight="800">ชื่อเส้นสมมติ = ?</text>
+        {/* Axis through both poles */}
+        <line x1={cx} y1={cy - r - 12} x2={cx} y2={cy + r + 12} stroke="#64748B" strokeWidth="1.6" strokeDasharray="5,4" />
+        {/* Ocean + simple continents */}
+        <circle cx={cx} cy={cy} r={r} fill="#BAE6FD" />
+        <g clipPath="url(#globeGridClip)">
+          <path d="M92 84 q22-18 44-8 q16 8 6 22 q-12 16-34 12 q-24-4-16-26Z" fill="#86EFAC" stroke="#16A34A" strokeWidth="1.4" />
+          <path d="M104 126 q20-6 30 10 q8 18-6 34 q-16 14-28-4 q-10-24 4-40Z" fill="#86EFAC" stroke="#16A34A" strokeWidth="1.4" />
+          <path d="M158 70 q30-14 48 4 q14 16-4 30 q-24 16-44 2 q-16-18 0-36Z" fill="#BBF7D0" stroke="#16A34A" strokeWidth="1.4" />
+          <path d="M168 122 q22-4 30 14 q6 20-12 30 q-20 8-28-12 q-6-22 10-32Z" fill="#BBF7D0" stroke="#16A34A" strokeWidth="1.4" />
+          {/* Meridians: pole to pole (purple) */}
+          <ellipse cx={cx} cy={cy} rx="22" ry={r} fill="none" stroke="#7C3AED" strokeWidth="1.8" />
+          <ellipse cx={cx} cy={cy} rx="44" ry={r} fill="none" stroke="#7C3AED" strokeWidth="1.8" />
+          <line x1={cx} y1={cy - r} x2={cx} y2={cy + r} stroke="#7C3AED" strokeWidth="2.4" />
+          {/* Parallels: horizontal around the Earth (orange) */}
+          <ellipse cx={cx} cy={cy - 44} rx="49" ry="8" fill="none" stroke="#EA580C" strokeWidth="1.8" />
+          <ellipse cx={cx} cy={cy - 22} rx="62" ry="10" fill="none" stroke="#EA580C" strokeWidth="1.8" />
+          <ellipse cx={cx} cy={cy + 22} rx="62" ry="10" fill="none" stroke="#EA580C" strokeWidth="1.8" />
+          <ellipse cx={cx} cy={cy + 44} rx="49" ry="8" fill="none" stroke="#EA580C" strokeWidth="1.8" />
+          {/* Equator: thickest parallel through the middle */}
+          <ellipse cx={cx} cy={cy} rx={r} ry="11" fill="none" stroke="#C2410C" strokeWidth="3" />
+        </g>
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="#0F4C81" strokeWidth="2.4" />
+        <circle cx={cx} cy={cy - r} r="4" fill="#0F4C81" />
+        <circle cx={cx} cy={cy + r} r="4" fill="#0F4C81" />
+        <text x={cx} y={cy - r - 16} textAnchor="middle" fill="#0F4C81" fontSize="11.5" fontWeight="800">ขั้วโลกเหนือ</text>
+        <text x={cx} y={cy + r + 24} textAnchor="middle" fill="#0F4C81" fontSize="11.5" fontWeight="800">ขั้วโลกใต้</text>
+        {/* Equator label with leader line, clear of the globe */}
+        <line x1={cx + r - 4} y1={cy} x2="232" y2={cy} stroke="#C2410C" strokeWidth="1.6" />
+        <text x="236" y={cy + 4} fill="#9A3412" fontSize="11.5" fontWeight="800">เส้นศูนย์สูตร</text>
+        {/* Legend: both line families, equal weight */}
+        <rect x="236" y="44" width="188" height="52" rx="10" fill="#FFF7ED" stroke="#EA580C" strokeWidth="1.6" />
+        <line x1="250" y1="62" x2="286" y2="62" stroke="#EA580C" strokeWidth="3" />
+        <text x="294" y="66" fill="#9A3412" fontSize="12.5" fontWeight="800">ละติจูด</text>
+        <text x="250" y="86" fill="#7C2D12" fontSize="11" fontWeight="600">เส้นแนวนอน วนรอบโลก</text>
+        <rect x="236" y="140" width="188" height="52" rx="10" fill="#F5F3FF" stroke="#7C3AED" strokeWidth="1.6" />
+        <path d="M268 146 q-14 20 0 40" fill="none" stroke="#7C3AED" strokeWidth="3" />
+        <text x="294" y="162" fill="#5B21B6" fontSize="12.5" fontWeight="800">ลองจิจูด</text>
+        <text x="250" y="182" fill="#4C1D95" fontSize="11" fontWeight="600">เส้นโค้ง ขั้วเหนือ–ขั้วใต้</text>
         {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
       </svg>
     );
