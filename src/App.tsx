@@ -1144,7 +1144,7 @@ export default function App() {
         ...(localBackup?.profile ?? {}),
         // Canonical name is the Turso account displayName; stale local
         // profile names (Mali vs Malii) must not override it.
-        name: user.displayName || localBackup?.profile?.name,
+        name: user.displayName || localBackup?.profile?.name || user.username || '',
         ...(syncedLowerGrade ? { grade: syncedLowerGrade } : {}),
       };
       if (Array.isArray(localBackup?.history)) freshBase.history = localBackup.history;

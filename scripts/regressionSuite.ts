@@ -130,6 +130,9 @@ async function main(): Promise<void> {
   console.log('\n[1/2] Running Native Node.js v22 ESM Server & Bank Regression Suite...');
   // Isolated local Turso file so assignment tests never touch dev/prod data.
   process.env.TURSO_LOCAL_PATH = `/tmp/m1test-regression-${process.pid}.db`;
+  // Regression runs against production-like headers: Preview mock must
+  // stay off here (previewModeTests covers the AI Studio iframe case).
+  process.env.DISABLE_PREVIEW_MOCK = '1';
   resetSingletonDbForTests();
   const db = getAuthDatabase(':memory:');
   ensureProtectedQuestionBankSeeded(db);
@@ -490,6 +493,7 @@ async function main(): Promise<void> {
       assert.ok(csp.includes("default-src 'self'"), 'CSP default-src');
       assert.ok(csp.includes("object-src 'none'"), 'CSP object-src');
       assert.ok(csp.includes("frame-ancestors 'self'"), 'CSP frame-ancestors');
+      assert.ok(!csp.includes('aistudio.google.com'), 'production CSP must not allow AI Studio iframe');
       assert.ok(!csp.includes('unsafe-eval'), 'CSP must not allow unsafe-eval');
       assert.ok(
         !/script-src[^;]*unsafe-inline/.test(csp),
@@ -2338,7 +2342,7 @@ async function main(): Promise<void> {
       }
     });
 
-    await runTest('Daily Pretest supersedes in-progress session with cancelled status & migrates legacy CHECK constraint', async () => {
+    await runTest('Daily Pretest reuses in-progress session same day & migrates legacy CHECK constraint', async () => {
       const dailyStudentToken = seedTestUserWithSession(db, {
         id: 'reg_student_daily_cancel',
         username: 'reg_student_daily_cancel',
@@ -2366,8 +2370,9 @@ async function main(): Promise<void> {
       assert.ok(firstBody.session?.id);
       assert.equal(firstBody.session.status, 'in_progress');
 
-      // Starting a second Daily Pretest while the first is still in_progress
-      // must cleanly cancel the first session without a SQLite CHECK 500 error.
+      // Starting Daily again while today's set is still in_progress must
+      // return the same set to continue (200 reusedExistingDaily), never
+      // create a new set or cancel the existing one.
       const secondRes = await fetch(`${baseUrl}/api/exam/sessions`, {
         method: 'POST',
         headers: {
@@ -2382,16 +2387,25 @@ async function main(): Promise<void> {
           count: 20,
         }),
       });
-      assert.equal(secondRes.status, 201, `Second Daily Pretest must return 201, got ${secondRes.status}`);
-      const secondBody = (await secondRes.json()) as { session: { id: string; status: string } };
-      assert.ok(secondBody.session?.id);
-      assert.notEqual(secondBody.session.id, firstBody.session.id);
+      assert.equal(secondRes.status, 200, `Second Daily start must reuse existing set with 200, got ${secondRes.status}`);
+      const secondBody = (await secondRes.json()) as {
+        session: { id: string; status: string };
+        reusedExistingDaily?: boolean;
+      };
+      assert.equal(secondBody.reusedExistingDaily, true);
+      assert.equal(secondBody.session?.id, firstBody.session.id);
       assert.equal(secondBody.session.status, 'in_progress');
 
       const firstRow = db
         .prepare('SELECT status FROM secure_exam_sessions WHERE id = ?')
         .get(firstBody.session.id) as { status: string } | undefined;
-      assert.equal(firstRow?.status, 'cancelled', 'Superseded Daily Pretest session must be marked cancelled');
+      assert.equal(firstRow?.status, 'in_progress', 'Existing Daily set must stay in progress, not cancelled');
+      const cancelledRow = db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM secure_exam_sessions WHERE owner_user_id = ? AND mode = 'daily_pretest' AND status = 'cancelled'"
+        )
+        .get('reg_student_daily_cancel') as { cnt: number };
+      assert.equal(Number(cancelledRow.cnt), 0, 'Re-starting Daily must not add a cancelled set');
 
       // Verify non-destructive migration on an existing DB created with the legacy CHECK constraint
       const legacyDbPath = path.join(os.tmpdir(), `m1test-legacy-check-${process.pid}-${Date.now()}.db`);

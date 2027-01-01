@@ -147,7 +147,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
         `SELECT id, username, email, display_name, role, status, auth_provider, NULL AS grade_level, 0 AS admin_hidden, created_at, last_login_at
          FROM users ORDER BY created_at DESC`
       )
-      .all() as CohortUserRow[];
+      .all() as unknown as CohortUserRow[];
   }
 
   const activeSessionRows = db

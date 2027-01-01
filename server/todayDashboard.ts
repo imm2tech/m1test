@@ -213,7 +213,7 @@ export function buildAdminTodayDashboard(
          WHERE role = 'STUDENT'
          ORDER BY display_name ASC`
       )
-      .all() as TodayStudentSource[]);
+      .all() as unknown as TodayStudentSource[]);
 
   const hiddenUidSet = new Set(students.filter((s) => s.adminHidden).map((s) => s.id));
 

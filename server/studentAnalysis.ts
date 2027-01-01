@@ -102,7 +102,7 @@ export interface StudentAnalysisInput {
   dailyStreak: number;
   homework: AnalysisHomework[];
   foundation: Array<{
-    subject: string;
+    subject: Extract<AnalysisSubjectKey, 'math' | 'science' | 'english'>;
     labelTh: string;
     todayUnits: number;
     todayTargetUnits?: number;
