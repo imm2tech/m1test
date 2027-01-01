@@ -2,16 +2,20 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { notifyServiceWorkerUpdateReady } from './lib/appUpdater.ts';
+import { notifyServiceWorkerUpdateReady, registerServiceWorkerUpdater } from './lib/appUpdater.ts';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({
+  const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
       notifyServiceWorkerUpdateReady();
     },
   });
+  // App decides when to apply (before sign-in, quietly on navigation,
+  // never mid-exam); registering the updater here only wires the
+  // SKIP_WAITING + reload mechanism, it does not reload by itself.
+  registerServiceWorkerUpdater(updateSW);
 }
 
 createRoot(document.getElementById('root')!).render(

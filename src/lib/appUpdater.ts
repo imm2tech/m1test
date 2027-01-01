@@ -17,12 +17,14 @@ import type { ForceRefreshMode } from './userControlTypes';
 export const HANDLED_FORCE_REFRESH_SEQ_KEY = 'smart_m1_handled_force_refresh_seq_v1';
 export const LAST_AUTO_RELOAD_MS_KEY = 'smart_m1_last_auto_reload_ms_v1';
 export const UPDATE_DEADLINE_STORAGE_KEY = 'smart_m1_update_deadline_v1';
+export const UPDATE_ATTEMPTED_FINGERPRINT_KEY = 'smart_m1_update_attempted_fingerprint_v1';
 export const AUTO_RELOAD_COOLDOWN_MS = 90_000;
 export const FORCE_REFRESH_RECENT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours
 /**
- * Maximum grace period (15 minutes) a user may defer an available update via
- * "ไว้ภายหลัง" before the app enforces an automatic refresh (still respecting
- * active timed exams until submission unless immediate_all is triggered).
+ * Legacy 15-minute deadline helpers, kept for compatibility with older
+ * stored state and tests. Since 2027-01-02 updates are applied before
+ * sign-in or quietly on the next navigation (see updatePolicy.ts);
+ * there is no mandatory deadline modal any more.
  */
 export const UPDATE_MANDATORY_DEADLINE_MS = 15 * 60 * 1000;
 export const FINAL_AUTO_RELOAD_COUNTDOWN_SEC = 10;
@@ -425,6 +427,77 @@ export async function checkForServerAppUpdate(): Promise<ServerUpdateCheckResult
   };
 }
 
+/**
+ * Anti-loop: remember which update fingerprint was already attempted in
+ * this browser session. After the reload the new build normally runs
+ * and no update is detected; if the same fingerprint is still offered
+ * (update failed / server still serving the old shell), we stay on the
+ * current version with a floating warning instead of reloading again.
+ */
+export function getAttemptedUpdateFingerprint(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.sessionStorage.getItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function markUpdateAttempted(fingerprint: string): void {
+  if (typeof window === 'undefined' || !fingerprint) return;
+  try {
+    window.sessionStorage.setItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY, fingerprint);
+  } catch {
+    // Ignore storage errors; the 90s reload cooldown still guards loops.
+  }
+}
+
+export function hasAttemptedUpdate(fingerprint: string): boolean {
+  return Boolean(fingerprint) && getAttemptedUpdateFingerprint() === fingerprint;
+}
+
+type ServiceWorkerUpdater = (reloadPage?: boolean) => Promise<void>;
+let serviceWorkerUpdater: ServiceWorkerUpdater | null = null;
+
+/** main.tsx registers vite-plugin-pwa's updateSW here. */
+export function registerServiceWorkerUpdater(fn: ServiceWorkerUpdater): void {
+  serviceWorkerUpdater = fn;
+}
+
+/**
+ * Apply a waiting service-worker update (SKIP_WAITING + reload on
+ * controllerchange, handled by vite-plugin-pwa). Resolves false when
+ * there is no waiting worker or it does not take over in time, so the
+ * caller can fall back to a hard refresh or stay on this version.
+ * The session cookie, localStorage and IndexedDB are never touched.
+ */
+export async function applyServiceWorkerUpdate(timeoutMs = 8_000): Promise<boolean> {
+  if (!serviceWorkerUpdater) return false;
+  // Only take this path when a new worker is actually waiting;
+  // otherwise updateSW resolves without reloading and the caller
+  // would wait forever on the updating screen.
+  try {
+    const reg =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? await navigator.serviceWorker.getRegistration()
+        : undefined;
+    if (!reg?.waiting) return false;
+  } catch {
+    return false;
+  }
+  try {
+    await Promise.race([
+      serviceWorkerUpdater(true),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('sw-update-timeout')), timeoutMs)
+      ),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 let hardRefreshInFlight = false;
 
 /**
@@ -433,8 +506,8 @@ let hardRefreshInFlight = false;
  */
 export async function performHardAppRefresh(options?: {
   handledForceRefreshSeq?: number;
-}): Promise<void> {
-  if (typeof window === 'undefined' || hardRefreshInFlight) return;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || hardRefreshInFlight) return false;
   hardRefreshInFlight = true;
 
   if (options?.handledForceRefreshSeq && options.handledForceRefreshSeq > 0) {
@@ -474,5 +547,33 @@ export async function performHardAppRefresh(options?: {
     // Non-fatal
   }
 
-  window.location.reload();
+  try {
+    window.location.reload();
+    return true;
+  } catch {
+    hardRefreshInFlight = false;
+    return false;
+  }
+}
+
+/**
+ * Apply an available update once: prefer the waiting service worker,
+ * fall back to the cache-clearing hard refresh. Returns false when
+ * neither could start, so the caller stays on the current version and
+ * warns instead of looping. Marks the fingerprint as attempted before
+ * reloading so a still-offered same update never reloads twice.
+ */
+export async function applyAppUpdate(options?: {
+  fingerprint?: string;
+  handledForceRefreshSeq?: number;
+}): Promise<boolean> {
+  if (options?.fingerprint) markUpdateAttempted(options.fingerprint);
+  if (options?.handledForceRefreshSeq && options.handledForceRefreshSeq > 0) {
+    markForceRefreshSeqHandled(options.handledForceRefreshSeq);
+  }
+  const viaServiceWorker = await applyServiceWorkerUpdate();
+  if (viaServiceWorker) return true;
+  return performHardAppRefresh({
+    handledForceRefreshSeq: options?.handledForceRefreshSeq,
+  });
 }

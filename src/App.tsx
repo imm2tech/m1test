@@ -217,15 +217,15 @@ import { VisibleToastStack } from './components/VisibleToastStack';
 import { visibleToastAutoDismissMs } from './lib/visibleToastPolicy';
 import {
   PendingAppRefreshRequest,
+  applyAppUpdate,
   buildUpdateFingerprint,
-  canAutoReloadNow,
   checkForServerAppUpdate,
   getHandledForceRefreshSeq,
-  getOrCreateUpdateDeadlineMs,
+  hasAttemptedUpdate,
   isRecentForceRefresh,
-  performHardAppRefresh,
   subscribeServiceWorkerUpdateReady,
 } from './lib/appUpdater';
+import { decideUpdateAction } from './lib/updatePolicy';
 import { acknowledgeLiveAlert, subscribeLiveUserControl } from './lib/userControlClient';
 import {
   getVisibleActiveSessions,
@@ -495,6 +495,174 @@ export default function App() {
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
   const [pendingAppRefresh, setPendingAppRefresh] = useState<PendingAppRefreshRequest | null>(null);
   const [updateModalDeferred, setUpdateModalDeferred] = useState(false);
+  // Boot update gate (2027-01-02): check for a new version BEFORE the
+  // login screen / restored session is usable, apply it first with a
+  // short updating screen, and never force it after sign-in or mid-exam.
+  const [bootUpdatePhase, setBootUpdatePhase] = useState<'checking' | 'updating' | 'done'>(
+    'checking'
+  );
+  const [updateFailedWarning, setUpdateFailedWarning] = useState<string | null>(null);
+  const authUserRef = useRef<AuthUser | null>(null);
+  const authCheckedRef = useRef(false);
+  const runningSessionIdRef = useRef<string | null>(null);
+  const pendingAppRefreshRef = useRef<PendingAppRefreshRequest | null>(null);
+  const updateDeferredRef = useRef(false);
+  const applyingUpdateRef = useRef(false);
+  const bootUpdatePhaseRef = useRef<'checking' | 'updating' | 'done'>('checking');
+  authUserRef.current = authUser;
+  authCheckedRef.current = authChecked;
+  runningSessionIdRef.current = runningSessionId;
+  pendingAppRefreshRef.current = pendingAppRefresh;
+  updateDeferredRef.current = updateModalDeferred;
+  bootUpdatePhaseRef.current = bootUpdatePhase;
+
+  /**
+   * Central update decision (lib/updatePolicy.ts):
+   * boot/before-login -> update first; signed-in idle -> quiet chip,
+   * applied on next navigation; in exam -> corner badge only;
+   * already attempted/failed -> stay on this version with a warning.
+   */
+  const applyDetectedUpdate = useCallback(
+    async (req: PendingAppRefreshRequest, showUpdatingScreen: boolean) => {
+      if (applyingUpdateRef.current) return;
+      applyingUpdateRef.current = true;
+      if (showUpdatingScreen) setBootUpdatePhase('updating');
+      const ok = await applyAppUpdate({
+        fingerprint: buildUpdateFingerprint(req),
+        handledForceRefreshSeq: req.seq,
+      }).catch(() => false);
+      applyingUpdateRef.current = false;
+      if (!ok) {
+        // Stay on the current version; never loop. The session and any
+        // saved answers are untouched.
+        setPendingAppRefresh(null);
+        setUpdateFailedWarning(
+          'อัปเดตเวอร์ชันใหม่ไม่สำเร็จ ใช้เวอร์ชันเดิมต่อได้เลย ระบบจะลองใหม่เมื่อเปิดเว็บครั้งถัดไป'
+        );
+        setBootUpdatePhase('done');
+      }
+      // On success the page reloads into the new build; the remember
+      // cookie restores the same session, so no sign-in is repeated.
+    },
+    []
+  );
+
+  const handleUpdateDetected = useCallback(
+    (req: PendingAppRefreshRequest) => {
+      const fingerprint = buildUpdateFingerprint(req);
+      const phase = runningSessionIdRef.current
+        ? 'in_exam'
+        : bootUpdatePhaseRef.current !== 'done' ||
+            !authCheckedRef.current ||
+            !authUserRef.current
+          ? 'boot_before_login'
+          : 'signed_in_idle';
+      const decision = decideUpdateAction({
+        phase,
+        updateAvailable: true,
+        alreadyAttempted: hasAttemptedUpdate(fingerprint),
+      });
+
+      if (decision.action === 'stay_current_warn') {
+        setPendingAppRefresh(null);
+        setUpdateFailedWarning(decision.messageTh);
+        setBootUpdatePhase('done');
+        return;
+      }
+      if (decision.action === 'update_now_before_login') {
+        void applyDetectedUpdate(req, true);
+        return;
+      }
+      if (
+        decision.action === 'quiet_apply_next_navigation' &&
+        req.source === 'admin_force' &&
+        req.mode === 'immediate_all'
+      ) {
+        // Urgent admin broadcast while idle: apply quietly right away,
+        // still without a blocking modal. In an exam this branch is
+        // unreachable (badge_after_exam wins above).
+        void applyDetectedUpdate(req, false);
+        return;
+      }
+      // badge_after_exam / quiet_apply_next_navigation: keep the
+      // request for the corner badge or quiet chip. A newer admin
+      // broadcast replaces an older pending one.
+      setPendingAppRefresh((prev) => {
+        if (prev?.source === 'admin_force' && req.source !== 'admin_force') return prev;
+        if (
+          prev?.source === 'admin_force' &&
+          req.source === 'admin_force' &&
+          (prev.seq ?? 0) >= (req.seq ?? 0)
+        ) {
+          return prev;
+        }
+        if (prev && buildUpdateFingerprint(prev) === fingerprint) return prev;
+        setUpdateModalDeferred(false);
+        return req;
+      });
+    },
+    [applyDetectedUpdate]
+  );
+
+  // Boot update gate: run immediately on first open, before the login
+  // screen becomes usable. Bounded by a 5s race so a slow network can
+  // never trap the student on the checking screen; on timeout/failure
+  // the current version is used and later checks stay quiet.
+  useEffect(() => {
+    let cancelled = false;
+    const bootCheck = async () => {
+      try {
+        const result = await Promise.race([
+          checkForServerAppUpdate(),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5_000)),
+        ]);
+        if (cancelled) return;
+        if (!result) {
+          setBootUpdatePhase('done');
+          return;
+        }
+        const srvForce = result.serverForceRefresh;
+        if (
+          srvForce &&
+          srvForce.seq > getHandledForceRefreshSeq() &&
+          isRecentForceRefresh(srvForce.triggeredAt)
+        ) {
+          handleUpdateDetected({
+            source: 'admin_force',
+            mode: srvForce.mode,
+            seq: srvForce.seq,
+            reason:
+              srvForce.reason ||
+              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ ระบบจะอัปเดตให้ก่อนเข้าใช้งานครับ',
+            triggeredBy: srvForce.byName || 'ผู้ดูแลระบบ',
+            triggeredAt: srvForce.triggeredAt,
+            versionTag: result.serverVersionTag,
+            detectedAtMs: Date.now(),
+          });
+          return;
+        }
+        if (result.updateAvailable) {
+          handleUpdateDetected({
+            source: 'auto_version',
+            mode: 'safe_after_exam',
+            reason: result.reason,
+            versionTag: result.serverVersionTag,
+            detectedAtMs: Date.now(),
+          });
+          return;
+        }
+        setBootUpdatePhase('done');
+      } catch {
+        if (!cancelled) setBootUpdatePhase('done');
+      }
+    };
+    void bootCheck();
+    return () => {
+      cancelled = true;
+    };
+    // Boot only: later detections go through the interval/SW/live paths.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const seenUserForceSeqRef = useRef<number | null>(null);
   const seenGlobalForceSeqRef = useRef<number | null>(null);
   const seenGlobalForceRefreshSeqRef = useRef<number | null>(null);
@@ -820,24 +988,14 @@ export default function App() {
       const handledRefreshSeq = getHandledForceRefreshSeq();
       const prevSeenRefreshSeq = seenGlobalForceRefreshSeqRef.current;
       const attachAdminRefresh = (reasonText: string) => {
-        const nowMs = Date.now();
-        const fp = buildUpdateFingerprint({ source: 'admin_force', seq: incomingRefreshSeq });
-        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
-        setPendingAppRefresh((prev) => {
-          if (prev?.source === 'admin_force' && (prev.seq ?? 0) >= incomingRefreshSeq) {
-            return prev;
-          }
-          setUpdateModalDeferred(false);
-          return {
-            source: 'admin_force',
-            mode: globalControl.forceRefreshMode,
-            seq: incomingRefreshSeq,
-            reason: reasonText,
-            triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
-            triggeredAt: globalControl.forceRefreshTriggeredAt,
-            detectedAtMs: nowMs,
-            deadlineAtMs,
-          };
+        handleUpdateDetected({
+          source: 'admin_force',
+          mode: globalControl.forceRefreshMode,
+          seq: incomingRefreshSeq,
+          reason: reasonText,
+          triggeredBy: globalControl.forceRefreshByName || 'ผู้ดูแลระบบ',
+          triggeredAt: globalControl.forceRefreshTriggeredAt,
+          detectedAtMs: Date.now(),
         });
       };
 
@@ -866,32 +1024,27 @@ export default function App() {
     return () => {
       unsub();
     };
-  }, [authUser?.id, authUser?.role]);
+  }, [authUser?.id, authUser?.role, handleUpdateDetected]);
 
-  // Listen to VitePWA Service Worker "onNeedRefresh" events so SW never reloads silently
+  // Service worker found a new shell: route through the same policy.
+  // At boot this updates before sign-in; later it is a quiet chip, and
+  // mid-exam only a corner badge. The SW never reloads by itself.
   useEffect(() => {
     const unsubSw = subscribeServiceWorkerUpdateReady(() => {
-      if (!canAutoReloadNow()) return;
-      const nowMs = Date.now();
-      const fp = buildUpdateFingerprint({ source: 'sw_update' });
-      const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
-      setPendingAppRefresh((prev) => {
-        if (prev) return prev;
-        setUpdateModalDeferred(false);
-        return {
-          source: 'sw_update',
-          mode: 'safe_after_exam',
-          reason:
-            'พบไฟล์แอปเวอร์ชันใหม่พร้อมใช้งานแล้ว กรุณารีเฟรชหน้าจอเพื่อรับอัปเดตล่าสุดครับ',
-          detectedAtMs: nowMs,
-          deadlineAtMs,
-        };
+      handleUpdateDetected({
+        source: 'sw_update',
+        mode: 'safe_after_exam',
+        reason: 'พบไฟล์แอปเวอร์ชันใหม่พร้อมใช้งานแล้ว',
+        detectedAtMs: Date.now(),
       });
     });
     return unsubSw;
-  }, []);
+  }, [handleUpdateDetected]);
 
-  // Automatic Version Detection + fallback Force-Refresh polling (focus + every 3 minutes)
+  // Later version checks (every 3 minutes / focus / back online).
+  // The first check already ran in the boot gate before sign-in, so
+  // anything found here is handled quietly: chip while idle, badge
+  // mid-exam, never a mandatory modal after login.
   useEffect(() => {
     let cancelled = false;
 
@@ -911,66 +1064,32 @@ export default function App() {
         srvForce.seq > getHandledForceRefreshSeq() &&
         isRecentForceRefresh(srvForce.triggeredAt)
       ) {
-        const nowMs = Date.now();
-        const fp = buildUpdateFingerprint({
+        handleUpdateDetected({
           source: 'admin_force',
+          mode: srvForce.mode,
           seq: srvForce.seq,
+          reason:
+            srvForce.reason ||
+            'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ ระบบจะอัปเดตให้เมื่อเปิดหน้าถัดไปครับ',
+          triggeredBy: srvForce.byName || 'ผู้ดูแลระบบ',
+          triggeredAt: srvForce.triggeredAt,
           versionTag: result.serverVersionTag,
-        });
-        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
-        setPendingAppRefresh((prev) => {
-          if (prev?.source === 'admin_force' && (prev.seq ?? 0) >= srvForce.seq) {
-            return prev;
-          }
-          setUpdateModalDeferred(false);
-          return {
-            source: 'admin_force',
-            mode: srvForce.mode,
-            seq: srvForce.seq,
-            reason:
-              srvForce.reason ||
-              'ผู้ดูแลระบบปล่อยอัปเดตโปรแกรมเวอร์ชันใหม่ กรุณารีเฟรชหน้าจอเพื่อรับฟีเจอร์ล่าสุดครับ',
-            triggeredBy: srvForce.byName || 'ผู้ดูแลระบบ',
-            triggeredAt: srvForce.triggeredAt,
-            versionTag: result.serverVersionTag,
-            detectedAtMs: nowMs,
-            deadlineAtMs,
-          };
+          detectedAtMs: Date.now(),
         });
         return;
       }
 
-      if (result.updateAvailable && canAutoReloadNow()) {
-        const nowMs = Date.now();
-        const fp = buildUpdateFingerprint({
+      if (result.updateAvailable) {
+        handleUpdateDetected({
           source: 'auto_version',
+          mode: 'safe_after_exam',
+          reason: result.reason,
           versionTag: result.serverVersionTag,
-        });
-        const deadlineAtMs = getOrCreateUpdateDeadlineMs(fp, nowMs);
-        setPendingAppRefresh((prev) => {
-          if (prev?.source === 'admin_force') return prev;
-          if (
-            prev &&
-            buildUpdateFingerprint(prev) === fp
-          ) {
-            return prev;
-          }
-          setUpdateModalDeferred(false);
-          return {
-            source: 'auto_version',
-            mode: 'safe_after_exam',
-            reason: result.reason,
-            versionTag: result.serverVersionTag,
-            detectedAtMs: nowMs,
-            deadlineAtMs,
-          };
+          detectedAtMs: Date.now(),
         });
       }
     };
 
-    const initialTimer = window.setTimeout(() => {
-      void runCheck(true);
-    }, 12_000);
     const intervalTimer = window.setInterval(() => {
       void runCheck(true);
     }, 180_000);
@@ -989,43 +1108,30 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      window.clearTimeout(initialTimer);
       window.clearInterval(intervalTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
     };
-  }, [isAdminRole]);
+  }, [isAdminRole, handleUpdateDetected]);
 
-  // Re-open the update notification modal EVERY TIME the user switches pages/modules
-  // or exits an active exam while an update is still pending.
+  // Signed in and idle with a pending update: apply it quietly when
+  // the user opens the next page. Never while an exam is running and
+  // never after the user closed the quiet chip for this session.
   useEffect(() => {
     const moduleChanged = prevActiveModuleForUpdateRef.current !== activeModule;
-    const examExited =
-      prevRunningSessionForUpdateRef.current !== null && runningSessionId === null;
     prevActiveModuleForUpdateRef.current = activeModule;
     prevRunningSessionForUpdateRef.current = runningSessionId;
-
-    if (pendingAppRefresh && (moduleChanged || examExited)) {
-      setUpdateModalDeferred(false);
-    }
-  }, [activeModule, runningSessionId, pendingAppRefresh]);
-
-  useEffect(() => {
-    if (!pendingAppRefresh) return;
-    const onRouteChange = () => {
-      setUpdateModalDeferred(false);
-    };
-    window.addEventListener('popstate', onRouteChange);
-    window.addEventListener('hashchange', onRouteChange);
-    return () => {
-      window.removeEventListener('popstate', onRouteChange);
-      window.removeEventListener('hashchange', onRouteChange);
-    };
-  }, [pendingAppRefresh]);
+    if (!moduleChanged) return;
+    const req = pendingAppRefreshRef.current;
+    if (!req || runningSessionIdRef.current || !authUserRef.current) return;
+    if (updateDeferredRef.current) return;
+    void applyDetectedUpdate(req, false);
+  }, [activeModule, runningSessionId, applyDetectedUpdate]);
 
   const handleExecuteAppRefresh = useCallback(() => {
-    void performHardAppRefresh({ handledForceRefreshSeq: pendingAppRefresh?.seq });
-  }, [pendingAppRefresh?.seq]);
+    const req = pendingAppRefreshRef.current;
+    if (req) void applyDetectedUpdate(req, false);
+  }, [applyDetectedUpdate]);
 
   const handleDeferAppUpdate = useCallback(() => {
     setUpdateModalDeferred(true);
@@ -3710,6 +3816,47 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  // Floating warning when an update could not be applied: stay on the
+  // current version, visible in the current viewport, closable.
+  const updateFailedWarningToast = updateFailedWarning ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-3 right-3 z-[96] flex max-w-[calc(100vw-1.5rem)] items-start gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs font-semibold text-amber-950 shadow-lg backdrop-blur-md print:hidden"
+    >
+      <span>{updateFailedWarning}</span>
+      <button
+        type="button"
+        onClick={() => setUpdateFailedWarning(null)}
+        aria-label="ปิดแจ้งเตือนอัปเดต"
+        className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-amber-800 hover:bg-amber-100"
+      >
+        ✕
+      </button>
+    </div>
+  ) : null;
+
+  // Boot update gate: a new version is applied BEFORE sign-in / before
+  // the restored session becomes usable. Short screen, session cookie
+  // untouched, so after the reload nobody signs in again.
+  if (bootUpdatePhase !== 'done') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white px-6 py-5 text-center shadow-xs">
+          <div className="font-display text-sm font-bold text-slate-900">
+            {APP_BRAND_NAME}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500">
+            {bootUpdatePhase === 'updating'
+              ? 'กำลังอัปเดตเป็นเวอร์ชันใหม่ก่อนเข้าใช้งาน เซสชันเดิมยังอยู่ ไม่ต้องเข้าสู่ระบบซ้ำ...'
+              : 'กำลังตรวจเวอร์ชันล่าสุดก่อนเข้าใช้งาน...'}
+          </p>
+        </div>
+        {updateFailedWarningToast}
+      </div>
+    );
+  }
+
   // Loading state while verifying HttpOnly session cookie with server.
   // Bounded: restore has per-attempt deadlines, the 12s gate timeout
   // settles to login/cached user, and after 6s the user can leave
@@ -3776,6 +3923,7 @@ export default function App() {
           onReopenModal={handleReopenUpdateModal}
         />
         <OfflineIndicator packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0} />
+        {updateFailedWarningToast}
       </>
     );
   }
@@ -5008,6 +5156,8 @@ export default function App() {
         packedQuestionCount={offlinePackMeta?.totalQuestions ?? 0}
         onOpenOfflineHub={isAdminRole ? () => handleNavigate('offline_pack') : undefined}
       />
+
+      {updateFailedWarningToast}
 
       {!isAdminRole && <StudentComfortTools username={authUser.username} />}
     </div>
