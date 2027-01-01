@@ -564,9 +564,53 @@ function applyIntegrityEvidenceEvent(
     case 'concurrent_session':
       integrity.concurrentCount = (integrity.concurrentCount ?? 0) + 1;
       break;
-    case 'integrity_cancel':
+    case 'integrity_cancel': {
+      // Compute the verdict from the counters BEFORE flagging cancelled:
+      // evaluateIntegrity() short-circuits on cancelled=true and would
+      // otherwise store only the generic 'ชุดข้อสอบถูกยกเลิกแล้ว'.
+      const verdict = evaluateIntegrity({
+        ...integrity,
+        cancelled: false,
+        cancelReasonCode: undefined,
+        cancelReasonTh: undefined,
+      });
+      const clientDetail =
+        typeof input.detail === 'string' ? input.detail.trim().slice(0, 220) : '';
+      const genericDetails = new Set([
+        '',
+        'ชุดข้อสอบถูกยกเลิกแล้ว',
+        'ยกเลิกชุดข้อสอบเพราะเกินเกณฑ์กันทุจริต เด้งไปทำชุดใหม่',
+        'เกินเกณฑ์กันทุจริต',
+      ]);
+      if (verdict.cancel && verdict.reasonCode && verdict.reasonTh) {
+        integrity.cancelReasonCode = verdict.reasonCode;
+        integrity.cancelReasonTh = verdict.reasonTh;
+      } else if (!genericDetails.has(clientDetail)) {
+        integrity.cancelReasonCode = 'integrity_cancel';
+        integrity.cancelReasonTh = clientDetail;
+      } else {
+        const parts: string[] = [];
+        if (integrity.tabSwitchCount > 0) parts.push(`สลับแท็บ/ออกจากหน้าสอบ ${integrity.tabSwitchCount} ครั้ง`);
+        if ((integrity.awayMaxSec ?? 0) > 0) parts.push(`ออกจากหน้าสอบนานสุด ${integrity.awayMaxSec} วินาที`);
+        if ((integrity.awayTotalSec ?? 0) > 0) parts.push(`เวลาออกจากหน้าสอบสะสม ${integrity.awayTotalSec} วินาที`);
+        if ((integrity.refreshCount ?? 0) > 0) parts.push(`รีเฟรชหน้าระหว่างสอบ ${integrity.refreshCount} ครั้ง`);
+        if ((integrity.concurrentCount ?? 0) > 0) parts.push(`เปิดสอบซ้อน ${integrity.concurrentCount} ครั้ง`);
+        if ((integrity.rapidClickCount ?? 0) > 0) parts.push(`กดเลือกคำตอบรัว ${integrity.rapidClickCount} ครั้ง`);
+        if (integrity.rapidGuessCount > 0) parts.push(`ตอบเร็วผิดปกติ ${integrity.rapidGuessCount} ข้อ`);
+        if (integrity.copyAttemptCount > 0) parts.push(`พยายามคัดลอกโจทย์ ${integrity.copyAttemptCount} ครั้ง`);
+        if ((integrity.pasteAttemptCount ?? 0) > 0) parts.push(`พยายามวางข้อความ ${integrity.pasteAttemptCount} ครั้ง`);
+        if ((integrity.shortcutAttemptCount ?? 0) > 0) parts.push(`กดปุ่มลัดต้องสงสัย ${integrity.shortcutAttemptCount} ครั้ง`);
+        if ((integrity.splitScreenCount ?? 0) > 0) parts.push(`แบ่งครึ่งหน้าจอ ${integrity.splitScreenCount} ครั้ง`);
+        if (integrity.fullscreenExitCount > 0) parts.push(`ออกจากโหมดเต็มจอ ${integrity.fullscreenExitCount} ครั้ง`);
+        integrity.cancelReasonCode = 'integrity_cancel';
+        integrity.cancelReasonTh = parts.length
+          ? `ยกเลิกตามเกณฑ์กันทุจริต: ${parts.join(' · ')}`
+          : 'ยกเลิกตามเกณฑ์กันทุจริต (ไม่มีตัวนับรายละเอียดจากเครื่องเด็ก)';
+      }
       integrity.cancelled = true;
+      integrity.cancelledAt = nowIso;
       break;
+    }
     case 'idle_lock':
       integrity.idleLocked = true;
       break;
@@ -590,9 +634,11 @@ function applyIntegrityEvidenceEvent(
     ...(questionCode ? { questionCode } : {}),
     ...(durationAwaySec !== undefined ? { durationAwaySec } : {}),
     detail:
-      typeof input.detail === 'string' && input.detail.trim().length > 0
-        ? input.detail.trim().slice(0, 220)
-        : getDefaultIntegrityEventDetail(input.type),
+      input.type === 'integrity_cancel' && integrity.cancelReasonTh
+        ? `ยกเลิกชุดข้อสอบ: ${integrity.cancelReasonTh} ไม่ให้คะแนน เด้งไปทำชุดใหม่`.slice(0, 220)
+        : typeof input.detail === 'string' && input.detail.trim().length > 0
+          ? input.detail.trim().slice(0, 220)
+          : getDefaultIntegrityEventDetail(input.type),
     severity: getIntegrityEventSeverity(input.type),
   };
 
@@ -783,6 +829,58 @@ function cancelSessionIfIntegrityExceeded(
     createdAt: nowIso,
   }).catch((err) => console.error('[integrity] turso record failed', err));
   return { reasonCode: verdict.reasonCode, reasonTh: verdict.reasonTh };
+}
+
+const SUPERSEDED_DAILY_REASON_TH =
+  'ชุด Daily ค้างเดิมถูกปิดเมื่อเริ่มชุดใหม่หรือส่งชุดล่าสุด (ไม่ใช่กันทุจริต)';
+
+/**
+ * Close leftover in-progress Daily sets as superseded, NOT integrity:
+ * cancelled flag stays false and cancelReasonCode='superseded_daily' so
+ * the admin panel never shows them in the red anti-cheat box. Existing
+ * integrity evidence/meta is preserved and every row mirrors to Turso.
+ */
+function supersedeLeftoverDailySessions(
+  db: DatabaseSync,
+  ownerUserId: string,
+  exceptSessionId: string | null,
+  nowIso: string
+): number {
+  const rows = db
+    .prepare(
+      `SELECT * FROM secure_exam_sessions
+       WHERE owner_user_id = ? AND mode = 'daily_pretest' AND status = 'in_progress'
+         AND (? IS NULL OR id != ?)`
+    )
+    .all(ownerUserId, exceptSessionId, exceptSessionId) as unknown as SecureExamSessionRow[];
+  for (const row of rows) {
+    const integrity = parseIntegrityState(row.integrity_json, Boolean(row.is_secure_mode));
+    if (integrity.cancelled) continue; // real integrity cancel, leave for that path
+    integrity.cancelled = false;
+    integrity.cancelReasonCode = 'superseded_daily';
+    integrity.cancelReasonTh = SUPERSEDED_DAILY_REASON_TH;
+    integrity.cancelledAt = nowIso;
+    db.prepare(
+      `UPDATE secure_exam_sessions
+       SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
+           integrity_json = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status = 'in_progress'`
+    ).run(
+      serializeIntegrityWithMeta(
+        integrity,
+        parseShortfallMetaFromIntegrityJson(row.integrity_json),
+        parseRegradeHistoryFromIntegrityJson(row.integrity_json),
+        parseTargetMetaFromIntegrityJson(row.integrity_json),
+        parsePausedDurationFromIntegrityJson(row.integrity_json),
+        parseGuidedFunModeFromIntegrityJson(row.integrity_json)
+      ),
+      nowIso,
+      nowIso,
+      row.id
+    );
+    mirrorExamSessionFromSqlite(db, row.id).catch(() => undefined);
+  }
+  return rows.length;
 }
 
 function parseShortfallMetaFromIntegrityJson(
@@ -2352,9 +2450,49 @@ export function createSecureExamRouter(
         // count / subjectQuotas are ignored so a student cannot substitute an
         // easier or already-known set and still earn the daily pass.
         const studentGrade = getStudentGradeRecord(db, principal.id);
-        // Daily Pretest always uses the student's own grade (Turso), never client-supplied.
+        // Daily Pretest always uses the student's own grade (Turso), never
+        // client-supplied grade or count: P.4=12, P.5=18, P.6=20 always.
         const effectiveGrade = principal.gradeLevel ?? studentGrade.effectiveGrade;
-        const dailyCount = Math.max(6, Math.min(100, count));
+        const pretestPolicy = getDailyPretestPolicy(effectiveGrade);
+        const dailyCount = pretestPolicy.totalQuestions;
+        // Repeat start (double-click / refresh / second domain) returns the
+        // same in-progress Daily set from today instead of creating a new
+        // set and cancelling the old one. A leftover set with the wrong
+        // size (e.g. old 20-question P.4 set) is superseded below.
+        const bangkokNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+        const dayStartIso = new Date(
+          Date.UTC(bangkokNow.getUTCFullYear(), bangkokNow.getUTCMonth(), bangkokNow.getUTCDate()) -
+            7 * 60 * 60 * 1000
+        ).toISOString();
+        const existingDaily = db
+          .prepare(
+            `SELECT * FROM secure_exam_sessions
+             WHERE owner_user_id = ? AND mode = 'daily_pretest' AND status = 'in_progress'
+               AND started_at >= ?
+             ORDER BY started_at DESC LIMIT 1`
+          )
+          .get(principal.id, dayStartIso) as unknown as SecureExamSessionRow | undefined;
+        if (existingDaily && existingDaily.total_questions === dailyCount) {
+          const qIds = JSON.parse(existingDaily.question_ids_json) as string[];
+          const existingChoiceOrders = parseChoiceOrders(existingDaily.choice_orders_json);
+          const secureExisting = existingDaily.is_secure_mode === 1;
+          const existingQuestions = qIds
+            .map((id) => getProtectedQuestionById(db, id))
+            .filter((q): q is ProtectedQuestion => Boolean(q))
+            .map((q) =>
+              applyChoicePermutation(
+                toSanitizedPublicQuestion(q, { includeHint: !secureExisting }),
+                existingChoiceOrders[q.id]
+              )
+            );
+          if (existingQuestions.length === qIds.length) {
+            return res.status(200).json({
+              session: rowToExamSession(existingDaily),
+              questions: existingQuestions,
+              reusedExistingDaily: true,
+            });
+          }
+        }
         selected = selectDailyPretestQuestions(
           db,
           principal.id,
@@ -2364,7 +2502,6 @@ export function createSecureExamRouter(
           dailyCount
         );
         sessionTotalQuestions = selected.length;
-        const pretestPolicy = getDailyPretestPolicy(effectiveGrade);
         if (selected.length !== dailyCount) {
           // Fail loudly instead of starting a set whose size differs from
           // the count shown to the student.
@@ -2373,14 +2510,9 @@ export function createSecureExamRouter(
             code: 'DAILY_PRETEST_POOL_INCOMPLETE',
           });
         }
-        // Starting a Daily set supersedes any earlier unfinished Daily set
-        // (e.g. a double-clicked start button) so no 0/N set is left behind.
-        db.prepare(
-          `UPDATE secure_exam_sessions
-           SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
-               updated_at = ?, completed_at = ?
-           WHERE owner_user_id = ? AND mode = 'daily_pretest' AND status = 'in_progress'`
-        ).run(new Date().toISOString(), new Date().toISOString(), principal.id);
+        // Close leftover Daily sets (wrong size / previous day) as
+        // superseded_daily, explicitly not an integrity cancellation.
+        supersedeLeftoverDailySessions(db, principal.id, null, new Date().toISOString());
       } else {
         const selection = selectQuestionsWithShortfallAnalysis(db, {
           mode,
@@ -2443,7 +2575,10 @@ export function createSecureExamRouter(
       const secureMode = guidedFunMode ? false : isSecureExamMode(mode);
       const nowIso = new Date().toISOString();
       const sessionId = `SES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      const title = sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
+      const title =
+        mode === 'daily_pretest'
+          ? `Daily Pretest ${getDailyPretestPolicy(principal.gradeLevel ?? studentGradeRecord?.effectiveGrade).thaiLabel} (${sessionTotalQuestions} ข้อ · ครบ 6 วิชา)`
+          : sanitizeText(req.body?.title || `ชุดข้อสอบ (${mode})`, 160);
       const baseTimeLimitSec =
         guidedFunMode === 'P4_FULL' && mode === 'daily_pretest'
           ? null
@@ -4461,23 +4596,7 @@ export function createSecureExamRouter(
         if (row.mode === 'daily_pretest') {
           // Close any duplicate unfinished Daily sets left from before the
           // start-time supersede rule, so the autosave list has no 0/N set.
-          const supersededRows = db
-            .prepare(
-              `SELECT id FROM secure_exam_sessions
-               WHERE owner_user_id = ? AND mode = 'daily_pretest'
-                 AND status = 'in_progress' AND id != ?`
-            )
-            .all(principal.id, sessionId) as Array<{ id: string }>;
-          db.prepare(
-            `UPDATE secure_exam_sessions
-             SET status = 'cancelled', score = 0, accuracy = 0, is_paused = 0,
-                 updated_at = ?, completed_at = ?
-             WHERE owner_user_id = ? AND mode = 'daily_pretest'
-               AND status = 'in_progress' AND id != ?`
-          ).run(nowIso, nowIso, principal.id, sessionId);
-          for (const superseded of supersededRows) {
-            mirrorExamSessionFromSqlite(db, superseded.id).catch(() => undefined);
-          }
+          supersedeLeftoverDailySessions(db, principal.id, sessionId, nowIso);
           pretestResult = recordDailyPretestCompletion(db, {
             studentUserId: principal.id,
             displayName: principal.displayName,

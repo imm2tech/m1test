@@ -9,6 +9,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
 import { adminListActiveSessions } from './tursoAuth.ts';
+import { listFunLabProgressRows } from './tursoFunLabStore.ts';
 import { getCurfewStatus } from './curfewService.ts';
 import {
   normalizeMathFoundationProgress,
@@ -46,6 +47,7 @@ export interface TodayStudentRow {
   };
   foundation: TodayFoundationSubject[];
   foundationTodayTotal: number;
+  foundationPermanentTotal: number;
   foundationTodayMax: number;
   presence: {
     state: 'ONLINE' | 'PAUSED' | 'OFFLINE';
@@ -68,7 +70,14 @@ export interface TodayStudentRow {
     latestScore: number | null;
     latestTotal: number | null;
     latestMode: string | null;
-    cancelledToday: Array<{ title: string; reasonTh: string; at: string }>;
+    latestTitle: string | null;
+    latestAt: string | null;
+    cancelledToday: Array<{
+      title: string;
+      reasonTh: string;
+      at: string;
+      kind: 'integrity' | 'superseded';
+    }>;
     studySecToday: number;
   };
 }
@@ -81,6 +90,7 @@ export interface AdminTodayDashboard {
     dailyPassed: number;
     dailyNotPassed: number;
     foundationCompleteToday: number;
+    foundationCompletePermanent: number;
     onlineNow: number;
   };
   students: TodayStudentRow[];
@@ -145,6 +155,8 @@ export interface TodayDashboardSource {
   students?: TodayStudentSource[];
   /** Latest Turso auth-session last_seen_at per user id (ISO string). */
   sessionLastSeenByUid?: Map<string, string>;
+  /** Authoritative Turso funlab_progress data, keyed `${subject}:${uid}`. */
+  foundationDataBySubjectUid?: Map<string, unknown>;
 }
 
 export function buildAdminTodayDashboard(
@@ -214,8 +226,12 @@ export function buildAdminTodayDashboard(
       : [];
     const byUid = new Map(rows.map((r) => [String(r.uid), r.data_json]));
     for (const stu of students) {
+      const tursoRaw = source.foundationDataBySubjectUid?.get(`${src.subject}:${stu.id}`);
       const raw = byUid.get(stu.id);
-      const progress = src.normalize(stu.id, raw ? safeJson(raw) : null);
+      const progress = src.normalize(
+        stu.id,
+        tursoRaw && typeof tursoRaw === 'object' ? tursoRaw : raw ? safeJson(raw) : null
+      );
       // Each subject's normalize/evaluate pair is matched in
       // FOUNDATION_SOURCES; the union type needs a narrow cast here.
       const evaluate = src.evaluate as (params: {
@@ -276,8 +292,14 @@ export function buildAdminTodayDashboard(
     latestScore: number | null;
     latestTotal: number | null;
     latestMode: string | null;
+    latestTitle: string | null;
     latestAt: string;
-    cancelled: Array<{ title: string; reasonTh: string; at: string }>;
+    cancelled: Array<{
+      title: string;
+      reasonTh: string;
+      at: string;
+      kind: 'integrity' | 'superseded';
+    }>;
     studySec: number;
   }
   const sessionByUid = new Map<string, SessionAgg>();
@@ -301,6 +323,7 @@ export function buildAdminTodayDashboard(
           latestScore: null,
           latestTotal: null,
           latestMode: null,
+          latestTitle: null,
           latestAt: '',
           cancelled: [],
           studySec: 0,
@@ -318,20 +341,36 @@ export function buildAdminTodayDashboard(
           agg.latestScore = Number(r.score) || 0;
           agg.latestTotal = Number(r.total_questions) || 0;
           agg.latestMode = String(r.mode || '');
+          agg.latestTitle = String(r.title || r.mode || '');
         }
       } else if (status === 'in_progress') {
         agg.inProgress += 1;
         if (String(r.mode) === 'daily_pretest') agg.dailyInProgress = true;
       } else if (status === 'cancelled') {
         const integrity = safeJson(r.integrity_json);
+        const storedReason =
+          typeof integrity.cancelReasonTh === 'string' ? integrity.cancelReasonTh.trim() : '';
+        const evidence = Array.isArray(integrity.evidenceLog) ? integrity.evidenceLog : [];
+        const superseded = integrity.cancelReasonCode === 'superseded_daily';
+        const integrityCancelled =
+          !superseded &&
+          (integrity.cancelled === true ||
+            evidence.some(
+              (e) => e && typeof e === 'object' && (e as Record<string, unknown>).type === 'integrity_cancel'
+            ));
         const reasonTh =
-          typeof integrity.cancelReasonTh === 'string' && integrity.cancelReasonTh
-            ? integrity.cancelReasonTh
-            : 'ถูกยกเลิก (ไม่ระบุเหตุผล)';
+          storedReason && storedReason !== 'ชุดข้อสอบถูกยกเลิกแล้ว'
+            ? storedReason
+            : integrityCancelled
+              ? 'ยกเลิกตามเกณฑ์กันทุจริต (ชุดเก่าไม่ได้บันทึกเหตุผลละเอียด)'
+              : String(r.mode) === 'daily_pretest'
+                ? 'ชุด Daily ค้างเดิมถูกปิดเมื่อเริ่มชุดใหม่หรือส่งชุดล่าสุด (ไม่ใช่กันทุจริต)'
+                : 'ชุดค้างเดิมถูกปิดโดยระบบ (ไม่ใช่กันทุจริต)';
         agg.cancelled.push({
           title: String(r.title || r.mode || 'ชุดข้อสอบ'),
           reasonTh,
           at: String(r.updated_at || r.started_at || ''),
+          kind: integrityCancelled ? 'integrity' : 'superseded',
         });
       }
     }
@@ -353,6 +392,7 @@ export function buildAdminTodayDashboard(
 
     const foundation = foundationByUid.get(stu.id) ?? [];
     const foundationTodayTotal = foundation.reduce((sum, f) => sum + f.todayUnits, 0);
+    const foundationPermanentTotal = foundation.reduce((sum, f) => sum + f.permanentUnits, 0);
     const foundationTodayMax = foundation.reduce((sum, f) => sum + f.totalUnits, 0);
 
     const presence = presenceByUid.get(stu.id);
@@ -417,6 +457,7 @@ export function buildAdminTodayDashboard(
       },
       foundation,
       foundationTodayTotal,
+      foundationPermanentTotal,
       foundationTodayMax,
       presence: {
         state: presenceState,
@@ -432,6 +473,8 @@ export function buildAdminTodayDashboard(
         latestScore: sessions?.latestScore ?? null,
         latestTotal: sessions?.latestTotal ?? null,
         latestMode: sessions?.latestMode ?? null,
+        latestTitle: sessions?.latestTitle ?? null,
+        latestAt: sessions?.latestAt || null,
         cancelledToday: sessions?.cancelled ?? [],
         studySecToday: sessions?.studySec ?? 0,
       },
@@ -448,6 +491,9 @@ export function buildAdminTodayDashboard(
       foundationCompleteToday: rows.filter(
         (r) => r.foundationTodayMax > 0 && r.foundationTodayTotal >= r.foundationTodayMax
       ).length,
+      foundationCompletePermanent: rows.filter(
+        (r) => r.foundationTodayMax > 0 && r.foundationPermanentTotal >= r.foundationTodayMax
+      ).length,
       onlineNow: rows.filter((r) => r.presence.state !== 'OFFLINE').length,
     },
     students: rows,
@@ -457,8 +503,12 @@ export function buildAdminTodayDashboard(
 /**
  * Live builder used by the admin route: roster and online truth come
  * from Turso — the same source as the cohort panel below this one
- * (adminListUsers + adminListActiveSessions) — while today's Daily /
- * foundation / activity detail comes from the local tables that are
+ * (adminListUsers + adminListActiveSessions) and foundation progress
+ * from Turso funlab_progress — the same authoritative rows the student
+ * top bar reads. The legacy local user_*_foundation tables are only a
+ * same-deploy mirror and are empty after a deploy, so reading them here
+ * showed permanent unlock 0/8 for students who had already passed.
+ * Today's Daily / activity detail comes from the local tables that are
  * mirrored/restored from Turso. Falls back to the legacy local users
  * table only when Turso has no users at all (local dev), mirroring
  * computeCohortSnapshot in adminCommandRoutes.ts.
@@ -496,5 +546,20 @@ export async function buildAdminTodayDashboardLive(
     // Presence heartbeat alone still drives the online count.
   }
 
-  return buildAdminTodayDashboard(db, now, { students, sessionLastSeenByUid });
+  const foundationDataBySubjectUid = new Map<string, unknown>();
+  try {
+    for (const subject of ['math', 'english', 'science'] as const) {
+      for (const row of await listFunLabProgressRows(subject)) {
+        foundationDataBySubjectUid.set(`${subject}:${row.uid}`, row.data);
+      }
+    }
+  } catch {
+    // Legacy local mirror remains the fallback inside the builder.
+  }
+
+  return buildAdminTodayDashboard(db, now, {
+    students,
+    sessionLastSeenByUid,
+    foundationDataBySubjectUid,
+  });
 }

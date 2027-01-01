@@ -82,19 +82,20 @@ function StudentCard({ stu }: { stu: TodayStudentRow }) {
 
       <div className="mt-2 space-y-1 text-xs text-slate-700">
         <div className="font-semibold">
-          พื้นฐานคิดสนุกวันนี้ {stu.foundationTodayTotal}/{stu.foundationTodayMax} ด่าน
+          พื้นฐานคิดสนุก ปลดล็อกถาวร {stu.foundationPermanentTotal}/{stu.foundationTodayMax} ด่าน
+          {' · '}วันนี้ฝึก {stu.foundationTodayTotal}/{stu.foundationTodayMax} ด่าน
         </div>
         {stu.foundation.map((f) => (
           <div key={f.subject} className="flex items-center gap-2">
             <span className="w-20 shrink-0">{f.labelTh}</span>
             <span className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
               <span
-                className={`block h-full rounded-full ${f.todayUnits >= f.totalUnits ? 'bg-emerald-500' : 'bg-sky-500'}`}
-                style={{ width: `${f.totalUnits ? (f.todayUnits / f.totalUnits) * 100 : 0}%` }}
+                className={`block h-full rounded-full ${f.permanentUnits >= f.totalUnits ? 'bg-emerald-500' : 'bg-sky-500'}`}
+                style={{ width: `${f.totalUnits ? (f.permanentUnits / f.totalUnits) * 100 : 0}%` }}
               />
             </span>
             <span className="shrink-0 tabular-nums">
-              วันนี้ {f.todayUnits}/{f.totalUnits} · ปลดล็อกถาวร {f.permanentUnits}/{f.totalUnits}
+              ปลดล็อกถาวร {f.permanentUnits}/{f.totalUnits} · วันนี้ฝึก {f.todayUnits}/{f.totalUnits}
             </span>
           </div>
         ))}
@@ -105,7 +106,10 @@ function StudentCard({ stu }: { stu: TodayStudentRow }) {
         {stu.activity.setsInProgress > 0 && <span>กำลังทำค้าง {stu.activity.setsInProgress} ชุด</span>}
         {stu.activity.latestScore !== null && (
           <span>
-            คะแนนล่าสุด {stu.activity.latestScore}/{stu.activity.latestTotal}
+            คะแนนชุดล่าสุด {stu.activity.latestScore}/{stu.activity.latestTotal}
+            {stu.activity.latestTitle ? ` · ${stu.activity.latestTitle}` : ''}
+            {stu.activity.latestMode ? ` · โหมด ${stu.activity.latestMode}` : ''}
+            {stu.activity.latestAt ? ` · ${timeTh(stu.activity.latestAt)} น.` : ''}
           </span>
         )}
         <span>เวลาเรียนวันนี้ {studyText(stu.activity.studySecToday)}</span>
@@ -117,10 +121,23 @@ function StudentCard({ stu }: { stu: TodayStudentRow }) {
         )}
       </div>
 
-      {stu.activity.cancelledToday.length > 0 && (
+      {stu.activity.cancelledToday.some((c) => c.kind === 'integrity') && (
         <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800">
-          ชุดถูกยกเลิกวันนี้ {stu.activity.cancelledToday.length} ชุด:{' '}
+          ชุดถูกยกเลิกกันทุจริตวันนี้{' '}
+          {stu.activity.cancelledToday.filter((c) => c.kind === 'integrity').length} ชุด:{' '}
           {stu.activity.cancelledToday
+            .filter((c) => c.kind === 'integrity')
+            .map((c) => `${c.title} — ${c.reasonTh} (${timeTh(c.at)} น.)`)
+            .join(' · ')}
+        </div>
+      )}
+      {stu.activity.cancelledToday.some((c) => c.kind !== 'integrity') && (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+          ปิดชุดค้างวันนี้{' '}
+          {stu.activity.cancelledToday.filter((c) => c.kind !== 'integrity').length} ชุด
+          (ไม่ใช่กันทุจริต):{' '}
+          {stu.activity.cancelledToday
+            .filter((c) => c.kind !== 'integrity')
             .map((c) => `${c.title} — ${c.reasonTh} (${timeTh(c.at)} น.)`)
             .join(' · ')}
         </div>
@@ -187,7 +204,7 @@ export function AdminTodayDashboardPanel() {
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
 
       {summary && (
-        <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+        <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-5">
           <div className="rounded-xl bg-white p-2.5 shadow-xs">
             <div className="text-lg font-bold text-slate-900">{summary.studentsTotal}</div>
             <div className="text-[11px] text-slate-500">นักเรียนทั้งหมด</div>
@@ -199,8 +216,14 @@ export function AdminTodayDashboardPanel() {
             <div className="text-[11px] text-slate-500">ผ่าน Daily วันนี้</div>
           </div>
           <div className="rounded-xl bg-white p-2.5 shadow-xs">
+            <div className="text-lg font-bold text-emerald-700">
+              {summary.foundationCompletePermanent}
+            </div>
+            <div className="text-[11px] text-slate-500">พื้นฐานครบถาวร</div>
+          </div>
+          <div className="rounded-xl bg-white p-2.5 shadow-xs">
             <div className="text-lg font-bold text-sky-700">{summary.foundationCompleteToday}</div>
-            <div className="text-[11px] text-slate-500">พื้นฐานครบวันนี้</div>
+            <div className="text-[11px] text-slate-500">ฝึกพื้นฐานครบวันนี้</div>
           </div>
           <div className="rounded-xl bg-white p-2.5 shadow-xs">
             <div className="text-lg font-bold text-slate-900">{summary.onlineNow}</div>

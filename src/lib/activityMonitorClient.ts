@@ -809,6 +809,7 @@ export interface TodayStudentRow {
   };
   foundation: TodayFoundationSubject[];
   foundationTodayTotal: number;
+  foundationPermanentTotal: number;
   foundationTodayMax: number;
   presence: {
     state: 'ONLINE' | 'PAUSED' | 'OFFLINE';
@@ -831,7 +832,14 @@ export interface TodayStudentRow {
     latestScore: number | null;
     latestTotal: number | null;
     latestMode: string | null;
-    cancelledToday: Array<{ title: string; reasonTh: string; at: string }>;
+    latestTitle: string | null;
+    latestAt: string | null;
+    cancelledToday: Array<{
+      title: string;
+      reasonTh: string;
+      at: string;
+      kind: 'integrity' | 'superseded';
+    }>;
     studySecToday: number;
   };
 }
@@ -843,6 +851,7 @@ export interface AdminTodayDashboard {
     dailyPassed: number;
     dailyNotPassed: number;
     foundationCompleteToday: number;
+    foundationCompletePermanent: number;
     onlineNow: number;
   };
   students: TodayStudentRow[];

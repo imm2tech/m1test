@@ -90,7 +90,6 @@ import {
 } from './lib/googleWorkspace';
 import {
   applySpacedRepetitionResult,
-  buildDailyPretestQuestions,
   recordDailyPretestCompletion,
 } from './lib/adaptiveEngine';
 import { inferSystemErrorCause } from './lib/masteryEngine';
@@ -121,6 +120,7 @@ import {
   syncSecureExamProgress,
 } from './lib/secureExamClient';
 import { storePretestPassToken } from './lib/pretestPassToken';
+import { getDailyPretestPolicy } from './lib/pretestGradePolicy';
 import {
   ActivityLiveState,
   captureAndUploadScreenSnapshot,
@@ -1136,7 +1136,9 @@ export default function App() {
       freshBase.profile = {
         ...freshBase.profile,
         ...(localBackup?.profile ?? {}),
-        name: localBackup?.profile?.name || user.displayName,
+        // Canonical name is the Turso account displayName; stale local
+        // profile names (Mali vs Malii) must not override it.
+        name: user.displayName || localBackup?.profile?.name,
         ...(syncedLowerGrade ? { grade: syncedLowerGrade } : {}),
       };
       if (Array.isArray(localBackup?.history)) freshBase.history = localBackup.history;
@@ -1218,7 +1220,7 @@ export default function App() {
         freshBase.profile = {
           ...freshBase.profile,
           ...(studentRes.profile ?? {}),
-          name: studentRes.profile?.name || user.displayName,
+          name: user.displayName || studentRes.profile?.name,
         };
 
         // 1) Merge completed history FIRST (preserving Firestore + SQLite server sessions)
@@ -3119,28 +3121,26 @@ export default function App() {
     [launchServerExam]
   );
 
-  const handleStartDailyPretest = (count: number) => {
+  // Daily Pretest size always follows the grade policy (P.4=12, P.5=18,
+  // P.6=20) from the Turso account grade; caller counts are ignored so no
+  // entry point can send a fixed 20 for a P.4/P.5 student. The server
+  // enforces the same policy and returns the existing set on repeat start.
+  const handleStartDailyPretest = (_requestedCount?: number) => {
+    void _requestedCount;
     setPretestFeedback(null);
-    const activeGrade = normalizeGradeLevel(db.profile.grade);
-    const isP4 = activeGrade === 'P4';
-    const isLowerPrimary = isP4 || activeGrade === 'P5';
-    const useAuthoritativeServer20 = count === 20 || isLowerPrimary;
-    const qs = useAuthoritativeServer20 ? [] : buildDailyPretestQuestions(db, count);
+    const activeGrade =
+      authUser?.role === 'STUDENT' && authUser.gradeLevel
+        ? authUser.gradeLevel
+        : normalizeGradeLevel(db.profile.grade);
+    const policy = getDailyPretestPolicy(activeGrade);
+    const count = policy.totalQuestions;
     void launchServerExam({
       mode: 'daily_pretest',
-      title: useAuthoritativeServer20
-        ? isP4
-          ? `Daily Pretest ป.4 ปูพื้นฐานสนุก (${count} ข้อ · ครบ 6 วิชา)`
-          : isLowerPrimary
-            ? `Daily Pretest ${GRADE_LEVEL_LABELS[activeGrade]} ตรงหลักสูตร (${count} ข้อ · ครบ 6 วิชา)`
-            : 'Daily Pretest มาตรฐานประจำวัน (20 ข้อ · ครบ 6 วิชา)'
-        : `Daily Pretest ประจำวัน (${count} ข้อ · ครบ 6 วิชา)`,
+      title: `Daily Pretest ${policy.thaiLabel} (${count} ข้อ · ครบ 6 วิชา)`,
       subject: 'all',
-      ...(isLowerPrimary ? { gradeLevel: activeGrade } : {}),
+      gradeLevel: activeGrade,
       count,
-      questionIds:
-        !useAuthoritativeServer20 && qs.length === count ? qs.map((q) => q.id) : undefined,
-      timeLimitSec: isP4 ? null : count * 75,
+      timeLimitSec: activeGrade === 'P4' ? null : count * 75,
       perQuestionTargetSec: null,
     });
   };
@@ -4028,7 +4028,7 @@ export default function App() {
 
         {authUser.role === 'STUDENT' && (
           <StudentTopBar
-            displayName={db.profile.name || authUser.displayName}
+            displayName={authUser.displayName || db.profile.name}
             gradeLabel={GRADE_LEVEL_LABELS[normalizeGradeLevel(authUser.gradeLevel)]}
             streakDays={db.dailyPretest.currentStreak}
             pretestPassedToday={reminderEvaluation.dailyCompletedToday}
@@ -4074,7 +4074,7 @@ export default function App() {
                             if (anyFoundationBlocked) {
                               handleNavigate(nextBlockedFoundationModule);
                             } else {
-                              handleStartDailyPretest(Math.max(20, db.dailyPretest.defaultCount || 20));
+                              handleStartDailyPretest();
                             }
                           } else {
                             handleNavigate(rem.targetModule);
@@ -4152,9 +4152,9 @@ export default function App() {
                   <span>
                     <strong>ยังไม่ผ่านเกณฑ์ปลดล็อก Daily Pretest วันนี้</strong> (ได้{' '}
                     {pretestFeedback.score}/{pretestFeedback.totalQuestions} ข้อ · ต้องได้อย่างน้อย{' '}
-                    {pretestFeedback.passScoreRequired}/20 ข้อ
+                    {pretestFeedback.passScoreRequired}/{pretestFeedback.totalQuestions} ข้อ
                     {pretestFeedback.totalQuestions < pretestFeedback.passScoreRequired
-                      ? ' — ชุดที่ทำมีจำนวนข้อน้อยกว่าเกณฑ์ผ่าน กรุณาทำชุดมาตรฐาน 20 ข้อ'
+                      ? ' — ชุดที่ทำมีจำนวนข้อน้อยกว่าเกณฑ์ผ่าน กรุณาทำชุดมาตรฐานตามชั้น'
                       : ''}
                     )
                   </span>
@@ -4164,10 +4164,10 @@ export default function App() {
                 {!pretestFeedback.passed && (
                   <button
                     type="button"
-                    onClick={() => handleStartDailyPretest(20)}
+                    onClick={() => handleStartDailyPretest()}
                     className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 whitespace-nowrap"
                   >
-                    ทำชุดมาตรฐาน 20 ข้อทันที
+                    ทำชุดมาตรฐานตามชั้นทันที
                   </button>
                 )}
                 <button
@@ -4359,7 +4359,7 @@ export default function App() {
                     isAdminRole={isAdminRole}
                     displayName={authUser.displayName || authUser.username}
                     onNavigate={handleNavigate}
-                    onStartOfficialDailyPretest={() => handleStartDailyPretest(20)}
+                    onStartOfficialDailyPretest={() => handleStartDailyPretest()}
                     additionalLockMessageTh={
                       anyFoundationBlocked
                         ? `ยังเหลือด่านปูพื้นฐานบังคับ (${[
@@ -4405,7 +4405,7 @@ export default function App() {
                   <MathFunLabView
                     userId={authUser.id}
                     userRole={authUser.role}
-                    studentName={db.profile.name}
+                    studentName={authUser.displayName || db.profile.name}
                     studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={mathFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.mathFoundationMandatory ?? true}
@@ -4425,7 +4425,7 @@ export default function App() {
                   <EnglishFunLabView
                     userId={authUser.id}
                     userRole={authUser.role}
-                    studentName={db.profile.name}
+                    studentName={authUser.displayName || db.profile.name}
                     studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={englishFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.englishFoundationMandatory ?? true}
@@ -4462,7 +4462,7 @@ export default function App() {
                   <ScienceFunLabView
                     userId={authUser.id}
                     userRole={authUser.role}
-                    studentName={db.profile.name}
+                    studentName={authUser.displayName || db.profile.name}
                     studentGradeLevel={authUser.role === 'STUDENT' && authUser.gradeLevel ? authUser.gradeLevel : normalizeGradeLevel(db.profile.grade)}
                     progress={scienceFoundationProgress}
                     mandatoryEnabled={liveGlobalControl?.scienceFoundationMandatory ?? true}
@@ -4481,7 +4481,7 @@ export default function App() {
                   <GameArenaView
                     userId={authUser.id}
                     userRole={authUser.role}
-                    studentName={db.profile.name}
+                    studentName={authUser.displayName || db.profile.name}
                     currentGrade={normalizeGradeLevel(db.profile.grade)}
                     liveUserControl={liveUserControl}
                     liveGlobalControl={liveGlobalControl}
@@ -4520,7 +4520,7 @@ export default function App() {
                     })()}
                     onExitToDashboard={() => setActiveModule('dashboard')}
                     onGoToExam={() => setActiveModule('exam_center')}
-                    onStartDailyPretest={() => handleStartDailyPretest(20)}
+                    onStartDailyPretest={() => handleStartDailyPretest()}
                   />
                 </Suspense>
               )}
@@ -4573,7 +4573,7 @@ export default function App() {
                 <Suspense fallback={lazyViewFallback}>
                   <OfflinePackView
                     userRole={authUser.role}
-                    studentName={db.profile.name || authUser.displayName}
+                    studentName={authUser.displayName || db.profile.name}
                     onLaunchOfflineVaultExam={handleLaunchOfflineVaultExam}
                     onSyncPendingSessions={handleSyncOfflineOutbox}
                     onPackUpdated={(meta) => setOfflinePackMeta(meta)}
