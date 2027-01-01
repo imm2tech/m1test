@@ -709,7 +709,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                   }`}
                 >
                   <Clock className="w-4 h-4" />
-                  เหลือ {displayRemainingSec} วินาที
+                  {room.viewerAnsweredCurrent ? `ตอบแล้ว รออีกฝ่าย · เวลาข้อนี้ยังเดินจนอีกฝ่ายตอบ เหลือ ${displayRemainingSec} วินาที` : `เหลือ ${displayRemainingSec} วินาที`}
                 </span>
               </div>
               <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">

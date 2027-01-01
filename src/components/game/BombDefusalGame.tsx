@@ -987,7 +987,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               }`}
             >
               <Timer className="h-3.5 w-3.5" />
-              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงโบนัสกู้ไว +6 แต้ม' : ''}
+              {feedback ? `เวลาข้อนี้หยุดแล้ว เหลือ ${fuseLeft.toFixed(1)} วิ` : `เวลาข้อนี้เหลือ ${fuseLeft.toFixed(1)} วิ${fuseLeft >= fuseMax * 0.45 ? ' · ช่วงโบนัสกู้ไว +6 แต้ม' : ''}`}
             </span>
           </div>
           <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">

@@ -78,6 +78,11 @@ import {
 } from '../lib/activityMonitorClient';
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
+import {
+  isPracticeTimerFrozen,
+  questionTimerLabelTh,
+  setTimerLabelTh,
+} from '../lib/questionTimer';
 import { ThaiAudioBar } from './ThaiAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
 import { MathText } from './MathText';
@@ -300,6 +305,29 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         hasStructuredAnswerValue(currentAttempt.structuredAnswer) ||
         Boolean(session.revealedAnswers?.[currentQId]))
   );
+
+  // Practice instant-reveal: after answering, the result/explanation is on
+  // screen and the answer is locked, so freeze BOTH clocks while the child
+  // reads. Secure exams (Daily/mock/speed) show no result mid-set and their
+  // whole-exam clock keeps running, labelled as such below.
+  const practiceTimerFrozen = isPracticeTimerFrozen({
+    secureMode,
+    guidedRetryPending: Boolean(
+      isGuidedFunMode && currentAttempt?.guidedRetryPending && !session.revealedAnswers?.[currentQId]
+    ),
+    hasRevealedAnswer: Boolean(
+      session.revealedAnswers?.[currentQId] &&
+        currentAttempt &&
+        (currentAttempt.selectedIndex !== null ||
+          Boolean(currentAttempt.textAnswer?.trim()) ||
+          hasStructuredAnswerValue(currentAttempt.structuredAnswer)) &&
+        !currentAttempt.isUnknown &&
+        !currentAttempt.skipped &&
+        !currentAttempt.notYetLearned
+    ),
+    hasFirstAttempt: Boolean(currentAttempt?.firstAttempt),
+    revealEventCount: currentAttempt?.revealEvents?.length ?? 0,
+  });
 
   useEffect(() => {
     questionEnteredAtMsRef.current = Date.now();
@@ -1079,7 +1107,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       !currentQId ||
       isSubmitting ||
       isLocked ||
-      Boolean(miniLessonModal)
+      Boolean(miniLessonModal) ||
+      practiceTimerFrozen
     ) {
       return;
     }
@@ -1143,6 +1172,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     isSubmitting,
     isLocked,
     miniLessonModal,
+    practiceTimerFrozen,
     onUpdateSession,
     onCompleteSession,
   ]);
@@ -3217,18 +3247,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             {/* Phase 6 Clear Timer Group: Actual Elapsed Time vs Recommended Target Time vs Total Remaining Time */}
             <div
-              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums sm:inline-flex ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
                 overTargetTime
                   ? 'border-amber-300 bg-amber-50 text-amber-900'
                   : 'border-slate-200 bg-slate-50 text-slate-800'
               }`}
-              title="เวลาจริงที่ใช้ในข้อนี้ (Actual Elapsed Time)"
+              title={practiceTimerFrozen ? 'ตอบแล้ว เวลาข้อนี้หยุดแล้วระหว่างอ่านเฉลย' : 'เวลาจริงที่ใช้ในข้อนี้ (Actual Elapsed Time)'}
             >
               {isSpeedMode ? <Zap className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
-              <span>ใช้ไปข้อนี้ {formatSeconds(currentAttempt.timeSpentSec)}</span>
+              <span>{questionTimerLabelTh(practiceTimerFrozen)} {formatSeconds(currentAttempt.timeSpentSec)}</span>
               {overTargetTime && (
                 <span className="font-sans text-[10px] font-semibold text-amber-800">
                   (เกินเวลาแนะนำ)
@@ -3244,11 +3274,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
 
             <div
-              className="hidden items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 font-mono text-xs font-semibold text-[#0F4C81] tabular-nums sm:inline-flex"
-              title="เวลาทำข้อสอบจริงสะสมทั้งหมด (Active Working Time)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 font-mono text-xs font-semibold text-[#0F4C81] tabular-nums"
+              title={secureMode ? 'เวลาสอบรวมยังเดินตลอดชุดสอบ' : practiceTimerFrozen ? 'เวลารวมหยุดระหว่างอ่านเฉลย ไปข้อถัดไปจึงเดินต่อ' : 'เวลาทำข้อสอบจริงสะสมทั้งหมด (Active Working Time)'}
             >
               <Clock className="h-3.5 w-3.5" />
-              <span>ทำไป {formatMinutesSecondsTh(session.elapsedSec)}</span>
+              <span>{setTimerLabelTh(secureMode, practiceTimerFrozen)} {formatMinutesSecondsTh(session.elapsedSec)}</span>
             </div>
 
             {(!secureMode || (session.pausedDurationSec ?? 0) > 0) && (
@@ -4387,7 +4417,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             {/* Work Time vs Break Time Live Readout */}
             <div className="mt-3 hidden grid-cols-2 gap-2 sm:grid">
               <div className="rounded-lg border border-sky-200/80 bg-sky-50/60 px-2.5 py-2">
-                <div className="text-[10px] font-medium text-slate-600">เวลาทำข้อสอบ</div>
+                <div className="text-[10px] font-medium text-slate-600">{secureMode ? 'เวลาสอบรวมยังเดิน' : practiceTimerFrozen ? 'เวลารวมหยุดระหว่างอ่านเฉลย' : 'เวลาทำข้อสอบ'}</div>
                 <div className="mt-0.5 font-mono text-xs font-bold text-[#0F4C81] tabular-nums">
                   {formatMinutesSecondsTh(session.elapsedSec)}
                 </div>

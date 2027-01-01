@@ -990,7 +990,7 @@ export const VolcanoEscapeGame: React.FC<VolcanoEscapeGameProps> = ({
                   }`}
                 >
                   <Gauge className="h-3.5 w-3.5" />
-                  {lavaTimerSec} วิ
+                  {feedback ? `เวลาข้อนี้หยุดแล้ว เหลือ ${lavaTimerSec} วิ` : `เวลาข้อนี้เหลือ ${lavaTimerSec} วิ`}
                 </span>
               </div>
             </div>

@@ -361,7 +361,7 @@ export const AlchemyForgeGame: React.FC<AlchemyForgeGameProps> = ({
         <div className="flex flex-wrap items-center gap-4 text-xs font-semibold tabular-nums">
           <span className={`flex items-center gap-1 ${timeLeft <= 15 ? 'text-rose-700' : 'text-slate-700'}`}>
             <Clock className="h-4 w-4" />
-            {timeLeft} วิ
+            เวลาเกมรวมเหลือ {timeLeft} วิ
           </span>
           <span className="flex items-center gap-1 text-teal-700">
             <FlaskConical className="h-4 w-4" />

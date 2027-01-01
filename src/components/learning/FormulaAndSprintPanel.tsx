@@ -467,7 +467,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                     }`}
                   >
                     <Clock className="h-4 w-4" />
-                    {Math.floor(timeLeftSec / 60)}:{String(timeLeftSec % 60).padStart(2, '0')}
+                    เวลารวมเหลือ {Math.floor(timeLeftSec / 60)}:{String(timeLeftSec % 60).padStart(2, '0')}
                   </span>
                   <span className="font-semibold text-emerald-700">ถูก {correctCount} ข้อ</span>
                   <span className="inline-flex items-center gap-1 font-semibold text-amber-700">

@@ -1786,7 +1786,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 : mode === 'exam'
                   ? `จับเวลา ${examMinutes} นาที`
                   : mode === 'daily_pretest'
-                    ? `จับเวลา ${formatSeconds(effectiveCount * 75)}`
+                    ? gradeLevel === 'P4'
+                      ? 'ไม่จำกัดเวลารวม (ป.4)'
+                      : `จับเวลา ${formatSeconds(effectiveCount * 75)}`
                     : mode === 'speed'
                       ? `เป้า ${speedSec} วินาที/ข้อ (รวม ${formatSeconds(effectiveCount * speedSec)})`
                       : 'ไม่จำกัดเวลารวม (จับเวลารายข้อ)'}

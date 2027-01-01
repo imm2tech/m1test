@@ -134,6 +134,8 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
 
   const [timeLeftSec, setTimeLeftSec] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [frozenQuestionSecByIdx, setFrozenQuestionSecByIdx] = useState<Record<number, number>>({});
+  const questionStartElapsedRef = useRef(0);
   const [finished, setFinished] = useState(false);
   const [savingResult, setSavingResult] = useState(false);
   const [lastEarnedStars, setLastEarnedStars] = useState(0);
@@ -304,6 +306,8 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
     setBossHp(100);
     setCallout(null);
     setElapsedSec(0);
+    setFrozenQuestionSecByIdx({});
+    questionStartElapsedRef.current = 0;
     setTimeLeftSec(spec.timeLimitSec);
     setDrawSessionId(null);
     setRevealedByIdx({});
@@ -346,6 +350,10 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
 
     const q = questions[currentIdx];
     const idxAtPick = currentIdx;
+    setFrozenQuestionSecByIdx((prev) => ({
+      ...prev,
+      [idxAtPick]: Math.max(0, elapsedRef.current - questionStartElapsedRef.current),
+    }));
     setAnswers((prev) => ({ ...prev, [idxAtPick]: choiceIdx }));
     setFlaggedIndices((prev) => prev.filter((i) => i !== idxAtPick));
     setCheckingIdx(idxAtPick);
@@ -478,6 +486,16 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
       showCallout('info', 'เช็กจุดลวงสำเร็จ! ตอบถูกข้อนี้ได้โบนัสดาเมจ');
     }
   };
+
+  // Per-question clock: starts when an unanswered question is shown and
+  // freezes the moment its result/explanation is revealed. The whole-set
+  // countdown is exam pacing and keeps running, labelled as such.
+  useEffect(() => {
+    if (activeDay && !finished && answers[currentIdx] === undefined) {
+      questionStartElapsedRef.current = elapsedRef.current;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDay, finished, currentIdx]);
 
   // Keyboard shortcuts during active play (1-4 to answer, Enter to advance)
   useEffect(() => {
@@ -772,8 +790,16 @@ export const Sprint30CampaignPanel: React.FC<Sprint30CampaignPanelProps> = ({
               >
                 {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
               </button>
-              <div className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${timerTone}`}>
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold tabular-nums text-slate-700">
+                {answered
+                  ? `เวลาข้อนี้หยุดแล้ว ${formatSec(frozenQuestionSecByIdx[currentIdx] ?? Math.max(0, elapsedSec - questionStartElapsedRef.current))}`
+                  : `ใช้ไปข้อนี้ ${formatSec(Math.max(0, elapsedSec - questionStartElapsedRef.current))}`}
+              </div>
+              <div className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${timerTone}`} title="เวลาสอบรวมยังเดินระหว่างอ่านเฉลย">
                 <Clock className="h-4 w-4" />
+                <span className="font-sans text-[11px] font-semibold">
+                  {answered ? 'เวลาสอบรวมยังเดินระหว่างอ่านเฉลย' : 'เวลาสอบรวมเหลือ'}
+                </span>
                 {formatSec(timeLeftSec)}
               </div>
             </div>

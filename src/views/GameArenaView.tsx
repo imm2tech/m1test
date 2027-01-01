@@ -645,6 +645,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [appliedResetNotice, setAppliedResetNotice] = useState<CoinAdjustmentRecord | null>(null);
 
   const blitzTimerRef = useRef<number | null>(null);
+  const blitzFinishedRef = useRef(false);
+  const bossFinishedRef = useRef(false);
   const runStartMsRef = useRef<number>(Date.now());
   const sideGameStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
@@ -1132,6 +1134,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   }, []);
 
   const finishSpeedBlitz = useCallback(() => {
+    if (blitzFinishedRef.current) return;
+    blitzFinishedRef.current = true;
     stopBlitzTimer();
     const finalCorrect = correctRef.current;
     const finalAnswered = answeredRef.current;
@@ -1356,6 +1360,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       bossRecentChoicesRef.current = [];
       bossRecentTimesRef.current = [];
       bossSpamFlagsRef.current = 0;
+      bossFinishedRef.current = false;
       setBossReadingLockSec(0);
       setBossWrongCooldownSec(0);
       setBossSpamCooldownSec(0);
@@ -1426,6 +1431,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setHintRevealed(false);
       setFloatingCallout(null);
       setBlitzSubject(target);
+      blitzFinishedRef.current = false;
       setBlitzTimeLeft(effectiveBlitzSeconds);
       setCombo(0);
       setMaxCombo(0);
@@ -1496,6 +1502,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const concludeBossRun = useCallback(
     (victory: boolean, boss: ArenaBossConfig) => {
+      if (bossFinishedRef.current) return;
+      bossFinishedRef.current = true;
       const rawBonusCoins = victory ? boss.rewardCoins : Math.round(boss.rewardCoins * 0.25);
       const bonusXp = victory ? boss.rewardXp : Math.round(boss.rewardXp * 0.35);
       const starsEarned: 1 | 2 | 3 = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
@@ -3875,7 +3883,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   }`}
                 >
                   <Clock className="h-5 w-5" />
-                  {blitzTimeLeft}s
+                  เวลาเกมรวมเหลือ {blitzTimeLeft} วิ
                 </div>
               </div>
             </div>

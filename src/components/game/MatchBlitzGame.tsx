@@ -432,7 +432,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
             }`}
           >
             <Timer className="h-4 w-4" />
-            {timeLeft} วิ
+            เวลาเกมรวมเหลือ {timeLeft} วิ
           </div>
           <div className="flex items-center gap-1 font-mono font-bold text-indigo-700">
             <Sparkles className="h-4 w-4" />

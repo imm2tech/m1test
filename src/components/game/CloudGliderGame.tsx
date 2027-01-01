@@ -1058,7 +1058,7 @@ export const CloudGliderGame: React.FC<CloudGliderGameProps> = ({
                   }`}
                 >
                   <Gauge className="h-3.5 w-3.5" />
-                  {windTimerSec} วิ
+                  {feedback ? `เวลาข้อนี้หยุดแล้ว เหลือ ${windTimerSec} วิ` : `เวลาข้อนี้เหลือ ${windTimerSec} วิ`}
                 </span>
               </div>
             </div>

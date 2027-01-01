@@ -998,7 +998,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               </div>
               <div className="flex items-center gap-1 font-mono text-sky-200">
                 <Timer className="h-4 w-4" />
-                {questionElapsedSec} วิ
+                {revealed ? `เวลาข้อนี้หยุดแล้ว ${revealed.elapsedSec} วิ` : `ใช้ไปข้อนี้ ${questionElapsedSec} วิ`}
               </div>
             </div>
           </div>
