@@ -3,7 +3,7 @@
  * ตรวจว่าทุกชุดแก้ได้จริง ตัวเลือกไม่ซ้ำ ค่าอยู่ในขอบเขต และ seed เดิมได้ชุดเดิม
  * รัน: npx tsx scripts/visualLabDailySeedTests.ts
  */
-import { buildBalanceLevels, buildPizzaOrders, buildGeometryMissions } from '../src/components/math/VisualMathLabs.tsx';
+import { buildBalanceLevels, buildBalanceActionChoices, buildPizzaOrders, buildGeometryMissions } from '../src/components/math/VisualMathLabs.tsx';
 import { buildSentenceChallenges, buildTenseChallenges, buildContextChallenges } from '../src/components/english/VisualEnglishLabs.tsx';
 import { buildCircuitMissions, buildDensityMissions, buildAstroMissions } from '../src/components/science/VisualScienceLabs.tsx';
 import { visualLabDailySeed, visualLabStatusLabel } from '../src/lib/visualLabDaily.ts';
@@ -23,7 +23,13 @@ for (const seed of seeds) {
     const bal = buildBalanceLevels(count, seed);
     check(bal.length === count, `balance len ${seed} ${count}`);
     check(new Set(bal.map((l) => `${l.initialXCount}|${l.initialLeftConst}|${l.targetX}`)).size === count, `balance dup ${seed} ${count}`);
-    for (const l of bal) check(l.initialXCount * l.targetX + l.initialLeftConst === l.initialRightConst && l.targetX >= 2, `balance solvable ${seed}`);
+    for (const l of bal) {
+      check(l.initialXCount * l.targetX + l.initialLeftConst === l.initialRightConst && l.targetX >= 2, `balance solvable ${seed}`);
+      const sub = buildBalanceActionChoices(l.initialLeftConst, `${seed}|sub|${l.id}`, [l.initialXCount, l.targetX]);
+      const div = buildBalanceActionChoices(l.initialXCount, `${seed}|div|${l.id}`, [l.initialLeftConst, l.targetX]);
+      check(sub.length === 3 && sub.includes(l.initialLeftConst) && new Set(sub).size === 3, `balance subtract choices include ${l.initialLeftConst} ${seed}`);
+      check(div.length === 3 && div.includes(l.initialXCount) && new Set(div).size === 3, `balance divide choices include ${l.initialXCount} ${seed}`);
+    }
     // Math: pizza
     const piz = buildPizzaOrders(count, seed);
     check(piz.length === count, `pizza len ${seed} ${count}`);
@@ -100,10 +106,12 @@ const sig10 = sig(today);
 const sig20First10 = JSON.stringify(buildBalanceLevels(20, today).slice(0, 10).map((l) => [l.initialXCount, l.initialLeftConst, l.targetX]));
 check(sig10 !== sig20First10, 'long set is not short set + tail');
 // ป้ายสถานะ
-check(visualLabStatusLabel(true, '2026-12-30', '2026-12-30') === 'ผ่านแล้ว · วันนี้ผ่านแล้ว ✓', 'label today passed');
-check(visualLabStatusLabel(true, '2026-12-29', '2026-12-30') === 'ผ่านแล้ว · วันนี้ยังไม่ได้ทำ', 'label not today');
+check(visualLabStatusLabel(true, '2026-12-30', '2026-12-30') === 'ปลดล็อกถาวรแล้ว · วันนี้ฝึกผ่านแล้ว ✓', 'label today passed');
+check(visualLabStatusLabel(true, '2026-12-29', '2026-12-30') === 'ปลดล็อกถาวรแล้ว · วันนี้ยังไม่ได้ฝึก', 'label not today');
 check(visualLabStatusLabel(false, null, '2026-12-30') === null, 'label not passed');
 
+check(buildBalanceActionChoices(4, 'screenshot-5x-plus-4-subtract', [5, 4]).includes(4), 'screenshot 5x+4 subtract choices include 4');
+check(buildBalanceActionChoices(5, 'screenshot-5x-plus-4-divide', [4, 4]).includes(5), 'screenshot 5x+4 divide choices include 5');
 console.log(failures === 0
   ? `visualLabDailySeedTests: PASS (200 seeds × 9 labs × counts ${COUNTS.join('/')})`
   : `visualLabDailySeedTests: ${failures} FAILURES`);

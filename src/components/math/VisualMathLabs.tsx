@@ -48,27 +48,44 @@ const BASE_BALANCE_LEVELS: BalanceLevel[] = [
     initialLeftConst: 3,
     initialRightConst: 9,
     targetX: 6,
-    tipTh: 'ฝั่งซ้ายมี x + 3 อยากให้เหลือ x เดียว ให้เอาตุ้มน้ำหนัก 3 ออกทั้งสองฝั่ง!',
+    tipTh: 'ฝั่งซ้ายมีตุ้มน้ำหนักเพิ่มอยู่ อยากให้เหลือ x เดียว ให้เอาตุ้มน้ำหนักฝั่งซ้ายออกทั้งสองฝั่ง!',
   },
   {
     id: 2,
-    titleTh: 'ภารกิจที่ 2/3 · ลบก่อน แล้วแบ่งครึ่งทั้งสองฝั่ง',
+    titleTh: 'ภารกิจที่ 2/3 · ลบก่อน แล้วแบ่งกลุ่มเท่า ๆ กัน',
     initialXCount: 2,
     initialLeftConst: 4,
     initialRightConst: 12,
     targetX: 4,
-    tipTh: 'ขั้นที่ 1 เอาเลข +4 ออกทั้งสองฝั่งก่อน จากนั้นเหลือ 2x จึงกด "แบ่งครึ่ง (÷2)"',
+    tipTh: 'ขั้นที่ 1 เอาตุ้มน้ำหนักฝั่งซ้ายออกทั้งสองฝั่งก่อน จากนั้นแบ่งทั้งสองฝั่งเป็นกลุ่มเท่า ๆ กันตามจำนวนกล่อง x',
   },
   {
     id: 3,
-    titleTh: 'ภารกิจที่ 3/3 · ย้ายข้างสมการ 3 เท่า',
+    titleTh: 'ภารกิจที่ 3/3 · ลบก่อน แล้วแบ่งกลุ่มเท่า ๆ กัน',
     initialXCount: 3,
     initialLeftConst: 6,
     initialRightConst: 21,
     targetX: 5,
-    tipTh: 'เอาเลข +6 ออกทั้งสองฝั่งจนเหลือ 3x แล้วกด "แบ่ง 3 ส่วน (÷3)" ทั้งสองฝั่ง',
+    tipTh: 'เอาตุ้มน้ำหนักฝั่งซ้ายออกทั้งสองฝั่งก่อน แล้วแบ่งทั้งสองฝั่งเป็นกลุ่มเท่า ๆ กันตามจำนวนกล่อง x',
   },
 ];
+
+
+/**
+ * ตัวเลือกการกระทำของตาชั่งสมการต้องสร้างจากโจทย์จริงเสมอ
+ * ขั้นลบ: คำตอบถูกคือตุ้มน้ำหนักที่เหลือฝั่งซ้าย (initialLeftConst หรือค่าหลังลบไปบางส่วน)
+ * ขั้นแบ่ง: คำตอบถูกคือจำนวนกล่อง x ปัจจุบัน (สัมประสิทธิ์)
+ * ตัวลวงเป็นค่าใกล้เคียง ไม่ซ้ำ และสุ่มตำแหน่งแบบ deterministic ตาม seed+สถานะ
+ * จึงไม่เฉลยด้วยตำแหน่งเดิมทุกข้อและไม่เปลี่ยนตำแหน่งเมื่อ render ซ้ำ
+ */
+export function buildBalanceActionChoices(correct: number, seed: string, extraCandidates: number[] = []): number[] {
+  if (!Number.isInteger(correct) || correct <= 0) return [];
+  const rng = createSeededRng(seed);
+  const pool = [correct - 2, correct - 1, correct + 1, correct + 2, correct + 3, ...extraCandidates]
+    .filter((v, i, arr) => Number.isInteger(v) && v > 0 && v !== correct && arr.indexOf(v) === i);
+  const distractors = shuffleWithRng(rng, pool).slice(0, 2);
+  return shuffleWithRng(rng, [correct, ...distractors]);
+}
 
 export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   alreadyPassed,
@@ -187,6 +204,14 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   };
 
   const allCleared = clearedLevels.length >= BALANCE_LEVELS.length;
+  const subtractChoices = useMemo(
+    () => buildBalanceActionChoices(leftConst, `${dailySeed || ''}|balance-subtract|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${leftConst}`, [xCount, level.targetX]),
+    [dailySeed, level.id, level.initialXCount, level.initialLeftConst, level.targetX, leftConst, xCount],
+  );
+  const divideChoices = useMemo(
+    () => buildBalanceActionChoices(xCount, `${dailySeed || ''}|balance-divide|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${xCount}`, [level.initialLeftConst, level.targetX]),
+    [dailySeed, level.id, level.initialXCount, level.initialLeftConst, level.targetX, xCount],
+  );
 
   return (
     <div className="grid gap-6 lg:grid-cols-12 items-start">
@@ -202,7 +227,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ข้อที่ {levelIdx + 1}/{BALANCE_LEVELS.length} · ผ่านแล้ว {clearedLevels.length}/{BALANCE_LEVELS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
+            ข้อที่ {levelIdx + 1}/{BALANCE_LEVELS.length} · ชุดวันนี้ผ่านแล้ว {clearedLevels.length}/{BALANCE_LEVELS.length} ภารกิจ{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 
@@ -382,11 +407,11 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
           <div className="space-y-2.5">
             <div className="text-xs font-semibold text-slate-700">1. ถอดตุ้มน้ำหนักเท่ากันทั้งสองฝั่ง</div>
             <div className="grid grid-cols-3 gap-2">
-              {[1, 2, 3].map((amt) => (
+              {subtractChoices.map((amt) => (
                 <button
                   key={amt}
                   type="button"
-                  disabled={isSolvedNow}
+                  disabled={isSolvedNow || leftConst === 0}
                   onClick={() => handleSubtractBoth(amt)}
                   className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
                 >
@@ -398,24 +423,21 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
 
           <div className="space-y-2.5 pt-1">
             <div className="text-xs font-semibold text-slate-700">2. แบ่งกลุ่มเท่าๆ กันทั้งสองฝั่ง</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isSolvedNow}
-                onClick={() => handleDivideBoth(2)}
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
-              >
-                แบ่งครึ่ง (÷2)
-              </button>
-              <button
-                type="button"
-                disabled={isSolvedNow}
-                onClick={() => handleDivideBoth(3)}
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
-              >
-                แบ่ง 3 ส่วน (÷3)
-              </button>
+            <div className="grid grid-cols-3 gap-2">
+              {divideChoices.map((divisor) => (
+                <button
+                  key={divisor}
+                  type="button"
+                  disabled={isSolvedNow || xCount === 1}
+                  onClick={() => handleDivideBoth(divisor)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50 hover:text-[#0F4C81] disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  {divisor === 2 ? 'แบ่งครึ่ง (÷2)' : `แบ่ง ${divisor} ส่วน (÷${divisor})`}
+                </button>
+              ))}
             </div>
+            {xCount === 1 && <p className="text-xs text-slate-500">เหลือ x เดียวแล้ว ไม่ต้องแบ่งกลุ่มอีก</p>}
+            {leftConst === 0 && <p className="text-xs text-slate-500">เอาตุ้มน้ำหนักฝั่งซ้ายออกหมดแล้ว ขั้นต่อไปคือแบ่งกลุ่ม x</p>}
           </div>
 
           {feedback && (
@@ -644,7 +666,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            ออเดอร์ที่ {orderIdx + 1}/{PIZZA_ORDERS.length} · ส่งแล้ว {clearedOrders.length}/{PIZZA_ORDERS.length} ออเดอร์{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
+            ออเดอร์ที่ {orderIdx + 1}/{PIZZA_ORDERS.length} · ชุดวันนี้ส่งแล้ว {clearedOrders.length}/{PIZZA_ORDERS.length} ออเดอร์{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 
@@ -906,13 +928,13 @@ export function buildBalanceLevels(count: number, dailySeed = ''): BalanceLevel[
       targetX: x,
       tipTh: a === 1
         ? 'เอาตุ้มน้ำหนักฝั่งซ้ายออกทั้งสองฝั่ง ให้เหลือ x เดียว'
-        : `เอาเลขบวกฝั่งซ้ายออกทั้งสองฝั่งก่อน แล้วแบ่งทั้งสองฝั่งเป็น ${a} ส่วนเท่า ๆ กัน`,
+        : 'เอาเลขบวกฝั่งซ้ายออกทั้งสองฝั่งก่อน แล้วแบ่งทั้งสองฝั่งเป็นกลุ่มเท่า ๆ กันตามจำนวนกล่อง x',
     });
   }
   return shuffleWithRng(rng, out).slice(0, count).map((lv, idx) => ({
     ...lv,
     id: idx + 1,
-    titleTh: `ภารกิจที่ ${idx + 1}/${count} · ${lv.initialXCount === 1 ? 'ลบน้ำหนักออกทั้งสองฝั่ง' : `ลบก่อน แล้วแบ่ง ${lv.initialXCount} ส่วน`}`,
+    titleTh: `ภารกิจที่ ${idx + 1}/${count} · ${lv.initialXCount === 1 ? 'ลบน้ำหนักออกทั้งสองฝั่ง' : 'ลบก่อน แล้วแบ่งกลุ่มเท่า ๆ กัน'}`,
   }));
 }
 export function buildPizzaOrders(count: number, dailySeed = ''): PizzaOrder[] {
@@ -1142,7 +1164,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
             </div>
           </div>
           <div className="text-xs font-semibold text-slate-600 tabular-nums">
-            แบบแปลนที่ {missionIdx + 1}/{GEOMETRY_MISSIONS.length} · ผ่านแล้ว {clearedMissions.length}/{GEOMETRY_MISSIONS.length} แบบแปลน{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
+            แบบแปลนที่ {missionIdx + 1}/{GEOMETRY_MISSIONS.length} · ชุดวันนี้ผ่านแล้ว {clearedMissions.length}/{GEOMETRY_MISSIONS.length} แบบแปลน{alreadyPassed ? ` · ${visualLabStatusLabel(true, todayPassed ? 'today' : null, 'today')}` : ''}
           </div>
         </div>
 
