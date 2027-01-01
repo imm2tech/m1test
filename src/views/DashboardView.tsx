@@ -224,9 +224,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const currentGrade = normalizeGradeLevel(db.profile.grade);
   const isP4 = currentGrade === 'P4';
   const dailyPolicy = getDailyPretestPolicy(currentGrade);
-  const [p6Tired, setP6Tired] = useState(() => {
-    try { return localStorage.getItem(`p6-tired:${userId}:${today}`) === '1'; } catch { return false; }
-  });
   const p6Plan = useMemo(() => {
     const weakQuestionsDone = db.history.filter((h) => h.status === 'completed' && getDateKeyFromIso(h.completedAt ?? h.updatedAt) === today && (h.mode === 'weak_point' || h.mode === 'wrong_book' || /จุดอ่อน|ข้อผิด/.test(h.title))).reduce((sum, h) => sum + countAnsweredInSession(h), 0);
     const weekendStart = new Date(`${today}T12:00:00+07:00`);
@@ -235,8 +232,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const satKey = getBangkokDateKey(sat); const sun = new Date(sat); sun.setUTCDate(sun.getUTCDate() + 1); const sunKey = getBangkokDateKey(sun);
     const timedDoneThisWeekend = db.history.some((h) => h.status === 'completed' && [satKey, sunKey].includes(getDateKeyFromIso(h.completedAt ?? h.updatedAt)) && (h.mode === 'exam' || h.mode === 'full_mock') && Boolean(h.timeLimitSec));
     const bonusSetsToday = db.history.filter((h) => h.status === 'completed' && getDateKeyFromIso(h.completedAt ?? h.updatedAt) === today && !['daily_pretest','weak_point','wrong_book'].includes(h.mode)).length;
-    return buildP6DailyPlan({ dateKey: today, tired: p6Tired, dailyDone: dailyDoneToday, weakQuestionsDone, foundationTodayBySubject, timedDoneThisWeekend, subjectStats: analytics.subjectStats, bonusSetsToday });
-  }, [analytics.subjectStats, dailyDoneToday, db.history, foundationTodayBySubject, p6Tired, today]);
+    return buildP6DailyPlan({ dateKey: today, dailyDone: dailyDoneToday, weakQuestionsDone, foundationTodayBySubject, timedDoneThisWeekend, subjectStats: analytics.subjectStats, bonusSetsToday });
+  }, [analytics.subjectStats, dailyDoneToday, db.history, foundationTodayBySubject, today]);
   const startP6Step = (key: P6PlanStepKey) => {
     if (key === 'daily') return onStartOfficialDailyPretest ? onStartOfficialDailyPretest() : onNavigate('daily_pretest');
     if (key === 'weak') return onNavigate('weak_point');
@@ -508,7 +505,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       />
 
       {currentGrade === 'P6' && !isAdminRole && (
-        <P6DailyPlanCard plan={p6Plan} tired={p6Tired} onTiredChange={(v) => { setP6Tired(v); try { localStorage.setItem(`p6-tired:${userId}:${today}`, v ? '1' : '0'); } catch {} }} onStartStep={startP6Step} onBonus={startP6Bonus} />
+        <P6DailyPlanCard plan={p6Plan} onStartStep={startP6Step} onBonus={startP6Bonus} />
       )}
 
       {/* Game Arena & Study Pet Companion Quick-Launch Strip */}
