@@ -66,12 +66,27 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setPreset(defaultPreset);
+      const nextGrade =
+        defaultGradeLevel && defaultGradeLevel !== 'all'
+          ? defaultGradeLevel
+          : normalizeGradeLevel(db.profile.grade);
+      setGradeLevel(nextGrade);
+      setPreset(
+        nextGrade === 'P4' && (defaultPreset === 'gifted_smte' || defaultPreset === 'ep_program')
+          ? 'general_5subj'
+          : defaultPreset
+      );
       setSubject(defaultSubject);
       setSheet(null);
       setError('');
     }
-  }, [open, defaultPreset, defaultSubject]);
+  }, [open, defaultPreset, defaultSubject, defaultGradeLevel, db.profile.grade]);
+
+  useEffect(() => {
+    if (gradeLevel === 'P4' && (preset === 'gifted_smte' || preset === 'ep_program')) {
+      setPreset('general_5subj');
+    }
+  }, [gradeLevel, preset]);
 
   const revisionPlan = useMemo(() => buildSmartRevisionPlan(db, 20), [db]);
 
@@ -162,9 +177,13 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                 onChange={(e) => setPreset(e.target.value as PrintablePreset)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
               >
-                <option value="general_5subj">สนามสอบ 5 วิชา (รอบทั่วไป)</option>
-                <option value="gifted_smte">ห้องเรียนพิเศษ Gifted / SMTE</option>
-                <option value="ep_program">ห้องเรียนพิเศษ EP</option>
+                <option value="general_5subj">{gradeLevel === 'P4' ? 'ชุดพื้นฐาน 5 วิชา ป.4' : 'สนามสอบ 5 วิชา (รอบทั่วไป)'}</option>
+                {gradeLevel !== 'P4' && (
+                  <>
+                    <option value="gifted_smte">ห้องเรียนพิเศษ Gifted / SMTE</option>
+                    <option value="ep_program">ห้องเรียนพิเศษ EP</option>
+                  </>
+                )}
                 <option value="custom">เลือกพิมพ์รายวิชาเดี่ยว</option>
                 <option value="wrong_book">
                   พิมพ์จากชุดทบทวนจุดอ่อน ({revisionPlan.questionIds.length} ข้อ)
@@ -214,7 +233,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                 <option value={10}>10 ข้อ (ชุดสั้น)</option>
                 <option value={20}>20 ข้อ (ฝึกประจำวัน)</option>
                 <option value={25}>25 ข้อ (ชุดมาตรฐาน)</option>
-                <option value={40}>40 ข้อ (ครึ่งสนาม Gifted/EP)</option>
+                <option value={40}>{gradeLevel === 'P4' ? '40 ข้อ (ชุดใหญ่ ป.4)' : '40 ข้อ (ครึ่งสนาม Gifted/EP)'}</option>
                 <option value={50}>50 ข้อ (ครึ่งสนาม 5 วิชา)</option>
                 <option value={100}>100 ข้อ (เต็มสนามสอบ)</option>
               </select>

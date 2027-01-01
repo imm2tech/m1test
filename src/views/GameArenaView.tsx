@@ -488,8 +488,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [soundOn, setSoundOn] = useState<boolean>(() => isGameSoundEnabled());
   const [soundVolume, setSoundVolume] = useState<number>(() => getGameSoundVolume());
   const [phase, setPhase] = useState<ArenaPhase>('HUB');
-  const [hubTab, setHubTab] = useState<HubTab>('sprint30');
+  const isP4 = currentGrade === 'P4';
+  const [hubTab, setHubTab] = useState<HubTab>(currentGrade === 'P4' ? 'bosses' : 'sprint30');
   const [confettiKey, setConfettiKey] = useState<number>(0);
+  useEffect(() => {
+    if (isP4 && hubTab === 'sprint30') setHubTab('bosses');
+  }, [isP4, hubTab]);
 
   // Pet rename UI
   const [editingPetName, setEditingPetName] = useState(false);
@@ -4589,6 +4593,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       <div className="space-y-2 rounded-xl bg-slate-100 p-1.5">
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-1">
+            {!isP4 && (
             <button
               type="button"
               onClick={() => setHubTab('sprint30')}
@@ -4601,6 +4606,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <Target className="h-3.5 w-3.5" />
               ภารกิจ 30 วัน ม.1 &amp; O-NET
             </button>
+            )}
             {(
               [
                 { key: 'bosses', label: 'ปราบบอส (6)', icon: Swords },
@@ -4704,7 +4710,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB 0: 30-DAY M.1 & O-NET SPRINT CAMPAIGN */}
-      {hubTab === 'sprint30' && GAME_MODE_TOGGLE_KEYS.some((k) => enabledGameModes[k]) && (
+      {!isP4 && hubTab === 'sprint30' && GAME_MODE_TOGGLE_KEYS.some((k) => enabledGameModes[k]) && (
         <Sprint30CampaignPanel userId={userId} />
       )}
 

@@ -235,6 +235,7 @@ async function main(): Promise<void> {
       username: 'reg_student',
       email: 'reg_student@example.com',
       role: 'STUDENT',
+      gradeLevel: 'P6',
     });
     const parentToken = seedTestUserWithSession(db, {
       id: 'reg_parent_1',
@@ -745,6 +746,35 @@ async function main(): Promise<void> {
         body: JSON.stringify({ day: 2 }),
       });
       assert.equal(noCsrf.status, 403);
+
+      // Grade gate: P4 student (grade recorded in Turso) gets 403, no questions.
+      const p4Token = seedTestUserWithSession(db, {
+        id: 'reg_student_p4',
+        username: 'reg_student_p4',
+        email: 'reg_student_p4@example.com',
+        role: 'STUDENT',
+        gradeLevel: 'P4',
+      });
+      const tdbGate = getTursoClient();
+      await ensureTursoSchema(tdbGate);
+      await tdbGate.execute({
+        sql: `INSERT OR REPLACE INTO users (uid, username, email, display_name, role, status, grade_level)
+              VALUES (?, ?, ?, ?, 'STUDENT', 'ACTIVE', 'P4')`,
+        args: ['reg_student_p4', 'reg_student_p4', 'reg_student_p4@example.com', 'reg_student_p4'],
+      });
+      const p4Res = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Cookie: `${SESSION_COOKIE_NAME}=${p4Token}`,
+        },
+        body: JSON.stringify({ day: 2 }),
+      });
+      assert.equal(p4Res.status, 403);
+      const p4Body = (await p4Res.json()) as { code?: string; questions?: unknown[] };
+      assert.equal(p4Body.code, 'SPRINT30_P6_ONLY');
+      assert.equal(p4Body.questions, undefined);
 
       // Day 2 = O-NET Thai
       const day2Res = await fetch(`${baseUrl}/api/learning-suite/sprint30/draw`, {

@@ -45,6 +45,7 @@ import { EnglishListeningStudio } from '../components/EnglishListeningStudio';
 import { FullMockPretestArena } from '../components/FullMockPretestArena';
 import { PrintableExamModal } from '../components/PrintableExamModal';
 import { NTUN_SIMULATOR_STRUCTURES } from '../lib/gradePolicy';
+import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
@@ -100,6 +101,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       ? defaultMode
       : 'exam';
 
+  const studentGrade = normalizeGradeLevel(db.profile.grade);
+  const isP4 = studentGrade === 'P4';
+  const dailyPolicy = getDailyPretestPolicy(studentGrade);
   const [mode, setMode] = useState<PrimaryCenterMode>(initialMode);
   const [gradeLevel, setGradeLevel] = useState<GradeLevel | 'all'>(() =>
     normalizeGradeLevel(db.profile.grade)
@@ -114,7 +118,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     initialMode === 'full_mock'
       ? 100
       : initialMode === 'daily_pretest'
-        ? 20
+        ? dailyPolicy.totalQuestions
         : initialMode === 'exam'
           ? 25
           : 10
@@ -280,7 +284,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     {
       key: 'daily_pretest',
       title: '4. Daily Pretest (สอบประจำวัน)',
-      desc: 'สุ่มครบ 6 วิชา (ค่าเริ่มต้น 6 ข้อ ปรับได้ถึง 100 ข้อ) สะสมสถิติต่อเนื่อง',
+      desc: `สุ่มครบ 6 วิชา ${dailyPolicy.totalQuestions} ข้อ ผ่าน ${dailyPolicy.passScore}/${dailyPolicy.totalQuestions} ตามระดับชั้น สะสมสถิติต่อเนื่อง`,
       badge: 'โหมดสอบปลอดภัย',
       secure: true,
       icon: Flame,
@@ -296,7 +300,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
     {
       key: 'full_mock',
       title: '6. Full Mock Exam (สอบใหญ่ 100 ข้อ)',
-      desc: 'จำลองสนามสอบแข่งขันเข้า ม.1 เต็มรูปแบบ 100 ข้อ 120 นาที ครบ 6 วิชา',
+      desc: isP4 ? 'จำลองสอบใหญ่ระดับ ป.4 เต็มรูปแบบ 100 ข้อ 120 นาที ครบ 6 วิชา' : 'จำลองสนามสอบแข่งขันเข้า ม.1 เต็มรูปแบบ 100 ข้อ 120 นาที ครบ 6 วิชา',
       badge: 'โหมดสอบปลอดภัย',
       secure: true,
       icon: Award,
@@ -359,14 +363,14 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              ชุดข้อสอบปูพื้นฐานระดับประถมศึกษาตอนปลาย (ป.4 · ป.5)
+              {isP4 ? 'ชุดข้อสอบปูพื้นฐานระดับ ป.4' : 'ชุดข้อสอบปูพื้นฐานระดับประถมศึกษาตอนปลาย (ป.4 · ป.5)'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              ข้อสอบแต่งใหม่ตามหลักสูตรแกนกลางครบทั้ง 6 วิชา เพื่อปูพื้นฐานให้แน่นก่อนก้าวสู่ ป.6 และสนามสอบเข้า ม.1
+              {isP4 ? 'ข้อสอบแต่งใหม่ตามหลักสูตรแกนกลางครบทั้ง 6 วิชา เพื่อปูพื้นฐาน ป.4 ให้แน่นและสนุก' : 'ข้อสอบแต่งใหม่ตามหลักสูตรแกนกลางครบทั้ง 6 วิชา เพื่อปูพื้นฐานให้แน่นก่อนก้าวสู่ ป.6 และสนามสอบเข้า ม.1'}
             </p>
           </div>
           <span className="rounded-md bg-teal-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-800">
-            ป.4 ({gradeCounts.P4} ข้อ) · ป.5 ({gradeCounts.P5} ข้อ) · ป.6 ({gradeCounts.P6} ข้อ)
+            {isP4 ? `ป.4 (${gradeCounts.P4} ข้อ)` : `ป.4 (${gradeCounts.P4} ข้อ) · ป.5 (${gradeCounts.P5} ข้อ) · ป.6 (${gradeCounts.P6} ข้อ)`}
           </span>
         </div>
 
@@ -453,6 +457,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
           </div>
 
           {/* Grade 5 Set */}
+          {!isP4 && (
           <div className="flex flex-col justify-between rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
             <div>
               <div className="flex items-center justify-between gap-2">
@@ -532,6 +537,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
 
@@ -540,14 +546,14 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              ศูนย์แบบฝึกและข้อสอบภาษาอังกฤษ ป.4–ป.6 (English Practice Studio)
+              {isP4 ? 'ศูนย์แบบฝึกและข้อสอบภาษาอังกฤษ ป.4 (English Practice Studio)' : 'ศูนย์แบบฝึกและข้อสอบภาษาอังกฤษ ป.4–ป.6 (English Practice Studio)'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
               ครบทั้ง 5 ทักษะสำคัญ: Grammar (ไวยากรณ์) · Vocabulary (คำศัพท์) · Conversation (บทสนทนา) · Reading Comprehension (การอ่านจับใจความ) · Error Check (หาจุดผิด)
             </p>
           </div>
           <span className="rounded-md bg-indigo-100 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-900">
-            อังกฤษทั้งหมด {englishGradeCounts.P4 + englishGradeCounts.P5 + englishGradeCounts.P6} ข้อ (ป.4: {englishGradeCounts.P4} · ป.5: {englishGradeCounts.P5} · ป.6: {englishGradeCounts.P6})
+            {isP4 ? `อังกฤษ ป.4 ${englishGradeCounts.P4} ข้อ` : `อังกฤษทั้งหมด ${englishGradeCounts.P4 + englishGradeCounts.P5 + englishGradeCounts.P6} ข้อ (ป.4: ${englishGradeCounts.P4} · ป.5: ${englishGradeCounts.P5} · ป.6: ${englishGradeCounts.P6})`}
           </span>
         </div>
 
@@ -585,7 +591,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 examCount: Math.min(20, Math.max(6, englishGradeCounts.P6)),
               },
             ] as const
-          ).map((card) => {
+          ).filter((card) => !isP4 || card.grade === 'P4').map((card) => {
             const avail = englishGradeCounts[card.grade];
             const epHardAvail = englishHardExpertCounts[card.grade];
             const epChallengeCount = Math.min(30, epHardAvail);
@@ -606,6 +612,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{card.focus}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {!isP4 && (
                   <button
                     type="button"
                     disabled={epHardAvail === 0}
@@ -622,11 +629,12 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                         title: `สายแข็ง EP/Gifted อังกฤษ ${GRADE_LEVEL_LABELS[card.grade]} (ยาก+โอลิมปิก ${epChallengeCount} ข้อ)`,
                       })
                     }
-                    className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                    className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 break-words text-center"
                   >
-                    <Award className="h-3.5 w-3.5 text-amber-300" />
+                    <Award className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                     สายแข็ง EP/Gifted {epChallengeCount} ข้อ (เฉพาะ ยาก+โอลิมปิก · คลัง {epHardAvail} ข้อ)
                   </button>
+                  )}
                   <button
                     type="button"
                     disabled={avail === 0}
@@ -701,7 +709,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
               เลือกระดับชั้นสำหรับโหมดฝึกฟังและออกเสียง:
             </span>
             <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-              {GRADE_LEVEL_ORDER.map((g) => {
+              {(isP4 ? (['P4'] as GradeLevel[]) : GRADE_LEVEL_ORDER).map((g) => {
                 const activeGrade: GradeLevel = gradeLevel === 'all' ? 'P6' : gradeLevel;
                 const isSelected = activeGrade === g;
                 return (
@@ -727,6 +735,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         </div>
       </div>
 
+      {!isP4 && (
+      <>
       {/* Full Mock Pretest 5-Subject Arena & Target School Readiness Estimator */}
       <FullMockPretestArena
         db={db}
@@ -1472,6 +1482,9 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         </div>
       </div>
 
+      </>
+      )}
+
       {/* 7 Examination Modes Selector */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
         {modeCards.map((card) => {
@@ -1490,7 +1503,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   setExamMinutes(120);
                 } else if (card.key === 'daily_pretest') {
                   setSubject('all');
-                  setCount(Math.max(20, db.dailyPretest.defaultCount || 20));
+                  setCount(dailyPolicy.totalQuestions);
                 } else if (card.key === 'adaptive') {
                   setCount(15);
                 } else if (card.key === 'exam') {
@@ -1546,6 +1559,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
             <div>
               <label className="block text-xs font-semibold text-slate-700">เลือกระดับชั้น</label>
               <div className="mt-2 flex flex-wrap gap-2">
+                {!isP4 && (
                 <button
                   type="button"
                   onClick={() => setGradeLevel('all')}
@@ -1557,7 +1571,8 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 >
                   ทุกระดับ ป.4–ป.6 ({gradeCounts.P4 + gradeCounts.P5 + gradeCounts.P6})
                 </button>
-                {GRADE_LEVEL_ORDER.map((g) => (
+                )}
+                {(isP4 ? (['P4'] as GradeLevel[]) : GRADE_LEVEL_ORDER).map((g) => (
                   <button
                     key={g}
                     type="button"
@@ -1623,7 +1638,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   จำนวนข้อสอบ (พร้อมใช้งานสูงสุด {availableQuestions.length} ข้อ)
                 </label>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {(mode === 'daily_pretest' ? [20, 6, 12, 18, 24, 30, 60] : [10, 20, 25, 30, 50, 100]).map((n) => {
+                  {(mode === 'daily_pretest' ? Array.from(new Set([dailyPolicy.totalQuestions, 6, 12, 18, 20, 24, 30, 60])) : [10, 20, 25, 30, 50, 100]).map((n) => {
                     const disabled = n > availableQuestions.length;
                     return (
                       <button
@@ -1650,7 +1665,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700">
-                ระดับความยาก (5 ระดับมาตรฐานสอบเข้า ม.1 · เลือกสายแข็ง EP/Gifted ได้แม้โหมดสอบใหญ่ 100 ข้อ)
+                {isP4 ? 'ระดับความยาก (เลือกให้เหมาะกับพื้นฐาน ป.4)' : 'ระดับความยาก (5 ระดับมาตรฐานสอบเข้า ม.1 · เลือกสายแข็ง EP/Gifted ได้แม้โหมดสอบใหญ่ 100 ข้อ)'}
               </label>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
@@ -1667,6 +1682,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                 >
                   ทุกระดับ ({subjectMatchedQuestions.length})
                 </button>
+                {!isP4 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1687,6 +1703,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   }
                   )
                 </button>
+                )}
                 {DIFFICULTY_ORDER.map((d) => {
                   const diffCount = subjectMatchedQuestions.filter((q) => q.difficulty === d).length;
                   return (
@@ -1800,10 +1817,11 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
                   mode: 'full_mock',
                   subject: 'all',
                   difficulty: 'all',
+                  gradeLevel: studentGrade,
                   count: Math.min(100, db.questions.filter((q) => q.active).length),
                   timeLimitSec: 120 * 60,
                   perQuestionTargetSec: null,
-                  title: 'จำลองสอบใหญ่เข้า ม.1 ครบชุด (100 ข้อ / 120 นาที)',
+                  title: isP4 ? 'จำลองสอบใหญ่ ป.4 ครบชุด (100 ข้อ / 120 นาที)' : 'จำลองสอบใหญ่เข้า ม.1 ครบชุด (100 ข้อ / 120 นาที)',
                 })
               }
               className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"

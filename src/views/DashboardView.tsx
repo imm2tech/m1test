@@ -75,6 +75,7 @@ import { GovernanceBanner } from '../components/GovernanceBanner';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
 import { DailyAutopilotCard } from '../components/DailyAutopilotCard';
 import { ReadinessCoachBar } from '../components/ReadinessCoachBar';
+import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
 import {
   PET_IMAGE_SRC,
   getLevelInfo,
@@ -217,6 +218,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');
 
   const currentGrade = normalizeGradeLevel(db.profile.grade);
+  const isP4 = currentGrade === 'P4';
+  const dailyPolicy = getDailyPretestPolicy(currentGrade);
 
   // Quick Subject, Grade & Difficulty Filter state
   const [filterGrade, setFilterGrade] = useState<GradeLevel | 'all'>(currentGrade);
@@ -506,7 +509,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <div className="mt-0.5 text-sm font-bold text-white">
-              ปราบบอส O-NET ป.6 / 6 วิชา · Speed Blitz 60 วิ · แต่งตัวคู่หู “{arenaProfile.petName}”
+              {isP4 ? `ปราบบอสพื้นฐาน ป.4 / 6 วิชา · Speed Blitz 60 วิ · แต่งตัวคู่หู “${arenaProfile.petName}”` : `ปราบบอส O-NET ป.6 / 6 วิชา · Speed Blitz 60 วิ · แต่งตัวคู่หู “${arenaProfile.petName}”`}
             </div>
             {unclaimedQuests > 0 && (
               <div className="mt-0.5 text-xs font-semibold text-emerald-300">
@@ -538,7 +541,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span className="font-mono tabular-nums">{db.dailyPretest.currentStreak}</span> วัน
               </div>
               <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                มาทำ Daily Pretest วันนี้ {db.dailyPretest.defaultCount} ข้อ (ครบทั้ง 6 วิชา)
+                มาทำ Daily Pretest วันนี้ {dailyPolicy.totalQuestions} ข้อ (ครบทั้ง 6 วิชา · ผ่าน {dailyPolicy.passScore}/{dailyPolicy.totalQuestions})
                 {dueReviewCount > 0 ? ` · มีข้อผิดรอทบทวน ${dueReviewCount} ข้อ` : ''}
               </div>
             </div>
@@ -707,7 +710,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="lg:col-span-8">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-800">
               <span>
-                {isAdminRole && displayName ? displayName : db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]} · เป้าหมาย: {db.profile.targetSchool}
+                {isAdminRole && displayName ? displayName : db.profile.name} · {GRADE_LEVEL_LABELS[currentGrade]}{isP4 ? '' : ` · เป้าหมาย: ${db.profile.targetSchool}`}
               </span>
               <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-700" title="ระดับชั้นกำหนดโดยผู้ดูแลระบบ หากชั้นไม่ถูกต้อง กรุณาติดต่อผู้ดูแลระบบ">
                 ชั้น {GRADE_LEVEL_LABELS[currentGrade]} · ติดต่อผู้ดูแลระบบหากชั้นไม่ถูกต้อง
@@ -729,7 +732,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </>
               ) : (
                 <>
-                  ปูพื้นฐานครบ 6 วิชาหลักระดับ {GRADE_LEVEL_LABELS[currentGrade]} ({gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทเพื่อเตรียมความพร้อมล่วงหน้าสู่ระดับ ป.6 และสนามสอบเข้า ม.1
+                  {isP4 ? `ปูพื้นฐานครบ 6 วิชาหลักระดับ ป.4 (${gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทให้แน่น สนุก และสม่ำเสมอทุกวัน` : `ปูพื้นฐานครบ 6 วิชาหลักระดับ ${GRADE_LEVEL_LABELS[currentGrade]} (${gradeBankCounts[currentGrade]} ข้อพร้อมใช้งาน) ฝึกเก็บความรู้ทีละบทเพื่อเตรียมความพร้อมล่วงหน้าสู่ระดับ ป.6 และสนามสอบเข้า ม.1`}
                 </>
               )}
             </p>
@@ -871,7 +874,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* 4-Column Friendly KPI Strip */}
         <div className="mt-6 grid grid-cols-2 gap-4 border-t border-sky-100 pt-5 lg:grid-cols-4">
           <div className="rounded-xl bg-white/80 p-3.5 border border-slate-200/70">
-            <div className="text-xs text-slate-500">ความพร้อมสอบเข้า ม.1</div>
+            <div className="text-xs text-slate-500">{isP4 ? 'ความพร้อมระดับชั้น ป.4' : 'ความพร้อมสอบเข้า ม.1'}</div>
             <div className="mt-1 font-mono text-xl font-bold text-[#0F4C81] tabular-nums sm:text-2xl">
               {readiness.hasSufficientData && readiness.overallScore !== null
                 ? `${readiness.overallScore}/100`

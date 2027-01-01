@@ -14,7 +14,7 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react';
-import { AppDatabase, CHOICE_LABELS, Question } from '../../types/exam';
+import { AppDatabase, CHOICE_LABELS, Question, normalizeGradeLevel } from '../../types/exam';
 import {
   computeExtraFunLabStars,
   mergeExtraFunLabRecord,
@@ -138,6 +138,7 @@ export const AptitudeFunLabPanel: React.FC<AptitudeFunLabPanelProps> = ({
   userId,
   db,
 }) => {
+  const isP4 = normalizeGradeLevel(db.profile.grade) === 'P4';
   const [records, setRecords] = useState<StageRecord>(() => loadStageRecords(userId));
   const [activeStage, setActiveStage] = useState<AptitudeStageDef | null>(null);
   const [sessionQuestions, setSessionQuestions] = useState<Question[]>([]);
@@ -342,7 +343,7 @@ export const AptitudeFunLabPanel: React.FC<AptitudeFunLabPanelProps> = ({
             </h3>
             <p className="text-xs text-slate-600">
               {pct >= 85
-                ? 'ไหวพริบเฉียบขาดมาก! พร้อมลุยข้อสอบห้อง Gifted / EP แล้วครับ'
+                ? isP4 ? 'ไหวพริบเฉียบขาดมาก! พื้นฐานเชาวน์ปัญญา ป.4 แน่นขึ้นแล้วครับ' : 'ไหวพริบเฉียบขาดมาก! พร้อมลุยข้อสอบห้อง Gifted / EP แล้วครับ'
                 : pct >= 60
                   ? 'จับหลักตรรกะได้ดีขึ้นมาก ลองฝึกอีกนิดเพื่อเก็บครบ 3 ดาวครับ'
                   : 'ลองสังเกตคำอธิบายวิธีคิดทีละขั้นแล้วกลับมาแก้มือได้เสมอครับ'}
@@ -469,7 +470,7 @@ export const AptitudeFunLabPanel: React.FC<AptitudeFunLabPanelProps> = ({
           Fun Lab เชาวน์ปัญญา &amp; ตรรกะ (6 ด่านซิงก์ดาวข้ามเครื่อง)
         </h2>
         <p className="mt-1 text-xs text-slate-600">
-          ฝึกไหวพริบสำหรับสอบเข้า ม.1 จากข้อสอบเชาวน์ปัญญาจริงครบทั้งอนุกรม มิติสัมพันธ์ อุปมาอุปไมย ตรรกะ ปฏิทิน และสมการสัญลักษณ์ — บันทึกดาวและคะแนนสูงสุดอัตโนมัติ
+          {isP4 ? 'ฝึกไหวพริบระดับ ป.4 จากโจทย์เชาวน์ปัญญาครบทั้งอนุกรม มิติสัมพันธ์ อุปมาอุปไมย ตรรกะ ปฏิทิน และสมการสัญลักษณ์ — บันทึกดาวและคะแนนสูงสุดอัตโนมัติ' : 'ฝึกไหวพริบสำหรับสอบเข้า ม.1 จากข้อสอบเชาวน์ปัญญาจริงครบทั้งอนุกรม มิติสัมพันธ์ อุปมาอุปไมย ตรรกะ ปฏิทิน และสมการสัญลักษณ์ — บันทึกดาวและคะแนนสูงสุดอัตโนมัติ'}
         </p>
       </div>
 

@@ -13,7 +13,7 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react';
-import { AppDatabase, CHOICE_LABELS, Question, SubjectKey } from '../../types/exam';
+import { AppDatabase, normalizeGradeLevel, CHOICE_LABELS, Question, SubjectKey } from '../../types/exam';
 import { mergeExtraFunLabRecord } from '../../lib/learningSuiteTypes';
 import type { ExtraFunLabStageRecord } from '../../lib/learningSuiteTypes';
 import {
@@ -142,6 +142,7 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
   userId,
   db,
 }) => {
+  const isP4 = normalizeGradeLevel(db.profile.grade) === 'P4';
   const [records, setRecords] = useState<StageRecord>(() => loadStageRecords(userId));
   const [activeStage, setActiveStage] = useState<ThaiSocialStageDef | null>(null);
   const [sessionQuestions, setSessionQuestions] = useState<Question[]>([]);
@@ -474,7 +475,7 @@ export const ThaiSocialFunLabPanel: React.FC<ThaiSocialFunLabPanelProps> = ({
           Fun Lab ภาษาไทย &amp; สังคมศึกษา (6 ด่านพร้อมเสียงอ่านไทย)
         </h2>
         <p className="mt-1 text-xs text-slate-600">
-          ดึงข้อสอบจริงจากคลัง 4,020 ข้อแยกตามหมวดสำคัญสอบเข้า ม.1 — เล่นรอบละ 8 ข้อ มีเสียงอ่านภาษาไทย แผนภาพประกอบ และเฉลยละเอียดครบทั้ง 3 รูปแบบ
+          {isP4 ? 'ฝึกภาษาไทยและสังคมศึกษาระดับ ป.4 แยกตามหมวดสำคัญ — เล่นรอบละ 8 ข้อ มีเสียงอ่านภาษาไทย แผนภาพประกอบ และเฉลยละเอียดครบทั้ง 3 รูปแบบ' : 'ดึงข้อสอบจริงจากคลังแยกตามหมวดสำคัญสอบเข้า ม.1 — เล่นรอบละ 8 ข้อ มีเสียงอ่านภาษาไทย แผนภาพประกอบ และเฉลยละเอียดครบทั้ง 3 รูปแบบ'}
         </p>
       </div>
 

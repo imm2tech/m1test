@@ -145,7 +145,7 @@ export default function StudentTopBar({
                   : 'Daily Pretest ยังไม่ผ่านวันนี้'}
               </span>
               {funLabs.map((lab) => (
-                <span key={lab.label} className="shrink-0 whitespace-nowrap text-slate-600">
+                <span key={lab.label} className="max-w-full break-words text-slate-600">
                   {lab.label}{' '}
                   {lab.passedUnits >= lab.totalUnits ? (
                     <span className="font-semibold text-emerald-700">ผ่านพื้นฐานครบแล้ว</span>

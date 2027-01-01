@@ -9,6 +9,7 @@ import {
   Target,
 } from 'lucide-react';
 import type { AppDatabase, GradeLevel } from '../types/exam';
+import { normalizeGradeLevel } from '../types/exam';
 import { FORMULA_FLASHCARDS } from '../lib/learningSuiteTypes';
 import type {
   StudentAssignmentView,
@@ -50,10 +51,11 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
   onProgressChange,
   onRefreshSuite,
 }) => {
+  const isP4 = (studentGradeLevel ?? normalizeGradeLevel(db.profile.grade)) === 'P4';
   const pendingHwCount = assignments.filter((a) => !a.submission?.passed).length;
   const sprint30PassedDays = Object.values(progress.sprint30Records || {}).filter((r) => r.stars >= 1).length;
   const [tab, setTab] = useState<BoosterTab>(
-    pendingHwCount > 0 ? 'assignments' : 'sprint30'
+    pendingHwCount > 0 || isP4 ? 'assignments' : 'sprint30'
   );
 
   return (
@@ -66,7 +68,7 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
               การบ้านรายวัน · คลังสูตร · คิดเลขเร็ว & ติวซ่อมข้อผิด
             </h1>
             <p className="mt-1 text-xs text-slate-600">
-              เครื่องมือเสริมความแม่นยำประจำวันสำหรับสอบเข้า ม.1 — ทำการบ้านที่ผู้ดูแลสั่ง ท่องสูตรแบบการ์ดพลิก ฝึกคิดเลขในใจ 2 นาที และแก้ข้อที่เคยผิดซ้ำจนแม่น
+              {isP4 ? 'เครื่องมือเสริมความแม่นยำประจำวันระดับ ป.4 — ทำการบ้านที่ผู้ดูแลสั่ง ท่องสูตรแบบการ์ดพลิก ฝึกคิดเลขในใจ 2 นาที และแก้ข้อที่เคยผิดซ้ำจนแม่น' : 'เครื่องมือเสริมความแม่นยำประจำวันสำหรับสอบเข้า ม.1 — ทำการบ้านที่ผู้ดูแลสั่ง ท่องสูตรแบบการ์ดพลิก ฝึกคิดเลขในใจ 2 นาที และแก้ข้อที่เคยผิดซ้ำจนแม่น'}
             </p>
           </div>
           <button
@@ -113,6 +115,7 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
 
         {/* Clean Segmented Sub-tabs */}
         <div className="mt-4 flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
+          {!isP4 && (
           <button
             type="button"
             onClick={() => setTab('sprint30')}
@@ -125,6 +128,7 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
             <CalendarClock className="h-4 w-4 text-[#0F4C81]" />
             ภารกิจ 30 วัน ม.1 &amp; O-NET ({sprint30PassedDays}/30)
           </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('assignments')}
@@ -188,7 +192,7 @@ export const LearningBoosterHubView: React.FC<LearningBoosterHubViewProps> = ({
         </div>
       </div>
 
-      {tab === 'sprint30' && (
+      {!isP4 && tab === 'sprint30' && (
         <Sprint30CampaignPanel
           userId={userId}
           initialRecords={progress.sprint30Records}

@@ -64,6 +64,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { OfficialExamCalendar2570Card } from '../components/OfficialExamCalendar2570Card';
 import { GovernanceBanner } from '../components/GovernanceBanner';
 import type { GovernanceStatusResponse } from '../lib/governanceClient';
+import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
 
 /* ==================== 1. DAILY PRETEST VIEW ==================== */
 interface DailyPretestViewProps {
@@ -80,9 +81,8 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   const today = getLocalDateKey();
   const dp = db.dailyPretest;
   const [govStatus, setGovStatus] = useState<GovernanceStatusResponse | null>(null);
-  const [selectedCount, setSelectedCount] = useState<number>(() =>
-    dp.defaultCount >= 20 ? dp.defaultCount : 20
-  );
+  const dailyPolicy = getDailyPretestPolicy(normalizeGradeLevel(db.profile.grade));
+  const [selectedCount, setSelectedCount] = useState<number>(dailyPolicy.totalQuestions);
   const [notifPerm, setNotifPerm] = useState<BrowserNotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
@@ -96,8 +96,8 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   } | null>(null);
   const completedToday = dp.lastCompletedDate === today;
   const govPretest = govStatus?.gate?.pretest ?? null;
-  const requiredPassScore = govPretest?.passScore ?? 14;
-  const requiredTotalQuestions = govPretest?.totalQuestions ?? 20;
+  const requiredPassScore = govPretest?.passScore ?? dailyPolicy.passScore;
+  const requiredTotalQuestions = govPretest?.totalQuestions ?? dailyPolicy.totalQuestions;
   const govPassedToday = Boolean(govPretest?.passedToday);
 
   const previewQuestions = useMemo(
@@ -118,7 +118,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     return map;
   }, [previewQuestions]);
 
-  const presets = [20, 6, 12, 18, 24, 30, 60, 100];
+  const presets = Array.from(new Set([dailyPolicy.totalQuestions, 6, 12, 18, 20, 24, 30, 60, 100]));
 
   const handleSavePrefs = (patch: Partial<DailyPretestState>) => {
     onUpdateDailyPretest({ ...dp, ...patch });
@@ -321,7 +321,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {n} ข้อ{n === 20 ? ' (มาตรฐานปลดล็อก)' : n === 6 ? ' (อุ่นเครื่อง)' : ''}
+                {n} ข้อ{n === dailyPolicy.totalQuestions ? ' (มาตรฐานปลดล็อก)' : n === 6 ? ' (อุ่นเครื่อง)' : ''}
               </button>
             ))}
             {selectedCount !== dp.defaultCount && (

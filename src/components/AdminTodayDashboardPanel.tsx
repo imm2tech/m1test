@@ -114,15 +114,15 @@ function StudentCard({ stu, hidden = false, onAnalyze }: { stu: TodayStudentRow;
             : ''}
         </div>
         {stu.foundation.map((f) => (
-          <div key={f.subject} className="flex items-center gap-2">
-            <span className="w-20 shrink-0">{f.labelTh}</span>
+          <div key={f.subject} className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <span className="sm:w-20 sm:shrink-0">{f.labelTh}</span>
             <span className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
               <span
                 className={`block h-full rounded-full ${f.permanentUnits >= f.totalUnits ? 'bg-emerald-500' : 'bg-sky-500'}`}
                 style={{ width: `${f.totalUnits ? (f.permanentUnits / f.totalUnits) * 100 : 0}%` }}
               />
             </span>
-            <span className="shrink-0 tabular-nums">
+            <span className="break-words tabular-nums sm:shrink-0">
               ปลดล็อกถาวร {f.permanentUnits}/{f.totalUnits} · วันนี้ฝึก {f.todayUnits}/{f.todayTargetUnits}
             </span>
           </div>
@@ -189,6 +189,7 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [assigning, setAssigning] = useState<number | null>(null);
+  const [pendingAssignIdx, setPendingAssignIdx] = useState<number | null>(null);
   const [assigned, setAssigned] = useState<Record<number, string>>({});
 
   const load = useCallback(async () => {
@@ -208,10 +209,7 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
   const assign = async (idx: number) => {
     if (!analysis) return;
     const suggestion = analysis.homeworkSuggestions[idx];
-    const ok = window.confirm(
-      `มอบการบ้าน "${suggestion.title}" ให้ ${analysis.student.displayName} จำนวน ${suggestion.targetQuestions} ข้อ กำหนดส่งใน ${suggestion.dueInDays} วัน ใช่ไหม`
-    );
-    if (!ok) return;
+    setPendingAssignIdx(null);
     setAssigning(idx);
     try {
       await adminAssignHomeworkFromAnalysis(stu.uid, suggestion);
@@ -284,12 +282,12 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
             <AnalysisSection title="รายวิชา">
               <div className="space-y-1.5">
                 {analysis.subjects.map((s) => (
-                  <div key={s.subject} className="flex items-center gap-2 text-xs">
-                    <span className="w-28 shrink-0 font-semibold text-slate-800">{s.labelTh}</span>
+                  <div key={s.subject} className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:gap-2">
+                    <span className="font-semibold text-slate-800 sm:w-28 sm:shrink-0">{s.labelTh}</span>
                     <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
                       <span className={`block h-full rounded-full ${(s.accuracyPct ?? 0) >= 70 ? 'bg-emerald-500' : (s.accuracyPct ?? 0) >= 50 ? 'bg-amber-500' : 'bg-red-400'}`} style={{ width: `${s.accuracyPct ?? 0}%` }} />
                     </span>
-                    <span className="w-44 shrink-0 tabular-nums text-slate-600">
+                    <span className="break-words tabular-nums text-slate-600 sm:w-44 sm:shrink-0">
                       {s.attempted ? `${s.correct}/${s.attempted} ข้อ · ${s.accuracyPct}%` : 'ยังไม่มีข้อมูล'}
                       {s.evidence === 'thin' ? ' · หลักฐานน้อย' : ''}
                     </span>
@@ -353,7 +351,7 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
                       <button
                         type="button"
                         disabled={assigning === idx || Boolean(assigned[idx]?.includes('แล้ว'))}
-                        onClick={() => void assign(idx)}
+                        onClick={() => setPendingAssignIdx(idx)}
                         className="ml-auto min-h-[32px] rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         {assigning === idx ? 'กำลังมอบ…' : 'มอบการบ้านนี้'}
@@ -372,6 +370,20 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
               </ul>
               <p className="mt-2 text-[11px] text-slate-500">{analysis.methodTh}</p>
             </AnalysisSection>
+            {pendingAssignIdx !== null && analysis.homeworkSuggestions[pendingAssignIdx] && (
+              <div className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/50 p-3 sm:items-center" role="alertdialog" aria-modal="true" aria-label="ยืนยันมอบการบ้าน">
+                <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">
+                  <h3 className="text-sm font-bold text-slate-900">ยืนยันมอบการบ้าน</h3>
+                  <p className="mt-2 break-words text-xs leading-relaxed text-slate-700">
+                    มอบการบ้าน &quot;{analysis.homeworkSuggestions[pendingAssignIdx].title}&quot; ให้ {analysis.student.displayName} จำนวน {analysis.homeworkSuggestions[pendingAssignIdx].targetQuestions} ข้อ กำหนดส่งใน {analysis.homeworkSuggestions[pendingAssignIdx].dueInDays} วัน ใช่ไหม
+                  </p>
+                  <div className="mt-4 flex flex-wrap justify-end gap-2">
+                    <button type="button" onClick={() => setPendingAssignIdx(null)} className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">ยกเลิก</button>
+                    <button type="button" onClick={() => void assign(pendingAssignIdx)} className="min-h-[38px] rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">ยืนยันมอบการบ้าน</button>
+                  </div>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

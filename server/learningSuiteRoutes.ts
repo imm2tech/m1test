@@ -109,6 +109,40 @@ function resolveStudentEffectiveGrade(db: DatabaseSync, user: VerifiedExamPrinci
   return getStudentGradeRecord(db, user.id).effectiveGrade;
 }
 
+/**
+ * Grade authority for grade-gated question routes: Turso users.grade_level
+ * first (admin-controlled, durable across deploys), then the verified
+ * principal, then a recorded local grade. Returns null when no recorded
+ * grade exists anywhere so gated routes fail closed instead of assuming
+ * P6 (the old local default) for a younger child.
+ */
+async function resolveStudentGradeFromTurso(
+  db: DatabaseSync,
+  user: VerifiedExamPrincipal
+): Promise<GradeLevel | null> {
+  try {
+    const tdb = await turso();
+    const rows = (
+      await tdb.execute({
+        sql: 'SELECT grade_level FROM users WHERE uid = ? LIMIT 1',
+        args: [user.id],
+      })
+    ).rows as unknown as Array<{ grade_level?: string | null }>;
+    const raw = rows[0]?.grade_level;
+    if (typeof raw === 'string') {
+      const u = raw.trim().toUpperCase();
+      if (u === 'P4' || u === 'P5' || u === 'P6') return u;
+    }
+  } catch {
+    // Turso unreachable (preview/offline): fall through to local records.
+  }
+  if (user.gradeLevel === 'P4' || user.gradeLevel === 'P5' || user.gradeLevel === 'P6') {
+    return user.gradeLevel;
+  }
+  const local = getStudentGradeRecord(db, user.id);
+  return local.isRecorded ? local.effectiveGrade : null;
+}
+
 async function resolveStudentIdsForGrades(
   db: DatabaseSync,
   tdb: Awaited<ReturnType<typeof turso>>,
@@ -878,6 +912,28 @@ export function createLearningSuiteRouter(
     return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ' });
   };
 
+  // Sprint30 is a P.6 O-NET / M.1 campaign: only P6 students (and admins
+  // previewing) may draw, check, save or read its progress. Grade comes
+  // from Turso, never from the request body.
+  const sprint30GradeAllowed = async (
+    req: SuiteReq,
+    res: Response
+  ): Promise<boolean> => {
+    const user = req.verifiedPrincipal!;
+    if (user.role !== 'STUDENT') return true;
+    const grade = await resolveStudentGradeFromTurso(db, user);
+    if (grade === 'P6') return true;
+    res.status(403).json({
+      error:
+        grade === null
+          ? 'ยังไม่พบระดับชั้นของบัญชีนี้ในระบบ กรุณาแจ้งผู้ดูแลระบบก่อนใช้ภารกิจ 30 วัน'
+          : `ภารกิจ 30 วัน ม.1 & O-NET สำหรับนักเรียน ป.6 เท่านั้น บัญชีนี้อยู่ระดับ ${grade === 'P4' ? 'ป.4' : 'ป.5'}`,
+      code: 'SPRINT30_P6_ONLY',
+      gradeLevel: grade,
+    });
+    return false;
+  };
+
   const requireAdmin = (req: SuiteReq, res: Response, next: NextFunction) => {
     const p = req.verifiedPrincipal;
     if (!p) return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อน' });
@@ -935,7 +991,8 @@ export function createLearningSuiteRouter(
       ])
     );
 
-    const studentGrade = resolveStudentEffectiveGrade(db, user);
+    const studentGrade =
+      (await resolveStudentGradeFromTurso(db, user)) ?? resolveStudentEffectiveGrade(db, user);
     const assignments: StudentAssignmentView[] = [];
     for (const row of assignmentRows) {
       const a = rowToAssignment(row);
@@ -1502,7 +1559,7 @@ export function createLearningSuiteRouter(
     '/learning-suite/extra-labs/draw',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as { stageId?: unknown; count?: unknown };
       const stageId = typeof body.stageId === 'string' ? body.stageId.trim() : '';
@@ -1512,14 +1569,28 @@ export function createLearningSuiteRouter(
       }
       const requested = Math.max(1, Math.min(12, Math.round(Number(body.count) || 8)));
 
+      // Never serve above-grade questions: a P4/P5 student only draws
+      // from their own grade or below (admins may preview any pool).
+      let allowedGrades: GradeLevel[] = ['P4', 'P5', 'P6'];
+      if (user.role === 'STUDENT') {
+        const grade = await resolveStudentGradeFromTurso(db, user);
+        if (!grade) {
+          return res.status(403).json({
+            error: 'ยังไม่พบระดับชั้นของบัญชีนี้ในระบบ กรุณาแจ้งผู้ดูแลระบบก่อนเริ่มด่าน',
+            code: 'GRADE_NOT_RECORDED',
+          });
+        }
+        allowedGrades = grade === 'P4' ? ['P4'] : grade === 'P5' ? ['P4', 'P5'] : ['P4', 'P5', 'P6'];
+      }
+      const gradePlaceholders = allowedGrades.map(() => '?').join(', ');
       const rows = db
         .prepare(
           `SELECT id, subject, topic, subtopic, difficulty, question_text, choices_json, correct_index,
-                  hint, explanation, illustration_type, illustration_data_json
+                  hint, explanation, illustration_type, illustration_data_json, grade_level
            FROM protected_questions
-           WHERE active = 1 AND subject = ?`
+           WHERE active = 1 AND subject = ? AND grade_level IN (${gradePlaceholders})`
         )
-        .all(spec.subject) as RawProtectedRow[];
+        .all(spec.subject, ...allowedGrades) as Array<RawProtectedRow & { grade_level: string }>;
 
       const validRows = rows.filter((r) => {
         if (!r.question_text || !r.choices_json) return false;
@@ -1610,7 +1681,8 @@ export function createLearningSuiteRouter(
   router.get(
     '/learning-suite/sprint30/progress',
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
+      if (!(await sprint30GradeAllowed(req, res))) return;
       const user = req.verifiedPrincipal!;
       const current = getUserSuiteProgress(db, user.id);
       return res.json({
@@ -1624,7 +1696,8 @@ export function createLearningSuiteRouter(
     '/learning-suite/sprint30/draw',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
+      if (!(await sprint30GradeAllowed(req, res))) return;
       const user = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as { day?: unknown };
       const spec = getSprint30DaySpec(Number(body.day));
@@ -1762,7 +1835,8 @@ export function createLearningSuiteRouter(
     '/learning-suite/sprint30/save',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
+      if (!(await sprint30GradeAllowed(req, res))) return;
       const user = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
         day?: unknown;
@@ -1854,13 +1928,14 @@ export function createLearningSuiteRouter(
     '/learning-suite/draw-sessions/:drawSessionId/check',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const drawSessionId = (req.params.drawSessionId || '').trim();
       const session = loadDrawSession(drawSessionId, user.id);
       if (!session) {
         return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
+      if (session.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
       const body = (req.body ?? {}) as { questionId?: unknown; selectedIndex?: unknown };
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
       const selectedIndex = Number(body.selectedIndex);
@@ -1918,13 +1993,14 @@ export function createLearningSuiteRouter(
     '/learning-suite/draw-sessions/:drawSessionId/lifeline',
     requireCsrfHeader,
     requireVerifiedUser,
-    (req: SuiteReq, res: Response) => {
+    async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const drawSessionId = (req.params.drawSessionId || '').trim();
       const session = loadDrawSession(drawSessionId, user.id);
       if (!session) {
         return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
+      if (session.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
       const body = (req.body ?? {}) as { questionId?: unknown };
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
       if (!questionId || !session.questionIds.includes(questionId)) {
@@ -2066,7 +2142,8 @@ export function createLearningSuiteRouter(
         return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
       }
       const assignment = rowToAssignment(row);
-      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const studentGrade =
+        (await resolveStudentGradeFromTurso(db, user)) ?? resolveStudentEffectiveGrade(db, user);
       const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
       if (!access.allowed) {
         return res.status(403).json({ error: access.error });
@@ -2243,7 +2320,8 @@ export function createLearningSuiteRouter(
       ).rows[0] as unknown as RawAssignmentRow | undefined;
       if (!row) return res.status(404).json({ error: 'ไม่พบการบ้านนี้หรือถูกปิดรับแล้ว' });
       const assignment = rowToAssignment(row);
-      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const studentGrade =
+        (await resolveStudentGradeFromTurso(db, user)) ?? resolveStudentEffectiveGrade(db, user);
       const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
       if (!access.allowed) {
         return res.status(403).json({ error: access.error });
@@ -2370,7 +2448,8 @@ export function createLearningSuiteRouter(
       }
 
       const assignment = rowToAssignment(row);
-      const studentGrade = resolveStudentEffectiveGrade(db, user);
+      const studentGrade =
+        (await resolveStudentGradeFromTurso(db, user)) ?? resolveStudentEffectiveGrade(db, user);
       const access = checkStudentAssignmentAccess(assignment, user, studentGrade);
       if (!access.allowed) {
         return res.status(403).json({ error: access.error });
