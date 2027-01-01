@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw, ShieldCheck, Sparkles, Clock, AlertTriangle } from 'lucide-react';
+import { RefreshCw, ShieldCheck, Sparkles, Clock, AlertTriangle, X } from 'lucide-react';
 import {
   FINAL_AUTO_RELOAD_COUNTDOWN_SEC,
   UPDATE_MANDATORY_DEADLINE_MS,
@@ -30,6 +30,7 @@ export const AppUpdateOverlay: React.FC<AppUpdateOverlayProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [finalSecondsLeft, setFinalSecondsLeft] = useState<number>(FINAL_AUTO_RELOAD_COUNTDOWN_SEC);
   const [reloading, setReloading] = useState(false);
+  const [examNoticeMinimized, setExamNoticeMinimized] = useState(false);
   const triggeredRef = useRef(false);
 
   const isUrgentImmediate = Boolean(
@@ -41,6 +42,10 @@ export const AppUpdateOverlay: React.FC<AppUpdateOverlayProps> = ({
 
   // Tick every 1 second while an update is pending so the 15-minute deadline
   // stays live across both the modal and the deferred reminder pill.
+  useEffect(() => {
+    setExamNoticeMinimized(false);
+  }, [request?.seq]);
+
   useEffect(() => {
     if (!request) return;
     setNowMs(Date.now());
@@ -104,45 +109,45 @@ export const AppUpdateOverlay: React.FC<AppUpdateOverlayProps> = ({
     onExecuteRefresh();
   };
 
-  // 1. Safe-exam deferred floating bar: student is mid-exam in safe_after_exam mode
+  // 1. Safe-exam deferred notice: a compact corner card, never a wide bar
+  //    over the question and never a forced update mid-set. It can be
+  //    minimized to a small pill; the full prompt returns after submission.
   if (isDeferredForExam) {
+    if (examNoticeMinimized) {
+      return (
+        <button
+          type="button"
+          onClick={() => setExamNoticeMinimized(false)}
+          className="fixed bottom-3 left-3 z-[105] inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-sky-300 bg-slate-900/95 px-3 py-1.5 text-[11px] font-semibold text-sky-100 shadow-xl print:hidden"
+          aria-label="แสดงแจ้งเตือนอัปเดตหลังส่งข้อสอบ"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          มีอัปเดตหลังส่งชุดนี้
+        </button>
+      );
+    }
     return (
       <div
         role="status"
         aria-live="polite"
-        className="fixed inset-x-3 top-3 z-[105] mx-auto max-w-2xl rounded-xl border border-sky-300 bg-slate-900/95 px-4 py-3 text-white shadow-xl backdrop-blur-md"
+        className="fixed bottom-3 left-3 z-[105] w-[min(20rem,calc(100vw-1.5rem))] rounded-xl border border-sky-300 bg-slate-900/95 px-3.5 py-3 text-white shadow-xl backdrop-blur-md print:hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-300">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white">
-                <span>
-                  {deadlineExpired
-                    ? 'ครบกำหนดอัปเดตแล้ว — รอให้ทำข้อสอบชุดนี้เสร็จก่อน'
-                    : request.source === 'admin_force'
-                      ? 'ผู้ดูแลระบบปล่อยอัปเดตใหม่ — รอให้ทำข้อสอบชุดนี้เสร็จก่อน'
-                      : 'พบโปรแกรมเวอร์ชันใหม่ — รอให้ทำข้อสอบชุดนี้เสร็จก่อน'}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
-                {deadlineExpired
-                  ? 'คำตอบของคุณปลอดภัย 100% ระบบจะเปิดหน้าต่างอัปเดตให้อัตโนมัติทันทีหลังส่งข้อสอบครับ'
-                  : `คำตอบของคุณปลอดภัย 100% · กำหนดอัปเดตภายใน ${formatRemainingDeadlineTh(remainingDeadlineMs)}`}
-              </p>
-            </div>
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-bold">มีอัปเดตใหม่หลังส่งชุดนี้</div>
+            <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
+              ทำข้อสอบต่อได้เลย คำตอบปลอดภัย ระบบจะแจ้งอัปเดตหลังส่งชุดนี้
+            </p>
           </div>
-
           <button
             type="button"
-            disabled={reloading}
-            onClick={handleManualReload}
-            className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/35 disabled:opacity-60"
+            onClick={() => setExamNoticeMinimized(true)}
+            aria-label="ย่อแจ้งเตือนอัปเดต"
+            title="ย่อ"
+            className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
-            {reloading ? 'กำลังอัปเดต...' : 'อัปเดตตอนนี้'}
+            <X className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -158,7 +163,7 @@ export const AppUpdateOverlay: React.FC<AppUpdateOverlayProps> = ({
       <div
         role="status"
         aria-live="polite"
-        className={`fixed bottom-4 right-4 z-[95] flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-md ${
+        className={`fixed bottom-3 right-3 z-[95] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-md print:hidden ${
           isLowTime
             ? 'border-amber-300 bg-amber-50/95 text-amber-950'
             : 'border-sky-200 bg-white/95 text-slate-800'

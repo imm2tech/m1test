@@ -213,6 +213,8 @@ import {
 } from './lib/offlinePackStore';
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { AppUpdateOverlay } from './components/AppUpdateOverlay';
+import { VisibleToastStack } from './components/VisibleToastStack';
+import { visibleToastAutoDismissMs } from './lib/visibleToastPolicy';
 import {
   PendingAppRefreshRequest,
   buildUpdateFingerprint,
@@ -441,6 +443,14 @@ export default function App() {
     rewardCoins: number;
     rewardXp: number;
   } | null>(null);
+  useEffect(() => {
+    if (!pretestFeedback?.passed) return;
+    const ms = visibleToastAutoDismissMs('success');
+    if (!ms) return;
+    const id = window.setTimeout(() => setPretestFeedback(null), ms);
+    return () => window.clearTimeout(id);
+  }, [pretestFeedback]);
+
   const [pendingShortfall, setPendingShortfall] = useState<{
     params: {
       mode: ExamModeType;
@@ -458,6 +468,7 @@ export default function App() {
   } | null>(null);
   const [resolvingShortfall, setResolvingShortfall] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [dismissedCurfewStage, setDismissedCurfewStage] = useState<string | null>(null);
   const [retryingCloudSync, setRetryingCloudSync] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -4189,33 +4200,6 @@ export default function App() {
           </div>
         </header>
 
-        {authUser.role === 'STUDENT' &&
-          curfewState?.enabled &&
-          !curfewState.exempt &&
-          !curfewState.unlockedTonight &&
-          !curfewState.activeNow &&
-          curfewState.minutesUntilStart !== null &&
-          curfewState.minutesUntilStart !== undefined &&
-          curfewState.minutesUntilStart <= 15 && (
-            <div
-              className={`mx-auto mt-3 flex w-full max-w-[1200px] items-center gap-2.5 rounded-xl border px-4 py-3 text-xs sm:text-sm ${
-                curfewState.minutesUntilStart <= 5
-                  ? 'border-red-300 bg-red-50 text-red-950'
-                  : 'border-amber-300 bg-amber-50 text-amber-950'
-              }`}
-              role="alert"
-            >
-              <Clock className="h-4 w-4 shrink-0" />
-              <span>
-                <strong>
-                  อีก {curfewState.minutesUntilStart} นาทีจะถึงเวลาเคอร์ฟิว ({curfewState.startTime} น.)
-                </strong>{' '}
-                ระบบจะปิดถึง {curfewState.endTime} น. ชุดที่ทำค้างไว้จะถูกบันทึกและพักไว้ให้
-                กลับมาทำต่อได้เมื่อระบบเปิดครับ
-              </span>
-            </div>
-          )}
-
         {authUser.role === 'STUDENT' && (
           <StudentTopBar
             displayName={authUser.displayName || db.profile.name}
@@ -4234,200 +4218,6 @@ export default function App() {
 
         {/* Active Viewport */}
         <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {!runningSession &&
-            authUser.role !== 'PARENT' &&
-            visibleInAppReminders.length > 0 && (
-              <div className="mb-4 space-y-2">
-                {visibleInAppReminders.map((rem) => (
-                  <div
-                    key={rem.id}
-                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                      rem.severity === 'urgent'
-                        ? 'border-amber-300 bg-amber-50 text-amber-950'
-                        : 'border-sky-200 bg-sky-50/80 text-sky-950'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Bell
-                        className={`mt-0.5 h-4 w-4 shrink-0 ${
-                          rem.severity === 'urgent' ? 'text-amber-600' : 'text-[#0F4C81]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="font-bold">{rem.title}</div>
-                        <div className="mt-0.5 opacity-90">{rem.body}</div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (rem.kind === 'daily_pretest') {
-                            if (anyFoundationBlocked) {
-                              handleNavigate(nextBlockedFoundationModule);
-                            } else {
-                              handleStartDailyPretest();
-                            }
-                          } else {
-                            handleNavigate(rem.targetModule);
-                          }
-                        }}
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
-                      >
-                        {rem.ctaLabel}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          dismissReminderToday(rem.id);
-                          setDismissedRemindersVersion((v) => v + 1);
-                        }}
-                        className="rounded-lg p-1.5 opacity-70 hover:bg-black/5 hover:opacity-100"
-                        aria-label="ซ่อนแจ้งเตือนนี้วันนี้"
-                        title="ซ่อนสำหรับวันนี้"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-          {cloudSyncError && (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-              <span>{cloudSyncError}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={retryingCloudSync}
-                  onClick={() => {
-                    setRetryingCloudSync(true);
-                    void flushStudentStateToCloud(undefined, true).finally(() => setRetryingCloudSync(false));
-                  }}
-                  className="rounded-md bg-amber-700 px-2.5 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-                >
-                  {retryingCloudSync ? 'กำลังซิงก์...' : 'ซิงก์ขึ้นคลาวด์อีกครั้ง'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCloudSyncError(null)}
-                  className="font-semibold underline"
-                >
-                  ปิด
-                </button>
-              </div>
-            </div>
-          )}
-
-          {pretestFeedback && (
-            <div
-              className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:text-sm ${
-                pretestFeedback.passed
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
-                  : 'border-amber-300 bg-amber-50 text-amber-950'
-              }`}
-            >
-              <div className="min-w-0 flex-1">
-                {pretestFeedback.passed ? (
-                  <span>
-                    <strong>ผ่าน Daily Pretest วันนี้แล้ว!</strong> ได้ {pretestFeedback.score}/
-                    {pretestFeedback.totalQuestions} ข้อ
-                    {pretestFeedback.rewardCoins > 0 || pretestFeedback.rewardXp > 0
-                      ? ` (+${pretestFeedback.rewardCoins} เหรียญ / +${pretestFeedback.rewardXp} XP)`
-                      : ''}
-                    {anyFoundationBlocked
-                      ? ' — หมายเหตุ: ยังเหลือด่านปูพื้นฐานบังคับ (คณิต/อังกฤษ/วิทย์) ที่ต้องผ่านครบก่อนเข้าลานเกมและข้อสอบ'
-                      : ' — ปลดล็อกข้อสอบและลานเกมสำหรับวันนี้เรียบร้อยแล้ว'}
-                  </span>
-                ) : (
-                  <span>
-                    <strong>ยังไม่ผ่านเกณฑ์ปลดล็อก Daily Pretest วันนี้</strong> (ได้{' '}
-                    {pretestFeedback.score}/{pretestFeedback.totalQuestions} ข้อ · ต้องได้อย่างน้อย{' '}
-                    {pretestFeedback.passScoreRequired}/{pretestFeedback.totalQuestions} ข้อ
-                    {pretestFeedback.totalQuestions < pretestFeedback.passScoreRequired
-                      ? ' — ชุดที่ทำมีจำนวนข้อน้อยกว่าเกณฑ์ผ่าน กรุณาทำชุดมาตรฐานตามชั้น'
-                      : ''}
-                    )
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {!pretestFeedback.passed && (
-                  <button
-                    type="button"
-                    onClick={() => handleStartDailyPretest()}
-                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 whitespace-nowrap"
-                  >
-                    ทำชุดมาตรฐานตามชั้นทันที
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPretestFeedback(null)}
-                  className="font-semibold underline text-xs"
-                >
-                  ปิด
-                </button>
-              </div>
-            </div>
-          )}
-
-          {isAdminRole && liveGlobalControl?.systemLocked && (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-red-400 bg-red-50 px-4 py-3 text-xs text-red-950 shadow-xs">
-              <div className="flex items-center gap-2.5">
-                <Lock className="h-4 w-4 shrink-0 text-red-600" />
-                <div>
-                  <span className="font-bold text-red-800">
-                    ขณะนี้ระบบกำลังถูกปิดล็อกทั้งแอป (LOCKED)
-                  </span>{' '}
-                  — นักเรียนและผู้ปกครองทุกคนถูกบล็อกการใช้งานชั่วคราว
-                  {liveGlobalControl.systemLockReason ? ` · "${liveGlobalControl.systemLockReason}"` : ''}
-                </div>
-              </div>
-              {activeModule !== 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('admin')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 whitespace-nowrap"
-                >
-                  ไปที่ Admin Center เพื่อเปิดระบบ
-                </button>
-              )}
-            </div>
-          )}
-
-          {examErrorBanner && (
-            <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
-              <span>{examErrorBanner}</span>
-              <span className="flex shrink-0 items-center gap-3">
-                {examLaunchRetry && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const retry = examLaunchRetry;
-                      setExamLaunchRetry(null);
-                      retry();
-                    }}
-                    className="font-bold underline"
-                  >
-                    ลองใหม่
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExamErrorBanner(null);
-                    setExamLaunchRetry(null);
-                  }}
-                  className="font-semibold underline"
-                >
-                  ปิด
-                </button>
-              </span>
-            </div>
-          )}
-
           {authUser.role === 'STUDENT' && curfewState?.activeNow ? (
             <div className="mx-auto flex w-full max-w-xl flex-col items-center gap-4 rounded-3xl border border-indigo-200 bg-indigo-50 px-6 py-12 text-center shadow-sm">
               <MoonStar className="h-12 w-12 text-indigo-600" />
@@ -4951,7 +4741,250 @@ export default function App() {
         onCancel={() => setPendingShortfall(null)}
       />
 
+      <VisibleToastStack>
+        {authUser.role === 'STUDENT' &&
+          curfewState?.enabled &&
+          !curfewState.exempt &&
+          !curfewState.unlockedTonight &&
+          !curfewState.activeNow &&
+          curfewState.minutesUntilStart !== null &&
+          curfewState.minutesUntilStart !== undefined &&
+          curfewState.minutesUntilStart <= 15 &&
+          dismissedCurfewStage !== (curfewState.minutesUntilStart <= 5 ? 'final' : 'warning') && (
+            <div
+              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs shadow-xl backdrop-blur-md sm:text-sm ${
+                curfewState.minutesUntilStart <= 5
+                  ? 'border-red-300 bg-red-50/95 text-red-950'
+                  : 'border-amber-300 bg-amber-50/95 text-amber-950'
+              }`}
+              role="alert"
+            >
+              <Clock className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>
+                  อีก {curfewState.minutesUntilStart} นาทีจะถึงเวลาเคอร์ฟิว ({curfewState.startTime} น.)
+                </strong>{' '}
+                ระบบจะปิดถึง {curfewState.endTime} น. ชุดที่ทำค้างไว้จะถูกบันทึกและพักไว้ให้
+                กลับมาทำต่อได้เมื่อระบบเปิดครับ
+              </span>
+              <button
+                type="button"
+                aria-label="ปิดแจ้งเตือนเคอร์ฟิว"
+                title="ปิด"
+                onClick={() =>
+                  setDismissedCurfewStage(
+                    curfewState.minutesUntilStart !== null &&
+                      curfewState.minutesUntilStart !== undefined &&
+                      curfewState.minutesUntilStart <= 5
+                      ? 'final'
+                      : 'warning'
+                  )
+                }
+                className="ml-auto inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg font-bold hover:bg-black/5"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {!runningSession &&
+            authUser.role !== 'PARENT' &&
+            visibleInAppReminders.length > 0 && (
+              <div className="space-y-2">
+                {visibleInAppReminders.map((rem) => (
+                  <div
+                    key={rem.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs shadow-xl backdrop-blur-md ${
+                      rem.severity === 'urgent'
+                        ? 'border-amber-300 bg-amber-50/95 text-amber-950'
+                        : 'border-sky-200 bg-sky-50/95 text-sky-950'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Bell
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${
+                          rem.severity === 'urgent' ? 'text-amber-600' : 'text-[#0F4C81]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-bold">{rem.title}</div>
+                        <div className="mt-0.5 opacity-90">{rem.body}</div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (rem.kind === 'daily_pretest') {
+                            if (anyFoundationBlocked) {
+                              handleNavigate(nextBlockedFoundationModule);
+                            } else {
+                              handleStartDailyPretest();
+                            }
+                          } else {
+                            handleNavigate(rem.targetModule);
+                          }
+                        }}
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#0F4C81] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+                      >
+                        {rem.ctaLabel}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dismissReminderToday(rem.id);
+                          setDismissedRemindersVersion((v) => v + 1);
+                        }}
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg opacity-80 hover:bg-black/5 hover:opacity-100"
+                        aria-label="ซ่อนแจ้งเตือนนี้วันนี้"
+                        title="ซ่อนสำหรับวันนี้"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+          {cloudSyncError && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-3 text-xs text-amber-950 shadow-xl backdrop-blur-md" role="alert">
+              <span>{cloudSyncError}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={retryingCloudSync}
+                  onClick={() => {
+                    setRetryingCloudSync(true);
+                    void flushStudentStateToCloud(undefined, true).finally(() => setRetryingCloudSync(false));
+                  }}
+                  className="rounded-md bg-amber-700 px-2.5 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                >
+                  {retryingCloudSync ? 'กำลังซิงก์...' : 'ซิงก์ขึ้นคลาวด์อีกครั้ง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  className="font-semibold underline"
+                >
+                  ปิด
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pretestFeedback && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs shadow-xl backdrop-blur-md sm:text-sm ${
+                pretestFeedback.passed
+                  ? 'border-emerald-300 bg-emerald-50/95 text-emerald-950'
+                  : 'border-amber-300 bg-amber-50/95 text-amber-950'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                {pretestFeedback.passed ? (
+                  <span>
+                    <strong>ผ่าน Daily Pretest วันนี้แล้ว!</strong> ได้ {pretestFeedback.score}/
+                    {pretestFeedback.totalQuestions} ข้อ
+                    {pretestFeedback.rewardCoins > 0 || pretestFeedback.rewardXp > 0
+                      ? ` (+${pretestFeedback.rewardCoins} เหรียญ / +${pretestFeedback.rewardXp} XP)`
+                      : ''}
+                    {anyFoundationBlocked
+                      ? ' — หมายเหตุ: ยังเหลือด่านปูพื้นฐานบังคับ (คณิต/อังกฤษ/วิทย์) ที่ต้องผ่านครบก่อนเข้าลานเกมและข้อสอบ'
+                      : ' — ปลดล็อกข้อสอบและลานเกมสำหรับวันนี้เรียบร้อยแล้ว'}
+                  </span>
+                ) : (
+                  <span>
+                    <strong>ยังไม่ผ่านเกณฑ์ปลดล็อก Daily Pretest วันนี้</strong> (ได้{' '}
+                    {pretestFeedback.score}/{pretestFeedback.totalQuestions} ข้อ · ต้องได้อย่างน้อย{' '}
+                    {pretestFeedback.passScoreRequired}/{pretestFeedback.totalQuestions} ข้อ
+                    {pretestFeedback.totalQuestions < pretestFeedback.passScoreRequired
+                      ? ' — ชุดที่ทำมีจำนวนข้อน้อยกว่าเกณฑ์ผ่าน กรุณาทำชุดมาตรฐานตามชั้น'
+                      : ''}
+                    )
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!pretestFeedback.passed && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartDailyPretest()}
+                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 whitespace-nowrap"
+                  >
+                    ทำชุดมาตรฐานตามชั้นทันที
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPretestFeedback(null)}
+                  className="font-semibold underline text-xs"
+                >
+                  ปิด
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isAdminRole && liveGlobalControl?.systemLocked && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-red-400 bg-red-50/95 px-3.5 py-3 text-xs text-red-950 shadow-xl backdrop-blur-md" role="alert">
+              <div className="flex items-center gap-2.5">
+                <Lock className="h-4 w-4 shrink-0 text-red-600" />
+                <div>
+                  <span className="font-bold text-red-800">
+                    ขณะนี้ระบบกำลังถูกปิดล็อกทั้งแอป (LOCKED)
+                  </span>{' '}
+                  — นักเรียนและผู้ปกครองทุกคนถูกบล็อกการใช้งานชั่วคราว
+                  {liveGlobalControl.systemLockReason ? ` · "${liveGlobalControl.systemLockReason}"` : ''}
+                </div>
+              </div>
+              {activeModule !== 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('admin')}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 whitespace-nowrap"
+                >
+                  ไปที่ Admin Center เพื่อเปิดระบบ
+                </button>
+              )}
+            </div>
+          )}
+
+          {examErrorBanner && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50/95 px-3.5 py-3 text-xs text-red-900 shadow-xl backdrop-blur-md" role="alert">
+              <span>{examErrorBanner}</span>
+              <span className="flex shrink-0 items-center gap-3">
+                {examLaunchRetry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retry = examLaunchRetry;
+                      setExamLaunchRetry(null);
+                      retry();
+                    }}
+                    className="font-bold underline"
+                  >
+                    ลองใหม่
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamErrorBanner(null);
+                    setExamLaunchRetry(null);
+                  }}
+                  className="font-semibold underline"
+                >
+                  ปิด
+                </button>
+              </span>
+            </div>
+          )}
+
+      </VisibleToastStack>
+
       <LiveControlOverlay
+        isInActiveExam={Boolean(runningSessionId)}
         isExemptAdmin={Boolean(isAdminRole)}
         userControl={liveUserControl}
         globalControl={liveGlobalControl}

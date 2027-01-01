@@ -104,7 +104,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg print:hidden">
+    <div className="fixed bottom-16 left-3 z-[90] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-600/95 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md print:hidden sm:bottom-4 sm:left-4" role="status" aria-live="polite">
       <WifiOff className="h-4 w-4 shrink-0" />
       <span>
         โหมดออฟไลน์ — ใช้งานข้อมูลในเครื่องได้ทันที

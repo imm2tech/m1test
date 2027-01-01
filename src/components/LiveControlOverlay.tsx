@@ -29,6 +29,7 @@ export interface ActiveLiveAlert {
 }
 
 interface LiveControlOverlayProps {
+  isInActiveExam?: boolean;
   isExemptAdmin: boolean;
   userControl: UserControlRecord | null;
   globalControl: GlobalLiveControlRecord | null;
@@ -74,6 +75,7 @@ function playGentleAlertChime(severity: UserAlertSeverity) {
 }
 
 export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
+  isInActiveExam = false,
   isExemptAdmin,
   userControl,
   globalControl,
@@ -254,13 +256,17 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
       {activeAlert && (
         <div
           role="alertdialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          aria-modal={isInActiveExam ? undefined : true}
+          className={
+            isInActiveExam
+              ? 'fixed bottom-3 right-3 z-[115] w-[min(22rem,calc(100vw-1.5rem))] print:hidden'
+              : 'fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs'
+          }
         >
           {(() => {
             const st = severityStyles[activeAlert.severity];
             return (
-              <div className={`w-full max-w-lg overflow-hidden rounded-2xl border-2 ${st.border} bg-white shadow-2xl`}>
+              <div className={`w-full ${isInActiveExam ? 'max-w-none' : 'max-w-lg'} overflow-hidden rounded-2xl border-2 ${st.border} bg-white/95 shadow-2xl backdrop-blur-md`}>
                 <div className={`flex items-center justify-between gap-3 px-5 py-4 ${st.headerBg}`}>
                   <div className="flex items-center gap-3">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
@@ -276,8 +282,8 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-4 p-5">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed whitespace-pre-wrap text-slate-900">
+                <div className={isInActiveExam ? 'space-y-3 p-4' : 'space-y-4 p-5'}>
+                  <div className="max-h-[40dvh] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-slate-900">
                     {activeAlert.body}
                   </div>
 
