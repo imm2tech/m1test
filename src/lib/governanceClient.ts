@@ -212,6 +212,8 @@ export interface MultiplayerPlayerDto {
   rewardCoinsGranted?: number;
   rewardXpGranted?: number;
   rewardFactor?: number;
+  rewardCappedReason?: string | null;
+  rewardCapNoticeTh?: string | null;
   team: 'red' | 'blue' | 'solo';
   score: number;
   correctCount: number;

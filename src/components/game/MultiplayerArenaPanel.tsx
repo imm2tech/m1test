@@ -119,6 +119,9 @@ const CrossGradeHandicapTable: React.FC<{ ownGrade: DuelGradeLevel }> = ({ ownGr
       และคะแนนข้อถูกสูงกว่า ทุกฝ่ายได้โบนัสความเร็วสูงสุด 30 คะแนนเท่ากัน
       ตอบผิดหรือหมดเวลา หัวใจลด 1
     </p>
+    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-amber-900">
+      รางวัลทุกโหมดรวมกันสูงสุด 600 เหรียญ · 900 XP/วัน · ดวลข้ามชั้นสูงสุด 70 เหรียญ · 100 XP/นัด คู่เดิมวันนี้ นัดที่ 2 เหลือ 50% นัดที่ 3 เหลือ 25% นัดที่ 4 เป็นต้นไปเล่นเพื่อสนุก 0 เหรียญ/XP · เล่นซ้ำโหมดเดิมวันนี้ รอบที่ 4 เป็นต้นไปเหลือ 60% รอบที่ 7 เป็นต้นไปเหลือ 30% ยอดบนการ์ดจบเกมคือยอดที่ได้รับจริงพร้อมเหตุผลถ้าโดนลด
+    </p>
     <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
       {CROSS_GRADE_PAIRS.map(([gradeA, gradeB]) => {
         const profiles = [
@@ -660,7 +663,7 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                     })}
                   </div>
                   <p className="text-xs text-slate-600">
-                    ตอบผิดหรือหมดเวลาหัวใจลด 1 · รางวัลคู่เดิมวันนี้ นัดที่ 2 เหลือ 50% นัดที่ 3 เหลือ 25% นัดถัดไปเล่นเพื่อสนุกโดยไม่มีเหรียญและ XP
+                    ตอบผิดหรือหมดเวลาหัวใจลด 1 · รางวัลคู่เดิมวันนี้ นัดที่ 2 เหลือ 50% นัดที่ 3 เหลือ 25% นัดถัดไปเล่นเพื่อสนุกโดยไม่มีเหรียญและ XP · เพดานรวมทุกโหมด 600 เหรียญ · 900 XP/วัน · ดวลข้ามชั้นสูงสุด 70 เหรียญ · 100 XP/นัด
                   </p>
                   {!isHost && !room.players.find((pl) => pl.userId === currentUserId)?.ready && (
                     <button
@@ -824,8 +827,14 @@ export const MultiplayerArenaPanel: React.FC<MultiplayerArenaPanelProps> = ({
                     <div className="text-xs text-slate-500">
                       ถูก {pl.correctCount}/{pl.answeredCount} ข้อ
                       {room.mode === 'cross_grade_duel' &&
-                        ` · หัวใจเหลือ ${pl.hearts ?? 0}/${pl.maxHearts ?? 3} · รางวัล ${pl.rewardCoinsGranted ?? 0} เหรียญ ${pl.rewardXpGranted ?? 0} XP`}
+                        ` · หัวใจเหลือ ${pl.hearts ?? 0}/${pl.maxHearts ?? 3}`}
+                      {` · รางวัลที่ได้รับจริง ${pl.rewardCoinsGranted ?? 0} เหรียญ ${pl.rewardXpGranted ?? 0} XP`}
                     </div>
+                    {pl.rewardCapNoticeTh && (
+                      <div className="mt-1 text-[11px] font-semibold text-amber-800">
+                        {pl.rewardCapNoticeTh}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

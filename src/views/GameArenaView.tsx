@@ -4371,6 +4371,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </div>
 
               <p className="mt-1 text-xs text-slate-600">{petReactionLine}</p>
+              <p className="mt-2 max-w-xl rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-amber-900">
+                เพดานรางวัลรวมทุกโหมด 600 เหรียญ · 900 XP/วัน · เล่นซ้ำโหมดเดิมวันนี้ รอบที่ 4 เป็นต้นไปเหลือ 60% รอบที่ 7 เป็นต้นไปเหลือ 30% · ดวลข้ามชั้นคู่เดิม นัดที่ 2 เหลือ 50% นัดที่ 3 เหลือ 25% นัดที่ 4 เป็นต้นไปเล่นเพื่อสนุก 0 เหรียญ/XP ตัวเลขรางวัลที่แสดงคือยอดที่ได้รับจริง ถ้าโดนลดหรือติดเพดานจะมีเหตุผลบอกทุกครั้ง
+              </p>
 
               {/* Level XP & Evolution Progress */}
               <div className="mt-3 max-w-md">
@@ -4396,7 +4399,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePetAction('pet')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                  className="inline-flex min-h-[40px] max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
                 >
                   <Smile className="h-3.5 w-3.5 text-amber-600" />
                   ลูบหัว (ผูกพัน {profile.petAffection}/100)
@@ -4404,7 +4407,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePetAction('feed')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
+                  className="inline-flex min-h-[40px] max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
                 >
                   <Fish className="h-3.5 w-3.5 text-amber-700" />
                   ให้ขนมปลา (25 เหรียญ · +25% XP)

@@ -573,7 +573,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
 
         {/* Main Section Switcher */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+          <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
             <button
               type="button"
               onClick={() => setSectionTab('visual_labs')}
@@ -632,16 +632,16 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ผ่านแล้วไม่ต้องผ่านซ้ำ โจทย์สุ่มชุดใหม่ทุกวัน)</p>
+                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ผ่านแล้วไม่ต้องผ่านซ้ำ โจทย์สุ่มชุดใหม่ทุกวัน)</p> เหรียญได้ครั้งเดียวต่อห้อง เลือก 50 ข้อได้เหรียญเท่าเลือก 10 ข้อ
               </div>
-              <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
                   <button
                     key={cnt}
                     type="button"
                     aria-pressed={labQuestionCount === cnt}
                     onClick={() => handleLabQuestionCountChange(cnt)}
-                    className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                    className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
                       labQuestionCount === cnt
                         ? 'bg-[#0F4C81] text-white shadow-sm'
                         : pendingLabCount === cnt
@@ -771,15 +771,15 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                 เลือกด่านไต่ระดับวิทย์ 5 ขั้น + ด่านพิเศษ 6–10 (ไม่บังคับ เก็บเหรียญเพิ่ม) (ไม่จับเวลา · มีคำใบ้ 3 ขั้นทุกข้อ)
               </h2>
               <p className="text-xs text-slate-600 tabular-nums">
-                เกณฑ์ผ่านชุด {questQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {questQuestionCount} ข้อ ({Math.round((selectedPassMinCorrect / questQuestionCount) * 100)}%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม · เหรียญรางวัลได้ครั้งเดียวต่อด่าน ไม่เพิ่มตามจำนวนข้อ ผ่านชุดเล็กแล้วสถานะผ่านยังอยู่แม้เลือกชุดใหญ่{isP4Student ? ' · ชุดข้อระดับ ป.4' : ''}
+                เกณฑ์ผ่านชุด {questQuestionCount} ข้อ: ตอบถูกอย่างน้อย {selectedPassMinCorrect} จาก {questQuestionCount} ข้อ ({Math.round((selectedPassMinCorrect / questQuestionCount) * 100)}%) · สุ่มโจทย์ใหม่ทุกครั้งที่กดเริ่ม · เหรียญรางวัลได้ครั้งเดียวต่อด่าน เลือก 50 ข้อได้เหรียญเท่าเลือก 10 ข้อ ไม่เพิ่มตามจำนวนข้อ ผ่านชุดเล็กแล้วสถานะผ่านยังอยู่แม้เลือกชุดใหญ่{isP4Student ? ' · ชุดข้อระดับ ป.4' : ''}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex max-w-full flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">
                 จำนวนข้อต่อด่าน:
               </span>
-              <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => {
                   const isActive = questQuestionCount === cnt;
                   return (
@@ -792,7 +792,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                         saveCount('quest', cnt);
                         setBannerMsg({ kind: 'success', text: `เปลี่ยนเป็นชุดด่าน ${cnt} ข้อแล้ว เกณฑ์ผ่าน ${computeFunLabPassMinCorrect(cnt)}/${cnt} ข้อ จำนวนข้อห้องทดลองภาพไม่เปลี่ยนตาม` });
                       }}
-                      className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
+                      className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-bold tabular-nums transition-colors whitespace-nowrap ${
                         isActive
                           ? 'bg-emerald-700 text-white shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'

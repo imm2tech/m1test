@@ -135,6 +135,16 @@ async function main(): Promise<void> {
   process.env.DISABLE_PREVIEW_MOCK = '1';
   resetSingletonDbForTests();
   const db = getAuthDatabase(':memory:');
+  // Time-of-day independence: disable the student curfew ONLY in this
+  // in-memory test database so the suite passes at any Bangkok hour
+  // (default curfew 20:00-05:00 otherwise 403s student APIs at night).
+  // Production settings are untouched; curfew behaviour itself is
+  // covered by scripts/curfewTests.ts.
+  db.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+     VALUES ('governance', ?, 'regression-suite', ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+  ).run(JSON.stringify({ curfewEnabled: false }), new Date().toISOString());
   ensureProtectedQuestionBankSeeded(db);
 
   await runTest('Question Bank has >= 4,000 active questions across all 6 subjects & P4–P6', () => {
@@ -1150,13 +1160,6 @@ async function main(): Promise<void> {
         },
         body: JSON.stringify({ mode: 'pvp_1v1', subject: 'math', gradeLevel: 'P6' }),
       });
-      if (createRes.status === 403) {
-        // Curfew (after 20:00 Bangkok) blocks room creation even after a
-        // Daily Pretest pass; that is the gate working, not a failure.
-        const blocked = (await createRes.json()) as { error?: string };
-        assert.ok(blocked.error, 'curfew block must explain itself');
-        return;
-      }
       assert.equal(createRes.status, 201, 'host must be able to create a room');
       const created = (await createRes.json()) as { room: { code: string } };
       const code = created.room.code;

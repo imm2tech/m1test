@@ -64,6 +64,8 @@ interface RoomPlayer {
   rewardCoinsGranted?: number;
   rewardXpGranted?: number;
   rewardFactor?: number;
+  rewardCappedReason?: string | null;
+  rewardCapNoticeTh?: string | null;
   team: 'red' | 'blue' | 'solo';
   score: number;
   correctCount: number;
@@ -550,7 +552,13 @@ export function createMultiplayerHub(
             ? Math.round(AI_BOSS_TIERS[room.aiTier].rewardCoins * (isWinner ? 1 : 0.45))
             : Math.min(110, 20 + player.correctCount * 7 + (isWinner ? 25 : 5));
       const baseCoins = Math.floor(rawBaseCoins * pairRewardFactor);
-      const baseXp = Math.floor(Math.round(rawBaseCoins * 1.45) * pairRewardFactor);
+      // Cross-grade duel per-run cap is 70 coins / 100 XP (economyService
+      // MODE_REWARD_CAPS). Cap here so the requested XP never shows 102
+      // and then silently grants 100.
+      const baseXp =
+        room.mode === 'cross_grade_duel'
+          ? Math.min(100, Math.floor(Math.round(rawBaseCoins * 1.45) * pairRewardFactor))
+          : Math.floor(Math.round(rawBaseCoins * 1.45) * pairRewardFactor);
 
       const grant = grantServerReward(db, {
         userId: player.userId,
@@ -572,6 +580,22 @@ export function createMultiplayerHub(
       });
       player.rewardCoinsGranted = grant.grantedCoins;
       player.rewardXpGranted = grant.grantedXp;
+      // Surface every reduction with a reason: repeat-pair factor first,
+      // then any cap the economy service applied (per-run / mode daily /
+      // 600 coins / 900 XP). Granted amounts above are the real amounts.
+      const pairNoticeTh =
+        room.mode === 'cross_grade_duel' && pairRewardFactor < 1
+          ? pairRewardFactor === 0
+            ? 'ดวลคู่เดิมวันนี้ นัดที่ 4 เป็นต้นไป: เล่นเพื่อสนุก ไม่มีเหรียญและ XP'
+            : `ดวลคู่เดิมวันนี้: รางวัลลดเหลือ ${Math.round(pairRewardFactor * 100)}% (นัดที่ 2 เหลือ 50% · นัดที่ 3 เหลือ 25%)`
+          : null;
+      player.rewardCappedReason =
+        pairRewardFactor < 1 && room.mode === 'cross_grade_duel'
+          ? `CROSS_PAIR_REPEAT_${Math.round(pairRewardFactor * 100)}PCT`
+          : grant.cappedReason;
+      player.rewardCapNoticeTh = [pairNoticeTh, grant.capNoticeTh]
+        .filter(Boolean)
+        .join(' · ') || null;
 
       // Update multiplayer leaderboard
       db.prepare(`
