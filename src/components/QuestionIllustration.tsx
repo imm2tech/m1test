@@ -1499,26 +1499,59 @@ function renderScienceExperimentSvg(data: Record<string, unknown>): React.ReactN
 function renderHumanBodySvg(data: Record<string, unknown>): React.ReactNode {
   const title = str(data.title, 'แผนภาพระบบร่างกาย / ชีววิทยา');
   const steps = (Array.isArray(data.steps) ? (data.steps as string[]) : ['อวัยวะที่ 1', 'อวัยวะที่ 2', 'อวัยวะที่ 3', 'อวัยวะที่ 4']).slice(0, 4);
-  const highlightIndex = num(data.highlightIndex, -1);
+  const system = str(data.system, /ย่อย|อาหาร/.test(title) ? 'digestive' : 'nervous');
   const note = str(data.note, 'พิจารณาลำดับและหน้าที่ของโครงสร้างที่ระบุในแผนภาพ');
-  const stepLines = steps.map((st) => wrapLabel(st, 74, 11));
-  const boxH = Math.max(54, 22 + Math.max(...stepLines.map((l) => l.length)) * 16);
-  const contentBottom = 46 + boxH + 8;
+  const contentBottom = 196;
   const H = contentBottom + noteBlockH(note);
+  const organY = [62, 96, 128, 160];
   return (
     <svg viewBox={`0 0 440 ${H}`} className="h-auto w-full" role="img" aria-label={title}>
       <rect width="440" height={H} fill="#F8FAFC" rx="8" />
       <WrappedText x={18} y={24} maxWidth={404} fontSize={13} fill="#0F172A" fontWeight="700" anchor="start" text={title} />
+      {/* Body silhouette */}
+      <circle cx="118" cy="58" r="22" fill="#FDE8D7" stroke="#B45309" strokeWidth="1.8" />
+      <path d="M118 80 L118 150 M78 96 L118 108 L158 96 M118 150 L92 192 M118 150 L144 192"
+        fill="none" stroke="#B45309" strokeWidth="7" strokeLinecap="round" />
+      <path d="M92 84 Q118 74 144 84 L150 150 Q118 162 86 150 Z" fill="#FFF7ED" stroke="#B45309" strokeWidth="1.6" />
+      {system === 'digestive' && (
+        <g>
+          <ellipse cx="118" cy="60" rx="9" ry="5" fill="#FCA5A5" stroke="#DC2626" />
+          <path d="M118 66 L118 104" stroke="#F97316" strokeWidth="5" strokeLinecap="round" />
+          <path d="M104 108 Q118 98 134 110 Q136 128 118 130 Q102 126 104 108" fill="#FDBA74" stroke="#EA580C" strokeWidth="1.6" />
+          <path d="M102 140 q8 -8 16 0 q8 8 16 0 M102 152 q8 -8 16 0 q8 8 16 0" fill="none" stroke="#DB2777" strokeWidth="3.4" strokeLinecap="round" />
+        </g>
+      )}
+      {system === 'respiratory' && (
+        <g>
+          <path d="M118 62 L118 100 M118 100 L100 116 M118 100 L136 116" fill="none" stroke="#0284C7" strokeWidth="4" strokeLinecap="round" />
+          <ellipse cx="98" cy="128" rx="17" ry="24" fill="#BAE6FD" stroke="#0284C7" strokeWidth="1.6" />
+          <ellipse cx="138" cy="128" rx="17" ry="24" fill="#BAE6FD" stroke="#0284C7" strokeWidth="1.6" />
+        </g>
+      )}
+      {system === 'circulatory' && (
+        <g>
+          <path d="M118 104 q-18 -16 -28 -2 q-8 14 28 34 q36 -20 28 -34 q-10 -14 -28 2" fill="#FCA5A5" stroke="#DC2626" strokeWidth="1.8" />
+          <path d="M104 96 Q84 130 96 166 M132 96 Q152 130 140 166" fill="none" stroke="#2563EB" strokeWidth="3" strokeDasharray="5,3" />
+        </g>
+      )}
+      {system === 'nervous' && (
+        <g>
+          <ellipse cx="118" cy="56" rx="15" ry="12" fill="#FBCFE8" stroke="#DB2777" strokeWidth="1.6" />
+          <path d="M118 68 L118 150 M118 96 L88 112 M118 96 L148 112 M118 150 L96 186 M118 150 L140 186"
+            fill="none" stroke="#DB2777" strokeWidth="2.6" strokeLinecap="round" />
+        </g>
+      )}
+      {/* Organ order labels — asked organs stay '?' from the enricher */}
       {steps.map((step, i) => {
-        const x = 18 + i * 104;
-        const isHi = i === highlightIndex;
+        const y = organY[i] ?? 160;
+        const asked = step.includes('?');
         return (
           <g key={i}>
-            <rect x={x} y="44" width="88" height={boxH} rx="8" fill={isHi ? '#FEE2E2' : '#FFFFFF'}
-              stroke={isHi ? '#DC2626' : '#0F4C81'} strokeWidth={isHi ? '2.2' : '1.6'} />
-            <WrappedText x={x + 44} y={44 + boxH / 2 - ((stepLines[i].length - 1) * 15) / 2 + 4}
-              maxWidth={74} fontSize={11} lineHeight={15} fill="#0F172A" fontWeight="700" text={step} />
-            {i < steps.length - 1 && <line x1={x + 90} y1={44 + boxH / 2} x2={x + 102} y2={44 + boxH / 2} stroke="#64748B" strokeWidth="2" />}
+            <line x1="168" y1={y} x2="196" y2={y} stroke="#94A3B8" strokeWidth="1.6" strokeDasharray="3,3" />
+            <circle cx="210" cy={y} r="11" fill={asked ? '#FEF3C7' : '#E0F2FE'} stroke={asked ? '#D97706' : '#0284C7'} strokeWidth="1.6" />
+            <text x="210" y={y + 4} textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="800">{i + 1}</text>
+            <WrappedText x={232} y={y + 4} maxWidth={188} fontSize={11.5} fill="#0F172A" fontWeight="700" anchor="start" text={step} />
+            {i < steps.length - 1 && <line x1="210" y1={y + 13} x2="210" y2={(organY[i + 1] ?? y + 32) - 13} stroke="#64748B" strokeWidth="1.8" />}
           </g>
         );
       })}
@@ -1935,9 +1968,17 @@ function renderEnglishSceneCard(data: Record<string, unknown>): React.ReactNode 
       <div className="border-b border-slate-200 pb-2 text-center font-display text-sm font-bold tracking-wide text-[#0F4C81]">
         {title}
       </div>
-      <div className="mt-2.5 space-y-1 text-xs leading-relaxed text-slate-800 sm:text-sm">
+      <div className="mt-2.5 space-y-1 break-words text-xs leading-relaxed text-slate-800 [overflow-wrap:anywhere] sm:text-sm">
         {lines.map((line, i) => (
-          <div key={i}>{line}</div>
+          <div key={i}>
+            {line.split(/(_{2,})/g).map((part, j) =>
+              /^_{2,}$/.test(part) ? (
+                <span key={j} className="mx-1 inline-block min-w-16 rounded-md border-2 border-dashed border-amber-500 bg-amber-50 px-2 text-center font-bold text-amber-700">?</span>
+              ) : (
+                <span key={j}>{part}</span>
+              )
+            )}
+          </div>
         ))}
       </div>
       {footer && (
@@ -1959,7 +2000,7 @@ function renderThaiReadingCard(data: Record<string, unknown>): React.ReactNode {
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-4">
       <div className="text-xs font-semibold text-amber-900">{title}</div>
-      <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-slate-900">{passage}</p>
+      <p className="mt-2 whitespace-pre-line break-words text-sm leading-relaxed text-slate-900 [overflow-wrap:anywhere]">{passage}</p>
       {subnote && <div className="mt-2 text-xs text-slate-600">{subnote}</div>}
     </div>
   );
@@ -2566,6 +2607,7 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
   if (variant === 'map_scale_scene') {
     const scaleRatio = str(data.scaleRatio, '1 : 50,000');
     const mapDistance = str(data.mapDistance, 'ระยะบนแผนที่');
+    const askLabel = str(data.askLabel, 'ระยะทางจริง = ?');
     const contentBottom = 166;
     const H = contentBottom + noteBlockH(note);
     return (
@@ -2584,7 +2626,7 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
         <text x="226" y="138" textAnchor="middle" fill="#334155" fontSize="11" fontWeight="700">3 ซม.</text>
         <rect x="256" y="102" width="158" height="48" rx="8" fill="#FEF3C7" stroke="#D97706" strokeWidth="1.6" strokeDasharray="5,3" />
         <WrappedText x={335} y={120} maxWidth={144} fontSize={11} fill="#92400E" fontWeight="700" text={mapDistance} />
-        <text x="335" y="139" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">ระยะทางจริง = ?</text>
+        <text x="335" y="139" textAnchor="middle" fill="#0F172A" fontSize="12" fontWeight="800">{askLabel}</text>
         {note && <WrappedText x={220} y={contentBottom + 16} maxWidth={400} fontSize={11.5} fill="#475569" text={note} />}
       </svg>
     );
@@ -3385,8 +3427,30 @@ function renderConceptDiagramSvg(data: Record<string, unknown>): React.ReactNode
           return (
             <g key={i}>
               <rect x={x} y={y} width={boxW} height="44" rx="8" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.5" strokeDasharray="4,2" />
-              <text x={x + boxW / 2} y={y + 18} textAnchor="middle" fill="#0F4C81" fontSize="10" fontWeight="700">{prefix} {i + 1}</text>
-              <text x={x + boxW / 2} y={y + 35} textAnchor="middle" fill="#64748B" fontSize="13" fontWeight="800">?</text>
+              <text x={x + boxW / 2} y={y + 15} textAnchor="middle" fill="#0F4C81" fontSize="10" fontWeight="700">{prefix} {i + 1}</text>
+              {(() => {
+                const cx = x + boxW / 2; const cy = y + 31;
+                const kind = /กล่อง/.test(title + heading) ? 'box'
+                  : /หอยทาก|ไต่ขึ้น/.test(title + heading) ? 'well'
+                  : /เครือญาติ|ครอบครัว/.test(title + heading) ? 'people'
+                  : /เวลา|เดินทาง/.test(title + heading) ? 'clock'
+                  : /หัว|ขา/.test(title + heading) ? 'legs'
+                  : /เวนน์|กลุ่มซ้อน/.test(title + heading) ? 'venn'
+                  : /ตรรกะ|เหตุ/.test(title + heading) ? 'arrow' : 'shape';
+                if (kind === 'box') return (<g><rect x={cx - 13} y={cy - 9} width="26" height="18" fill="#FEF3C7" stroke="#B45309" strokeWidth="1.6" /><path d={`M ${cx - 13} ${cy - 9} L ${cx} ${cy - 16} L ${cx + 13} ${cy - 9}`} fill="none" stroke="#B45309" strokeWidth="1.6" /><text x={cx} y={cy + 4} textAnchor="middle" fill="#92400E" fontSize="11" fontWeight="800">?</text></g>);
+                if (kind === 'well') return (<g><path d={`M ${cx - 14} ${cy - 12} L ${cx - 10} ${cy + 10} L ${cx + 10} ${cy + 10} L ${cx + 14} ${cy - 12}`} fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.6" /><circle cx={cx} cy={cy - 2} r="6" fill="#FDE68A" stroke="#B45309" strokeWidth="1.4" /></g>);
+                if (kind === 'people') return (<g><circle cx={cx} cy={cy - 8} r="5" fill="#DBEAFE" stroke="#0F4C81" strokeWidth="1.4" /><path d={`M ${cx} ${cy - 3} L ${cx} ${cy + 8} M ${cx - 8} ${cy + 2} L ${cx + 8} ${cy + 2}`} stroke="#0F4C81" strokeWidth="1.8" strokeLinecap="round" /></g>);
+                if (kind === 'clock') return (<g><circle cx={cx} cy={cy} r="11" fill="#FFFFFF" stroke="#0F4C81" strokeWidth="1.6" /><path d={`M ${cx} ${cy} L ${cx} ${cy - 7} M ${cx} ${cy} L ${cx + 6} ${cy + 3}`} stroke="#0F4C81" strokeWidth="1.8" strokeLinecap="round" /></g>);
+                if (kind === 'legs') return (<g><ellipse cx={cx} cy={cy - 4} rx="13" ry="7" fill="#FEF3C7" stroke="#B45309" strokeWidth="1.5" /><path d={`M ${cx - 8} ${cy + 2} L ${cx - 8} ${cy + 11} M ${cx + 8} ${cy + 2} L ${cx + 8} ${cy + 11}`} stroke="#B45309" strokeWidth="1.8" strokeLinecap="round" /></g>);
+                if (kind === 'venn') return (<g><circle cx={cx - 7} cy={cy} r="10" fill="#DBEAFE" fillOpacity="0.7" stroke="#0F4C81" strokeWidth="1.4" /><circle cx={cx + 7} cy={cy} r="10" fill="#FDE68A" fillOpacity="0.7" stroke="#B45309" strokeWidth="1.4" /></g>);
+                if (kind === 'arrow') return (<g><line x1={cx - 14} y1={cy} x2={cx + 10} y2={cy} stroke="#0F4C81" strokeWidth="2" /><polygon points={`${cx + 16},${cy} ${cx + 8},${cy - 5} ${cx + 8},${cy + 5}`} fill="#0F4C81" /></g>);
+                return (<g>{i % 3 === 0
+                  ? <circle cx={cx} cy={cy} r="9" fill="#E0F2FE" stroke="#0284C7" strokeWidth="1.5" />
+                  : i % 3 === 1
+                    ? <rect x={cx - 9} y={cy - 9} width="18" height="18" fill="#FEF3C7" stroke="#B45309" strokeWidth="1.5" />
+                    : <polygon points={`${cx},${cy - 11} ${cx - 11},${cy + 9} ${cx + 11},${cy + 9}`} fill="#DCFCE7" stroke="#15803D" strokeWidth="1.5" />}
+                  <text x={cx} y={cy + 4} textAnchor="middle" fill="#334155" fontSize="10" fontWeight="800">?</text></g>);
+              })()}
             </g>
           );
         })}

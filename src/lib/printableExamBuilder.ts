@@ -95,7 +95,7 @@ const FRACTION_HTML_RE =
   /(?<![\d.A-Za-zก-๛/])(\d{1,3})\s+(\d{1,3})\/(\d{1,3})(?![\d/])|(?<![\d.A-Za-zก-๛/])(\d{1,3})\/(\d{1,3})(?![\d/])/g;
 
 const SKIP_FRAC_PREFIX_RE =
-  /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|ป\.|ม\.)\s*$/i;
+  /(?:หน้า|ข้อที่|ข้อ|บทที่|รุ่น|เวอร์ชัน|ระดับ|ชุดที่|คะแนน|รอบที่|ห้อง|ตอนที่|วันที่|ป\.|ม\.)\s*$/i;
 
 const UNICODE_FRAC_HTML_MAP: Record<string, string> = {
   '½': '1/2',
@@ -129,7 +129,7 @@ function formatMathFractionsHtml(raw: unknown): string {
     (full, whole, mixedNum, mixedDen, num, den, offset: number, source: string) => {
       const numerator = String(mixedNum ?? num);
       const denominator = String(mixedDen ?? den);
-      const before = source.slice(Math.max(0, offset - 16), offset);
+      const before = source.slice(Math.max(0, offset - 18), offset);
       if (SKIP_FRAC_PREFIX_RE.test(before)) return full;
       if (whole && Number(numerator) >= Number(denominator)) return full;
       if (Number(denominator) === 0) return full;

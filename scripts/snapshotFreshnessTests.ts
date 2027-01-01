@@ -17,16 +17,17 @@ function check(cond: boolean, msg: string) {
 
 const t0 = Date.parse('2026-12-30T15:00:00+07:00');
 
-// ปกติ: ภาพสำเร็จล่าสุดไม่ถึง ~55 วิ ยังไม่ถ่ายซ้ำ; ครบ 60 วิถ่ายรอบใหม่
+// ปกติ (ลดแบนด์วิดท์): ภาพสำเร็จล่าสุดไม่ถึง ~115 วิ ยังไม่ถ่ายซ้ำ; ครบ 120 วิถ่ายรอบใหม่
 check(!shouldAttemptSnapshot({ lastSuccessAtMs: t0, lastAttemptAtMs: t0, consecutiveFailures: 0 }, t0 + 30_000), 'no early recapture');
-check(shouldAttemptSnapshot({ lastSuccessAtMs: t0, lastAttemptAtMs: t0, consecutiveFailures: 0 }, t0 + 60_000), 'periodic at 60s');
-// fail ครั้งแรก: retry ใน 15 วิ ไม่รอครบรอบ 60 วิจาก attempt
-check(!shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 1 }, t0 + 10_000), 'retry waits 15s');
-check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 1 }, t0 + 15_000), 'retry after 15s on failure');
-check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 3 }, t0 + 15_000), 'retry fast up to 3 failures');
-// fail ซ้ำเกิน 3: ถอยเป็น 60 วิ กันยิงถี่ตอนเซิร์ฟเวอร์พัง
+check(!shouldAttemptSnapshot({ lastSuccessAtMs: t0, lastAttemptAtMs: t0, consecutiveFailures: 0 }, t0 + 60_000), 'no periodic at 60s (bandwidth)');
+check(shouldAttemptSnapshot({ lastSuccessAtMs: t0, lastAttemptAtMs: t0, consecutiveFailures: 0 }, t0 + 120_000), 'periodic at 120s');
+// fail ครั้งแรก: retry ใน 45 วิ ไม่รอครบรอบ 120 วิจาก attempt
+check(!shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 1 }, t0 + 10_000), 'retry waits 45s');
+check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 1 }, t0 + 45_000), 'retry after 45s on failure');
+check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 120_000, lastAttemptAtMs: t0, consecutiveFailures: 3 }, t0 + 45_000), 'retry fast up to 3 failures');
+// fail ซ้ำเกิน 3: ถอยเป็น 120 วิ กันยิงถี่ตอนเซิร์ฟเวอร์พัง
 check(!shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 300_000, lastAttemptAtMs: t0, consecutiveFailures: 4 }, t0 + 15_000), 'backoff after 3 failures');
-check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 300_000, lastAttemptAtMs: t0, consecutiveFailures: 4 }, t0 + 60_000), 'backoff retry at 60s');
+check(shouldAttemptSnapshot({ lastSuccessAtMs: t0 - 300_000, lastAttemptAtMs: t0, consecutiveFailures: 4 }, t0 + 120_000), 'backoff retry at 120s');
 // ไม่เคยสำเร็จเลย (เพิ่งล็อกอิน): ถ่ายได้ทันทีเมื่อ attempt ล่าสุดนานพอ
 check(shouldAttemptSnapshot({ lastSuccessAtMs: 0, lastAttemptAtMs: 0, consecutiveFailures: 0 }, t0), 'first capture allowed');
 
@@ -36,10 +37,11 @@ check(snapshotAgeLabel(new Date(t0).toISOString(), t0 + 24 * 60_000) === 'ภา
 check(snapshotAgeLabel(new Date(t0).toISOString(), t0 + 125 * 60_000) === 'ภาพเมื่อ 2 ชม. 5 นาทีที่แล้ว', 'age hours');
 check(snapshotAgeLabel(null, t0) === 'ยังไม่มีภาพหน้าจอ', 'age none');
 
-// เตือนเมื่อออนไลน์แต่ภาพเก่าเกิน 3 นาที
+// เตือนเมื่อออนไลน์แต่ภาพเก่าเกิน 5 นาที (รอบภาพ 120 วิ)
 check(isSnapshotStaleWhileOnline('ONLINE', new Date(t0).toISOString(), t0 + 24 * 60_000), 'online + 24min stale');
 check(!isSnapshotStaleWhileOnline('ONLINE', new Date(t0).toISOString(), t0 + 60_000), 'online + fresh ok');
-check(!isSnapshotStaleWhileOnline('ONLINE', new Date(t0).toISOString(), t0 + 180_000), 'exactly 3min not stale yet');
+check(!isSnapshotStaleWhileOnline('ONLINE', new Date(t0).toISOString(), t0 + 300_000), 'exactly 5min not stale yet');
+check(isSnapshotStaleWhileOnline('ONLINE', new Date(t0).toISOString(), t0 + 301_000), 'over 5min stale');
 check(isSnapshotStaleWhileOnline('IN_EXAM', null, t0), 'in exam + no snapshot stale');
 check(!isSnapshotStaleWhileOnline('PAUSED', new Date(t0).toISOString(), t0 + 24 * 60_000), 'paused not warned');
 check(!isSnapshotStaleWhileOnline('OFFLINE', new Date(t0).toISOString(), t0 + 24 * 60_000), 'offline not warned');

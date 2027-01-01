@@ -911,6 +911,42 @@ function statsDiagram(q: Q): EnrichedIllustration {
 
 /* ------------------------------------------------------------------ MATH */
 
+
+/** Map-scale scene shared by math & social: parses 1:250,000, 1 ซม. : 5 กม.,
+ *  1 ซม. แทน 5 กม. and asks for whichever distance is not given. Never
+ *  invents scale numbers; unknown side is always '?'. */
+function mapScaleDiagram(q: Q): EnrichedIllustration | null {
+  const text = q.question;
+  const colon = text.match(/(\d[\d,]*(?:\.\d+)?)\s*(ซม\.|เซนติเมตร|ม\.|เมตร)?\s*[:：]\s*(\d[\d,]*(?:\.\d+)?)\s*(กม\.|กิโลเมตร|ม\.|เมตร|ซม\.|เซนติเมตร)?/);
+  const verbal = text.match(/(\d[\d,]*(?:\.\d+)?)\s*(ซม\.|เซนติเมตร)\s*(?:แทน|เท่ากับ|คือ)\s*(\d[\d,]*(?:\.\d+)?)\s*(กม\.|กิโลเมตร|ม\.|เมตร)/);
+  if (!has(text, 'มาตราส่วน') && !verbal) return null;
+  if (!colon && !verbal) {
+    return concept('มาตราส่วนแผนที่และระยะทางจริง', 'map_scale_scene', {
+      scaleRatio: 'มาตราส่วนในโจทย์', mapDistance: 'ระยะบนแผนที่', askLabel: 'ระยะทางจริง = ?',
+      note: 'เทียบระยะบนแผนที่กับมาตราส่วนที่โจทย์ให้ก่อนแปลงหน่วย',
+    });
+  }
+  const m = (verbal ?? colon)!;
+  const leftUnit = m[2] ?? '';
+  const rightUnit = m[4] ?? '';
+  const scaleRatio = verbal
+    ? `${m[1]} ${leftUnit} : ${m[3]} ${rightUnit}`
+    : `${m[1]}${leftUnit ? ` ${leftUnit}` : ''} : ${m[3]}${rightUnit ? ` ${rightUnit}` : ''}`;
+  const mapCm = [...text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:เซนติเมตร|ซม\.)/g)].map((x) => x[1]);
+  const realKm = [...text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:กิโลเมตร|กม\.)/g)].map((x) => x[1]);
+  const asksMap = /ระยะบนแผนที่(?:ยาว|เป็น)?\s*(?:กี่|เท่าใด)|บนแผนที่ยาวกี่|วัดบนแผนที่ได้กี่/.test(text.slice(-80)) && !/ระยะทางจริง\s*(?:กี่|เท่าใด)|ระยะจริง\s*(?:กี่|เท่าใด)/.test(text.slice(-80));
+  const givenReal = realKm.find((v) => v !== m[3]);
+  const givenMap = mapCm.find((v) => v !== m[1]);
+  return concept('มาตราส่วนแผนที่และระยะทางจริง', 'map_scale_scene', {
+    scaleRatio,
+    mapDistance: asksMap
+      ? (givenReal ? `ระยะจริง ${givenReal} กม.` : 'ระยะจริงในโจทย์')
+      : (givenMap ? `${givenMap} ซม. บนแผนที่` : 'ระยะบนแผนที่ในโจทย์'),
+    askLabel: asksMap ? 'ระยะบนแผนที่ = ?' : 'ระยะทางจริง = ?',
+    note: 'เทียบหนึ่งหน่วยบนแผนที่กับระยะจริงตามมาตราส่วน แล้วแปลงหน่วยให้ตรงกัน',
+  });
+}
+
 function enrichMath(q: Q): EnrichedIllustration {
   const t = `${q.topic} ${q.subtopic} ${q.question}`;
   const head2 = `${q.topic} ${q.subtopic}`;
@@ -1194,15 +1230,28 @@ function enrichMath(q: Q): EnrichedIllustration {
     ]);
   }
 
-  // Ratio (reject clock times like "07:45 น."!)
-  const ratioMatch = q.question.match(/(?<!เวลา\s)(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\s*น\.)/);
+  // Map scale belongs to the map scene in math too (not a generic ratio bar).
+  const mapScale = mapScaleDiagram(q);
+  if (mapScale) return mapScale;
+
+  // Ratio: parse the real pair (3:5, 3 ส่วนต่อ 5 ส่วน, 1/4 เท่าของ) — never
+  // invent 2:3 and never truncate 1:250,000 into 1:25 (clock times excluded).
   const isClockTime = /\d{1,2}:\d{2}\s*น\.|นาฬิกา|ออกเดินทางเวลา|ถึงสถานีเวลา/.test(q.question);
-  if ((ratioMatch && !isClockTime) || has(t, 'อัตราส่วน', 'มาตราส่วน', 'แบ่งตามส่วน', 'สัดส่วน')) {
-    const a = ratioMatch && !isClockTime ? Number(ratioMatch[1]) : 2;
-    const b = ratioMatch && !isClockTime ? Number(ratioMatch[2]) : 3;
+  const colonRatio = !isClockTime
+    ? q.question.match(/(?<!เวลา\s)(?<!\d)(\d[\d,]*)\s*[:：]\s*(\d[\d,]*)(?!\s*น\.)/)
+    : null;
+  const partsRatio = q.question.match(/(\d[\d,]*)\s*ส่วน\s*(?:ต่อ|:|：)?\s*(\d[\d,]*)\s*ส่วน/);
+  const timesRatio = q.question.match(/(\d[\d,]*)\s*เท่า\s*ของ/);
+  const fracTimes = q.question.match(/(\d+)\s*\/\s*(\d+)\s*เท่า\s*ของ/);
+  const ratioPair = colonRatio ?? partsRatio;
+  if (ratioPair || fracTimes || timesRatio || has(t, 'อัตราส่วน', 'แบ่งตามส่วน', 'สัดส่วน')) {
+    if (!ratioPair && !fracTimes && !timesRatio) return givenDataTable(q, 'จัดข้อมูลอัตราส่วนจากโจทย์');
+    const a = ratioPair ? Number(ratioPair[1].replace(/,/g, '')) : fracTimes ? Number(fracTimes[1]) : Number(timesRatio![1].replace(/,/g, ''));
+    const b = ratioPair ? Number(ratioPair[2].replace(/,/g, '')) : fracTimes ? Number(fracTimes[2]) : 1;
+    const scaleUnits = (v: number, other: number) => Math.max(1, Math.min(10, Math.round(10 * Math.sqrt(v / Math.max(v, other)))));
     return barModel('บาร์โมเดลอัตราส่วน', [
-      { label: 'ส่วนที่ 1', units: a, note: `${a} ส่วน` },
-      { label: 'ส่วนที่ 2', units: b, note: `${b} ส่วน` },
+      { label: 'ส่วนที่ 1', units: scaleUnits(a, b), note: `${fmt(a)} ส่วน` },
+      { label: 'ส่วนที่ 2', units: scaleUnits(b, a), note: `${fmt(b)} ส่วน` },
     ], 'หนึ่งส่วนมีค่าเท่าไร หาจากผลรวม/ผลต่างในโจทย์');
   }
 
@@ -1243,7 +1292,7 @@ function enrichMath(q: Q): EnrichedIllustration {
       { label: 'เงื่อนไขโจทย์', units: 9, note: 'ตั้งสมการแล้วแก้หา x = ?' },
     ]);
   }
-  if (has(q.topic, 'เวลา') || has(t, 'นาฬิกา', 'ปฏิทิน', 'วันในสัปดาห์', 'กี่ชั่วโมง', 'กี่นาที', 'กี่วินาที', 'เวลาเริ่มต้น', 'เวลาสิ้นสุด', 'ระยะเวลา', 'ข้ามเที่ยงวัน', 'ใช้เวลานานเท่าใด')) {
+  if (has(q.topic, 'เวลา') || has(t, 'นาฬิกา', 'ปฏิทิน', 'วันในสัปดาห์', 'กี่ชั่วโมง', 'กี่นาที', 'กี่วินาที', 'เวลาเริ่มต้น', 'เวลาสิ้นสุด', 'ระยะเวลา', 'ข้ามเที่ยงวัน', 'ใช้เวลานานเท่าใด', 'ออกเวลา', 'ถึงเวลา')) {
     return timelineClockDiagram(q);
   }
   if (has(t, 'เงินทอน', 'ราคา', 'ทอน', 'ธนบัตร', 'เหรียญบาท', 'แลกเงิน', 'อัตราแลกเปลี่ยน', 'บาท')) {
@@ -1260,13 +1309,22 @@ function enrichMath(q: Q): EnrichedIllustration {
     if (isUnitConversion(q)) {
       return unitRulerDiagram(q);
     }
+    const unitFactor: Record<string, number> = {
+      'กิโลกรัม': 1000, 'กรัม': 1, 'กิโลเมตร': 100000, 'เมตร': 100, 'เซนติเมตร': 1,
+      'ลิตร': 1000, 'มิลลิลิตร': 1,
+    };
     const givens = [...q.question.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(เซนติเมตร|เมตร|กิโลกรัม|กรัม|ลิตร|มิลลิลิตร|กิโลเมตร)/g)]
-      .map((m) => `${m[1]} ${m[2]}`).slice(0, 3);
+      .map((m) => ({
+        label: `${m[1]} ${m[2]}`,
+        base: Number(m[1].replace(/,/g, '')) * (unitFactor[m[2]] ?? 1),
+      })).slice(0, 3);
+    const maxBase = Math.max(1, ...givens.map((g) => g.base));
+    const propUnits = (base: number) => Math.max(2, Math.min(9, Math.round(9 * Math.sqrt(base / maxBase))));
     return barModel('บาร์โมเดลตัวเลขในโจทย์', [
-      { label: 'ปริมาณที่ให้', units: 4, note: givens[0] || 'จากโจทย์' },
-      { label: givens[1] ? 'ปริมาณอีกก้อน' : 'บวก/ลบตามโจทย์', units: 6, note: givens[1] || 'หน่วยเดียวกัน' },
-      { label: 'สิ่งที่โจทย์ถาม', units: 9, note: givens[2] ? `หัก ${givens[2]} เหลือ = ?` : 'ผลลัพธ์ = ?' },
-    ], 'จัดปริมาณในโจทย์ให้ตรงหน่วยก่อนคำนวณ');
+      { label: 'ปริมาณทั้งหมด', units: givens[0] ? propUnits(givens[0].base) : 4, note: givens[0]?.label || 'จากโจทย์' },
+      { label: givens[1] ? 'แบ่งส่วนละ' : 'บวก/ลบตามโจทย์', units: givens[1] ? propUnits(givens[1].base) : 6, note: givens[1]?.label || 'หน่วยเดียวกัน' },
+      { label: 'จำนวนที่ได้', units: 5, note: givens[2] ? `หัก ${givens[2].label} เหลือ = ?` : 'ผลลัพธ์ = ?' },
+    ], 'เทียบปริมาณในหน่วยเดียวกันก่อน แท่งยาวตามปริมาณจริง');
   }
   if (has(t, 'บวก', 'ลบ', 'คูณ', 'หาร', 'ระคน', 'วงเล็บ', 'ประมาณ', 'จำนวนเต็ม', 'ติดลบ', 'ทศนิยม', 'ผลลัพธ์', 'มากที่สุด', 'น้อยที่สุด')) {
     return arithmeticSceneDiagram(q);
@@ -1513,6 +1571,7 @@ function enrichScience(q: Q): EnrichedIllustration {
     return {
       type: 'human_body',
       data: {
+        system: 'digestive',
         title: 'เส้นทางอาหารในระบบย่อยอาหาร',
         steps: asksOrgan
           ? ['ปาก', 'หลอดอาหาร', 'อวัยวะที่ 3 (?)', 'อวัยวะที่ 4 (?)']
@@ -1572,9 +1631,11 @@ function enrichScience(q: Q): EnrichedIllustration {
     const system = has(t, 'หายใจ', 'ปอด') ? ['จมูก', 'หลอดลม', 'ปอด', 'ถุงลม']
       : has(t, 'หัวใจ', 'เลือด') ? ['หัวใจ', 'หลอดเลือดแดง', 'ร่างกาย', 'หลอดเลือดดำ']
       : ['อวัยวะรับสัมผัส', 'เส้นประสาท', 'สมอง', 'กล้ามเนื้อ'];
+    const systemKind = has(t, 'หายใจ', 'ปอด') ? 'respiratory'
+      : has(t, 'หัวใจ', 'เลือด') ? 'circulatory' : 'nervous';
     return {
       type: 'human_body',
-      data: { title: 'ลำดับการทำงานของระบบร่างกาย', steps: system, note: 'ไล่ลำดับจากต้นทางไปปลายทางตามโจทย์', caption: 'แผนภาพระบบร่างกาย (แตะเพื่อขยาย)' },
+      data: { system: systemKind, title: 'ลำดับการทำงานของระบบร่างกาย', steps: system, note: 'ไล่ลำดับจากต้นทางไปปลายทางตามโจทย์', caption: 'แผนภาพระบบร่างกาย (แตะเพื่อขยาย)' },
     };
   }
 
@@ -1879,7 +1940,6 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
     const dimM = q.question.match(/(\d)\s*[×xX]\s*(\d)/);
     const rows = dimM ? Number(dimM[1]) : 3;
     const cols = dimM ? Number(dimM[2]) : 3;
-    const sumM = q.question.match(/เท่ากับ\s*(\d+)/);
     return concept(
       isMagic ? 'ตารางจัตุรัสกล (Magic Square)' : `ตารางขนาด ${rows} × ${cols} ช่อง`,
       'grid_puzzle_scene',
@@ -1887,7 +1947,7 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
         rows,
         cols,
         isMagicSquare: isMagic,
-        targetSum: isMagic ? (sumM ? sumM[1] : '15') : '',
+        targetSum: '',
         cells: isMagic ? ['?', '?', '?', '?', '?', '?', '?', '?', '?'] : [],
         questionLabel: isMagic ? 'ค่าในช่องที่โจทย์ถาม = ?' : 'จำนวนรูป/เส้นทางทั้งหมด = ?',
         note: isMagic
@@ -2240,17 +2300,9 @@ function enrichAptitude(q: Q): EnrichedIllustration | null {
 }
 
 function enrichSocial(q: Q): EnrichedIllustration | null {
-  // 1) Map Scale (มาตราส่วน 1 : 50,000)
-  const scaleM = q.question.match(/1\s*:\s*([\d,]+)/);
-  if (scaleM || has(q.question, 'มาตราส่วน')) {
-    const ratio = scaleM ? `1 : ${scaleM[1]}` : '1 : N';
-    const distM = q.question.match(/(\d+(?:\.\d+)?)\s*(?:เซนติเมตร|ซม\.)/);
-    return concept('มาตราส่วนแผนที่และระยะทางจริง', 'map_scale_scene', {
-      scaleRatio: ratio,
-      mapDistance: distM ? `${distM[1]} ซม. บนแผนที่` : 'ระยะบนแผนที่',
-      note: 'ระยะทางจริง = ระยะบนแผนที่ × ตัวส่วนมาตราส่วน (1 กม. = 100,000 ซม.)',
-    });
-  }
+  // 1) Map Scale — shared parser with math (dynamic ask side, no invented numbers)
+  const mapScale = mapScaleDiagram(q);
+  if (mapScale) return mapScale;
 
   // 2) Topographic Contour Lines (เส้นชั้นความสูง)
   if (has(q.question, 'เส้นชั้นความสูง', 'ความลาดชัน')) {
@@ -3370,6 +3422,34 @@ export function enrichMathScienceIllustration(q: Q): EnrichedIllustration | null
   else if (q.subject === 'social') generated = enrichSocial(q);
   else if (q.subject === 'english') generated = enrichEnglish(q);
   else if (q.subject === 'thai') generated = enrichThai(q);
+  if (!generated) {
+    // Last-resort scaffold built only from the stem/topic so no question is
+    // left blank; it quotes the stem and never invents a scene or answer.
+    if (q.subject === 'english') {
+      generated = {
+        type: 'english_scene',
+        data: {
+          title: 'Question Focus',
+          lines: [clip(q.question.trim(), 320)],
+          footer: 'Read the whole stem and check each choice against the clue',
+          caption: 'กรอบโจทย์ภาษาอังกฤษจากโจทย์ (ไม่เฉลยคำตอบ)',
+        },
+      };
+    } else if (q.subject === 'thai') {
+      generated = {
+        type: 'thai_reading',
+        data: {
+          title: clip(q.subtopic || q.topic || 'วิเคราะห์โจทย์ภาษาไทย', 48),
+          passage: clip(q.question.trim(), 420),
+          note: 'อ่านโจทย์ให้ครบ แยกสิ่งที่ถามออกจากเงื่อนไขก่อนเลือกคำตอบ',
+          caption: 'กรอบโจทย์ภาษาไทยจากโจทย์ (ไม่เฉลยคำตอบ)',
+        },
+      };
+    } else if (q.subject === 'social' || q.subject === 'aptitude' || q.subject === 'science') {
+      generated = givenDataTable(q, q.subject === 'social' ? 'จัดข้อมูลโจทย์สังคมก่อนคิด'
+        : q.subject === 'aptitude' ? 'จัดข้อมูลโจทย์เชาวน์ก่อนคิด' : 'จัดข้อมูลโจทย์วิทยาศาสตร์ก่อนคิด');
+    }
+  }
   return generated ? sanitizeGeneratedIllustration(generated, q) : null;
 }
 
