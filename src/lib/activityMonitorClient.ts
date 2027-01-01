@@ -821,6 +821,7 @@ export interface TodayStudentRow {
     streak: number;
   };
   foundation: TodayFoundationSubject[];
+  p6Plan: null | { completedSteps: number; requiredSteps: number; complete: boolean; weekend: boolean; focusSubject: string; focusLabelTh: string; nearestExamLabelTh: string | null; bonusSetsToday: number; bonusNoteTh: string; steps: Array<{ key: string; titleTh: string; done: boolean; optional: boolean }> };
   foundationTodayTotal: number;
   foundationTodayTarget: number;
   foundationTargetLabelTh: string;

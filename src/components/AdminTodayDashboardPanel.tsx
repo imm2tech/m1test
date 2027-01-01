@@ -102,6 +102,13 @@ function StudentCard({ stu, hidden = false, onAnalyze }: { stu: TodayStudentRow;
         )}
       </div>
 
+      {stu.p6Plan && (
+        <div className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 p-2.5 text-xs text-slate-700">
+          <div className="font-bold">แผนหลัก ป.6 วันนี้ {stu.p6Plan.completedSteps}/{stu.p6Plan.requiredSteps} ขั้น{stu.p6Plan.complete ? ' · ครบแล้ว' : ''} · วิชาเน้นสัปดาห์นี้ {stu.p6Plan.focusLabelTh}{stu.p6Plan.nearestExamLabelTh ? ` · ${stu.p6Plan.nearestExamLabelTh}` : ''}</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">{stu.p6Plan.steps.map((step) => <span key={step.key} className={`rounded-full px-2 py-0.5 font-semibold ${step.done ? 'bg-emerald-100 text-emerald-800' : 'bg-white text-slate-600'}`}>{step.done ? '✓' : '○'} {step.titleTh}{step.optional ? ' (ไม่บังคับ)' : ''}</span>)}</div>
+          <div className="mt-1 text-[11px] text-slate-500">โบนัสแยกจากงานหลัก: วันนี้ {stu.p6Plan.bonusSetsToday} ชุด · {stu.p6Plan.bonusNoteTh}</div>
+        </div>
+      )}
       <div className="mt-2 space-y-1 text-xs text-slate-700">
         <div className="font-semibold">
           พื้นฐานคิดสนุก ปลดล็อกถาวร {stu.foundationPermanentTotal}/{stu.foundationTodayMax} ด่าน

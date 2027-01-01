@@ -17,6 +17,7 @@ import {
 } from '../src/lib/pretestGradePolicy.ts';
 import { getCurfewStatus } from './curfewService.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
+import { buildP6DailyPlan } from '../src/lib/p6DailyPlan.ts';
 import {
   normalizeMathFoundationProgress,
   evaluateMathFoundationGate,
@@ -76,6 +77,12 @@ export interface TodayStudentRow {
     unlockedTonight: boolean;
     disabled: boolean;
     activeNow: boolean;
+  };
+  p6Plan: null | {
+    completedSteps: number; requiredSteps: number; complete: boolean; weekend: boolean;
+    focusSubject: string; focusLabelTh: string; nearestExamLabelTh: string | null;
+    bonusSetsToday: number; bonusNoteTh: string;
+    steps: Array<{ key: string; titleTh: string; done: boolean; optional: boolean }>;
   };
   activity: {
     setsCompletedToday: number;
@@ -188,6 +195,7 @@ export interface TodayDashboardSource {
   dailyRows?: TodayDailyRow[];
   /** Turso student_states.daily_pretest_json parsed per uid. */
   dailyStateByUid?: Map<string, Record<string, unknown>>;
+  planSessions?: Array<{ uid: string; mode: string; title: string; score: number; totalQuestions: number; completedAt: string; subjectFilter?: string; timeLimitSec?: number | null }>;
 }
 
 export function buildAdminTodayDashboard(
@@ -589,6 +597,23 @@ export function buildAdminTodayDashboard(
       // Curfew tables may not exist in a fresh DB; defaults above apply.
     }
 
+    const planSessions = (source.planSessions ?? []).filter((x) => x.uid === stu.id);
+    const weakQuestionsDone = planSessions.filter((x) => getBangkokDateKey(new Date(x.completedAt)) === dateKey && (x.mode === 'weak_point' || x.mode === 'wrong_book' || /จุดอ่อน|ข้อผิด/.test(x.title))).reduce((sum, x) => sum + x.totalQuestions, 0);
+    const timedDoneThisWeekend = planSessions.some((x) => (x.mode === 'exam' || x.mode === 'full_mock') && Boolean(x.timeLimitSec) && Math.abs(Date.parse(x.completedAt) - nowMs) <= 2 * 86400000);
+    const bonusSetsToday = planSessions.filter((x) => getBangkokDateKey(new Date(x.completedAt)) === dateKey && !['daily_pretest','weak_point','wrong_book'].includes(x.mode)).length;
+    const subjectAgg = new Map<string, { attempted: number; correct: number }>();
+    for (const x of planSessions) {
+      if (!x.subjectFilter || x.subjectFilter === 'all') continue;
+      const agg = subjectAgg.get(x.subjectFilter) ?? { attempted: 0, correct: 0 };
+      agg.attempted += x.totalQuestions; agg.correct += x.score; subjectAgg.set(x.subjectFilter, agg);
+    }
+    const p6 = stu.gradeLevel === 'P6' ? buildP6DailyPlan({
+      dateKey, dailyDone: dailyState === 'passed' || dailyState === 'attempted', weakQuestionsDone,
+      foundationTodayBySubject: Object.fromEntries(foundation.map((f) => [f.subject, f.todayUnits])),
+      timedDoneThisWeekend,
+      subjectStats: [...subjectAgg.entries()].map(([subject, a]) => ({ subject, attempted: a.attempted, accuracy: a.attempted ? (a.correct / a.attempted) * 100 : 0 })),
+      bonusSetsToday,
+    }) : null;
     return {
       uid: stu.id,
       displayName: stu.display_name,
@@ -611,6 +636,7 @@ export function buildAdminTodayDashboard(
         streak: streakByUid.get(stu.id) ?? 0,
       },
       foundation,
+      p6Plan: p6 ? { completedSteps: p6.completedSteps, requiredSteps: p6.requiredSteps, complete: p6.complete, weekend: p6.weekend, focusSubject: p6.focusSubject, focusLabelTh: p6.focusLabelTh, nearestExamLabelTh: p6.nearestExam ? `${p6.nearestExam.labelTh} อีก ${p6.nearestExam.daysLeft} วัน` : null, bonusSetsToday, bonusNoteTh: p6.bonusNoteTh, steps: p6.steps.map((step) => ({ key: step.key, titleTh: step.titleTh, done: step.done, optional: step.optional })) } : null,
       foundationTodayTotal,
       foundationTodayTarget: foundationTarget.total,
       foundationTargetLabelTh: foundationTarget.labelTh,
@@ -732,6 +758,7 @@ export async function buildAdminTodayDashboardLive(
   const dateKey = getBangkokDateKey(now);
   const { startIso, endIso } = bangkokDayBoundsIso(dateKey);
   const dailyRows: TodayDailyRow[] = [];
+  const planSessions: NonNullable<TodayDashboardSource['planSessions']> = [];
   const dailyStateByUid = new Map<string, Record<string, unknown>>();
   try {
     const client = getTursoClient();
@@ -786,6 +813,14 @@ export async function buildAdminTodayDashboardLive(
       // History is a fallback only.
     }
     try {
+      const since = new Date(now.getTime() - 14 * 86400000).toISOString();
+      const hist = await client.execute({ sql: 'SELECT uid, mode, title, score, total_questions, completed_at, session_json FROM exam_history WHERE completed_at >= ? ORDER BY completed_at ASC LIMIT 2000', args: [since] });
+      for (const r of hist.rows as unknown as Array<Record<string, unknown>>) {
+        const sess = safeJson(r.session_json);
+        planSessions.push({ uid: String(r.uid || ''), mode: String(r.mode || sess.mode || ''), title: String(r.title || sess.title || ''), score: Number(r.score) || 0, totalQuestions: Number(r.total_questions) || 0, completedAt: String(r.completed_at || ''), subjectFilter: typeof sess.subjectFilter === 'string' ? sess.subjectFilter : undefined, timeLimitSec: typeof sess.timeLimitSec === 'number' ? sess.timeLimitSec : null });
+      }
+    } catch {}
+    try {
       const states = await client.execute(
         'SELECT uid, daily_pretest_json FROM student_states LIMIT 2000'
       );
@@ -805,5 +840,6 @@ export async function buildAdminTodayDashboardLive(
     foundationDataBySubjectUid,
     dailyRows,
     dailyStateByUid,
+    planSessions,
   });
 }

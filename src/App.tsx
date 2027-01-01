@@ -4417,6 +4417,7 @@ export default function App() {
                     isAdminRole={isAdminRole}
                     displayName={authUser.displayName || authUser.username}
                     onNavigate={handleNavigate}
+                    foundationTodayBySubject={{ math: mathFoundationGate.totalTodayUnits, english: englishFoundationGate.totalTodayUnits, science: scienceFoundationGate.totalTodayUnits }}
                     onStartOfficialDailyPretest={() => handleStartDailyPretest()}
                     additionalLockMessageTh={
                       anyFoundationBlocked
