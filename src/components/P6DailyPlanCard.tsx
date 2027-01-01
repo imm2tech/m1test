@@ -16,7 +16,7 @@ export function P6DailyPlanCard({plan,tired,onTiredChange,onStartStep,onBonus}:{
    <div className="min-w-0 flex-1"><div className="font-semibold text-slate-900">{i+1}. {s.titleTh} <span className="text-xs font-normal text-slate-500">~{s.minutes} นาที{s.optional?' · ไม่บังคับวันนี้':''}</span></div><div className="text-xs text-slate-500">{s.detailTh}</div></div>
    {!s.done&&<button type="button" onClick={()=>onStartStep(s.key)} className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-indigo-600 px-3 text-sm font-bold text-white"><Play className="h-4 w-4"/>{next?.key===s.key?'เริ่มขั้นถัดไป':'เริ่ม'}</button>}
   </li>)}</ol>
-  {plan.complete&&<div className="mt-4 rounded-xl bg-white p-3"><div className="font-bold text-emerald-700">ครบแผนหลักวันนี้แล้ว เสร็จแล้วหยุดได้เลย</div><p className="mt-1 text-xs text-slate-500">{plan.bonusNoteTh}</p>
+  {plan.complete&&<div className="mt-4 rounded-xl bg-white p-3"><div className="font-bold text-emerald-700">ครบแผนหลักวันนี้แล้ว เก่งมาก วันนี้ทำได้ดีแล้ว</div><p className="mt-1 text-xs text-slate-500">{plan.bonusNoteTh}</p>
    {!showBonus?<button type="button" onClick={()=>setShowBonus(true)} className="mt-2 inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-indigo-300 px-3 text-sm font-bold text-indigo-700"><Sparkles className="h-4 w-4"/>อยากทำเพิ่ม</button>
    :<div className="mt-2 flex flex-wrap gap-2">{P6_BONUS_OPTIONS.map(o=><button key={o.key} type="button" onClick={()=>onBonus(o.key)} className="min-h-[40px] rounded-lg bg-indigo-600 px-3 text-sm font-semibold text-white">{o.labelTh} ~{o.minutes} นาที</button>)}</div>}
   </div>}

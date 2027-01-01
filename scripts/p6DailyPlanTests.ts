@@ -7,4 +7,6 @@ const tired=buildP6DailyPlan({dateKey:'2027-01-04',tired:true,dailyDone:true,wea
 assert.equal(tired.complete,true);assert.equal(tired.requiredSteps,1);
 const weekend=buildP6DailyPlan({dateKey:'2027-01-02',dailyDone:true,weakQuestionsDone:10,foundationTodayBySubject:{},timedDoneThisWeekend:true,subjectStats:stats,bonusSetsToday:2});
 assert.equal(weekend.weekend,true);assert.equal(weekend.complete,true);assert.match(weekend.bonusNoteTh,/เป้าหลักพรุ่งนี้ยังเท่าเดิม/);
+for(const plan of [weekday,tired,weekend]){assert.doesNotMatch(plan.noteTh,/หยุด/);assert.doesNotMatch(plan.bonusNoteTh,/หยุด/);}
+assert.match(tired.noteTh,/เก่งแล้ว/);assert.match(weekday.noteTh,/เก่งมาก/);assert.match(weekend.noteTh,/เก่งมาก/);
 console.log('p6DailyPlanTests: PASS');
