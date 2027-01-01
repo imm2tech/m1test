@@ -35,6 +35,7 @@ import {
   diagnoseFirebaseConnectivity,
 } from '../lib/firebaseClient';
 import { APP_BRAND_NAME } from '../lib/appVersion';
+import { shouldShowPasswordTypingTip } from '../lib/loginRateLimitPolicy';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
@@ -58,6 +59,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [tab, setTab] = useState<AuthTab>('login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(initialPendingState?.message ?? null);
   const [checkingNetwork, setCheckingNetwork] = useState(false);
   const [networkDiag, setNetworkDiag] = useState<FirebaseConnectivityDiagnostic | null>(null);
@@ -228,6 +230,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorStatus(null);
     setNotice(null);
     setNetworkDiag(null);
     setBusy(true);
@@ -240,6 +243,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       handleAuthResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
+      setErrorStatus(
+        err instanceof Error && typeof (err as { status?: unknown }).status === 'number'
+          ? ((err as { status: number }).status)
+          : null
+      );
     } finally {
       setBusy(false);
     }
@@ -774,7 +782,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
-              {tab === 'login' && (
+              {shouldShowPasswordTypingTip(tab, errorStatus) && (
                 <p className="pl-6 text-[11px] text-red-700">
                   เคล็ดลับ: กดปุ่ม <span className="font-semibold">&quot;ดู&quot;</span> ที่ช่องรหัสผ่านเพื่อตรวจสอบตัวพิมพ์เล็ก-ใหญ่และภาษาแป้นพิมพ์
                 </p>

@@ -28,6 +28,13 @@ import {
 } from './rateLimiter.ts';
 import type { RateLimitRule } from './rateLimiter.ts';
 import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
+import {
+  buildLoginBuckets as buildLoginBucketKeys,
+  isAuthenticatedButBlockedMessage,
+  isLoginCredentialFailureMessage,
+  loginAccountKey,
+  rateLimitedMessage,
+} from '../src/lib/loginRateLimitPolicy.ts';
 import { getCurfewStatus, pauseStudentSessionsForCurfew } from './curfewService.ts';
 import { getSystemSettings as getGovernanceSettings } from './governanceService.ts';
 import { getOfflineAccessStatus, setOfflineAccessCode, verifyOfflineAccessCode } from './offlineAccessStore.ts';
@@ -243,6 +250,22 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
         await fn(req, res);
       } catch (err) {
         const status = (err as { status?: number })?.status;
+        if (status === 429) {
+          // Server-busy (e.g. scrypt queue full), not a wrong password:
+          // answer a clear JSON 429 with the real wait. This path never
+          // records a login failure bucket.
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil(Number((err as { retryAfterSeconds?: number })?.retryAfterSeconds) || 2)
+          );
+          res.setHeader('Retry-After', String(retryAfterSeconds));
+          return res.status(429).json({
+            error: rateLimitedMessage(retryAfterSeconds, 'ระบบกำลังประมวลผลคำขอจำนวนมาก'),
+            code: 'RATE_LIMITED',
+            retryAfterSeconds,
+            retryAfterSec: retryAfterSeconds,
+          });
+        }
         if (status === 409) {
           return res.status(409).json({
             error: 'VERSION_CONFLICT',
@@ -277,8 +300,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
       }
     };
 
-  const LOGIN_PAIR_RULE: RateLimitRule = { limit: 10, windowMs: 5 * 60_000, lockMs: 2 * 60_000 };
-  const LOGIN_ACCOUNT_RULE: RateLimitRule = { limit: 20, windowMs: 10 * 60_000, lockMs: 2 * 60_000 };
+  // Login rules/buckets live in src/lib/loginRateLimitPolicy.ts:
+  // account+IP pair first (two children / shared Pages-proxy IP never
+  // share a counter across accounts), higher account-only guard for
+  // distributed guessing. Only real credential failures are recorded.
   const REGISTER_IP_RULE: RateLimitRule = { limit: 21, windowMs: 10 * 60_000 };
   const BOOTSTRAP_IP_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000, lockMs: 15 * 60_000 };
   const SET_PASSWORD_RULE: RateLimitRule = { limit: 10, windowMs: 5 * 60_000, lockMs: 2 * 60_000 };
@@ -290,30 +315,22 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   const sendRateLimited = (res: Response, retryAfterSeconds: number, prefix = 'พยายามเข้าสู่ระบบผิดหลายครั้ง'): void => {
     const secs = Math.max(1, Math.ceil(retryAfterSeconds));
-    const minutes = Math.floor(secs / 60);
-    const rem = secs % 60;
-    const waitText = minutes > 0 ? `${minutes} นาที ${rem} วินาที` : `${rem} วินาที`;
     res.setHeader('Retry-After', String(secs));
     res.status(429).json({
-      error: `${prefix} กรุณารออีก ${waitText}แล้วลองใหม่`,
+      error: rateLimitedMessage(secs, prefix),
+      code: 'RATE_LIMITED',
       retryAfterSeconds: secs,
+      retryAfterSec: secs,
     });
   };
 
   const buildLoginBuckets = async (req: TursoRequest, identifier: string) => {
     const uid = await resolveLoginAccountId(identifier);
-    const accountKey = uid
-      ? `uid:${uid}`
-      : `id:${String(identifier || '').trim().toLowerCase()}`;
-    const ip = clientIp(req);
-    return [
-      { bucket: `login:pair:${ip}:${accountKey}`, rule: LOGIN_PAIR_RULE },
-      { bucket: `login:account:${accountKey}`, rule: LOGIN_ACCOUNT_RULE },
-    ];
+    return buildLoginBucketKeys(clientIp(req), loginAccountKey(uid, identifier));
   };
 
   const isCredentialFailure = (err: unknown): boolean =>
-    err instanceof Error && /ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง|รหัสตั้งค่าครั้งแรกไม่ถูกต้อง/.test(err.message);
+    err instanceof Error && isLoginCredentialFailureMessage(err.message);
 
   // AI Studio Preview / local mock accounts. The gate is re-checked
   // on every request: with Turso or Render env present (the real
@@ -363,6 +380,11 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
   router.post('/auth/login', handle(async (req, res) => {
     const identifier = String(req.body?.identifier || '');
     const rememberMe = req.body?.rememberMe === true;
+    if (!identifier.trim() || !String(req.body?.password || '')) {
+      // Empty form is not a password guess; never count it.
+      res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' });
+      return;
+    }
     const buckets = await buildLoginBuckets(req, identifier);
     const peek = await peekRateLimits(buckets);
     if (!peek.allowed) {
@@ -385,9 +407,14 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
           sendRateLimited(res, hit.retryAfterSeconds);
           return;
         }
+      } else if (err instanceof Error && isAuthenticatedButBlockedMessage(err.message)) {
+        // Password was correct; the block is administrative, so earlier
+        // typo failures should not keep the child locked out.
+        await Promise.all(buckets.map((b) => clearRateLimit(b.bucket)));
       }
       throw err;
     }
+    // Successful login clears every failure bucket for this account+IP.
     await Promise.all(buckets.map((b) => clearRateLimit(b.bucket)));
     // Whole-system per-student curfew: a student inside their curfew
     // window cannot log in at all (server Bangkok time). The fresh

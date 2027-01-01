@@ -29,6 +29,7 @@ import {
   normalizePretestVenues,
 } from './gradePolicy';
 import { normalizeCalendarDateYmd } from './dateUtils';
+import { loginErrorMessage, parseRetryAfterSeconds } from './loginRateLimitPolicy';
 
 /**
  * Phase 3: own username/password auth on Turso. No Firebase.
@@ -72,85 +73,60 @@ export interface MigrationRunResult {
 
 let cachedCurrentUser: AuthUser | null = null;
 let cachedStateVersion: number | null = null;
-const loginAttemptTimestamps: number[] = [];
 
-/**
- * fetch with a hard deadline. Without it a hung connection (deploy
- * window, proxy stall, Render cold start) left session restore
- * pending forever and the boot screen never settled.
- */
-async function fetchWithTimeout(
-  path: string,
-  init: RequestInit,
-  timeoutMs: number
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(path, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      const timeoutErr = new Error(
-        'หมดเวลารอเซิร์ฟเวอร์ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่'
-      ) as Error & { code?: string };
-      timeoutErr.code = 'FETCH_TIMEOUT';
-      throw timeoutErr;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function apiFetch<T>(
-  path: string,
-  init: RequestInit = {},
-  timeoutMs = 30_000
-): Promise<T> {
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   // After a reload / PWA update the in-memory token is gone by design;
   // the HttpOnly session cookie (30 days with remember-me) is the
   // credential. Never refuse to call the API just because the memory
   // copy is absent — that forced a fresh login after every update
   // even though the server session was still valid in Turso.
   const token = getSessionToken();
-  const res = await fetchWithTimeout(
-    path,
-    {
-      ...init,
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SmartM1Client',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(init.headers || {}),
-      },
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'SmartM1Client',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init.headers || {}),
     },
-    timeoutMs
-  );
+  });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    const err = new Error(
-      typeof data.error === 'string' ? data.error : `HTTP ${res.status}`
-    ) as Error & { status?: number };
+    const retryAfterSeconds = parseRetryAfterSeconds(data, res.headers.get('Retry-After'));
+    const err = new Error(loginErrorMessage(res.status, data.error, retryAfterSeconds)) as Error & {
+      status?: number;
+      retryAfterSeconds?: number | null;
+      code?: string;
+    };
     err.status = res.status;
+    err.retryAfterSeconds = retryAfterSeconds;
+    if (typeof data.code === 'string') err.code = data.code;
     throw err;
   }
   return data as T;
 }
 
 async function publicFetch<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetchWithTimeout(
-    path,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
-      body: JSON.stringify(body),
-    },
-    30_000
-  );
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+    body: JSON.stringify(body),
+  });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
+    // A proxy 429 may carry no JSON body; surface the real wait from
+    // Retry-After instead of a bare "HTTP 429".
+    const retryAfterSeconds = parseRetryAfterSeconds(data, res.headers.get('Retry-After'));
+    const err = new Error(loginErrorMessage(res.status, data.error, retryAfterSeconds)) as Error & {
+      status?: number;
+      retryAfterSeconds?: number | null;
+      code?: string;
+    };
+    err.status = res.status;
+    err.retryAfterSeconds = retryAfterSeconds;
+    if (typeof data.code === 'string') err.code = data.code;
+    throw err;
   }
   return data as T;
 }
@@ -195,7 +171,7 @@ export function clearFirestoreClientCaches(): void {
 
 export async function getBootstrapStatusFirestore(): Promise<BootstrapStatus> {
   try {
-    const res = await fetchWithTimeout('/api/bootstrap-status', {}, 6_000);
+    const res = await fetch('/api/bootstrap-status');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as BootstrapStatus;
   } catch {
@@ -203,17 +179,11 @@ export async function getBootstrapStatusFirestore(): Promise<BootstrapStatus> {
   }
 }
 
-export async function resolveFirebaseUserProfile(
-  timeoutMs = 7_000
-): Promise<PersistentAuthResult> {
-  const result = await apiFetch<PersistentAuthResult>(
-    '/api/auth/resolve-profile',
-    {
-      method: 'POST',
-      body: '{}',
-    },
-    timeoutMs
-  );
+export async function resolveFirebaseUserProfile(): Promise<PersistentAuthResult> {
+  const result = await apiFetch<PersistentAuthResult>('/api/auth/resolve-profile', {
+    method: 'POST',
+    body: '{}',
+  });
   cachedCurrentUser = result.user ?? null;
   if (result.user) {
     markCookieSessionActive();
@@ -745,19 +715,11 @@ export async function adminSetUserGradeFirestore(
   );
 }
 
-function checkClientLoginRateLimit(): void {
-  const now = Date.now();
-  while (loginAttemptTimestamps.length > 0 && now - loginAttemptTimestamps[0] > 10 * 60 * 1000) {
-    loginAttemptTimestamps.shift();
-  }
-  if (loginAttemptTimestamps.length >= 10) {
-    throw new Error('พยายามเข้าสู่ระบบผิดพลาดบ่อยเกินกำหนด กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
-  }
-}
-
-function recordFailedLoginAttempt(): void {
-  loginAttemptTimestamps.push(Date.now());
-}
+// No client-side login counter: it shared one bucket across accounts
+// on the same browser and counted every error (server-busy 429,
+// network, deploy refresh) as a wrong password. The server limiter
+// (account+IP, credential failures only, success clears) is the
+// single authority.
 
 export function generateStrongPassword(length = 12): string {
   const safeLen = Math.max(8, Math.min(32, Math.round(length)));
@@ -814,10 +776,9 @@ export function subscribePersistentAuth(
     // a Render deploy all wipe module memory but must not wipe the
     // login. No cookie / expired / revoked / hidden account answers
     // 401 and lands on the login screen exactly as before.
-    const attemptTimeoutsMs = [6_000, 4_000, 3_000, 3_000];
-    for (let attempt = 0; attempt < attemptTimeoutsMs.length; attempt += 1) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        const resolved = await resolveFirebaseUserProfile(attemptTimeoutsMs[attempt]);
+        const resolved = await resolveFirebaseUserProfile();
         if (!resolved.user) {
           // Pending/suspended: the session must not linger in storage.
           clearSessionToken();
@@ -836,8 +797,8 @@ export function subscribePersistentAuth(
         // Transient failure (deploy window 502/503, network blip):
         // retry briefly instead of dumping a logged-in user back to
         // the login screen mid-update.
-        if (attempt < attemptTimeoutsMs.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
           if (cancelled) return;
           continue;
         }
@@ -890,19 +851,12 @@ export async function loginEmailPasswordPersistent(payload: {
   password: string;
   rememberMe: boolean;
 }): Promise<PersistentAuthResult> {
-  checkClientLoginRateLimit();
-  try {
-    const res = await publicFetch<LoginResponse>('/api/auth/login', {
-      identifier: payload.identifier.trim().toLowerCase(),
-      password: payload.password,
-      rememberMe: payload.rememberMe,
-    });
-    loginAttemptTimestamps.length = 0;
-    return acceptLogin(res, payload.rememberMe);
-  } catch (err) {
-    recordFailedLoginAttempt();
-    throw err;
-  }
+  const res = await publicFetch<LoginResponse>('/api/auth/login', {
+    identifier: payload.identifier.trim().toLowerCase(),
+    password: payload.password,
+    rememberMe: payload.rememberMe,
+  });
+  return acceptLogin(res, payload.rememberMe);
 }
 
 export interface PreviewAccountInfo {
@@ -958,7 +912,6 @@ export async function bootstrapFirstSuperAdminPersistent(payload: {
     password: payload.password,
     ...(payload.bootstrapSecret ? { bootstrapSecret: payload.bootstrapSecret.trim() } : {}),
   });
-  loginAttemptTimestamps.length = 0;
   return acceptLogin(res, true);
 }
 
@@ -969,7 +922,6 @@ export async function claimOwnerPasswordPersistent(payload: {
   newPassword: string;
 }): Promise<PersistentAuthResult> {
   const res = await publicFetch<LoginResponse>('/api/auth/claim-owner-password', payload);
-  loginAttemptTimestamps.length = 0;
   return acceptLogin(res, true);
 }
 

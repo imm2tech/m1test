@@ -58,6 +58,7 @@ import {
   recordRateLimitHit,
 } from './rateLimiter.ts';
 import { getBangkokDateKey, normalizeCalendarDateYmd } from '../src/lib/dateUtils.ts';
+import { LOGIN_PAIR_RULE, rateLimitedMessage } from '../src/lib/loginRateLimitPolicy.ts';
 import { createSecurityHeadersMiddleware } from './securityHeaders.ts';
 import { getDeploymentOwnerEmail, isDeploymentOwnerEmail } from './ownerEmail.ts';
 import { publicErrorMessage, serverErrorMessage } from './publicError.ts';
@@ -188,14 +189,18 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
   };
 
   const checkRateLimit = async (
-    key: string
+    key: string,
+    rule: { limit: number; windowMs: number; lockMs?: number } = LEGACY_RATE_RULE
   ): Promise<{ allowed: boolean; retryAfterSec: number }> => {
-    const decision = await peekRateLimit(`legacy:${key}`, LEGACY_RATE_RULE);
+    const decision = await peekRateLimit(`legacy:${key}`, rule);
     return { allowed: decision.allowed, retryAfterSec: decision.retryAfterSeconds };
   };
 
-  const recordRateFailure = async (key: string): Promise<void> => {
-    await recordRateLimitHit(`legacy:${key}`, LEGACY_RATE_RULE);
+  const recordRateFailure = async (
+    key: string,
+    rule: { limit: number; windowMs: number; lockMs?: number } = LEGACY_RATE_RULE
+  ): Promise<void> => {
+    await recordRateLimitHit(`legacy:${key}`, rule);
   };
 
   const clearRateBucket = async (key: string): Promise<void> => {
@@ -1084,8 +1089,11 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       return res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้/อีเมล และรหัสผ่าน' });
     }
 
-    const rateKey = `login:${ip}:${identifier}`;
-    const rl = await checkRateLimit(rateKey);
+    // v2 key + pair rule: same corrected policy as the Turso login;
+    // old shared-IP locks are not carried over. Only wrong passwords
+    // below record a failure; success clears the bucket.
+    const rateKey = `login:v2:${ip}:${identifier}`;
+    const rl = await checkRateLimit(rateKey, LOGIN_PAIR_RULE);
     if (!rl.allowed) {
       logAudit({
         eventType: 'LOGIN_RATE_LIMITED',
@@ -1095,7 +1103,9 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       });
       res.setHeader('Retry-After', String(rl.retryAfterSec));
       return res.status(429).json({
-        error: `พยายามเข้าสู่ระบบผิดเกินกำหนด กรุณารอ ${Math.ceil(rl.retryAfterSec / 60)} นาทีแล้วลองใหม่`,
+        error: rateLimitedMessage(rl.retryAfterSec),
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: rl.retryAfterSec,
         retryAfterSec: rl.retryAfterSec,
       });
     }
@@ -1105,7 +1115,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
       .get(identifier, identifier) as unknown as DbUserRow | undefined;
 
     if (!userRow || !userRow.password_hash || !userRow.password_salt) {
-      await recordRateFailure(rateKey);
+      await recordRateFailure(rateKey, LOGIN_PAIR_RULE);
       logAudit({
         eventType: 'LOGIN_FAILED',
         status: 'FAILURE',
@@ -1123,7 +1133,7 @@ export function createApiRouter(db: DatabaseSync, options: ApiRouterOptions = {}
     );
     if (passwordOk === null) return;
     if (!passwordOk) {
-      await recordRateFailure(rateKey);
+      await recordRateFailure(rateKey, LOGIN_PAIR_RULE);
       logAudit({
         actorUserId: userRow.id,
         actorRole: userRow.role,
