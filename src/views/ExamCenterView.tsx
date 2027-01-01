@@ -38,6 +38,7 @@ import {
   formatDateTimeTh,
   formatSeconds,
 } from '../lib/storageEngine';
+import { useExamReconnecting } from '../lib/useExamReconnecting';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -107,6 +108,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   const studentGrade = normalizeGradeLevel(db.profile.grade);
   const isP4 = studentGrade === 'P4';
   const dailyPolicy = getDailyPretestPolicy(studentGrade);
+  const examReconnecting = useExamReconnecting();
   const [mode, setMode] = useState<PrimaryCenterMode>(initialMode);
   const [gradeLevel, setGradeLevel] = useState<GradeLevel | 'all'>(() =>
     normalizeGradeLevel(db.profile.grade)
@@ -323,7 +325,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
       {examLaunching && (
         <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm font-semibold text-[#0F4C81]">
           <Loader2 className="h-4 w-4 animate-spin" />
-          กำลังสร้างชุดข้อสอบ… กรุณารอสักครู่
+          {examReconnecting ? 'กำลังเชื่อมต่อใหม่… เซิร์ฟเวอร์กำลังสลับเวอร์ชัน กรุณารอสักครู่' : 'กำลังสร้างชุดข้อสอบ… กรุณารอสักครู่'}
         </div>
       )}
       <div className="flex flex-wrap items-end justify-between gap-4">

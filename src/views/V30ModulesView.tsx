@@ -42,6 +42,7 @@ import {
   generateAdaptivePracticeSet,
   getLocalDateKey,
 } from '../lib/adaptiveEngine';
+import { useExamReconnecting } from '../lib/useExamReconnecting';
 import {
   PlannerTopicCategory,
   StudyPlanAdjustmentPreview,
@@ -88,6 +89,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   );
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [dailyLaunching, setDailyLaunching] = useState(false);
+  const examReconnecting = useExamReconnecting();
   const startDaily = async (count: number) => {
     if (dailyLaunching) return;
     setDailyLaunching(true);
@@ -188,7 +190,9 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
                 <Play className="h-4 w-4" />
               )}
               {dailyLaunching
-                ? 'กำลังสร้างชุด…'
+                ? examReconnecting
+                  ? 'กำลังเชื่อมต่อใหม่…'
+                  : 'กำลังสร้างชุด…'
                 : `ทำชุดมาตรฐานปลดล็อก (${requiredTotalQuestions} ข้อ)`}
             </button>
           )}
@@ -204,7 +208,9 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
               <Play className="h-4 w-4" />
             )}
             {dailyLaunching
-              ? 'กำลังสร้างชุด…'
+              ? examReconnecting
+                ? 'กำลังเชื่อมต่อใหม่…'
+                : 'กำลังสร้างชุด…'
               : govPassedToday
                 ? `ทำ Daily Pretest รอบเสริม (${selectedCount} ข้อ)`
                 : `เริ่ม Daily Pretest วันนี้ (${selectedCount} ข้อ)`}

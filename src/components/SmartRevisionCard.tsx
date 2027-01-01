@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useExamReconnecting } from '../lib/useExamReconnecting';
 import { AlertTriangle, Clock, Loader2, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { AppDatabase } from '../types/exam';
 import { buildSmartRevisionPlan } from '../lib/smartRevisionEngine';
@@ -19,6 +20,7 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
   const [launching, setLaunching] = useState<10 | 5 | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const lastCountRef = useRef<10 | 5>(10);
+  const examReconnecting = useExamReconnecting();
 
   if (!onStartTargetedDrill || plan10.questionIds.length === 0) {
     return null;
@@ -128,7 +130,7 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
             className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
           >
             {launching === 10 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-            {launching === 10 ? 'กำลังสร้างชุด…' : `เริ่มทบทวนอัตโนมัติ ${plan10.questionIds.length} ข้อ`}
+            {launching === 10 ? (examReconnecting ? 'กำลังเชื่อมต่อใหม่…' : 'กำลังสร้างชุด…') : `เริ่มทบทวนอัตโนมัติ ${plan10.questionIds.length} ข้อ`}
           </button>
           {plan5.questionIds.length >= 5 && plan10.questionIds.length > 5 && (
             <button
@@ -138,7 +140,7 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
             >
               {launching === 5 ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5 text-slate-500" />}
-              {launching === 5 ? 'กำลังสร้างชุด…' : 'แบบสั้น 5 ข้อ'}
+              {launching === 5 ? (examReconnecting ? 'กำลังเชื่อมต่อใหม่…' : 'กำลังสร้างชุด…') : 'แบบสั้น 5 ข้อ'}
             </button>
           )}
         </div>

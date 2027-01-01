@@ -27,9 +27,11 @@ import {
 import { getSessionToken } from './sessionToken';
 import { getStoredPretestPassToken } from './pretestPassToken';
 import {
-  examAutoRetryWaitSec,
   examCreateRateLimitMessage,
+  examCreateTransientMessage,
+  isExamCreateTransientStatus,
   parseExamRetryAfterSeconds,
+  runExamCreateWithRetry,
 } from './examLaunchRetry';
 
 export interface QuestionMetadataIndexItem {
@@ -213,18 +215,24 @@ async function apiJson<T>(
     // A proxy/host 429 may have no JSON body; never show a bare
     // "Server request failed (429)" — surface the real wait instead.
     const retryAfterSeconds =
-      res.status === 429
+      res.status === 429 || isExamCreateTransientStatus(res.status)
         ? parseExamRetryAfterSeconds(
             data && typeof data === 'object' ? (data as Record<string, unknown>) : null,
             res.headers.get('Retry-After')
           )
         : null;
+    // A proxy/host error may have no JSON body; never show bare English
+    // like "Server request failed (502)" to a child.
     const errMsg =
-      typeof data?.error === 'string'
+      typeof data?.error === 'string' && /[\u0E00-\u0E7F]/.test(data.error)
         ? data.error
         : res.status === 429
           ? examCreateRateLimitMessage(retryAfterSeconds)
-          : `Server request failed (${res.status})`;
+          : isExamCreateTransientStatus(res.status)
+            ? examCreateTransientMessage(res.status)
+            : typeof data?.error === 'string'
+              ? data.error
+              : 'เซิร์ฟเวอร์ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง';
     const err = new Error(errMsg) as Error & {
       status?: number;
       code?: string;
@@ -459,29 +467,34 @@ export async function createSecureExamSession(payload: {
   subjectWeights?: Partial<Record<SubjectKey, number>>;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
   // One request id per launch: the server returns the already-created
-  // set for a repeated id, so the single 429 retry below can never
-  // mint a duplicate set in any mode (Daily/mock/Gifted/EP included).
+  // set for a repeated id, so bounded 429/502/503/504 retries below can
+  // never mint a duplicate set in any mode (Daily/mock/Gifted/EP/Weak
+  // Point included). Answer/reward submissions do not retry here.
   const clientRequestId =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   const body = { ...payload, clientRequestId };
+  const dispatchReconnecting = (reconnecting: boolean) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('smart-m1:exam-reconnecting', { detail: { reconnecting } })
+      );
+    }
+  };
   try {
-    return await apiJson('/api/exam/sessions', {
-      method: 'POST',
-      body,
-      timeoutMs: 45000,
-    });
-  } catch (err) {
-    const typed = err as Error & { status?: number; retryAfterSeconds?: number | null };
-    const waitSec = examAutoRetryWaitSec(payload.mode, typed?.status, typed?.retryAfterSeconds, 0);
-    if (waitSec === null) throw err;
-    await new Promise((resolve) => globalThis.setTimeout(resolve, waitSec * 1000));
-    return apiJson('/api/exam/sessions', {
-      method: 'POST',
-      body,
-      timeoutMs: 45000,
-    });
+    return await runExamCreateWithRetry(
+      payload.mode,
+      () =>
+        apiJson('/api/exam/sessions', {
+          method: 'POST',
+          body,
+          timeoutMs: 45000,
+        }),
+      { onRetry: () => dispatchReconnecting(true) }
+    );
+  } finally {
+    dispatchReconnecting(false);
   }
 }
 

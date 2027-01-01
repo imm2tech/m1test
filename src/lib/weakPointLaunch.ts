@@ -17,7 +17,7 @@ export function describeWeakPointLaunchError(err: unknown): WeakPointLaunchError
     return { messageTh: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง', retryable: false, sessionExpired: true };
   }
   if (status === 429) {
-    const wait = Number(e?.data?.retryAfterSec ?? e?.data?.retry_after_sec ?? 0);
+    const wait = Number((e as { retryAfterSeconds?: number })?.retryAfterSeconds ?? e?.data?.retryAfterSeconds ?? e?.data?.retryAfterSec ?? e?.data?.retry_after_sec ?? 0);
     return {
       messageTh: wait > 0
         ? `กดถี่เกินไป กรุณารอ ${Math.ceil(wait)} วินาทีแล้วลองใหม่`
@@ -28,6 +28,9 @@ export function describeWeakPointLaunchError(err: unknown): WeakPointLaunchError
   }
   if (status === 504 || code === 'REQUEST_TIMEOUT') {
     return { messageTh: 'เซิร์ฟเวอร์ใช้เวลานานกว่าปกติ ชุดยังไม่เริ่ม กรุณากดลองใหม่', retryable: true, sessionExpired: false };
+  }
+  if (status === 502 || status === 503) {
+    return { messageTh: 'เซิร์ฟเวอร์กำลังสลับเวอร์ชันหรือขัดข้องชั่วคราว ชุดยังไม่เริ่ม กรุณากดลองใหม่', retryable: true, sessionExpired: false };
   }
   if (status !== undefined && status >= 500) {
     return { messageTh: 'เซิร์ฟเวอร์ขัดข้องชั่วคราว ชุดยังไม่เริ่ม กรุณากดลองใหม่', retryable: true, sessionExpired: false };

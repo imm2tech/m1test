@@ -72,6 +72,7 @@ import {
   countIntegrityEvidenceItems,
 } from '../components/IntegrityEvidencePanel';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
+import { useExamReconnecting } from '../lib/useExamReconnecting';
 import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosisPanel';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
@@ -84,6 +85,7 @@ interface WeakPointViewProps {
 }
 
 export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargetedDrill }) => {
+  const examReconnecting = useExamReconnecting();
   const analytics = useMemo(() => computePerformanceAnalytics(db), [db]);
   const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
 
@@ -170,7 +172,7 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
             <Play className="h-4 w-4" />
           )}
           {launchingKey === 'main'
-            ? 'กำลังสร้างชุด…'
+            ? (examReconnecting ? 'กำลังเชื่อมต่อใหม่…' : 'กำลังสร้างชุด…')
             : weakQuestionIds.length > 0
               ? `เริ่มฝึกเฉพาะจุดอ่อน (${Math.min(15, weakQuestionIds.length)} ข้อ)`
               : 'เริ่มทำชุดประเมินหาจุดอ่อน (10 ข้อ)'}
@@ -272,7 +274,7 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : null}
                         {launchingKey === `topic-${t.subject}-${t.topic}`
-                          ? 'กำลังสร้างชุด…'
+                          ? (examReconnecting ? 'กำลังเชื่อมต่อใหม่…' : 'กำลังสร้างชุด…')
                           : `ฝึก (${t.questionIds.length})`}
                       </button>
                       {unseenIds.length > 0 && t.attempted > 0 && (
@@ -292,7 +294,7 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : null}
                           {launchingKey === `unseen-${t.subject}-${t.topic}`
-                            ? 'กำลังสร้างชุด…'
+                            ? (examReconnecting ? 'กำลังเชื่อมต่อใหม่…' : 'กำลังสร้างชุด…')
                             : `ข้อใหม่ (${Math.min(8, unseenIds.length)})`}
                         </button>
                       )}
