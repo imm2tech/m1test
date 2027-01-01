@@ -34,6 +34,9 @@ export interface TursoAuthUser {
   gradeLevel?: 'P4' | 'P5' | 'P6';
   gradeAcademicYear?: number;
   gradeLocked?: boolean;
+  /** Hidden from admin student panels/counters. Explicit admin toggle wins;
+   *  unset defaults hide ADMIN/SUPER_ADMIN and test accounts. */
+  adminHidden: boolean;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
@@ -79,6 +82,24 @@ export function sanitizeUsername(raw: string, fallbackUid: string): string {
   return cleaned || `user_${fallbackUid.slice(0, 8).toLowerCase()}`;
 }
 
+const DEFAULT_HIDDEN_USERNAMES = new Set(['mungstd', 'test']);
+export function defaultAdminHidden(username: string, displayName: string, role: string): boolean {
+  if (role === 'ADMIN' || role === 'SUPER_ADMIN') return true;
+  const u = username.trim().toLowerCase();
+  if (DEFAULT_HIDDEN_USERNAMES.has(u)) return true;
+  return /(^|[^a-z])test([^a-z]|$)/.test(u) || displayName.includes('ทดสอบ');
+}
+export function resolveAdminHidden(row: Row): boolean {
+  if (row.admin_hidden !== null && row.admin_hidden !== undefined) {
+    return Number(row.admin_hidden) === 1;
+  }
+  return defaultAdminHidden(
+    String(row.username || ''),
+    String(row.display_name || ''),
+    String(row.role || 'STUDENT')
+  );
+}
+
 export function rowToUser(row: Row): TursoAuthUser {
   const rawGrade = typeof row.grade_level === 'string' ? row.grade_level : null;
   // Grade is admin-set, then auto-promotes every May 1 (see gradePolicy).
@@ -113,6 +134,7 @@ export function rowToUser(row: Row): TursoAuthUser {
       : {}),
     ...(effective ? { gradeAcademicYear: effective.storedAcademicYear } : {}),
     gradeLocked: Number(row.grade_locked ?? 1) === 1,
+    adminHidden: resolveAdminHidden(row),
     createdAt: String(row.created_at || nowIso()),
     updatedAt: String(row.updated_at || nowIso()),
     lastLoginAt: typeof row.last_login_at === 'string' ? row.last_login_at : null,

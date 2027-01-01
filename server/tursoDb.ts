@@ -323,6 +323,8 @@ export function ensureTursoSchema(db: Client = getTursoClient()): Promise<void> 
         [
           'ALTER TABLE users ADD COLUMN password_hash TEXT',
           'ALTER TABLE users ADD COLUMN password_salt TEXT',
+          // NULL = never toggled (role/test defaults apply); 0/1 = admin choice.
+          'ALTER TABLE users ADD COLUMN admin_hidden INTEGER',
           'ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT',
           'ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT',
           "ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL'",

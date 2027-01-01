@@ -855,6 +855,8 @@ export interface AdminTodayDashboard {
     onlineNow: number;
   };
   students: TodayStudentRow[];
+  hiddenStudents?: TodayStudentRow[];
+  hiddenCount?: number;
 }
 export async function adminFetchTodayDashboard(): Promise<AdminTodayDashboard> {
   return activityFetch<AdminTodayDashboard>('/api/admin/today-dashboard', { method: 'GET' });

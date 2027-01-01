@@ -175,7 +175,16 @@ export async function resolveSessionUser(
       args: [nowIso(), ua, ip, payload.sid],
     }).catch(() => undefined);
   }
-  return getTursoUser(payload.uid, db);
+  const sessionUser = await getTursoUser(payload.uid, db);
+  if (
+    sessionUser &&
+    sessionUser.adminHidden &&
+    sessionUser.role !== 'ADMIN' &&
+    sessionUser.role !== 'SUPER_ADMIN'
+  ) {
+    return null;
+  }
+  return sessionUser;
 }
 
 export async function revokeSession(
@@ -275,6 +284,9 @@ export async function loginWithPassword(
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
   }
   const user = rowToUser(row);
+  if (user.adminHidden && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
+    throw new Error('บัญชีนี้ถูกซ่อนและปิดการเข้าใช้งานโดยผู้ดูแลระบบ ข้อมูลเดิมยังอยู่ครบ กรุณาติดต่อผู้ดูแลระบบ');
+  }
   if (user.status === 'SUSPENDED') throw new Error('บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
   if (user.status !== 'ACTIVE') {
     throw new Error('บัญชีนี้อยู่ระหว่างรอผู้ดูแลระบบอนุมัติ');

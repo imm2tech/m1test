@@ -34,6 +34,7 @@ import {
 } from '../lib/adminCommandClient';
 import {
   adminSendUserPasswordReset,
+  adminSetUserAdminHidden,
   adminSetUserGrade,
   adminSetUserStatus,
   adminUpdateUserDisplayName,
@@ -103,6 +104,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
   const [search, setSearch] = useState('');
   const [studentFilter, setStudentFilter] = useState<StudentFilterMode>('all');
   const [gradeFilter, setGradeFilter] = useState<GradeFilterMode>('ALL');
+  const [showHidden, setShowHidden] = useState(false);
 
   // Grant Coins modal state
   const [rewardModalOpen, setRewardModalOpen] = useState(false);
@@ -174,7 +176,8 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
   const filteredStudents = useMemo(() => {
     if (!data) return [];
     const kw = search.trim().toLowerCase();
-    return data.students.filter((s) => {
+    const source = showHidden ? [...data.students, ...(data.hiddenStudents ?? [])] : data.students;
+    return source.filter((s) => {
       if (gradeFilter !== 'ALL' && s.gradeLevel !== gradeFilter) return false;
       if (studentFilter === 'pending' && s.status !== 'PENDING_APPROVAL') return false;
       if (studentFilter === 'online' && !s.isOnline) return false;
@@ -188,7 +191,7 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
         s.email.toLowerCase().includes(kw)
       );
     });
-  }, [data, search, studentFilter, gradeFilter]);
+  }, [data, search, studentFilter, gradeFilter, showHidden]);
 
   const openSingleRewardModal = (student: AdminCohortStudentRow) => {
     setRewardTargetMode('single');
@@ -248,6 +251,26 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
       setError(err instanceof Error ? err.message : 'มอบเหรียญรางวัลไม่สำเร็จ');
     } finally {
       setRewardSubmitting(false);
+    }
+  };
+
+  const handleToggleAdminHidden = async (stu: AdminCohortStudentRow) => {
+    const nextHidden = !stu.adminHidden;
+    setBusyAction(`hidden_${stu.id}`);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await adminSetUserAdminHidden(stu.id, nextHidden);
+      setStatusMsg(
+        nextHidden
+          ? `ซ่อนบัญชี @${stu.username} จากแผงนักเรียนและปิดการเข้าใช้แล้ว ข้อมูลเดิมอยู่ครบ`
+          : `แสดงบัญชี @${stu.username} ในแผงนักเรียนและเปิดเข้าใช้ตามเดิมแล้ว`
+      );
+      await Promise.all([loadOverview(), Promise.resolve(onUsersChanged?.())]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เปลี่ยนซ่อน/แสดงบัญชีไม่สำเร็จ');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -753,6 +776,15 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                   className="min-h-[36px] w-48 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs outline-none focus:border-[#0F4C81] focus:bg-white"
                 />
               </div>
+              <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={showHidden}
+                  onChange={(e) => setShowHidden(e.target.checked)}
+                  className="h-4 w-4 accent-slate-700"
+                />
+                แสดงที่ซ่อน ({data.hiddenStudents?.length ?? 0})
+              </label>
               <select
                 value={gradeFilter}
                 onChange={(e) => setGradeFilter(e.target.value as GradeFilterMode)}
@@ -819,6 +851,11 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                       <td className="px-3 py-3">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span className="font-semibold text-slate-900">{stu.displayName}</span>
+                          {stu.adminHidden && (
+                            <span className="rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+                              ซ่อน · ปิดเข้าใช้
+                            </span>
+                          )}
                           <span className="font-mono text-[11px] font-semibold text-[#0F4C81]">
                             {gradeLabelTh(stu.gradeLevel)}
                           </span>
@@ -959,6 +996,14 @@ export const AdminExecutiveOverviewPanel: React.FC<AdminExecutiveOverviewPanelPr
                               อนุมัติ
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={busyAction === `hidden_${stu.id}`}
+                            onClick={() => void handleToggleAdminHidden(stu)}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {stu.adminHidden ? 'แสดงบัญชี' : 'ซ่อนบัญชี'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => openManageStudentModal(stu)}

@@ -105,6 +105,7 @@ export interface AdminCohortStudentRow {
   lockScope: UserLockScope;
   lockReason: string;
   speedAlerts7d: number;
+  adminHidden?: boolean;
   riskFlags: AdminStudentRiskFlag[];
 }
 
@@ -128,6 +129,8 @@ export interface AdminCommandOverviewResponse {
   kpis: AdminCommandKpis;
   subjectSummary: AdminSubjectCohortRow[];
   students: AdminCohortStudentRow[];
+  hiddenStudents?: AdminCohortStudentRow[];
+  hiddenCount?: number;
   pendingUsers?: AuthUser[];
   activeSessions: AdminActiveSessionRow[];
 }
@@ -305,7 +308,7 @@ export async function adminFetchCommandOverview(
       sessionByUser.set(sess.userId, cur);
     }
     const onlineWindowMs = Date.now() - 5 * 60 * 1000;
-    const students = users
+    const allStudentRows = users
       .filter((u) => u.role === 'STUDENT')
       .map((u) => {
         const srv = serverStudentById.get(u.id);
@@ -365,10 +368,16 @@ export async function adminFetchCommandOverview(
           lockScope: srv?.lockScope || (u.status === 'SUSPENDED' ? ('FULL_APP' as const) : ('NONE' as const)),
           lockReason: srv?.lockReason || '',
           speedAlerts7d: srv?.speedAlerts7d ?? 0,
+          adminHidden: Boolean(u.adminHidden),
           riskFlags,
         };
       });
-    const activeLast24h = users.filter((u) => {
+    const students = allStudentRows.filter((st) => !st.adminHidden);
+    const hiddenStudents = allStudentRows.filter((st) => st.adminHidden);
+    const visibleUsers = users.filter((u) => !u.adminHidden);
+    const visibleUserIds = new Set(visibleUsers.map((u) => u.id));
+    const visibleSessions = realSessions.filter((sess) => visibleUserIds.has(sess.userId));
+    const activeLast24h = visibleUsers.filter((u) => {
       const act = activityById.get(u.id) as { lastSeenAt?: string | null } | undefined;
       return parseTimeMs(act?.lastSeenAt || u.lastLoginAt) >= dayAgoMs;
     }).length;
@@ -376,13 +385,13 @@ export async function adminFetchCommandOverview(
       generatedAt: serverOverview?.generatedAt ?? new Date().toISOString(),
       dataSource: 'server_only',
       kpis: {
-        totalUsers: users.length,
+        totalUsers: visibleUsers.length,
         totalStudents: students.length,
-        totalParents: users.filter((u) => u.role === 'PARENT').length,
+        totalParents: visibleUsers.filter((u) => u.role === 'PARENT').length,
         activeLast24h: Math.max(activeLast24h, serverOverview?.kpis.activeLast24h ?? 0),
         onlineNow: students.filter((st) => st.isOnline).length,
-        activeSessionsCount: realSessions.length,
-        pendingApprovalsCount: users.filter((u) => u.status === 'PENDING_APPROVAL').length,
+        activeSessionsCount: visibleSessions.length,
+        pendingApprovalsCount: visibleUsers.filter((u) => u.status === 'PENDING_APPROVAL').length,
         avgExamAccuracyPct: serverOverview?.kpis.avgExamAccuracyPct ?? null,
         totalCompletedExams: serverOverview?.kpis.totalCompletedExams ?? 0,
         mathFoundationMandatory: serverOverview?.kpis.mathFoundationMandatory ?? false,
@@ -395,8 +404,10 @@ export async function adminFetchCommandOverview(
       },
       subjectSummary: serverOverview?.subjectSummary ?? [],
       students,
-      pendingUsers: users.filter((u) => u.status === 'PENDING_APPROVAL'),
-      activeSessions: realSessions,
+      hiddenStudents,
+      hiddenCount: users.filter((u) => u.adminHidden).length,
+      pendingUsers: visibleUsers.filter((u) => u.status === 'PENDING_APPROVAL'),
+      activeSessions: visibleSessions,
     };
   }
 

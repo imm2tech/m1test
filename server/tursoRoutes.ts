@@ -58,6 +58,7 @@ import {
   adminSetUserGrade,
   adminSetUserRole,
   adminSetUserPassword,
+  adminSetUserAdminHidden,
   adminSetUserStatus,
   adminUpdateDisplayName,
   approveSharedQuestion,
@@ -735,6 +736,10 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
 
   router.post('/admin/users/:uid/status', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
     res.json(await adminSetUserStatus(req.tursoUser!, req.params.uid, req.body?.status));
+  }));
+
+  router.post('/admin/users/:uid/admin-hidden', requireFirebase, requireAdmin, requirePermission('canManageUsers'), handle(async (req, res) => {
+    res.json(await adminSetUserAdminHidden(req.tursoUser!, req.params.uid, req.body?.hidden));
   }));
 
   router.post('/admin/users/:uid/role', requireFirebase, requireAdmin, handle(async (req, res) => {

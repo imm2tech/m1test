@@ -114,6 +114,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
     status: string;
     auth_provider: string;
     grade_level: string | null;
+    admin_hidden: boolean;
     created_at: string;
     last_login_at: string | null;
   };
@@ -133,6 +134,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       status: u.status,
       auth_provider: u.authProvider,
       grade_level: u.gradeLevel ?? null,
+      admin_hidden: u.adminHidden,
       created_at: u.createdAt,
       last_login_at: u.lastLoginAt,
     }));
@@ -142,7 +144,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   if (allUsers.length === 0) {
     allUsers = db
       .prepare(
-        `SELECT id, username, email, display_name, role, status, auth_provider, NULL AS grade_level, created_at, last_login_at
+        `SELECT id, username, email, display_name, role, status, auth_provider, NULL AS grade_level, 0 AS admin_hidden, created_at, last_login_at
          FROM users ORDER BY created_at DESC`
       )
       .all() as CohortUserRow[];
@@ -309,6 +311,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   let sumExamAccuracies = 0;
 
   for (const u of allUsers) {
+    if (u.admin_hidden) continue;
     if (u.status === 'PENDING_APPROVAL') pendingApprovalsCount++;
     if (u.role === 'PARENT') totalParents++;
     const pres = presenceMap.get(u.id);
@@ -324,13 +327,13 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
 
   for (const u of allUsers) {
     if (u.role !== 'STUDENT') continue;
-    totalStudents++;
+    if (!u.admin_hidden) totalStudents++;
 
     const pres = presenceMap.get(u.id);
     const wallet = walletMap.get(u.id);
     const control = getUserControlFromDb(db, u.id);
     const isLocked = Boolean(control.lockScope !== 'NONE' || u.status === 'SUSPENDED');
-    if (isLocked) lockedAccountsCount++;
+    if (isLocked && !u.admin_hidden) lockedAccountsCount++;
 
     const mfProgress = mathFoundMap.get(u.id) ?? normalizeMathFoundationProgress(u.id, null);
     const mfGate = evaluateMathFoundationGate({
@@ -339,7 +342,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       mandatoryEnabled: globalControl.mathFoundationMandatory,
       mandatoryMessageTh: globalControl.mathFoundationMessageTh,
     });
-    if (mfGate.isPassed) mathFoundationPassedCount++;
+    if (mfGate.isPassed && !u.admin_hidden) mathFoundationPassedCount++;
 
     // Per-student exam & subject accuracy calculation
     const stateHistory = stateHistoryMap.get(u.id) ?? [];
@@ -374,9 +377,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
               const cor = typeof sb.correct === 'number' ? sb.correct : 0;
               userSubj[sk].correct += cor;
               userSubj[sk].total += sb.total;
-              cohortSubjTotals[sk].correct += cor;
-              cohortSubjTotals[sk].total += sb.total;
-              cohortSubjTotals[sk].attempts += sb.total;
+              if (!u.admin_hidden) { cohortSubjTotals[sk].correct += cor; cohortSubjTotals[sk].total += sb.total; cohortSubjTotals[sk].attempts += sb.total; }
             }
           }
         } else if (Array.isArray(h.attempts) && h.attempts.length > 0) {
@@ -384,13 +385,15 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
             const sk = att.subject as SubjectKey;
             if (sk && userSubj[sk]) {
               userSubj[sk].total += 1;
-              cohortSubjTotals[sk].total += 1;
-              cohortSubjTotals[sk].attempts += 1;
+              if (!u.admin_hidden) {
+                cohortSubjTotals[sk].total += 1;
+                cohortSubjTotals[sk].attempts += 1;
+              }
               if (att.isCorrect) {
                 userSubj[sk].correct += 1;
-                cohortSubjTotals[sk].correct += 1;
+                if (!u.admin_hidden) cohortSubjTotals[sk].correct += 1;
               }
-              if (att.topic) {
+              if (att.topic && !u.admin_hidden) {
                 const prev = cohortSubjTotals[sk].topicStats.get(att.topic) ?? { correct: 0, total: 0 };
                 prev.total += 1;
                 if (att.isCorrect) prev.correct += 1;
@@ -404,9 +407,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
           const cor = typeof h.score === 'number' ? h.score : Math.round((acc / 100) * tot);
           userSubj[sk].correct += cor;
           userSubj[sk].total += tot;
-          cohortSubjTotals[sk].correct += cor;
-          cohortSubjTotals[sk].total += tot;
-          cohortSubjTotals[sk].attempts += tot;
+          if (!u.admin_hidden) { cohortSubjTotals[sk].correct += cor; cohortSubjTotals[sk].total += tot; cohortSubjTotals[sk].attempts += tot; }
         }
       }
     } else if (secExams.length > 0) {
@@ -420,15 +421,15 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
           const cor = Math.max(0, Number(se.score || 0));
           userSubj[sk].correct += cor;
           userSubj[sk].total += tot;
-          cohortSubjTotals[sk].correct += cor;
-          cohortSubjTotals[sk].total += tot;
-          cohortSubjTotals[sk].attempts += tot;
+          if (!u.admin_hidden) { cohortSubjTotals[sk].correct += cor; cohortSubjTotals[sk].total += tot; cohortSubjTotals[sk].attempts += tot; }
         }
       }
     }
 
-    totalCompletedExams += examCount;
-    sumExamAccuracies += examAccSum;
+    if (!u.admin_hidden) {
+      totalCompletedExams += examCount;
+      sumExamAccuracies += examAccSum;
+    }
 
     const avgAccuracyPct = examCount > 0 ? Math.round((examAccSum / examCount) * 10) / 10 : null;
     const subjectAccuracies: Record<SubjectKey, number | null> = {
@@ -442,7 +443,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       if (userSubj[sk].total > 0) {
         const pct = Math.round((userSubj[sk].correct / userSubj[sk].total) * 1000) / 10;
         subjectAccuracies[sk] = pct;
-        if (pct < 60) {
+        if (pct < 60 && !u.admin_hidden) {
           studentsBelow60BySubject[sk] += 1;
         }
       }
@@ -520,6 +521,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       linkedParentCount: linkedParentMap.get(u.id) ?? 0,
       isLocked,
       speedAlerts7d: speedAlerts,
+      adminHidden: u.admin_hidden,
       riskFlags,
     });
   }
@@ -557,7 +559,8 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
     };
   });
 
-  const activeSessions = activeSessionRows.slice(0, 50).map((s) => ({
+  const hiddenUserIds = new Set(allUsers.filter((u) => u.admin_hidden).map((u) => u.id));
+  const activeSessions = activeSessionRows.filter((s) => !hiddenUserIds.has(s.user_id)).slice(0, 50).map((s) => ({
     id: s.id,
     userId: s.user_id,
     username: s.username,
@@ -574,12 +577,12 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   return {
     generatedAt: nowIso,
     kpis: {
-      totalUsers: allUsers.length,
+      totalUsers: allUsers.filter((u) => !u.admin_hidden).length,
       totalStudents,
       totalParents,
       activeLast24h,
       onlineNow,
-      activeSessionsCount: activeSessionRows.length,
+      activeSessionsCount: activeSessionRows.filter((s) => !hiddenUserIds.has(s.user_id)).length,
       pendingApprovalsCount,
       avgExamAccuracyPct:
         totalCompletedExams > 0
@@ -595,9 +598,11 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       speedAlerts7d: totalSpeedAlerts7d,
     },
     subjectSummary,
-    students: studentSummaries,
+    students: studentSummaries.filter((s) => !s.adminHidden),
+    hiddenStudents: studentSummaries.filter((s) => s.adminHidden),
+    hiddenCount: allUsers.filter((u) => u.admin_hidden).length,
     pendingUsers: allUsers
-      .filter((u) => u.status === 'PENDING_APPROVAL')
+      .filter((u) => u.status === 'PENDING_APPROVAL' && !u.admin_hidden)
       .map((u) => ({
         id: u.id,
         username: u.username,
@@ -614,7 +619,7 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
         updatedAt: u.created_at,
         lastLoginAt: u.last_login_at,
       })),
-    activeSessions,
+    activeSessions: activeSessions.filter((s) => !hiddenUserIds.has(s.userId)),
   };
 }
 

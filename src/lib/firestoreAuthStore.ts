@@ -455,6 +455,15 @@ export async function adminSetUserStatusFirestore(
     { method: 'POST', body: JSON.stringify({ status }) }
   );
 }
+export async function adminSetUserAdminHiddenFirestore(
+  userId: string,
+  hidden: boolean
+): Promise<{ ok: boolean; user?: AuthUser }> {
+  return apiFetch<{ ok: boolean; user?: AuthUser }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/admin-hidden`,
+    { method: 'POST', body: JSON.stringify({ hidden }) }
+  );
+}
 export async function adminSetUserRoleFirestore(
   userId: string,
   role: UserRole

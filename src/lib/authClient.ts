@@ -24,6 +24,7 @@ import {
   adminSendUserPasswordResetFirestore,
   adminSetParentLinkStatusFirestore,
   adminSetUserRoleFirestore,
+  adminSetUserAdminHiddenFirestore,
   adminSetUserStatusFirestore,
   adminSetUsernameFirestore,
   adminSetUserEmailFirestore,
@@ -183,6 +184,8 @@ export const rejectAdminQuestion = (questionId: string) =>
 export const adminListUsers = (): Promise<{ users: AuthUser[] }> => adminListUsersFirestore();
 export const adminSetUserStatus = (userId: string, status: AccountStatus) =>
   adminSetUserStatusFirestore(userId, status);
+export const adminSetUserAdminHidden = (userId: string, hidden: boolean) =>
+  adminSetUserAdminHiddenFirestore(userId, hidden);
 export const adminSetUserRole = (userId: string, role: UserRole) =>
   adminSetUserRoleFirestore(userId, role);
 export const adminUpdateUserDisplayName = (userId: string, displayName: string) =>

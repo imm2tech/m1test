@@ -94,6 +94,8 @@ export interface AdminTodayDashboard {
     onlineNow: number;
   };
   students: TodayStudentRow[];
+  hiddenStudents: TodayStudentRow[];
+  hiddenCount: number;
 }
 
 function tableExists(db: DatabaseSync, name: string): boolean {
@@ -148,6 +150,7 @@ export interface TodayStudentSource {
   id: string;
   username: string;
   display_name: string;
+  adminHidden?: boolean;
 }
 
 export interface TodayDashboardSource {
@@ -183,6 +186,8 @@ export function buildAdminTodayDashboard(
          ORDER BY display_name ASC`
       )
       .all() as TodayStudentSource[]);
+
+  const hiddenUidSet = new Set(students.filter((s) => s.adminHidden).map((s) => s.id));
 
   // Daily Pretest rows for today (bangkok_date is authoritative).
   const dailyRows = tableExists(db, 'daily_pretest_passes')
@@ -481,22 +486,26 @@ export function buildAdminTodayDashboard(
     };
   });
 
+  const visibleRows = visibleRows.filter((r) => !hiddenUidSet.has(r.uid));
+  const hiddenRows = visibleRows.filter((r) => hiddenUidSet.has(r.uid));
   return {
     dateKey,
     generatedAt: now.toISOString(),
     summary: {
-      studentsTotal: rows.length,
-      dailyPassed: rows.filter((r) => r.daily.state === 'passed').length,
-      dailyNotPassed: rows.filter((r) => r.daily.state !== 'passed').length,
-      foundationCompleteToday: rows.filter(
+      studentsTotal: visibleRows.length,
+      dailyPassed: visibleRows.filter((r) => r.daily.state === 'passed').length,
+      dailyNotPassed: visibleRows.filter((r) => r.daily.state !== 'passed').length,
+      foundationCompleteToday: visibleRows.filter(
         (r) => r.foundationTodayMax > 0 && r.foundationTodayTotal >= r.foundationTodayMax
       ).length,
-      foundationCompletePermanent: rows.filter(
+      foundationCompletePermanent: visibleRows.filter(
         (r) => r.foundationTodayMax > 0 && r.foundationPermanentTotal >= r.foundationTodayMax
       ).length,
-      onlineNow: rows.filter((r) => r.presence.state !== 'OFFLINE').length,
+      onlineNow: visibleRows.filter((r) => r.presence.state !== 'OFFLINE').length,
     },
-    students: rows,
+    students: visibleRows,
+    hiddenStudents: hiddenRows,
+    hiddenCount: hiddenRows.length,
   };
 }
 
@@ -527,6 +536,7 @@ export async function buildAdminTodayDashboardLive(
           id: u.id,
           username: u.username,
           display_name: u.displayName || u.username,
+          adminHidden: u.adminHidden,
         }))
         .sort((a, b) => a.display_name.localeCompare(b.display_name, 'th'));
     }

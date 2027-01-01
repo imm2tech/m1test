@@ -24,6 +24,7 @@ export interface AuthUser {
   gradeLevel?: 'P4' | 'P5' | 'P6';
   gradeAcademicYear?: number;
   gradeLocked?: boolean;
+  adminHidden?: boolean;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;

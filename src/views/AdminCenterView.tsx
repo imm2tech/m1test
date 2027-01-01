@@ -79,6 +79,7 @@ import {
   adminListParentLinks,
   adminListUsers,
   adminSetParentLinkStatus,
+  adminSetUserAdminHidden,
   adminSetUserGrade,
   adminSetUserRole,
   adminSetUserStatus,
@@ -221,6 +222,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [parentLinks, setParentLinks] = useState<AdminParentLinkRecord[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+  const [showHiddenUsers, setShowHiddenUsers] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [integrityEvents, setIntegrityEvents] = useState<AdminIntegrityEvent[]>([]);
   const [auditStatusFilter, setAuditStatusFilter] = useState<'ALL' | 'BLOCKED' | 'FAILURE' | 'SUCCESS'>('ALL');
@@ -304,19 +306,25 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     void refreshAdminServerData();
   }, [refreshAdminServerData]);
 
-  const pendingApprovalUsers = React.useMemo(
-    () => managedUsers.filter((u) => u.status === 'PENDING_APPROVAL'),
+  const visibleManagedUsers = React.useMemo(
+    () => managedUsers.filter((u) => !u.adminHidden),
     [managedUsers]
+  );
+  const hiddenManagedUsersCount = managedUsers.length - visibleManagedUsers.length;
+
+  const pendingApprovalUsers = React.useMemo(
+    () => visibleManagedUsers.filter((u) => u.status === 'PENDING_APPROVAL'),
+    [visibleManagedUsers]
   );
 
   const parentUsersList = React.useMemo(
-    () => managedUsers.filter((u) => u.role === 'PARENT'),
-    [managedUsers]
+    () => visibleManagedUsers.filter((u) => u.role === 'PARENT'),
+    [visibleManagedUsers]
   );
 
   const studentUsersList = React.useMemo(
-    () => managedUsers.filter((u) => u.role === 'STUDENT'),
-    [managedUsers]
+    () => visibleManagedUsers.filter((u) => u.role === 'STUDENT'),
+    [visibleManagedUsers]
   );
 
   const handleBatchApproveAllPending = async () => {
@@ -381,6 +389,31 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       void refreshAdminServerData();
     } catch (err) {
       setAdminErr(err instanceof Error ? err.message : 'เปลี่ยนสถานะบัญชีไม่สำเร็จ');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleToggleAdminHidden = async (target: AuthUser) => {
+    const nextHidden = !target.adminHidden;
+    setAdminBusy(true);
+    setAdminErr(null);
+    setAdminMsg(null);
+    try {
+      const res = await adminSetUserAdminHidden(target.id, nextHidden);
+      setManagedUsers((prev) =>
+        prev.map((u) => (u.id === target.id ? res.user ?? { ...u, adminHidden: nextHidden } : u))
+      );
+      setAdminMsg(
+        nextHidden
+          ? target.role === 'ADMIN' || target.role === 'SUPER_ADMIN'
+            ? `ซ่อนบัญชีแอดมิน @${target.username} จากแผงนักเรียนแล้ว ยังเข้า Admin Center ได้ตามเดิม`
+            : `ซ่อนบัญชี @${target.username} และปิดการเข้าใช้แล้ว ข้อมูลเดิมอยู่ครบ เปิดแสดงที่ซ่อนเพื่อปลดได้`
+          : `แสดงบัญชี @${target.username} ในแผงแอดมินแล้ว`
+      );
+      void refreshAdminServerData();
+    } catch (err) {
+      setAdminErr(err instanceof Error ? err.message : 'เปลี่ยนซ่อน/แสดงบัญชีไม่สำเร็จ');
     } finally {
       setAdminBusy(false);
     }
@@ -1591,6 +1624,15 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-9 text-xs outline-none focus:border-[#0F4C81] focus:bg-white"
                 />
               </div>
+              <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={showHiddenUsers}
+                  onChange={(e) => setShowHiddenUsers(e.target.checked)}
+                  className="h-4 w-4 accent-slate-700"
+                />
+                แสดงบัญชีที่ซ่อน ({hiddenManagedUsersCount})
+              </label>
               <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
                 {(['ALL', 'STUDENT', 'PARENT', 'ADMIN', 'SUPER_ADMIN'] as const).map((r) => (
                   <button
@@ -1624,6 +1666,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {managedUsers
                     .filter((u) => {
+                      if (!showHiddenUsers && u.adminHidden) return false;
                       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
                       const kw = userSearch.trim().toLowerCase();
                       if (!kw) return true;
@@ -1651,6 +1694,11 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                             >
                               <span className="block font-semibold text-slate-900 hover:text-[#0F4C81]">
                                 {u.displayName} {isSelf ? '(คุณ)' : ''}
+                                {u.adminHidden && (
+                                  <span className="ml-1.5 rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                    ซ่อน{isTargetPrivileged ? '' : ' · ปิดเข้าใช้'}
+                                  </span>
+                                )}
                               </span>
                               <span className="block font-mono text-[11px] text-slate-500">
                                 @{u.username} · {u.email}
@@ -1783,6 +1831,20 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                                   {u.id === authUser.id ? 'จัดการรหัสผ่าน' : 'รีเซ็ต/รหัสผ่าน'}
                                 </button>
                               )}
+
+                              <button
+                                type="button"
+                                disabled={adminBusy}
+                                onClick={() => void handleToggleAdminHidden(u)}
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                                title={
+                                  u.adminHidden
+                                    ? 'แสดงบัญชีนี้ในแผงแอดมินอีกครั้ง'
+                                    : 'ซ่อนจากแผงนักเรียน/ตัวนับ (แอดมินยังเข้า Admin Center ได้ บัญชีอื่นปิดเข้าใช้ ข้อมูลไม่ลบ)'
+                                }
+                              >
+                                {u.adminHidden ? 'แสดงบัญชี' : 'ซ่อนบัญชี'}
+                              </button>
 
                               {canSuspend && (
                                 <button

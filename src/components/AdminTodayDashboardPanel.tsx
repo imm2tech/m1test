@@ -37,7 +37,7 @@ const PRESENCE_BADGE: Record<TodayStudentRow['presence']['state'], { text: strin
   OFFLINE: { text: 'ออฟไลน์', cls: 'bg-slate-300' },
 };
 
-function StudentCard({ stu }: { stu: TodayStudentRow }) {
+function StudentCard({ stu, hidden = false }: { stu: TodayStudentRow; hidden?: boolean }) {
   const daily = DAILY_BADGE[stu.daily.state];
   const presence = PRESENCE_BADGE[stu.presence.state];
   const curfewText = stu.curfew.exempt
@@ -53,6 +53,11 @@ function StudentCard({ stu }: { stu: TodayStudentRow }) {
         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${presence.cls}`} />
         <span className="text-sm font-bold text-slate-900">{stu.displayName}</span>
         <span className="font-mono text-[11px] text-slate-500">@{stu.username}</span>
+        {hidden && (
+          <span className="rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+            ซ่อน · ปิดเข้าใช้
+          </span>
+        )}
         <span className="text-[11px] text-slate-500">
           {presence.text}
           {stu.presence.state !== 'OFFLINE' && stu.presence.currentLabel
@@ -150,6 +155,7 @@ export function AdminTodayDashboardPanel() {
   const [data, setData] = useState<AdminTodayDashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
   const failuresRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -190,11 +196,20 @@ export function AdminTodayDashboardPanel() {
         <h2 className="text-base font-bold text-slate-900">
           วันนี้ใครทำอะไรแล้วบ้าง{data ? ` (${data.dateKey})` : ''}
         </h2>
+        <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+          <input
+            type="checkbox"
+            checked={showHidden}
+            onChange={(e) => setShowHidden(e.target.checked)}
+            className="h-4 w-4 accent-slate-700"
+          />
+          แสดงบัญชีที่ซ่อน ({data?.hiddenStudents?.length ?? data?.hiddenCount ?? 0})
+        </label>
         <button
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          className="ml-auto inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           รีเฟรช
@@ -234,6 +249,8 @@ export function AdminTodayDashboardPanel() {
 
       <div className="mt-3 grid gap-2.5 lg:grid-cols-2">
         {data?.students.map((stu) => <StudentCard key={stu.uid} stu={stu} />)}
+        {showHidden &&
+          data?.hiddenStudents?.map((stu) => <StudentCard key={stu.uid} stu={stu} hidden />)}
         {data && data.students.length === 0 && (
           <p className="text-xs text-slate-500">ยังไม่มีบัญชีนักเรียน</p>
         )}

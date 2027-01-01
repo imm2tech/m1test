@@ -177,6 +177,37 @@ export async function adminSetUserStatus(
   return { ok: true, user: { ...target, status, updatedAt: now } };
 }
 
+export async function adminSetUserAdminHidden(
+  actor: TursoAuthUser,
+  targetUid: string,
+  hidden: boolean,
+  db: Client = getTursoClient()
+) {
+  await ensureTursoSchema(db);
+  if (typeof hidden !== 'boolean') throw new Error('ค่าซ่อน/แสดงบัญชีไม่ถูกต้อง');
+  const target = await requireTarget(targetUid, db);
+  // Any admin may toggle visibility of any account (including admins and
+  // themselves): hiding never blocks an ADMIN/SUPER_ADMIN login, it only
+  // removes the account from student panels/counters. For non-admin
+  // accounts hiding also closes sign-in until shown again; data is kept.
+  const now = nowIso();
+  await db.execute({
+    sql: 'UPDATE users SET admin_hidden = ?, updated_at = ? WHERE uid = ?',
+    args: [hidden ? 1 : 0, now, target.id],
+  });
+  if (hidden && !isAdminRole(target.role)) {
+    await revokeAllSessions(target.id, db);
+  }
+  await writeAudit(
+    db,
+    actor,
+    hidden ? 'ADMIN_HIDE_USER' : 'ADMIN_SHOW_USER',
+    target.id,
+    `${hidden ? 'Hid' : 'Showed'} account ${target.username} in admin panels`
+  );
+  return { ok: true, user: { ...target, adminHidden: hidden, updatedAt: now } };
+}
+
 export async function adminSetUserRole(
   actor: TursoAuthUser,
   targetUid: string,
