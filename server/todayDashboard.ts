@@ -486,8 +486,8 @@ export function buildAdminTodayDashboard(
     };
   });
 
-  const visibleRows = visibleRows.filter((r) => !hiddenUidSet.has(r.uid));
-  const hiddenRows = visibleRows.filter((r) => hiddenUidSet.has(r.uid));
+  const visibleRows = rows.filter((r) => !hiddenUidSet.has(r.uid));
+  const hiddenRows = rows.filter((r) => hiddenUidSet.has(r.uid));
   return {
     dateKey,
     generatedAt: now.toISOString(),
