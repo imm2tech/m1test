@@ -771,6 +771,22 @@ export async function adminFetchBandwidth(): Promise<AdminBandwidthSummary> {
   return activityFetch<AdminBandwidthSummary>('/api/admin/bandwidth', { method: 'GET' });
 }
 
+export interface AdminQuotaItem {
+  id: string; label: string; used: number | null; limit: number | null;
+  unit: string; percent: number | null; remaining: number | null;
+  resetLabel: string; source: string;
+  status: 'ok' | 'warn' | 'danger' | 'unknown'; detail: string;
+}
+export interface AdminQuotaDashboard {
+  generatedAt: string; dateKey: string;
+  app: { version: string; revision: string; commit: string | null; uptimeSec: number; nodeEnv: string };
+  groups: Array<{ id: string; title: string; note: string; items: AdminQuotaItem[] }>;
+  envConfigured: Array<{ name: string; configured: boolean }>;
+}
+export async function adminFetchQuota(): Promise<AdminQuotaDashboard> {
+  return activityFetch<AdminQuotaDashboard>('/api/admin/quota', { method: 'GET' });
+}
+
 export interface TodayFoundationSubject {
   subject: 'math' | 'science' | 'english';
   labelTh: string;

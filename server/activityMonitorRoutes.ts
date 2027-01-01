@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { bandwidthSummary } from './bandwidthStats.ts';
 import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
+import { buildQuotaDashboard } from './quotaDashboard.ts';
 import express from 'express';
 import { requireSecondaryPermission } from './secondaryAdminService.ts';
 import { verifyBase64FileSignature } from './fileSignature.ts';
@@ -1551,6 +1552,22 @@ export function createActivityMonitorRouter(
       } catch (err) {
         console.error('[admin/today-dashboard] failed:', err);
         return res.status(500).json({ error: 'โหลดข้อมูลวันนี้ไม่สำเร็จ' });
+      }
+    },
+  );
+
+  // Admin quota panel: loads only when opened / refreshed (no polling),
+  // so checking quotas does not itself consume provider quota.
+  router.get(
+    '/admin/quota',
+    requireVerifiedUser,
+    requireAdminRole, requirePerm('canManageLiveControl'),
+    async (_req: ActivityRequest, res) => {
+      try {
+        return res.json(await buildQuotaDashboard(db));
+      } catch (err) {
+        console.error('[admin/quota] failed:', err);
+        return res.status(500).json({ error: 'โหลดข้อมูลโควตาไม่สำเร็จ' });
       }
     },
   );

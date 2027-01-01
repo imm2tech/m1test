@@ -29,14 +29,13 @@ import {
   AdminUserActivitySummary,
   CoinResetMode,
   UserScreenSnapshotRecord,
-  AdminBandwidthSummary,
   adminFetchActivityOverview,
-  adminFetchBandwidth,
   adminFetchUserActivityDetail,
   adminResetUserCoins,
   fetchSnapshotObjectUrl,
 } from '../lib/activityMonitorClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import { AdminQuotaPanel } from './AdminQuotaPanel';
 import {
   isSnapshotStaleWhileOnline,
   presenceDisplayState,
@@ -239,24 +238,10 @@ function coinSourceLabel(sourceType: string): string {
 }
 
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps> = ({
   managedUsers,
 }) => {
-  const [bandwidth, setBandwidth] = useState<AdminBandwidthSummary | null>(null);
-  useEffect(() => {
-    let alive = true;
-    const load = () => { adminFetchBandwidth().then((b) => { if (alive) setBandwidth(b); }).catch(() => {}); };
-    load();
-    const t = window.setInterval(load, 60_000);
-    return () => { alive = false; window.clearInterval(t); };
-  }, []);
   const [overview, setOverview] = useState<AdminActivityOverviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -604,27 +589,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
         </div>
       </div>
 
-      {bandwidth && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold text-slate-900">ปริมาณข้อมูล (Bandwidth) โดยประมาณ</div>
-            <div className="text-[11px] text-slate-500">วันนี้ {bandwidth.date} · เดือนนี้ {formatBytes(bandwidth.monthTotals.totalBytes)} จากโควตา Render ฟรี 5 GB</div>
-          </div>
-          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-100">
-            <div className="h-full rounded-full bg-[#0F4C81]" style={{ width: `${Math.min(100, bandwidth.monthPercentOfQuota)}%` }} />
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            ใช้ไป {bandwidth.monthPercentOfQuota.toFixed(2)}% ของโควตา · เฉลี่ย {formatBytes(bandwidth.avgBytesPerDay)}/วัน · คาดการณ์สิ้นเดือน {formatBytes(bandwidth.forecastMonthBytes)}
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
-            <div><div className="text-slate-500">ภาพหน้าจอเด็กส่งขึ้นวันนี้</div><div className="font-bold text-slate-900">{formatBytes(bandwidth.today.snapshotUploadBytes)} · {bandwidth.today.snapshotUploadCount} ภาพ</div></div>
-            <div><div className="text-slate-500">แอดมินดาวน์โหลดภาพวันนี้</div><div className="font-bold text-slate-900">{formatBytes(bandwidth.today.snapshotDownloadBytes)} · {bandwidth.today.snapshotDownloadCount} ครั้ง</div></div>
-            <div><div className="text-slate-500">สัญญาณสถานะวันนี้</div><div className="font-bold text-slate-900">{formatBytes(bandwidth.today.heartbeatBytes)} · {bandwidth.today.heartbeatCount} ครั้ง</div></div>
-            <div><div className="text-slate-500">API อื่นวันนี้ (เข้า+ออก)</div><div className="font-bold text-slate-900">{formatBytes(bandwidth.today.apiOtherBytesIn + bandwidth.today.apiOtherBytesOut)}</div></div>
-          </div>
-          <div className="mt-2 text-[11px] text-slate-400">{bandwidth.note}</div>
-        </div>
-      )}
+      <AdminQuotaPanel />
 
       {/* Search & Filter Row */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">

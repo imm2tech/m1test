@@ -1,0 +1,217 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { bandwidthSummary, thaiDateKey } from './bandwidthStats.ts';
+import { getTursoClient } from './tursoDb.ts';
+
+/**
+ * Admin quota dashboard. Measured values come from this process / local
+ * SQLite / one bounded Turso metadata read when the panel is opened.
+ * Billing totals that only the provider dashboard knows are reported as
+ * used=null ("ไม่ทราบ") — never as a fake 0. Env values are never exposed,
+ * only whether a named variable is configured.
+ */
+export type QuotaStatus = 'ok' | 'warn' | 'danger' | 'unknown';
+export interface QuotaItem {
+  id: string;
+  label: string;
+  used: number | null;
+  limit: number | null;
+  unit: string;
+  percent: number | null;
+  remaining: number | null;
+  resetLabel: string;
+  source: string;
+  status: QuotaStatus;
+  detail: string;
+}
+export interface QuotaGroup { id: string; title: string; note: string; items: QuotaItem[] }
+export interface QuotaDashboard {
+  generatedAt: string;
+  dateKey: string;
+  app: { version: string; revision: string; commit: string | null; uptimeSec: number; nodeEnv: string };
+  groups: QuotaGroup[];
+  envConfigured: Array<{ name: string; configured: boolean }>;
+}
+
+const GB = 1024 * 1024 * 1024;
+const MB = 1024 * 1024;
+
+export function quotaItem(
+  partial: Omit<QuotaItem, 'percent' | 'remaining' | 'status'> & { status?: QuotaStatus },
+): QuotaItem {
+  const percent = partial.used !== null && partial.limit !== null && partial.limit > 0
+    ? Math.round((partial.used / partial.limit) * 10000) / 100
+    : null;
+  const remaining = partial.used !== null && partial.limit !== null
+    ? Math.max(0, partial.limit - partial.used)
+    : null;
+  const status = partial.status ?? (percent === null ? 'unknown'
+    : percent >= 90 ? 'danger' : percent >= 70 ? 'warn' : 'ok');
+  return { ...partial, percent, remaining, status };
+}
+
+function nextMonthReset(dateKey: string): string {
+  const [y, m] = dateKey.split('-').map(Number);
+  const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+  return `รีเซ็ต ${next} (ต้นเดือนถัดไป)`;
+}
+
+function localSqliteBytes(db: DatabaseSync): { bytes: number | null; tables: number | null } {
+  try {
+    const pageCount = Number((db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count);
+    const pageSize = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+    const tables = Number((db.prepare(
+      "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    ).get() as { c: number }).c);
+    return { bytes: pageCount * pageSize, tables };
+  } catch { return { bytes: null, tables: null }; }
+}
+
+function distStats(): { bytes: number | null; files: number | null; precacheEntries: number | null } {
+  try {
+    const dist = path.resolve(process.cwd(), 'dist');
+    let bytes = 0; let files = 0; let precacheEntries: number | null = null;
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else {
+          files += 1; bytes += fs.statSync(p).size;
+          if (e.name === 'sw.js') {
+            const sw = fs.readFileSync(p, 'utf8');
+            precacheEntries = (sw.match(/"url":/g) || []).length || null;
+          }
+        }
+      }
+    };
+    walk(dist);
+    return { bytes, files, precacheEntries };
+  } catch { return { bytes: null, files: null, precacheEntries: null }; }
+}
+
+async function tursoStats(): Promise<{
+  configured: boolean; bytes: number | null; tables: number | null;
+  rows: Array<{ table: string; rows: number }>; error: string | null;
+}> {
+  const configured = Boolean((process.env.TURSO_DATABASE_URL || '').trim());
+  if (!configured) return { configured, bytes: null, tables: null, rows: [], error: null };
+  try {
+    const client = getTursoClient();
+    const pc = await client.execute('PRAGMA page_count');
+    const ps = await client.execute('PRAGMA page_size');
+    const pageCount = Number(pc.rows[0]?.page_count ?? pc.rows[0]?.[0]);
+    const pageSize = Number(ps.rows[0]?.page_size ?? ps.rows[0]?.[0]);
+    const bytes = Number.isFinite(pageCount * pageSize) && pageCount > 0 ? pageCount * pageSize : null;
+    const t = await client.execute(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    const names = t.rows.map((r) => String(r.name ?? r[0]));
+    const wanted = ['users', 'student_states', 'exam_history', 'exam_sessions', 'auth_sessions',
+      'funlab_progress', 'game_arena_profiles', 'durable_rows', 'durable_snapshots',
+      'protected_question_overrides', 'audit_logs', 'integrity_events'];
+    const rows: Array<{ table: string; rows: number }> = [];
+    for (const name of wanted.filter((n) => names.includes(n))) {
+      const r = await client.execute(`SELECT COUNT(*) AS c FROM "${name}"`);
+      rows.push({ table: name, rows: Number(r.rows[0]?.c ?? r.rows[0]?.[0] ?? 0) });
+    }
+    return { configured, bytes, tables: names.length, rows, error: null };
+  } catch (err) {
+    return { configured, bytes: null, tables: null, rows: [],
+      error: err instanceof Error ? err.message.slice(0, 160) : 'อ่าน Turso ไม่สำเร็จ' };
+  }
+}
+
+function economyToday(db: DatabaseSync, dateKey: string) {
+  try {
+    const start = new Date(`${dateKey}T00:00:00+07:00`).toISOString();
+    const end = new Date(`${dateKey}T23:59:59.999+07:00`).toISOString();
+    const row = db.prepare(`
+      SELECT COALESCE(MAX(coins),0) AS max_coins, COALESCE(MAX(xp),0) AS max_xp,
+             COALESCE(SUM(CASE WHEN coins>=600 THEN 1 ELSE 0 END),0) AS at_coin_cap,
+             COALESCE(SUM(CASE WHEN xp>=900 THEN 1 ELSE 0 END),0) AS at_xp_cap,
+             COUNT(*) AS users
+      FROM (SELECT user_id,
+              SUM(CASE WHEN delta_coins>0 THEN delta_coins ELSE 0 END) AS coins,
+              SUM(CASE WHEN delta_xp>0 THEN delta_xp ELSE 0 END) AS xp
+            FROM user_coin_ledger
+            WHERE direction='EARN' AND source_type NOT IN ('legacy_wallet_migration','admin_reset')
+              AND created_at>=? AND created_at<=?
+            GROUP BY user_id)`).get(start, end) as Record<string, number>;
+    return { maxCoins: Number(row.max_coins), maxXp: Number(row.max_xp),
+      atCoinCap: Number(row.at_coin_cap), atXpCap: Number(row.at_xp_cap), users: Number(row.users) };
+  } catch { return null; }
+}
+
+export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): Promise<QuotaDashboard> {
+  const dateKey = thaiDateKey(now);
+  const monthReset = nextMonthReset(dateKey);
+  const bw = bandwidthSummary(db, now);
+  const mem = process.memoryUsage();
+  const cpu = process.cpuUsage();
+  const uptimeSec = Math.round(process.uptime());
+  const dist = distStats();
+  const local = localSqliteBytes(db);
+  const turso = await tursoStats();
+  const eco = economyToday(db, dateKey);
+  const envNames = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'SESSION_SECRET', 'PRETEST_PASS_SECRET',
+    'GEMINI_API_KEY', 'APP_URL', 'DEPLOYMENT_OWNER_EMAIL', 'OWNER_SETUP_CODE',
+    'INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET', 'AUTH_DB_PATH', 'DURABLE_MIRROR'];
+  const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
+  const requestsToday = bw.today.snapshotUploadCount + bw.today.snapshotDownloadCount + bw.today.heartbeatCount;
+  const rowsDetail = turso.rows.length
+    ? turso.rows.map((r) => `${r.table} ${r.rows.toLocaleString('th-TH')} แถว`).join(' · ')
+    : 'ยังอ่านจำนวนแถวรายตารางไม่ได้';
+
+  const groups: QuotaGroup[] = [
+    { id: 'render', title: 'Render (เว็บเซิร์ฟเวอร์)', note: 'เพดานที่แสดงคือแผน Free/Hobby ถ้าเปลี่ยนเป็นแผนเสียเงิน ตัวเลขเพดานจริงให้ยึด Render dashboard ยอด billing จริงระบบดึงเองไม่ได้', items: [
+      quotaItem({ id: 'render-bandwidth', label: 'Bandwidth เดือนนี้ (ระบบนับเองโดยประมาณ)', used: bw.monthTotals.totalBytes, limit: 5 * GB, unit: 'bytes', resetLabel: monthReset, source: 'ตัวนับในแอป (bandwidth_daily) ไม่ใช่ยอดทางการของ Render', detail: `วันนี้ ${(bw.today.totalBytes / MB).toFixed(2)} MB · เฉลี่ย ${(bw.avgBytesPerDay / MB).toFixed(2)} MB/วัน · คาดการณ์สิ้นเดือน ${(bw.forecastMonthBytes / GB).toFixed(2)} GB · ${bw.note}` }),
+      quotaItem({ id: 'render-instance-hours', label: 'ชั่วโมง instance ต่อเดือน (Free)', used: null, limit: 750, unit: 'ชั่วโมง', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: `โปรเซสปัจจุบันทำงานต่อเนื่อง ${uptimeSec.toLocaleString('th-TH')} วินาที แต่ยอดสะสมทั้ง workspace เดือนนี้แอปไม่ทราบ` }),
+      quotaItem({ id: 'render-build-minutes', label: 'Build minutes ต่อเดือน (Hobby)', used: null, limit: 500, unit: 'นาที', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: 'จำนวน deploy/build ที่ใช้ไปจริงแอปไม่ทราบ' }),
+      quotaItem({ id: 'render-memory', label: 'หน่วยความจำโปรเซสตอนนี้ (RSS) เทียบเพดาน Free 512 MB', used: mem.rss, limit: 512 * MB, unit: 'bytes', resetLabel: 'ค่าขณะนี้ ไม่รีเซ็ต', source: 'วัดจากโปรเซส Node', detail: `heap ใช้ ${(mem.heapUsed / MB).toFixed(1)} MB / heap รวม ${(mem.heapTotal / MB).toFixed(1)} MB · external ${(mem.external / MB).toFixed(1)} MB` }),
+      quotaItem({ id: 'render-cpu', label: 'เวลา CPU สะสมของโปรเซสนี้ (Free 0.1 CPU)', used: Math.round((cpu.user + cpu.system) / 1e6), limit: null, unit: 'วินาที CPU', resetLabel: 'เริ่มนับใหม่ทุก deploy/restart', source: 'วัดจากโปรเซส Node', detail: `load average 1/5/15 นาที ${os.loadavg().map((n) => n.toFixed(2)).join(' / ')} · uptime ${uptimeSec.toLocaleString('th-TH')} วินาที` }),
+      quotaItem({ id: 'render-requests', label: 'คำขอที่นับได้วันนี้ (ภาพหน้าจอ+heartbeat)', used: requestsToday, limit: null, unit: 'ครั้ง', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'ตัวนับในแอป', detail: `ภาพส่งขึ้น ${bw.today.snapshotUploadCount} · แอดมินดาวน์โหลดภาพ ${bw.today.snapshotDownloadCount} · heartbeat ${bw.today.heartbeatCount} · API อื่นนับเฉพาะไบต์ ไม่นับจำนวนครั้ง` }),
+      quotaItem({ id: 'bundle-size', label: 'ขนาดไฟล์เว็บที่ build แล้ว (dist ทั้งหมด)', used: dist.bytes, limit: null, unit: 'bytes', resetLabel: 'เปลี่ยนทุก deploy', source: 'วัดจากไฟล์บนเซิร์ฟเวอร์', detail: dist.files === null ? 'ไม่พบโฟลเดอร์ dist (อาจรันโหมดพัฒนา)' : `${dist.files} ไฟล์ · precache ใน service worker ${dist.precacheEntries ?? 'ไม่ทราบ'} รายการ · ไฟล์ต่อรายการเพดานแคช 6 MB ตาม vite config` }),
+    ]},
+    { id: 'turso', title: 'Turso (ฐานข้อมูลหลัก)', note: 'เพดานแผน Free: 100 ฐานข้อมูล · พื้นที่ 5 GB · อ่าน 500 ล้านแถว/เดือน · เขียน 10 ล้านแถว/เดือน · sync 3 GB/เดือน ยอดอ่าน/เขียน/sync จริงต้องดู Turso dashboard', items: [
+      quotaItem({ id: 'turso-storage', label: 'พื้นที่ฐานข้อมูลที่ใช้ (ประมาณจาก page_count × page_size)', used: turso.bytes, limit: 5 * GB, unit: 'bytes', resetLabel: 'ไม่รีเซ็ต เป็นพื้นที่สะสม', source: 'อ่าน metadata จาก Turso ตอนเปิดแผง', detail: turso.error ? `อ่านไม่สำเร็จ: ${turso.error}` : turso.configured ? `ตารางทั้งหมด ${turso.tables ?? 'ไม่ทราบ'} ตาราง` : 'ไม่ได้ตั้งค่า TURSO_DATABASE_URL ใช้ไฟล์ในเครื่องแทน' }),
+      quotaItem({ id: 'turso-databases', label: 'จำนวนฐานข้อมูล', used: turso.configured ? 1 : null, limit: 100, unit: 'ฐานข้อมูล', resetLabel: 'เพดานจำนวน ไม่รีเซ็ต', source: 'แอปเชื่อมฐานข้อมูลเดียวตาม env', detail: 'ถ้าองค์กรมีฐานข้อมูลอื่นนอกแอปนี้ แอปไม่ทราบ ต้องดู Turso dashboard' }),
+      quotaItem({ id: 'turso-rows-read', label: 'แถวที่อ่านเดือนนี้', used: null, limit: 500_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: rowsDetail }),
+      quotaItem({ id: 'turso-rows-written', label: 'แถวที่เขียนเดือนนี้', used: null, limit: 10_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'รวมการเขียน index ตามวิธีนับของ Turso' }),
+      quotaItem({ id: 'turso-sync', label: 'ปริมาณ sync เดือนนี้', used: null, limit: 3 * GB, unit: 'bytes', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'แอปใช้การเชื่อมต่อระยะไกล ไม่ได้ใช้ embedded replica sync โดยตรง' }),
+    ]},
+    { id: 'github', title: 'GitHub (โค้ดและ CI)', note: 'แอปบน Render ไม่ได้เรียก GitHub API เอง ตัวเลขใช้จริงต้องดู GitHub billing/settings', items: [
+      quotaItem({ id: 'github-actions', label: 'GitHub Actions นาที Linux (แผน Free repo ส่วนตัว)', used: null, limit: 2000, unit: 'นาที/เดือน', resetLabel: monthReset, source: 'GitHub billing เท่านั้น', detail: 'มี workflow ci.yml 1 ไฟล์ ถ้า repo เป็นสาธารณะ runner มาตรฐานไม่คิดนาทีโควตานี้' }),
+      quotaItem({ id: 'github-api', label: 'GitHub API rate limit (ผู้ใช้ที่ล็อกอิน)', used: null, limit: 5000, unit: 'คำขอ/ชั่วโมง', resetLabel: 'รีเซ็ตทุกชั่วโมงตาม token', source: 'GitHub API headers ตอนเรียกจริง', detail: 'การ push/deploy จากเครื่องมือภายนอกใช้โควตานี้ แอปเด็กไม่ได้ใช้' }),
+      quotaItem({ id: 'github-artifacts', label: 'พื้นที่ artifact ของ Actions (แผน Free)', used: null, limit: 500 * MB, unit: 'bytes', resetLabel: 'พื้นที่สะสม ลบตามอายุ artifact', source: 'GitHub billing เท่านั้น', detail: 'cache ต่อ repo เพดาน 10 GB' }),
+    ]},
+    { id: 'google', title: 'Google / Firebase / Gemini', note: 'Firestore เป็นระบบเดิมสำหรับกู้ข้อมูล Google Drive/Sheets ใช้สิทธิ์บัญชีผู้ใช้ในเบราว์เซอร์ Gemini ใช้เฉพาะนำเข้า/สร้างข้อสอบฝั่งแอดมิน', items: [
+      quotaItem({ id: 'firestore-reads', label: 'Firestore อ่านเอกสารต่อวัน (Free)', used: null, limit: 50_000, unit: 'ครั้ง/วัน', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาแปซิฟิก', source: 'Firebase console เท่านั้น (ตัวนับในเบราว์เซอร์นับเฉพาะเครื่องนั้น)', detail: 'เขียน/ลบเพดานอย่างละ 20,000 ครั้ง/วัน · พื้นที่ 1 GiB · egress 10 GiB/เดือน' }),
+      quotaItem({ id: 'gemini', label: 'Gemini API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามรุ่นโมเดลและระดับบัญชี', source: geminiConfigured ? 'ตั้งค่า GEMINI_API_KEY แล้ว แต่ยอดใช้จริงดู Google AI Studio/Cloud console' : 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY', detail: 'เพดานขึ้นกับโมเดลและ tier จึงไม่ใส่ตัวเลขเดา' }),
+      quotaItem({ id: 'google-workspace', label: 'Google Drive / Sheets API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามโควตาโปรเจกต์ Google Cloud', source: 'Google Cloud console เท่านั้น', detail: 'สิทธิ์ที่ใช้ drive.file และ spreadsheets ผ่านบัญชีผู้ใช้ ไม่มี env ฝั่งเซิร์ฟเวอร์ให้วัด' }),
+    ]},
+    { id: 'local', title: 'พื้นที่ในเครื่องและแคชเบราว์เซอร์', note: 'SQLite ในเครื่องบน Render เป็นข้อมูลชั่วคราว หายเมื่อ deploy/restart ข้อมูลถาวรอยู่ Turso', items: [
+      quotaItem({ id: 'local-sqlite', label: 'ขนาด SQLite ชั่วคราวในเครื่อง', used: local.bytes, limit: null, unit: 'bytes', resetLabel: 'หาย/สร้างใหม่เมื่อ deploy', source: 'PRAGMA ของฐานข้อมูลในเครื่อง', detail: `ตารางในเครื่อง ${local.tables ?? 'ไม่ทราบ'} ตาราง` }),
+      quotaItem({ id: 'pwa-cache', label: 'PWA precache', used: dist.precacheEntries, limit: null, unit: 'รายการ', resetLabel: 'อัปเดตเมื่อมีเวอร์ชันใหม่', source: 'service worker ของ build ปัจจุบัน', detail: 'เพดานไฟล์ต่อรายการ 6 MB · แคชจริงในเครื่องเด็กแต่ละเครื่องแอปวัดจากเซิร์ฟเวอร์ไม่ได้' }),
+    ]},
+    { id: 'economy', title: 'โควตาในระบบ (เหรียญ/XP รายวัน)', note: 'แยกจากโควตาบริการภายนอก เป็นเพดานรางวัลต่อเด็กต่อวัน', items: [
+      quotaItem({ id: 'coins-today-max', label: 'เหรียญสูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 600/วัน', used: eco?.maxCoins ?? null, limit: 600, unit: 'เหรียญ', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'บัญชีเหรียญในระบบ (ไม่รวมการย้ายยอดเดิม/แอดมินปรับยอด)', detail: eco ? `เด็กที่มีรายได้วันนี้ ${eco.users} คน · ถึงเพดานแล้ว ${eco.atCoinCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+      quotaItem({ id: 'xp-today-max', label: 'XP สูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 900/วัน', used: eco?.maxXp ?? null, limit: 900, unit: 'XP', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'บัญชีเหรียญในระบบ', detail: eco ? `ถึงเพดานแล้ว ${eco.atXpCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+    ]},
+  ];
+
+  return {
+    generatedAt: now.toISOString(),
+    dateKey,
+    app: {
+      version: process.env.npm_package_version || 'ไม่ทราบ',
+      revision: process.env.APP_REVISION || 'rev.22',
+      commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
+      uptimeSec,
+      nodeEnv: process.env.NODE_ENV || 'ไม่ทราบ',
+    },
+    groups,
+    envConfigured: envNames.map((name) => ({ name, configured: Boolean((process.env[name] || '').trim()) })),
+  };
+}
