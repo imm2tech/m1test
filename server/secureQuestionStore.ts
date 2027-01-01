@@ -45,6 +45,7 @@ import { THAI_DIFFICULTY_TIER_92 } from './questionBank/thaiDifficultyTier92.ts'
 import { SOCIAL_DIFFICULTY_TIER_92 } from './questionBank/socialDifficultyTier92.ts';
 import { APTITUDE_DIFFICULTY_TIER_92 } from './questionBank/aptitudeDifficultyTier92.ts';
 import { balanceQuestionChoices } from './questionBank/choiceLengthBalancer.ts';
+import { sanitizeHint } from './questionBank/hintOverrides.ts';
 import {
   enrichMathScienceIllustration,
   withMathScienceIllustration,
@@ -256,8 +257,17 @@ export function toSanitizedPublicQuestion(
     question: q.question,
     choices: [...q.choices] as [string, string, string, string],
     ...(structuredPrompt ? { structuredPrompt } : {}),
-    hint: options.includeHint ? q.hint : '',
-    hints: options.includeHint && q.hints ? ([...q.hints] as [string, string, string]) : undefined,
+    // Hint sanitisation boundary: stored hints must never leak the answer
+    // verbatim (43 known questions use hand-written safe overrides).
+    hint: options.includeHint
+      ? sanitizeHint(q.id, q.hint, q.choices[q.correctIndex], q.subject)
+      : '',
+    hints:
+      options.includeHint && q.hints
+        ? (q.hints.map((h) =>
+            sanitizeHint(q.id, h, q.choices[q.correctIndex], q.subject)
+          ) as [string, string, string])
+        : undefined,
     recommendedSeconds: q.recommendedSeconds,
     active: q.active,
     illustration_type: enrichedIllustration?.type ?? q.illustration_type,

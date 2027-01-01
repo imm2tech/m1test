@@ -13,6 +13,7 @@ import {
 } from '../src/lib/reasoningChoice';
 import type { ExamModeType, Question } from '../src/types/exam';
 import { CURATED_M1_EXPANSION_120 } from '../server/questionBank/curatedM1Expansion120.ts';
+import { SAFE_HINT_OVERRIDES, sanitizeHint } from '../server/questionBank/hintOverrides.ts';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -169,7 +170,7 @@ check('common-topic templates resolve to their template ids', () => {
     ],
     [
       { subject: 'english', topic: 'Grammar: Present Simple Tense', question: 'She ___ to school every day.' },
-      'english_grammar',
+      'english_present_simple',
     ],
   ];
   for (const [partial, templateId] of cases) {
@@ -270,6 +271,54 @@ check('non-reasoning recall-style questions stay out via the generic gate', () =
   ];
   for (const r of recall) {
     assert.equal(isReasoningChoiceEligible('practice', q(r)), false, JSON.stringify(r));
+  }
+});
+
+check('subject-specific templates for math/science/thai/social/aptitude', () => {
+  const cases: Array<[Partial<Question>, string]> = [
+    [{ subject: 'math', topic: 'ร้อยละ', question: 'ซื้อของต้นทุน 400 บาท ขายได้กำไรร้อยละ 20 ขายราคาเท่าใด' }, 'math_profit_loss'],
+    [{ subject: 'science', topic: 'การทดลอง', question: 'ทดลองปลูกพืช เปลี่ยนปริมาณแสง ตัวแปรต้นคืออะไร' }, 'science_experiment'],
+    [{ subject: 'thai', topic: 'การอ่าน', question: 'ข้อใดเป็นข้อเท็จจริงและข้อใดเป็นข้อคิดเห็น' }, 'thai_fact_opinion'],
+    [{ subject: 'social', topic: 'เศรษฐศาสตร์', question: 'เมื่อสินค้ามีน้อยกว่าปกติ ราคาในตลาดจะเปลี่ยนอย่างไร' }, 'social_economics_market'],
+    [{ subject: 'aptitude', topic: 'อุปมาอุปไมย', question: 'ครู : โรงเรียน :: แพทย์ : ?' }, 'aptitude_analogy'],
+    [{ subject: 'social', topic: 'ภูมิศาสตร์', question: 'แผนที่มาตราส่วน 1 เซนติเมตร ต่อ 10 กิโลเมตร ระยะจริงเท่าใด' }, 'social_geography_map'],
+  ];
+  for (const [partial, templateId] of cases) {
+    const question = q(partial);
+    assert.equal(isReasoningChoiceEligible('practice', question), true, templateId);
+    const options = buildReasoningOptions(question, `seed:${templateId}`);
+    assert.equal(options[0].templateId, templateId);
+    for (const opt of options) {
+      assert.ok(!/[0-9๐-๙]/.test(opt.text), `${templateId} digits leaked: ${opt.text}`);
+    }
+  }
+});
+
+check('cross-subject guard: social consumer/producer never hits food_chain', () => {
+  const socialQ = q({
+    subject: 'social',
+    topic: 'เศรษฐศาสตร์',
+    question: 'ผู้บริโภคและผู้ผลิตในตลาดสัมพันธ์กันอย่างไรเมื่อราคาสินค้าเปลี่ยน',
+  });
+  assert.notEqual(buildReasoningOptions(socialQ, 'seed:x')[0].templateId, 'food_chain');
+  const saltQ = q({
+    subject: 'science',
+    topic: 'สารละลาย',
+    question: 'น้ำเค็มกับน้ำจืดมีสัดส่วนเกลือต่างกันอย่างไร',
+  });
+  assert.notEqual(buildReasoningOptions(saltQ, 'seed:y')[0].templateId, 'ratio_speed');
+});
+
+check('safe hint overrides: 43 known leaks replaced, future leaks fall back', () => {
+  assert.equal(Object.keys(SAFE_HINT_OVERRIDES).length, 43);
+  const leaked = sanitizeHint('q-soc-012', 'ตามรัฐธรรมนูญระบุไว้ 12 ปี', '12 ปี', 'social');
+  assert.ok(!leaked.includes('12 ปี'));
+  const future = sanitizeHint('q-unknown', 'คำตอบคือ สีแดงสด', 'สีแดงสด', 'aptitude');
+  assert.ok(!future.includes('สีแดงสด'));
+  const clean = sanitizeHint('q-unknown', 'ลองแยกเงื่อนไขของโจทย์ก่อน', 'สีแดงสด', 'aptitude');
+  assert.equal(clean, 'ลองแยกเงื่อนไขของโจทย์ก่อน');
+  for (const [id, hint] of Object.entries(SAFE_HINT_OVERRIDES)) {
+    assert.ok(hint.length > 10, id);
   }
 });
 
