@@ -42,6 +42,7 @@ export interface TodayStudentRow {
   uid: string;
   displayName: string;
   username: string;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
   daily: {
     state: 'passed' | 'attempted' | 'in_progress' | 'not_started';
     score: number | null;
@@ -583,6 +584,7 @@ export function buildAdminTodayDashboard(
       uid: stu.id,
       displayName: stu.display_name,
       username: stu.username,
+      gradeLevel: stu.gradeLevel,
       daily: {
         state: dailyState,
         score: passedRow

@@ -799,6 +799,7 @@ export interface TodayStudentRow {
   uid: string;
   displayName: string;
   username: string;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
   daily: {
     state: 'passed' | 'attempted' | 'in_progress' | 'not_started';
     score: number | null;
@@ -860,4 +861,76 @@ export interface AdminTodayDashboard {
 }
 export async function adminFetchTodayDashboard(): Promise<AdminTodayDashboard> {
   return activityFetch<AdminTodayDashboard>('/api/admin/today-dashboard', { method: 'GET' });
+}
+
+export interface StudentAnalysisSubject {
+  subject: string; labelTh: string; attempted: number; correct: number;
+  accuracyPct: number | null; avgTimeSec: number | null;
+  recentAttempted: number; recentAccuracyPct: number | null;
+  wrongBookOpen: number; evidence: 'sufficient' | 'thin' | 'none';
+}
+export interface StudentAnalysisFocusTopic {
+  subject: string; subjectLabelTh: string; topic: string;
+  attempted: number; correct: number; accuracyPct: number;
+  wrongBookOpen: number; repeatMistakes: number; priority: number;
+  reasonTh: string; practiceTh: string;
+  questionsPerDay: number; minutesPerDay: number;
+}
+export interface StudentAnalysisHomeworkSuggestion {
+  title: string; subject: string; subjectLabelTh: string; topic: string;
+  targetQuestions: number; targetMinAccuracyPct: number;
+  dueInDays: number; noteTh: string;
+}
+export interface StudentAnalysis {
+  generatedAt: string; dateKey: string;
+  student: { uid: string; displayName: string; username: string; gradeLevel: string; gradeLabelTh: string };
+  facts: {
+    completedSets: number; countedAttempts: number;
+    overallAccuracyPct: number | null; recent30dAttempts: number;
+    recent30dAccuracyPct: number | null; avgTimePerQuestionSec: number | null;
+    hintsUsedTotal: number; dailyRecords14d: number; dailyPassDays14d: number;
+    dailyStreak: number; foundationPermanent: string; foundationToday: string;
+    homeworkPending: number; homeworkOverdue: number; homeworkSubmitted: number;
+    wrongBookOpen: number; wrongBookDue: number; inProgressSets: number;
+    cancelledSets30d: number; integrityEvents30d: number;
+    setsCompletedToday: number; studyMinutesToday: number;
+  };
+  readiness: { score: number | null; levelTh: string; evidenceTh: string; reasonsTh: string[]; disclaimerTh: string };
+  subjects: StudentAnalysisSubject[];
+  focusTopics: StudentAnalysisFocusTopic[];
+  insufficientTopics: Array<{ subjectLabelTh: string; topic: string; attempted: number }>;
+  dailyPlanTh: string[];
+  venues: Array<{ venue: string; fit: string; reasonTh: string; keyDatesTh: string }>;
+  weeklyPlanTh: string[];
+  adminAdviceTh: string[];
+  homeworkSuggestions: StudentAnalysisHomeworkSuggestion[];
+  unknownsTh: string[];
+  methodTh: string;
+}
+export async function adminFetchStudentAnalysis(uid: string): Promise<StudentAnalysis> {
+  return activityFetch<StudentAnalysis>(`/api/admin/student-analysis/${encodeURIComponent(uid)}`, { method: 'GET' });
+}
+/** Assign one suggested homework to one student. Caller must confirm first. */
+export async function adminAssignHomeworkFromAnalysis(
+  uid: string,
+  suggestion: StudentAnalysisHomeworkSuggestion
+): Promise<{ ok: boolean }> {
+  const dueAt = new Date(Date.now() + suggestion.dueInDays * 24 * 60 * 60 * 1000).toISOString();
+  return activityFetch<{ ok: boolean }>('/api/admin/assignments', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+    body: JSON.stringify({
+      title: suggestion.title,
+      subject: suggestion.subject,
+      topic: suggestion.topic,
+      targetQuestions: suggestion.targetQuestions,
+      targetMinAccuracyPct: suggestion.targetMinAccuracyPct,
+      rewardCoins: 40,
+      maxAttemptsPerQuestion: 2,
+      dueAt,
+      targetStudentIds: [uid],
+      targetGradeLevels: [],
+      noteTh: suggestion.noteTh,
+    }),
+  });
 }

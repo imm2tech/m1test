@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { bandwidthSummary } from './bandwidthStats.ts';
 import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import { buildQuotaDashboard } from './quotaDashboard.ts';
+import { buildStudentAnalysisLive } from './studentAnalysis.ts';
 import express from 'express';
 import { requireSecondaryPermission } from './secondaryAdminService.ts';
 import { verifyBase64FileSignature } from './fileSignature.ts';
@@ -1552,6 +1553,27 @@ export function createActivityMonitorRouter(
       } catch (err) {
         console.error('[admin/today-dashboard] failed:', err);
         return res.status(500).json({ error: 'โหลดข้อมูลวันนี้ไม่สำเร็จ' });
+      }
+    },
+  );
+
+  // Admin per-student analysis: rule-based from real Turso records.
+  // Loads only when the admin presses วิเคราะห์ on a student card.
+  router.get(
+    '/admin/student-analysis/:uid',
+    requireVerifiedUser,
+    requireAdminRole, requirePerm('canManageLiveControl'),
+    async (req: ActivityRequest, res) => {
+      try {
+        const uid = sanitizeText(String(req.params.uid || ''), 128);
+        const analysis = await buildStudentAnalysisLive(db, uid);
+        if (!analysis) {
+          return res.status(404).json({ error: 'ไม่พบบัญชีนักเรียนที่แสดงอยู่' });
+        }
+        return res.json(analysis);
+      } catch (err) {
+        console.error('[admin/student-analysis] failed:', err);
+        return res.status(500).json({ error: 'วิเคราะห์รายคนไม่สำเร็จ' });
       }
     },
   );

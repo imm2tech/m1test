@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarCheck2, RefreshCw } from 'lucide-react';
+import { CalendarCheck2, ChartColumn, RefreshCw, X } from 'lucide-react';
 import {
+  adminAssignHomeworkFromAnalysis,
+  adminFetchStudentAnalysis,
   adminFetchTodayDashboard,
   type AdminTodayDashboard,
+  type StudentAnalysis,
   type TodayStudentRow,
 } from '../lib/activityMonitorClient';
 
@@ -37,7 +40,7 @@ const PRESENCE_BADGE: Record<TodayStudentRow['presence']['state'], { text: strin
   OFFLINE: { text: 'ออฟไลน์', cls: 'bg-slate-300' },
 };
 
-function StudentCard({ stu, hidden = false }: { stu: TodayStudentRow; hidden?: boolean }) {
+function StudentCard({ stu, hidden = false, onAnalyze }: { stu: TodayStudentRow; hidden?: boolean; onAnalyze?: (stu: TodayStudentRow) => void }) {
   const daily = DAILY_BADGE[stu.daily.state];
   const presence = PRESENCE_BADGE[stu.presence.state];
   const curfewText = stu.curfew.exempt
@@ -53,10 +56,24 @@ function StudentCard({ stu, hidden = false }: { stu: TodayStudentRow; hidden?: b
         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${presence.cls}`} />
         <span className="text-sm font-bold text-slate-900">{stu.displayName}</span>
         <span className="font-mono text-[11px] text-slate-500">@{stu.username}</span>
+        {stu.gradeLevel && (
+          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+            {stu.gradeLevel === 'P4' ? 'ป.4' : stu.gradeLevel === 'P5' ? 'ป.5' : 'ป.6'}
+          </span>
+        )}
         {hidden && (
           <span className="rounded-full bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-white">
             ซ่อน · ปิดเข้าใช้
           </span>
+        )}
+        {!hidden && onAnalyze && (
+          <button
+            type="button"
+            onClick={() => onAnalyze(stu)}
+            className="ml-auto inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-indigo-700"
+          >
+            <ChartColumn className="h-3.5 w-3.5" /> วิเคราะห์
+          </button>
         )}
         <span className="text-[11px] text-slate-500">
           {presence.text}
@@ -151,11 +168,217 @@ function StudentCard({ stu, hidden = false }: { stu: TodayStudentRow; hidden?: b
   );
 }
 
+
+function AnalysisSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="mt-4">
+      <h3 className="text-sm font-bold text-slate-900">{title}</h3>
+      <div className="mt-1.5">{children}</div>
+    </div>
+  );
+}
+
+function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose: () => void }) {
+  const [analysis, setAnalysis] = useState<StudentAnalysis | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [assigning, setAssigning] = useState<number | null>(null);
+  const [assigned, setAssigned] = useState<Record<number, string>>({});
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setAnalysis(await adminFetchStudentAnalysis(stu.uid));
+    } catch {
+      setError('วิเคราะห์รายคนไม่สำเร็จ ลองกดโหลดใหม่อีกครั้ง');
+    } finally {
+      setLoading(false);
+    }
+  }, [stu.uid]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const assign = async (idx: number) => {
+    if (!analysis) return;
+    const suggestion = analysis.homeworkSuggestions[idx];
+    const ok = window.confirm(
+      `มอบการบ้าน "${suggestion.title}" ให้ ${analysis.student.displayName} จำนวน ${suggestion.targetQuestions} ข้อ กำหนดส่งใน ${suggestion.dueInDays} วัน ใช่ไหม`
+    );
+    if (!ok) return;
+    setAssigning(idx);
+    try {
+      await adminAssignHomeworkFromAnalysis(stu.uid, suggestion);
+      setAssigned((prev) => ({ ...prev, [idx]: 'มอบการบ้านแล้ว ✓' }));
+    } catch {
+      setAssigned((prev) => ({ ...prev, [idx]: 'มอบไม่สำเร็จ ลองอีกครั้ง' }));
+    } finally {
+      setAssigning(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true">
+      <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-t-2xl bg-white p-4 shadow-xl sm:rounded-2xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <ChartColumn className="h-5 w-5 text-indigo-600" />
+          <h2 className="text-base font-bold text-slate-900">
+            วิเคราะห์รายคน · {stu.displayName} @{stu.username}
+            {analysis ? ` · ${analysis.student.gradeLabelTh}` : ''}
+          </h2>
+          <button type="button" onClick={onClose} className="ml-auto inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+            <X className="h-3.5 w-3.5" /> ปิด
+          </button>
+        </div>
+
+        {loading && <p className="mt-4 text-sm text-slate-500">กำลังวิเคราะห์จากข้อมูลจริง…</p>}
+        {error && (
+          <div className="mt-4 text-sm text-red-700">
+            {error}{' '}
+            <button type="button" onClick={() => void load()} className="font-bold underline">โหลดใหม่</button>
+          </div>
+        )}
+
+        {analysis && (
+          <>
+            <div className="mt-3 rounded-xl bg-indigo-50 p-3">
+              <div className="flex flex-wrap items-baseline gap-x-3">
+                <span className="text-2xl font-black text-indigo-800">
+                  {analysis.readiness.score === null ? '—' : `${analysis.readiness.score}/100`}
+                </span>
+                <span className="font-bold text-slate-900">{analysis.readiness.levelTh}</span>
+                <span className="text-xs text-slate-600">{analysis.readiness.evidenceTh}</span>
+              </div>
+              <ul className="mt-1 list-disc pl-5 text-xs text-slate-700">
+                {analysis.readiness.reasonsTh.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+              <p className="mt-1 text-[11px] font-semibold text-amber-800">{analysis.readiness.disclaimerTh}</p>
+            </div>
+
+            <AnalysisSection title="ข้อมูลจริง">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                {[
+                  [`ชุดเสร็จ ${analysis.facts.completedSets} ชุด`, `${analysis.facts.countedAttempts} ข้อที่ตรวจนับได้`],
+                  [`ความแม่นรวม ${analysis.facts.overallAccuracyPct ?? '—'}%`, `30 วันล่าสุด ${analysis.facts.recent30dAccuracyPct ?? '—'}% (${analysis.facts.recent30dAttempts} ข้อ)`],
+                  [`เวลาเฉลี่ย ${analysis.facts.avgTimePerQuestionSec ?? '—'} วิ/ข้อ`, `ใช้คำใบ้รวม ${analysis.facts.hintsUsedTotal} ครั้ง`],
+                  [`ผ่าน Daily ${analysis.facts.dailyPassDays14d}/14 วัน`, `Streak ${analysis.facts.dailyStreak} วัน`],
+                  [`พื้นฐานถาวร ${analysis.facts.foundationPermanent}`, `วันนี้ฝึก ${analysis.facts.foundationToday}`],
+                  [`การบ้านค้าง ${analysis.facts.homeworkPending} ชิ้น`, `เกินกำหนด ${analysis.facts.homeworkOverdue} · ส่งแล้ว ${analysis.facts.homeworkSubmitted}`],
+                  [`ข้อผิดค้างในสมุด ${analysis.facts.wrongBookOpen} ข้อ`, `ครบกำหนดทบทวน ${analysis.facts.wrongBookDue} ข้อ`],
+                  [`ชุดค้าง ${analysis.facts.inProgressSets} ชุด`, `ยกเลิก 30 วัน ${analysis.facts.cancelledSets30d} ชุด`],
+                ].map(([a, b]) => (
+                  <div key={a} className="rounded-lg bg-slate-50 p-2">
+                    <div className="font-bold text-slate-900">{a}</div>
+                    <div className="text-slate-600">{b}</div>
+                  </div>
+                ))}
+              </div>
+            </AnalysisSection>
+
+            <AnalysisSection title="รายวิชา">
+              <div className="space-y-1.5">
+                {analysis.subjects.map((s) => (
+                  <div key={s.subject} className="flex items-center gap-2 text-xs">
+                    <span className="w-28 shrink-0 font-semibold text-slate-800">{s.labelTh}</span>
+                    <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <span className={`block h-full rounded-full ${(s.accuracyPct ?? 0) >= 70 ? 'bg-emerald-500' : (s.accuracyPct ?? 0) >= 50 ? 'bg-amber-500' : 'bg-red-400'}`} style={{ width: `${s.accuracyPct ?? 0}%` }} />
+                    </span>
+                    <span className="w-44 shrink-0 tabular-nums text-slate-600">
+                      {s.attempted ? `${s.correct}/${s.attempted} ข้อ · ${s.accuracyPct}%` : 'ยังไม่มีข้อมูล'}
+                      {s.evidence === 'thin' ? ' · หลักฐานน้อย' : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </AnalysisSection>
+
+            <AnalysisSection title="ควรเพิ่มเสริมเรียงลำดับ">
+              {analysis.focusTopics.length === 0 && (
+                <p className="text-xs text-slate-600">ยังไม่มีหัวข้ออ่อนที่มีหลักฐานพอ (ต้องทำหัวข้อเดียวกันอย่างน้อย 3 ข้อ)</p>
+              )}
+              <ol className="space-y-2">
+                {analysis.focusTopics.map((t, idx) => (
+                  <li key={`${t.subject}-${t.topic}`} className="rounded-lg border border-slate-200 p-2.5 text-xs">
+                    <div className="font-bold text-slate-900">{idx + 1}. {t.subjectLabelTh} · {t.topic}</div>
+                    <div className="text-slate-600">{t.reasonTh}</div>
+                    <div className="text-slate-700">{t.practiceTh}</div>
+                    <div className="font-semibold text-indigo-700">วันละ {t.questionsPerDay} ข้อ · ประมาณ {t.minutesPerDay} นาที</div>
+                  </li>
+                ))}
+              </ol>
+            </AnalysisSection>
+
+            <AnalysisSection title="แผนรายวัน">
+              <ul className="list-disc pl-5 text-xs text-slate-700">
+                {analysis.dailyPlanTh.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+            </AnalysisSection>
+
+            {analysis.venues.length > 0 && (
+              <AnalysisSection title="แนวสนามสอบ ป.6">
+                <div className="space-y-2">
+                  {analysis.venues.map((v) => (
+                    <div key={v.venue} className="rounded-lg border border-slate-200 p-2.5 text-xs">
+                      <span className="font-bold text-slate-900">{v.venue}</span>{' '}
+                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-800">{v.fit}</span>
+                      <div className="mt-1 text-slate-700">{v.reasonTh}</div>
+                      <div className="text-slate-500">{v.keyDatesTh}</div>
+                    </div>
+                  ))}
+                </div>
+              </AnalysisSection>
+            )}
+
+            <AnalysisSection title="แผนรายสัปดาห์">
+              <ul className="list-disc pl-5 text-xs text-slate-700">
+                {analysis.weeklyPlanTh.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+            </AnalysisSection>
+
+            <AnalysisSection title="คำแนะนำแอดมิน / ผู้ปกครอง">
+              <ul className="list-disc pl-5 text-xs text-slate-700">
+                {analysis.adminAdviceTh.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+              {analysis.homeworkSuggestions.length > 0 && (
+                <div className="mt-2 space-y-2">
+                  {analysis.homeworkSuggestions.map((h, idx) => (
+                    <div key={h.title} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2.5 text-xs">
+                      <span className="font-semibold text-slate-800">{h.title} · {h.targetQuestions} ข้อ · ผ่าน {h.targetMinAccuracyPct}% · ส่งใน {h.dueInDays} วัน</span>
+                      <button
+                        type="button"
+                        disabled={assigning === idx || Boolean(assigned[idx]?.includes('แล้ว'))}
+                        onClick={() => void assign(idx)}
+                        className="ml-auto min-h-[32px] rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {assigning === idx ? 'กำลังมอบ…' : 'มอบการบ้านนี้'}
+                      </button>
+                      {assigned[idx] && <span className="w-full font-semibold text-emerald-700">{assigned[idx]}</span>}
+                    </div>
+                  ))}
+                  <p className="text-[11px] text-slate-500">ระบบจะไม่สร้างการบ้านเอง ต้องกดปุ่มและยืนยันก่อนทุกครั้ง</p>
+                </div>
+              )}
+            </AnalysisSection>
+
+            <AnalysisSection title="สิ่งที่ยังไม่รู้ / หลักฐานไม่พอ">
+              <ul className="list-disc pl-5 text-xs text-slate-600">
+                {analysis.unknownsTh.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+              <p className="mt-2 text-[11px] text-slate-500">{analysis.methodTh}</p>
+            </AnalysisSection>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AdminTodayDashboardPanel() {
   const [data, setData] = useState<AdminTodayDashboard | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
+  const [analysisStudent, setAnalysisStudent] = useState<TodayStudentRow | null>(null);
   const failuresRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -248,7 +471,7 @@ export function AdminTodayDashboardPanel() {
       )}
 
       <div className="mt-3 grid gap-2.5 lg:grid-cols-2">
-        {data?.students.map((stu) => <StudentCard key={stu.uid} stu={stu} />)}
+        {data?.students.map((stu) => <StudentCard key={stu.uid} stu={stu} onAnalyze={setAnalysisStudent} />)}
         {showHidden &&
           data?.hiddenStudents?.map((stu) => <StudentCard key={stu.uid} stu={stu} hidden />)}
         {data && data.students.length === 0 && (
@@ -256,6 +479,9 @@ export function AdminTodayDashboardPanel() {
         )}
         {!data && !error && <p className="text-xs text-slate-500">กำลังโหลดข้อมูลวันนี้…</p>}
       </div>
+      {analysisStudent && (
+        <StudentAnalysisPanel stu={analysisStudent} onClose={() => setAnalysisStudent(null)} />
+      )}
     </section>
   );
 }
