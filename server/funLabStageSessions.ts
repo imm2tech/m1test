@@ -157,7 +157,7 @@ function p4ChoicesPlausible(choices: string[], correctIndex: number): boolean {
 
 function bankHints(row: BankRow, subject: FunLabStageSubject): [string, string, string] {
   const topic = (row.topic || '').trim();
-  const bankHint = sanitizeHint(row.id, row.hint || '', (JSON.parse(row.choices_json) as string[])[row.correct_index] || '').trim();
+  const bankHint = sanitizeHint(row.id, row.hint || '', (JSON.parse(row.choices_json) as string[])[row.correct_index] || '', subject, row.question_text).trim();
   const approach =
     subject === 'math'
       ? 'อ่านโจทย์แล้วขีดเส้นใต้ตัวเลขสำคัญกับสิ่งที่โจทย์ถามก่อนเลือกวิธีคิด'

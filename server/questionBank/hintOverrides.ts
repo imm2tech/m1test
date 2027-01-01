@@ -7,6 +7,8 @@
  * leak the answer through a hint. Question, choices and answer key are
  * untouched. Each override teaches the method and stops before the answer.
  */
+import { sanitizeHintText } from '../../src/lib/hintSafety.ts';
+
 export const SAFE_HINT_OVERRIDES: Record<string, string> = {
   'q-sci-034': 'เทียบสารที่ใช้ทดสอบกับสีที่เปลี่ยนไป แล้วดูว่าสารทดสอบแต่ละชนิดใช้ตรวจสารอาหารหมู่ใด',
   'q-tha-002': 'ดูกลุ่มอักษรต้นว่าเป็นอักษรต่ำและเป็นคำเป็นหรือคำตายก่อน แล้วไล่เสียงตามรูปวรรณยุกต์ที่ปรากฏ',
@@ -72,13 +74,16 @@ export function sanitizeHint(
   questionId: string,
   hint: string,
   correctChoiceText: string | undefined,
-  subject: string
+  subject?: string,
+  prompt?: string
 ): string {
   const override = SAFE_HINT_OVERRIDES[questionId];
   if (override) return override;
   const answer = (correctChoiceText ?? '').trim();
   if (answer.length >= 4 && hint.includes(answer)) {
-    return GENERIC_SAFE_HINTS[subject] ?? GENERIC_SAFE_HINTS.aptitude;
+    return GENERIC_SAFE_HINTS[subject ?? ''] ?? GENERIC_SAFE_HINTS.aptitude;
   }
-  return hint;
+  // Stop before the final substitution: a hint that writes the prompt's
+  // own numbers into a ready formula is replaced with a method hint.
+  return sanitizeHintText(prompt ?? '', hint, subject);
 }

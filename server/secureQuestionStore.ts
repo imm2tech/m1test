@@ -259,12 +259,12 @@ export function toSanitizedPublicQuestion(
     // Hint sanitisation boundary: stored hints must never leak the answer
     // verbatim (43 known questions use hand-written safe overrides).
     hint: options.includeHint
-      ? sanitizeHint(q.id, q.hint, q.choices[q.correctIndex], q.subject)
+      ? sanitizeHint(q.id, q.hint, q.choices[q.correctIndex], q.subject, q.question)
       : '',
     hints:
       options.includeHint && q.hints
         ? (q.hints.map((h) =>
-            sanitizeHint(q.id, h, q.choices[q.correctIndex], q.subject)
+            sanitizeHint(q.id, h, q.choices[q.correctIndex], q.subject, q.question)
           ) as [string, string, string])
         : undefined,
     recommendedSeconds: q.recommendedSeconds,

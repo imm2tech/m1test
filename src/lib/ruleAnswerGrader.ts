@@ -5,6 +5,7 @@ import type {
   QuestionAttempt,
   StructuredQuestionPrompt,
 } from '../types/exam.ts';
+import { sanitizeHintSteps, sanitizeHintText } from './hintSafety.ts';
 
 /**
  * P2-ANSWER & P2-EVIDENCE Deterministic Rule-Based Grading Engine
@@ -376,16 +377,22 @@ export function gradeRuleBasedAnswer(
  * without leaking the final answer.
  */
 export function deriveThreeStepHints(
-  question: Pick<Question, 'hint' | 'hints' | 'topic' | 'subtopic'>
+  question: Pick<Question, 'hint' | 'hints' | 'topic' | 'subtopic'> & Partial<Pick<Question, 'question' | 'subject'>>
 ): [string, string, string] {
   if (
     Array.isArray(question.hints) &&
     question.hints.length === 3 &&
     question.hints.every((h) => typeof h === 'string' && h.trim().length > 0)
   ) {
-    return [question.hints[0].trim(), question.hints[1].trim(), question.hints[2].trim()];
+    const safe = sanitizeHintSteps(question.question ?? '', question.hints, question.subject);
+    return [safe[0], safe[1], safe[2]];
   }
-  const baseHint = (question.hint || '').trim();
+  const combined = /^\s*ขั้นที่\s*1\s*:\s*([\s\S]*?)\s*\|\s*ขั้นที่\s*2\s*:\s*([\s\S]*?)\s*\|\s*ขั้นที่\s*3\s*:\s*([\s\S]*)$/.exec(question.hint || '');
+  if (combined) {
+    const safe = sanitizeHintSteps(question.question ?? '', [combined[1], combined[2], combined[3]], question.subject);
+    return [safe[0], safe[1], safe[2]];
+  }
+  const baseHint = sanitizeHintText(question.question ?? '', (question.hint || '').trim(), question.subject, 1);
   const topicLabel = question.topic || 'บทเรียนนี้';
   const step1 = `แนวคิดหลัก: เชื่อมโยงโจทย์เข้ากับเรื่อง "${topicLabel}"${question.subtopic && question.subtopic !== topicLabel ? ` (${question.subtopic})` : ''} แล้วระบุสิ่งที่โจทย์กำหนดและสิ่งที่โจทย์ถามให้ชัด`;
   const step2 = baseHint

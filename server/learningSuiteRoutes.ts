@@ -1774,7 +1774,7 @@ export function createLearningSuiteRouter(
           difficulty: r.difficulty || 'NORMAL',
           question: r.question_text,
           choices: displayedChoices(r.id, choices, choiceOrders),
-          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index]),
+          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index], r.subject, r.question_text),
           illustration_type: enriched.illustration_type || 'none',
           illustration_data: enriched.illustration_data || undefined,
         };
@@ -1933,7 +1933,7 @@ export function createLearningSuiteRouter(
           difficulty: r.difficulty || 'NORMAL',
           question: r.question_text,
           choices: displayedChoices(r.id, choices, choiceOrders),
-          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index]),
+          hint: sanitizeHint(r.id, r.hint || '', choices[r.correct_index], r.subject, r.question_text),
           illustration_type: enriched.illustration_type || 'none',
           illustration_data: enriched.illustration_data || undefined,
           sourceTag: isOnetRow(r) ? 'O-NET ป.6' : 'สอบเข้า ม.1',
@@ -2230,7 +2230,7 @@ export function createLearningSuiteRouter(
             choices: shuffled.choices,
             correctIndex: shuffled.correctIndex,
             hints: [
-              sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex]) ||
+              sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex], q.subject, q.question) ||
                 'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
               q.explanation ? `แนวคิดหลัก: ${q.explanation.slice(0, 120)}` : 'ค่อยๆ แทนค่าตรวจคำตอบทีละขั้น',
             ],
@@ -2546,7 +2546,7 @@ export function createLearningSuiteRouter(
         maxAttempts,
         attemptsRemaining: maxAttempts - nextAttempt,
         canRetry: true,
-        hint: sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex]),
+        hint: sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex], q.subject, q.question),
       });
     }
   );

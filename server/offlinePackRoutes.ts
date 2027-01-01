@@ -186,7 +186,7 @@ function rowToFullQuestion(row: RawProtectedQuestionRow): Question {
     correctIndex,
     acceptedAnswers: safeJsonParse<string[] | undefined>(row.accepted_answers_json, undefined),
     explanation: row.explanation || '',
-    hint: sanitizeHint(row.id, row.hint || '', choices[correctIndex]),
+    hint: sanitizeHint(row.id, row.hint || '', choices[correctIndex], row.subject, row.question_text),
     recommendedSeconds: Number(row.recommended_seconds) || 55,
     active: Boolean(row.active),
     pool: 'OFFLINE_PRACTICE',

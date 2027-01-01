@@ -1091,7 +1091,7 @@ export function createGovernanceEconomyRouter(
         eliminatedIndices = wrongs.slice(0, 2);
       }
       if (key === 'hintRadar' && currentQ) {
-        hint = sanitizeHint(currentQ.id, currentQ.hint || '', currentQ.choices[currentQ.correctIndex]);
+        hint = sanitizeHint(currentQ.id, currentQ.hint || '', currentQ.choices[currentQ.correctIndex], currentQ.subject, currentQ.question);
       }
 
       return res.json({
