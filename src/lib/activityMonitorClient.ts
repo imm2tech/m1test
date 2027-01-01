@@ -791,6 +791,7 @@ export interface TodayFoundationSubject {
   subject: 'math' | 'science' | 'english';
   labelTh: string;
   todayUnits: number;
+  todayTargetUnits: number;
   permanentUnits: number;
   totalUnits: number;
   unlocked: boolean;
@@ -810,6 +811,9 @@ export interface TodayStudentRow {
   };
   foundation: TodayFoundationSubject[];
   foundationTodayTotal: number;
+  foundationTodayTarget: number;
+  foundationTargetLabelTh: string;
+  foundationTargetNoteTh: string;
   foundationPermanentTotal: number;
   foundationTodayMax: number;
   presence: {

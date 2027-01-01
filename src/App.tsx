@@ -147,6 +147,7 @@ import {
 } from './lib/reminderEngine';
 import { ExamRunner } from './components/ExamRunner';
 import StudentTopBar from './components/StudentTopBar';
+import { foundationDailyTarget } from './lib/foundationDailyTarget';
 import { fetchGovernanceStatus } from './lib/governanceClient';
 import type { AccessGateDto } from './lib/governanceClient';
 import { UnseenShortfallDialog } from './components/UnseenShortfallDialog';
@@ -3679,11 +3680,11 @@ export default function App() {
                             {item.key === 'question_bank'
                               ? `Question Bank (${db.questions.length})`
                               : item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
-                                ? `${item.label} (ผ่านพื้นฐาน ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${mathFoundationGate.totalTodayUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                ? `${item.label} (ผ่านพื้นฐาน ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${mathFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                 : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
-                                  ? `${item.label} (ผ่านพื้นฐาน ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${englishFoundationGate.totalTodayUnits}/${englishFoundationGate.totalRequiredUnits})`
+                                  ? `${item.label} (ผ่านพื้นฐาน ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${englishFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                   : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
-                                    ? `${item.label} (ผ่านพื้นฐาน ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${scienceFoundationGate.totalTodayUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                    ? `${item.label} (ผ่านพื้นฐาน ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${scienceFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                     : item.label}
                           </span>
                         </span>
@@ -3781,11 +3782,11 @@ export default function App() {
                               <Icon className="h-4 w-4 shrink-0" />
                               <span className="min-w-0 break-words leading-tight">
                                 {item.key === 'math_fun_lab' && authUser.role === 'STUDENT'
-                                  ? `${item.label} (ผ่านพื้นฐาน ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${mathFoundationGate.totalTodayUnits}/${mathFoundationGate.totalRequiredUnits})`
+                                  ? `${item.label} (ผ่านพื้นฐาน ${mathFoundationGate.totalPassedUnits}/${mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${mathFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                   : item.key === 'english_fun_lab' && authUser.role === 'STUDENT'
-                                    ? `${item.label} (ผ่านพื้นฐาน ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${englishFoundationGate.totalTodayUnits}/${englishFoundationGate.totalRequiredUnits})`
+                                    ? `${item.label} (ผ่านพื้นฐาน ${englishFoundationGate.totalPassedUnits}/${englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${englishFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                     : item.key === 'science_fun_lab' && authUser.role === 'STUDENT'
-                                      ? `${item.label} (ผ่านพื้นฐาน ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${scienceFoundationGate.totalTodayUnits}/${scienceFoundationGate.totalRequiredUnits})`
+                                      ? `${item.label} (ผ่านพื้นฐาน ${scienceFoundationGate.totalPassedUnits}/${scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก ${scienceFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)`
                                       : item.label}
                               </span>
                             </span>
@@ -4032,10 +4033,12 @@ export default function App() {
             gradeLabel={GRADE_LEVEL_LABELS[normalizeGradeLevel(authUser.gradeLevel)]}
             streakDays={db.dailyPretest.currentStreak}
             pretestPassedToday={reminderEvaluation.dailyCompletedToday}
+            foundationTargetNoteTh={foundationDailyTarget(normalizeGradeLevel(authUser.gradeLevel)).noteTh}
+            onPracticeFoundation={(moduleKey) => handleNavigate(moduleKey as ModuleKey)}
             funLabs={[
-              { label: 'คณิตสนุก', passedUnits: mathFoundationGate.totalPassedUnits, todayUnits: mathFoundationGate.totalTodayUnits, totalUnits: mathFoundationGate.totalRequiredUnits, bonusPassed: mathFoundationGate.bonusStagesPassedCount, bonusTotal: mathFoundationGate.bonusStagesTotal },
-              { label: 'อังกฤษสนุก', passedUnits: englishFoundationGate.totalPassedUnits, todayUnits: englishFoundationGate.totalTodayUnits, totalUnits: englishFoundationGate.totalRequiredUnits, bonusPassed: englishFoundationGate.bonusStagesPassedCount, bonusTotal: englishFoundationGate.bonusStagesTotal },
-              { label: 'วิทย์สนุก', passedUnits: scienceFoundationGate.totalPassedUnits, todayUnits: scienceFoundationGate.totalTodayUnits, totalUnits: scienceFoundationGate.totalRequiredUnits, bonusPassed: scienceFoundationGate.bonusStagesPassedCount, bonusTotal: scienceFoundationGate.bonusStagesTotal },
+              { label: 'คณิตสนุก', moduleKey: 'math_fun_lab', passedUnits: mathFoundationGate.totalPassedUnits, todayUnits: mathFoundationGate.totalTodayUnits, todayTargetUnits: foundationDailyTarget(normalizeGradeLevel(authUser.gradeLevel)).perSubject, totalUnits: mathFoundationGate.totalRequiredUnits, bonusPassed: mathFoundationGate.bonusStagesPassedCount, bonusTotal: mathFoundationGate.bonusStagesTotal },
+              { label: 'อังกฤษสนุก', moduleKey: 'english_fun_lab', passedUnits: englishFoundationGate.totalPassedUnits, todayUnits: englishFoundationGate.totalTodayUnits, todayTargetUnits: foundationDailyTarget(normalizeGradeLevel(authUser.gradeLevel)).perSubject, totalUnits: englishFoundationGate.totalRequiredUnits, bonusPassed: englishFoundationGate.bonusStagesPassedCount, bonusTotal: englishFoundationGate.bonusStagesTotal },
+              { label: 'วิทย์สนุก', moduleKey: 'science_fun_lab', passedUnits: scienceFoundationGate.totalPassedUnits, todayUnits: scienceFoundationGate.totalTodayUnits, todayTargetUnits: foundationDailyTarget(normalizeGradeLevel(authUser.gradeLevel)).perSubject, totalUnits: scienceFoundationGate.totalRequiredUnits, bonusPassed: scienceFoundationGate.bonusStagesPassedCount, bonusTotal: scienceFoundationGate.bonusStagesTotal },
             ]}
           />
         )}
@@ -4274,7 +4277,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านคณิตสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {mathFoundationGate.totalPassedUnits}/{mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก {mathFoundationGate.totalTodayUnits}/{mathFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านคณิตสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {mathFoundationGate.totalPassedUnits}/{mathFoundationGate.totalRequiredUnits} · วันนี้ฝึก {mathFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {mathFoundationGate.blockMessageTh}
@@ -4295,7 +4298,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านอังกฤษสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {englishFoundationGate.totalPassedUnits}/{englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก {englishFoundationGate.totalTodayUnits}/{englishFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านอังกฤษสนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {englishFoundationGate.totalPassedUnits}/{englishFoundationGate.totalRequiredUnits} · วันนี้ฝึก {englishFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {englishFoundationGate.blockMessageTh}
@@ -4316,7 +4319,7 @@ export default function App() {
                       <div className="space-y-1 max-w-2xl">
                         <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                           <Lock className="h-4 w-4 text-amber-700" />
-                          ด่านบังคับ: ผ่านวิทย์สนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {scienceFoundationGate.totalPassedUnits}/{scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก {scienceFoundationGate.totalTodayUnits}/{scienceFoundationGate.totalRequiredUnits} ด่าน)
+                          ด่านบังคับ: ผ่านวิทย์สนุกปูพื้นฐานก่อนปลดล็อกลานเกมและข้อสอบ (ผ่านพื้นฐาน {scienceFoundationGate.totalPassedUnits}/{scienceFoundationGate.totalRequiredUnits} · วันนี้ฝึก {scienceFoundationGate.totalTodayUnits}/1 ด่านแนะนำ)
                         </div>
                         <p className="text-xs text-amber-900/90 leading-relaxed">
                           {scienceFoundationGate.blockMessageTh}

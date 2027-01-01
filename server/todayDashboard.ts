@@ -16,6 +16,7 @@ import {
   requiredDailyPretestPassScore,
 } from '../src/lib/pretestGradePolicy.ts';
 import { getCurfewStatus } from './curfewService.ts';
+import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
 import {
   normalizeMathFoundationProgress,
   evaluateMathFoundationGate,
@@ -33,6 +34,8 @@ export interface TodayFoundationSubject {
   subject: 'math' | 'science' | 'english';
   labelTh: string;
   todayUnits: number;
+  /** Recommended units for today in this subject (1), not the 8-unit permanent total. */
+  todayTargetUnits: number;
   permanentUnits: number;
   totalUnits: number;
   unlocked: boolean;
@@ -53,6 +56,10 @@ export interface TodayStudentRow {
   };
   foundation: TodayFoundationSubject[];
   foundationTodayTotal: number;
+  /** Recommended total for today across subjects (3); todayUnits may exceed it. */
+  foundationTodayTarget: number;
+  foundationTargetLabelTh: string;
+  foundationTargetNoteTh: string;
   foundationPermanentTotal: number;
   foundationTodayMax: number;
   presence: {
@@ -386,6 +393,7 @@ export function buildAdminTodayDashboard(
         subject: src.subject,
         labelTh: src.labelTh,
         todayUnits: gate.totalTodayUnits,
+        todayTargetUnits: foundationDailyTarget(stu.gradeLevel).perSubject,
         permanentUnits: gate.totalPassedUnits,
         totalUnits: gate.totalRequiredUnits,
         unlocked: gate.isPassed,
@@ -531,6 +539,7 @@ export function buildAdminTodayDashboard(
     const foundationTodayTotal = foundation.reduce((sum, f) => sum + f.todayUnits, 0);
     const foundationPermanentTotal = foundation.reduce((sum, f) => sum + f.permanentUnits, 0);
     const foundationTodayMax = foundation.reduce((sum, f) => sum + f.totalUnits, 0);
+    const foundationTarget = foundationDailyTarget(stu.gradeLevel);
 
     const presence = presenceByUid.get(stu.id);
     const presenceSeenAt = presence ? String(presence.last_seen_at || '') : '';
@@ -603,6 +612,9 @@ export function buildAdminTodayDashboard(
       },
       foundation,
       foundationTodayTotal,
+      foundationTodayTarget: foundationTarget.total,
+      foundationTargetLabelTh: foundationTarget.labelTh,
+      foundationTargetNoteTh: foundationTarget.noteTh,
       foundationPermanentTotal,
       foundationTodayMax,
       presence: {
@@ -637,7 +649,7 @@ export function buildAdminTodayDashboard(
       dailyPassed: visibleRows.filter((r) => r.daily.state === 'passed').length,
       dailyNotPassed: visibleRows.filter((r) => r.daily.state !== 'passed').length,
       foundationCompleteToday: visibleRows.filter(
-        (r) => r.foundationTodayMax > 0 && r.foundationTodayTotal >= r.foundationTodayMax
+        (r) => r.foundationTodayTarget > 0 && r.foundationTodayTotal >= r.foundationTodayTarget
       ).length,
       foundationCompletePermanent: visibleRows.filter(
         (r) => r.foundationTodayMax > 0 && r.foundationPermanentTotal >= r.foundationTodayMax

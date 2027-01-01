@@ -17,6 +17,7 @@ import { adminListUsers } from './tursoAdminStore.ts';
 import { getProtectedQuestionsByIds } from './secureQuestionStore.ts';
 import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import type { TodayStudentRow } from './todayDashboard.ts';
+import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
 
 export type AnalysisSubjectKey =
   | 'math'
@@ -104,6 +105,7 @@ export interface StudentAnalysisInput {
     subject: string;
     labelTh: string;
     todayUnits: number;
+    todayTargetUnits?: number;
     permanentUnits: number;
     totalUnits: number;
   }>;
@@ -321,6 +323,11 @@ export function analyzeStudent(
   const foundationPermanentTotal = input.foundation.reduce((s, f) => s + f.permanentUnits, 0);
   const foundationTodayTotal = input.foundation.reduce((s, f) => s + f.todayUnits, 0);
   const foundationMax = input.foundation.reduce((s, f) => s + f.totalUnits, 0);
+  const foundationTarget = foundationDailyTarget(input.gradeLevel);
+  const foundationTodayTargetTotal = input.foundation.reduce(
+    (sum, f) => sum + (f.todayTargetUnits ?? foundationTarget.perSubject),
+    0
+  ) || foundationTarget.total;
 
   const pendingHomework = input.homework.filter((h) => !h.submitted);
   const overdueHomework = pendingHomework.filter(
@@ -557,7 +564,30 @@ export function analyzeStudent(
   if (foundationMax > 0 && foundationPermanentTotal >= foundationMax) {
     adminAdviceTh.push('พื้นฐานคิดสนุกปลดล็อกถาวรครบแล้ว ใช้เป็นทบทวนสั้น ๆ ไม่ต้องบังคับเก็บด่านซ้ำหนัก');
   }
-  const homeworkSuggestions: HomeworkSuggestion[] = focusTopics.slice(0, 3).map((t) => ({
+  const foundationBelowTarget = input.foundation.filter(
+    (f) => f.todayUnits < (f.todayTargetUnits ?? foundationTarget.perSubject)
+  );
+  if (foundationBelowTarget.length > 0) {
+    adminAdviceTh.push(
+      `${foundationTarget.noteTh} วันนี้ยังขาด ${foundationBelowTarget.map((f) => `${f.labelTh} ${f.todayUnits}/${f.todayTargetUnits ?? foundationTarget.perSubject}`).join(' · ')}` +
+        (input.today.setsCompletedToday > 0
+          ? ` เด็กทำชุดอื่นเสร็จวันนี้แล้ว ${input.today.setsCompletedToday} ชุด จึงไม่ควรตีความว่าไม่ได้เรียน ชุดอื่นไม่นับเป็นด่านพื้นฐาน`
+          : '')
+    );
+  } else if (input.foundation.length > 0) {
+    adminAdviceTh.push(`พื้นฐานวันนี้ครบ${foundationTarget.labelTh}แล้ว ${foundationTodayTotal}/${foundationTodayTargetTotal} ด่าน ไม่ต้องบังคับทำเพิ่ม`);
+  }
+  const foundationHomework: HomeworkSuggestion[] = foundationBelowTarget.slice(0, 3).map((f) => ({
+    title: `พื้นฐานคิดสนุก ${f.labelTh} 1 ด่าน`.slice(0, 140),
+    subject: f.subject,
+    subjectLabelTh: f.labelTh,
+    topic: 'ด่านพื้นฐานถัดไป',
+    targetQuestions: 10,
+    targetMinAccuracyPct: 70,
+    dueInDays: 1,
+    noteTh: `${foundationTarget.noteTh} วันนี้ฝึก ${f.todayUnits}/${f.todayTargetUnits ?? foundationTarget.perSubject} ด่าน มอบเฉพาะเมื่อแอดมินกดยืนยัน`,
+  }));
+  const homeworkSuggestions: HomeworkSuggestion[] = [...foundationHomework, ...focusTopics.slice(0, 3).map((t) => ({
     title: `เสริมจุดอ่อน ${t.subjectLabelTh} · ${t.topic}`.slice(0, 140),
     subject: t.subject,
     subjectLabelTh: t.subjectLabelTh,
@@ -566,7 +596,7 @@ export function analyzeStudent(
     targetMinAccuracyPct: 70,
     dueInDays: 2,
     noteTh: `จากผลวิเคราะห์รายคน: ${t.reasonTh} ทำแล้วอ่านเฉลยข้อที่ผิดทุกข้อ`,
-  }));
+  }))];
   if (homeworkSuggestions.length === 0) {
     adminAdviceTh.push('ยังไม่มีหัวข้ออ่อนที่มีหลักฐานพอสำหรับมอบการบ้านเฉพาะจุด ให้เก็บหลักฐานจาก Daily และชุดรวมก่อน');
   }
@@ -608,7 +638,7 @@ export function analyzeStudent(
       dailyPassDays14d,
       dailyStreak: input.dailyStreak,
       foundationPermanent: `${foundationPermanentTotal}/${foundationMax} ด่าน`,
-      foundationToday: `${foundationTodayTotal}/${foundationMax} ด่าน`,
+      foundationToday: `${foundationTodayTotal}/${foundationTodayTargetTotal} ด่าน${foundationTarget.labelTh} (ปลดล็อกถาวรรวม ${foundationMax} ด่าน ไม่ต้องทำครบทุกวัน)`,
       homeworkPending: pendingHomework.length,
       homeworkOverdue: overdueHomework.length,
       homeworkSubmitted: input.homework.filter((h) => h.submitted).length,

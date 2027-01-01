@@ -4,8 +4,10 @@ import { fetchGovernanceStatus } from '../lib/governanceClient';
 
 export interface FunLabSummary {
   label: string;
+  moduleKey: string;
   passedUnits: number;
   todayUnits: number;
+  todayTargetUnits: number;
   totalUnits: number;
   bonusPassed: number;
   bonusTotal: number;
@@ -17,6 +19,8 @@ interface StudentTopBarProps {
   streakDays: number;
   pretestPassedToday: boolean;
   funLabs: FunLabSummary[];
+  foundationTargetNoteTh: string;
+  onPracticeFoundation: (moduleKey: string) => void;
 }
 
 const COLLAPSE_KEY = 'smart-m1:student-topbar-collapsed';
@@ -39,6 +43,8 @@ export default function StudentTopBar({
   streakDays,
   pretestPassedToday,
   funLabs,
+  foundationTargetNoteTh,
+  onPracticeFoundation,
 }: StudentTopBarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -152,9 +158,18 @@ export default function StudentTopBar({
                     </>
                   )}
                   {' · วันนี้ฝึก '}
-                  <span className={`font-semibold ${lab.todayUnits >= lab.totalUnits ? 'text-emerald-700' : 'text-amber-700'}`}>
-                    {lab.todayUnits}/{lab.totalUnits}
+                  <span className={`font-semibold ${lab.todayUnits >= lab.todayTargetUnits ? 'text-emerald-700' : 'text-slate-700'}`}>
+                    {lab.todayUnits}/{lab.todayTargetUnits} ด่านแนะนำ
                   </span>
+                  {lab.todayUnits < lab.todayTargetUnits && (
+                    <button
+                      type="button"
+                      onClick={() => onPracticeFoundation(lab.moduleKey)}
+                      className="ml-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-200"
+                    >
+                      ไปฝึกด่านถัดไป
+                    </button>
+                  )}
                   {lab.bonusTotal > 0 && (
                     <span className="text-slate-500">
                       {' '}
@@ -163,6 +178,7 @@ export default function StudentTopBar({
                   )}
                 </span>
               ))}
+              <span className="w-full text-[10px] text-slate-500">{foundationTargetNoteTh}</span>
             </>
           )}
         </div>

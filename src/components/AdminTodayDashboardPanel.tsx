@@ -105,7 +105,13 @@ function StudentCard({ stu, hidden = false, onAnalyze }: { stu: TodayStudentRow;
       <div className="mt-2 space-y-1 text-xs text-slate-700">
         <div className="font-semibold">
           พื้นฐานคิดสนุก ปลดล็อกถาวร {stu.foundationPermanentTotal}/{stu.foundationTodayMax} ด่าน
-          {' · '}วันนี้ฝึก {stu.foundationTodayTotal}/{stu.foundationTodayMax} ด่าน
+          {' · '}วันนี้ฝึก {stu.foundationTodayTotal}/{stu.foundationTodayTarget} ด่าน{stu.foundationTargetLabelTh}
+        </div>
+        <div className="text-[11px] font-normal text-slate-500">
+          {stu.foundationTargetNoteTh}
+          {stu.activity.setsCompletedToday > 0 && stu.foundationTodayTotal === 0
+            ? ` วันนี้ทำชุดอื่นเสร็จแล้ว ${stu.activity.setsCompletedToday} ชุด ชุดเหล่านั้นไม่นับเป็นด่านพื้นฐาน`
+            : ''}
         </div>
         {stu.foundation.map((f) => (
           <div key={f.subject} className="flex items-center gap-2">
@@ -117,7 +123,7 @@ function StudentCard({ stu, hidden = false, onAnalyze }: { stu: TodayStudentRow;
               />
             </span>
             <span className="shrink-0 tabular-nums">
-              ปลดล็อกถาวร {f.permanentUnits}/{f.totalUnits} · วันนี้ฝึก {f.todayUnits}/{f.totalUnits}
+              ปลดล็อกถาวร {f.permanentUnits}/{f.totalUnits} · วันนี้ฝึก {f.todayUnits}/{f.todayTargetUnits}
             </span>
           </div>
         ))}
@@ -262,7 +268,7 @@ function StudentAnalysisPanel({ stu, onClose }: { stu: TodayStudentRow; onClose:
                   [`ความแม่นรวม ${analysis.facts.overallAccuracyPct ?? '—'}%`, `30 วันล่าสุด ${analysis.facts.recent30dAccuracyPct ?? '—'}% (${analysis.facts.recent30dAttempts} ข้อ)`],
                   [`เวลาเฉลี่ย ${analysis.facts.avgTimePerQuestionSec ?? '—'} วิ/ข้อ`, `ใช้คำใบ้รวม ${analysis.facts.hintsUsedTotal} ครั้ง`],
                   [`ผ่าน Daily ${analysis.facts.dailyPassDays14d}/14 วัน`, `Streak ${analysis.facts.dailyStreak} วัน`],
-                  [`พื้นฐานถาวร ${analysis.facts.foundationPermanent}`, `วันนี้ฝึก ${analysis.facts.foundationToday}`],
+                  [`พื้นฐานถาวร ${analysis.facts.foundationPermanent}`, `วันนี้ฝึกเทียบเป้าแนะนำ ${analysis.facts.foundationToday}`],
                   [`การบ้านค้าง ${analysis.facts.homeworkPending} ชิ้น`, `เกินกำหนด ${analysis.facts.homeworkOverdue} · ส่งแล้ว ${analysis.facts.homeworkSubmitted}`],
                   [`ข้อผิดค้างในสมุด ${analysis.facts.wrongBookOpen} ข้อ`, `ครบกำหนดทบทวน ${analysis.facts.wrongBookDue} ข้อ`],
                   [`ชุดค้าง ${analysis.facts.inProgressSets} ชุด`, `ยกเลิก 30 วัน ${analysis.facts.cancelledSets30d} ชุด`],
@@ -461,7 +467,7 @@ export function AdminTodayDashboardPanel() {
           </div>
           <div className="rounded-xl bg-white p-2.5 shadow-xs">
             <div className="text-lg font-bold text-sky-700">{summary.foundationCompleteToday}</div>
-            <div className="text-[11px] text-slate-500">ฝึกพื้นฐานครบวันนี้</div>
+            <div className="text-[11px] text-slate-500">ฝึกครบเป้าแนะนำวันนี้</div>
           </div>
           <div className="rounded-xl bg-white p-2.5 shadow-xs">
             <div className="text-lg font-bold text-slate-900">{summary.onlineNow}</div>
