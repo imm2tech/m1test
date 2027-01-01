@@ -1859,7 +1859,7 @@ export default function App() {
     return () => window.clearTimeout(snapTimer);
   }, [authUser?.id, activeModule, runningSession?.id, runningSession?.status]);
 
-  // 15s active/paused heartbeat, visibility pause/resume tracking, and periodic screen snapshot (~60s)
+  // 45s visible-tab heartbeat, visibility pause/resume tracking, and periodic screen snapshot (~120s)
   useEffect(() => {
     if (!authUser) return;
     const userId = authUser.id;
@@ -1958,18 +1958,23 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const intervalId = window.setInterval(() => {
+      // Hidden tabs already sent one PAUSED heartbeat on visibilitychange.
+      // Do not keep polling from the background; the return event sends
+      // the resume heartbeat immediately.
+      if (document.visibilityState !== 'visible') {
+        markSnapshotSkipped('tab_hidden');
+        return;
+      }
       const ctx = activityCtxRef.current;
-      const isPausedNow =
-        document.visibilityState !== 'visible' || ctx.activityState === 'PAUSED';
+      const isPausedNow = ctx.activityState === 'PAUSED';
       const liveState: ActivityLiveState = isPausedNow ? 'PAUSED' : ctx.activityState;
 
-      if (document.visibilityState !== 'visible') markSnapshotSkipped('tab_hidden');
       void sendActivityHeartbeat({
         currentModule: ctx.moduleKey,
         currentLabel: ctx.screenLabel,
         activityState: liveState,
-        deltaActiveSec: isPausedNow ? 0 : 15,
-        deltaPausedSec: isPausedNow ? 15 : 0,
+        deltaActiveSec: isPausedNow ? 0 : 45,
+        deltaPausedSec: isPausedNow ? 45 : 0,
         gameProfile: getCompactGameProfile(),
       });
 
@@ -1983,7 +1988,7 @@ export default function App() {
           triggerReason: 'periodic',
         });
       }
-    }, 15_000);
+    }, 45_000);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);

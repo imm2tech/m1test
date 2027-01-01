@@ -133,7 +133,10 @@ export interface BandwidthSummary {
   monthTotals: DayCounters & { totalBytes: number };
   monthPercentOfQuota: number;
   avgBytesPerDay: number;
+  trailing7AvgBytesPerDay: number;
+  trailing7Days: number;
   forecastMonthBytes: number;
+  todayRateExceedsQuota: boolean;
   daysElapsedInMonth: number; daysInMonth: number;
   note: string;
 }
@@ -150,6 +153,11 @@ export function bandwidthSummary(db: DatabaseSync, now = new Date()): BandwidthS
   const rows = db.prepare(
     'SELECT * FROM bandwidth_daily WHERE date LIKE ? ORDER BY date',
   ).all(`${month}-%`) as Array<Record<string, number | string>>;
+  // Trailing completed days (may cross into last month) for a forecast
+  // that does not multiply the 1st of the month by 31.
+  const trailingRows = db.prepare(
+    'SELECT * FROM bandwidth_daily WHERE date < ? ORDER BY date DESC LIMIT 7',
+  ).all(date) as Array<Record<string, number | string>>;
   const sum = (list: typeof rows): DayCounters => {
     const c = empty();
     for (const r of list) {
@@ -171,13 +179,27 @@ export function bandwidthSummary(db: DatabaseSync, now = new Date()): BandwidthS
   const quotaBytes = 5 * 1024 * 1024 * 1024;
   const monthTotal = totalOf(monthC);
   const avg = d > 0 ? monthTotal / d : 0;
+  const trailingTotals = trailingRows.map((r) => totalOf(sum([r])));
+  const trailing7Avg = trailingTotals.length
+    ? trailingTotals.reduce((a, b) => a + b, 0) / trailingTotals.length
+    : 0;
+  // Forecast = actual month-to-date + trailing-7-day average for the
+  // remaining days. With no completed-day history yet, fall back to
+  // today's actual only (no x31 extrapolation) and say so in the panel.
+  const remainingDays = Math.max(0, daysInMonth - d);
+  const forecast = trailingTotals.length
+    ? monthTotal + trailing7Avg * remainingDays
+    : monthTotal;
   return {
     date, month, quotaBytes,
     today: { ...todayC, totalBytes: totalOf(todayC) },
     monthTotals: { ...monthC, totalBytes: monthTotal },
     monthPercentOfQuota: (monthTotal / quotaBytes) * 100,
     avgBytesPerDay: Math.round(avg),
-    forecastMonthBytes: Math.round(avg * daysInMonth),
+    trailing7AvgBytesPerDay: Math.round(trailing7Avg),
+    trailing7Days: trailingTotals.length,
+    forecastMonthBytes: Math.round(forecast),
+    todayRateExceedsQuota: totalOf(todayC) * daysInMonth > quotaBytes,
     daysElapsedInMonth: d, daysInMonth,
     note: 'ค่าประมาณที่ระบบนับเองจากข้อมูล API ที่ผ่านเซิร์ฟเวอร์ ไม่ใช่ตัวเลขทางการของ Render/Turso (ไม่รวมไฟล์หน้าเว็บจาก Cloudflare, header และข้อมูลที่แคชในเบราว์เซอร์)',
   };

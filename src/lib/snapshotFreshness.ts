@@ -9,11 +9,11 @@ export interface SnapshotClientStatus {
   lastSuccessAt: string | null;
 }
 
-export const SNAPSHOT_PERIODIC_MS = 60_000;
-export const SNAPSHOT_STALE_MS = 180_000;
+export const SNAPSHOT_PERIODIC_MS = 120_000;
+export const SNAPSHOT_STALE_MS = 300_000;
 
 /**
- * ควรลองถ่ายภาพรอบนี้ไหม: ปกติทุก ~60 วิจากภาพสำเร็จล่าสุด
+ * ควรลองถ่ายภาพรอบนี้ไหม: ปกติทุก ~120 วิจากภาพสำเร็จล่าสุด
  * ถ้ารอบก่อน fail ให้ retry เร็วขึ้น (15 วิ) แต่ fail ซ้ำเกิน 3 ครั้งถอยเป็น 60 วิ
  * กันการยิงซ้ำถี่ ๆ ตอนเซิร์ฟเวอร์มีปัญหา (bandwidth)
  */
@@ -22,7 +22,7 @@ export function shouldAttemptSnapshot(
   nowMs: number,
 ): boolean {
   if (nowMs - status.lastSuccessAtMs < SNAPSHOT_PERIODIC_MS - 5_000) return false;
-  const retryGapMs = status.consecutiveFailures > 0 && status.consecutiveFailures <= 3 ? 15_000 : SNAPSHOT_PERIODIC_MS;
+  const retryGapMs = status.consecutiveFailures > 0 && status.consecutiveFailures <= 3 ? 45_000 : SNAPSHOT_PERIODIC_MS;
   return nowMs - status.lastAttemptAtMs >= Math.min(retryGapMs, SNAPSHOT_PERIODIC_MS);
 }
 

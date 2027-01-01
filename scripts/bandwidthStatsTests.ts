@@ -26,3 +26,20 @@ flushBandwidth(db);
 s = bandwidthSummary(db);
 assert.equal(s.today.snapshotUploadCount, 2);
 console.log('bandwidthStatsTests: PASS');
+
+// Forecast: trailing completed days, never today x days-in-month.
+{
+  const db2 = new DatabaseSync(':memory:');
+  const now = new Date('2027-01-08T05:00:00Z'); // 12:00 Bangkok, Jan 8
+  for (let d = 1; d <= 7; d += 1) {
+    recordBandwidth('api_other', 0, 100 * 1024 * 1024, `2027-01-0${d}`);
+  }
+  recordBandwidth('api_other', 0, 600 * 1024 * 1024, '2027-01-08');
+  const f = bandwidthSummary(db2, now);
+  assert.equal(f.trailing7Days, 7);
+  assert.equal(f.trailing7AvgBytesPerDay, 100 * 1024 * 1024);
+  // month-to-date 1300 MB + 100 MB x 23 remaining days
+  assert.equal(f.forecastMonthBytes, (1300 + 2300) * 1024 * 1024);
+  assert.equal(f.todayRateExceedsQuota, true); // 600 MB x 31 > 5 GB
+  console.log('bandwidth forecast tests: PASS');
+}

@@ -295,16 +295,17 @@ export interface AdminUserActivityDetailResponse {
   coinAdjustments?: CoinAdjustmentRecord[];
 }
 
-// ~195 KB binary cap: 1024px-wide JPEG q0.70 snapshot. Enough for admin to
-// see which screen a student is on and read headings/main text, at roughly
-// a third of the bytes of the old 1600px q0.85 capture (Render bandwidth).
-const MAX_UPLOAD_DATA_URL_CHARS = 260_000;
+// ~142 KB binary cap: 840px-wide JPEG q0.62 snapshot. Headings and main
+// text stay readable for the admin live view while each upload is about
+// a quarter smaller than the previous 1024px q0.70 cap.
+const MAX_UPLOAD_DATA_URL_CHARS = 190_000;
 const CAPTURE_TIMEOUT_MS = 20_000;
 let isCapturingSnapshot = false;
 let lastSnapshotUploadedAtMs = 0;
 let lastSnapshotAttemptAtMs = 0;
 let snapshotConsecutiveFailures = 0;
 let lastSnapshotStatus: SnapshotClientStatus | null = null;
+let lastSnapshotFingerprint = '';
 
 function recordSnapshotStatus(state: SnapshotClientStatus['state'], reason: string): void {
   lastSnapshotStatus = {
@@ -569,7 +570,7 @@ export async function captureAndUploadScreenSnapshot(params: {
   }
 
   const nowMs = Date.now();
-  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 15_000) {
+  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 45_000) {
     recordSnapshotStatus('skipped', 'throttled');
     return false;
   }
@@ -580,16 +581,14 @@ export async function captureAndUploadScreenSnapshot(params: {
     const targetNode = document.getElementById('root') || document.body;
     const vw = Math.max(320, Math.min(2560, window.innerWidth || 1280));
     const vh = Math.max(320, Math.min(1440, window.innerHeight || 720));
-    // Target ~1024px-wide image: headings and main text stay readable while
-    // each upload/download is far smaller than the old 1600px capture.
-    // Small screens still render at up to 2x (DOM is vector, so this adds
-    // real detail) but never beyond the 1024px cap.
-    const targetWidth = Math.min(1024, vw * 2);
+    // Target ~840px-wide image: headings and main text stay readable while
+    // each upload/download is smaller than the previous 1024px capture.
+    const targetWidth = Math.min(840, vw * 2);
     const scale = targetWidth / vw;
 
     let dataUrl = await Promise.race([
       domToJpeg(targetNode, {
-      quality: 0.7,
+      quality: 0.62,
       scale,
       width: vw,
       height: vh,
@@ -615,18 +614,29 @@ export async function captureAndUploadScreenSnapshot(params: {
     // Only step down further if the JPEG is unusually large (photo-heavy
     // screens); keep each step as sharp as possible.
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 840, 0.6);
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 720, 0.55);
     }
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 720, 0.52);
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 640, 0.48);
     }
     if (dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
-      dataUrl = await shrinkJpegDataUrl(dataUrl, 600, 0.45);
+      dataUrl = await shrinkJpegDataUrl(dataUrl, 560, 0.42);
     }
     if (!dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length > MAX_UPLOAD_DATA_URL_CHARS) {
       snapshotConsecutiveFailures += 1;
       recordSnapshotStatus('failed', 'too_large');
       return false;
+    }
+
+    // Skip byte-identical/near-identical periodic captures. Sampling the
+    // base64 at fixed strides is cheap and catches an unchanged screen
+    // without hashing the whole image on a child's device.
+    const fingerprint = `${params.moduleKey}:${dataUrl.length}:${
+      [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => dataUrl.slice(Math.floor(dataUrl.length * f), Math.floor(dataUrl.length * f) + 64)).join('|')
+    }`;
+    if (!params.force && fingerprint === lastSnapshotFingerprint) {
+      recordSnapshotStatus('skipped', 'unchanged');
+      return true;
     }
 
     try {
@@ -648,6 +658,7 @@ export async function captureAndUploadScreenSnapshot(params: {
       throw err;
     }
     lastSnapshotUploadedAtMs = Date.now();
+    lastSnapshotFingerprint = fingerprint;
     snapshotConsecutiveFailures = 0;
     recordSnapshotStatus('ok', 'uploaded');
     return true;

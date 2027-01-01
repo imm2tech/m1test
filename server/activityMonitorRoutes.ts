@@ -113,7 +113,7 @@ const VALID_RESET_MODES = new Set(['RECALCULATE_LEGIT', 'RESET_TO_BASE', 'CUSTOM
 const BASE_STARTING_COINS = 90;
 
 const SNAPSHOT_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
-const MAX_SNAPSHOT_CHARS = 400_000; // ~300 KB cap: client sends 1024px-wide JPEG q0.70 snapshots; headroom for photo-heavy screens
+const MAX_SNAPSHOT_CHARS = 260_000; // ~195 KB cap: client sends 840px-wide JPEG q0.62 snapshots; headroom for photo-heavy screens
 const MAX_SNAPSHOTS_PER_USER = 20;
 const MAX_EVENTS_PER_USER = 500;
 const MAX_LEDGER_PER_USER = 500;
@@ -1532,11 +1532,16 @@ export function createActivityMonitorRouter(
         return res.status(404).json({ error: 'Snapshot not found' });
       }
       const body = Buffer.from(match[2], 'base64');
+      // Immutable per snapshot id; private because it is a student's
+      // screen. ETag lets repeat admin polls answer 304 with no body.
+      const etag = `"snap-${snapshotId}-${body.length}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+      if (String(req.headers['if-none-match'] || '') === etag) {
+        return res.status(304).end();
+      }
       res.setHeader('Content-Type', `image/${match[1]}`);
       res.setHeader('Content-Length', String(body.length));
-      // Immutable per snapshot id; private because it is a student's
-      // screen. Repeat admin polls then cost zero image bytes.
-      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
       return res.end(body);
     }
   );
@@ -1776,11 +1781,11 @@ export function createActivityMonitorRouter(
           : null;
         const msSinceSeen = lastSeenAt ? nowMs - new Date(lastSeenAt).getTime() : Number.POSITIVE_INFINITY;
         const rawState = p ? String(p.activity_state || 'ACTIVE') : 'IDLE';
-        // Background tabs get their 15s interval throttled to ~1/min, so a
-        // 65s cutoff makes PAUSED users flicker online/offline. Give paused
-        // presence a steadier 150s window; it still displays as paused,
-        // never as actively online.
-        const isOnline = msSinceSeen <= (rawState === 'PAUSED' ? 150_000 : 65_000);
+        // Visible tabs heartbeat every 45s; hidden tabs send one PAUSED
+        // heartbeat and then stay silent until they return. Windows:
+        // active 150s (tolerates two missed beats), paused 10 min so a
+        // background tab still shows as paused, never as actively online.
+        const isOnline = msSinceSeen <= (rawState === 'PAUSED' ? 600_000 : 150_000);
         const liveStatus: 'ONLINE' | 'PAUSED' | 'IN_EXAM' | 'IN_GAME' | 'OFFLINE' = !isOnline
           ? 'OFFLINE'
           : rawState === 'PAUSED'

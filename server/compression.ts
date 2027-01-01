@@ -6,13 +6,16 @@ import type { NextFunction, Request, Response } from 'express';
 // keeps the bytes leaving this process small (JS/CSS/JSON shrink ~75%)
 // regardless of how the platform meters egress. No new dependency:
 // node:zlib streams are enough.
-const MIN_COMPRESS_BYTES = 1024;
+const MIN_COMPRESS_BYTES = 4096;
 const COMPRESSIBLE_TYPE =
   /^(?:text\/|application\/(?:json|javascript|xml|manifest\+json)|image\/svg\+xml)/i;
 
-function pickEncoding(req: Request): 'br' | 'gzip' | null {
+function pickEncoding(req: Request): 'gzip' | null {
+  // Gzip level 6 only: Brotli saves a little more but costs noticeably
+  // more CPU/RAM on the 512 MB free instance, which was under OOM/502
+  // investigation when compression was disabled. JSON/JS/CSS still
+  // shrink by roughly two thirds or more with gzip.
   const accept = String(req.headers['accept-encoding'] || '');
-  if (/\bbr\b/.test(accept)) return 'br';
   if (/\bgzip\b/.test(accept)) return 'gzip';
   return null;
 }
@@ -25,7 +28,7 @@ export function createCompressionMiddleware() {
 
     const originalWrite = res.write.bind(res);
     const originalEnd = res.end.bind(res);
-    let compressor: zlib.BrotliCompress | zlib.Gzip | null = null;
+    let compressor: zlib.Gzip | null = null;
     let decided = false;
     let bufferedBytes = 0;
     const buffered: Buffer[] = [];
@@ -44,12 +47,7 @@ export function createCompressionMiddleware() {
     };
 
     const startCompression = () => {
-      compressor =
-        encoding === 'br'
-          ? zlib.createBrotliCompress({
-              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-            })
-          : zlib.createGzip({ level: 6 });
+      compressor = zlib.createGzip({ level: 6 });
       res.removeHeader('Content-Length');
       // ETag was computed for the uncompressed body; drop it so caches
       // never validate a compressed variant against the raw one.

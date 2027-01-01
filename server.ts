@@ -46,8 +46,9 @@ async function startServer() {
   // responses (including errors) all carry them.
   app.use(createSecurityHeadersMiddleware({ production: isProd }));
   // Compress JS/CSS/JSON at the origin: the free Render workspace has
-  // only 5 GB outbound bandwidth/month.
-  // compression disabled: investigating 502/OOM on Render free tier
+  // only 5 GB outbound bandwidth/month. Gzip-only, bodies >= 4 KB, to
+  // keep CPU/RAM low on the 512 MB free instance.
+  app.use(createCompressionMiddleware());
   // Per-route body limits: 16 MB only for import/upload routes.
   app.use(createJsonBodyParser());
   app.get('/favicon.ico', (_req, res) => {
