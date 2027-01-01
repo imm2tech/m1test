@@ -70,7 +70,7 @@ import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
 interface DailyPretestViewProps {
   db: AppDatabase;
   onUpdateDailyPretest: (next: DailyPretestState) => void;
-  onStartDailyPretest: (count: number) => void;
+  onStartDailyPretest: (count: number) => Promise<boolean> | void;
 }
 
 export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
@@ -87,6 +87,16 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
     getBrowserNotificationPermission()
   );
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const [dailyLaunching, setDailyLaunching] = useState(false);
+  const startDaily = async (count: number) => {
+    if (dailyLaunching) return;
+    setDailyLaunching(true);
+    try {
+      await onStartDailyPretest(count);
+    } finally {
+      setDailyLaunching(false);
+    }
+  };
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     description: string;
@@ -148,7 +158,7 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   return (
     <div className="space-y-6">
       <GovernanceBanner
-        onStartDailyPretest={() => onStartDailyPretest(requiredTotalQuestions)}
+        onStartDailyPretest={() => void startDaily(requiredTotalQuestions)}
         onStatusLoaded={setGovStatus}
       />
 
@@ -168,22 +178,36 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
           {!govPassedToday && selectedCount < requiredTotalQuestions && (
             <button
               type="button"
-              onClick={() => onStartDailyPretest(requiredTotalQuestions)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+              onClick={() => void startDaily(requiredTotalQuestions)}
+              disabled={dailyLaunching}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 whitespace-nowrap disabled:opacity-60"
             >
-              <Play className="h-4 w-4" />
-              ทำชุดมาตรฐานปลดล็อก ({requiredTotalQuestions} ข้อ)
+              {dailyLaunching ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+              {dailyLaunching
+                ? 'กำลังสร้างชุด…'
+                : `ทำชุดมาตรฐานปลดล็อก (${requiredTotalQuestions} ข้อ)`}
             </button>
           )}
           <button
             type="button"
-            onClick={() => onStartDailyPretest(selectedCount)}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap"
+            onClick={() => void startDaily(selectedCount)}
+            disabled={dailyLaunching}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0B3A63] whitespace-nowrap disabled:opacity-60"
           >
-            <Play className="h-4 w-4" />
-            {govPassedToday
-              ? `ทำ Daily Pretest รอบเสริม (${selectedCount} ข้อ)`
-              : `เริ่ม Daily Pretest วันนี้ (${selectedCount} ข้อ)`}
+            {dailyLaunching ? (
+              <RefreshCw className="h-4 w-4 animate-spin" />
+            ) : (
+              <Play className="h-4 w-4" />
+            )}
+            {dailyLaunching
+              ? 'กำลังสร้างชุด…'
+              : govPassedToday
+                ? `ทำ Daily Pretest รอบเสริม (${selectedCount} ข้อ)`
+                : `เริ่ม Daily Pretest วันนี้ (${selectedCount} ข้อ)`}
           </button>
         </div>
       </div>

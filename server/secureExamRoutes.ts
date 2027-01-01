@@ -98,6 +98,12 @@ import { grantServerReward } from './economyService.ts';
 import { evaluateIntegrity, isIntegrityAdminRole } from '../src/lib/integrityPolicy.ts';
 import { getDailyPretestPolicy } from '../src/lib/pretestGradePolicy.ts';
 import { recordIntegrityEvent } from './tursoIntegrityStore.ts';
+import { recordRateLimitHit } from './rateLimiter.ts';
+import {
+  examCreateBucket,
+  examCreateRateLimitMessage,
+  examCreateRule,
+} from '../src/lib/examLaunchRetry.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -2285,7 +2291,7 @@ export function createSecureExamRouter(
   router.post(
     '/exam/sessions',
     requireVerifiedUser({ bypassCache: true }),
-    (req: SecureExamRequest, res) => {
+    async (req: SecureExamRequest, res) => {
       const principal = req.verifiedPrincipal!;
       const tampered = detectClientTamperFields(req.body);
       if (tampered.length > 0) {
@@ -2305,6 +2311,61 @@ export function createSecureExamRouter(
       const mode = String(req.body?.mode || 'exam') as ExamModeType;
       if (!VALID_MODES.has(mode)) {
         return res.status(400).json({ error: 'Invalid examination mode' });
+      }
+
+      // Idempotent create: a repeated clientRequestId (429 auto-retry,
+      // double tap, refresh) returns the already-created set instead of
+      // minting a duplicate or cancelling anything.
+      const rawClientRequestId =
+        typeof req.body?.clientRequestId === 'string' ? req.body.clientRequestId.trim() : '';
+      const clientRequestId = /^[A-Za-z0-9-]{8,64}$/.test(rawClientRequestId)
+        ? rawClientRequestId
+        : null;
+      if (clientRequestId) {
+        const existingByRequest = db
+          .prepare(
+            `SELECT * FROM secure_exam_sessions
+             WHERE owner_user_id = ? AND client_request_id = ? AND status = 'in_progress'
+             ORDER BY started_at DESC LIMIT 1`
+          )
+          .get(principal.id, clientRequestId) as unknown as SecureExamSessionRow | undefined;
+        if (existingByRequest) {
+          const qIds = JSON.parse(existingByRequest.question_ids_json) as string[];
+          const orders = parseChoiceOrders(existingByRequest.choice_orders_json);
+          const secureExisting = existingByRequest.is_secure_mode === 1;
+          const questions = qIds
+            .map((id) => getProtectedQuestionById(db, id))
+            .filter((q): q is ProtectedQuestion => Boolean(q))
+            .map((q) =>
+              applyChoicePermutation(
+                toSanitizedPublicQuestion(q, { includeHint: !secureExisting }),
+                orders[q.id]
+              )
+            );
+          if (questions.length === qIds.length) {
+            return res.status(200).json({
+              session: rowToExamSession(existingByRequest),
+              questions,
+              reusedExistingRequest: true,
+            });
+          }
+        }
+      }
+
+      // Per-user, per-mode create bucket. Heartbeat/snapshot/login live
+      // in separate buckets and shared proxy IPs never mix children, so
+      // normal Daily/mock starts do not collide with general traffic.
+      const createDecision = await recordRateLimitHit(
+        examCreateBucket(principal.id, mode),
+        examCreateRule(mode)
+      );
+      if (!createDecision.allowed) {
+        res.setHeader('Retry-After', String(createDecision.retryAfterSeconds));
+        return res.status(429).json({
+          error: examCreateRateLimitMessage(createDecision.retryAfterSeconds),
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: createDecision.retryAfterSeconds,
+        });
       }
 
       // Step 4 Server-Authoritative Access Gate: Daily Pretest (effective start hour) & curfew
@@ -2668,8 +2729,8 @@ export function createSecureExamRouter(
           question_ids_json, attempts_json, current_index, elapsed_sec,
           time_limit_sec, per_question_target_sec, is_paused, status,
           score, total_questions, accuracy, avg_time_per_question_sec,
-          started_at, updated_at, completed_at, choice_orders_json, integrity_json, adaptive_meta_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?, ?)
+          started_at, updated_at, completed_at, choice_orders_json, integrity_json, adaptive_meta_json, client_request_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 'in_progress', 0, ?, 0, 0, ?, ?, NULL, ?, ?, ?, ?)
       `).run(
         sessionId,
         principal.id,
@@ -2686,7 +2747,8 @@ export function createSecureExamRouter(
         nowIso,
         JSON.stringify(choiceOrders),
         integrityJson,
-        adaptiveMetaJson
+        adaptiveMetaJson,
+        clientRequestId
       );
 
       recordStudentSeenQuestions(db, principal.id, questionIds);

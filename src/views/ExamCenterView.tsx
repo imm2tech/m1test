@@ -15,6 +15,7 @@ import {
   Activity,
   Compass,
   Printer,
+  Loader2,
 } from 'lucide-react';
 import {
   AppDatabase,
@@ -49,6 +50,7 @@ import { getDailyPretestPolicy } from '../lib/pretestGradePolicy';
 
 interface ExamCenterViewProps {
   db: AppDatabase;
+  examLaunching?: boolean;
   defaultMode?: ExamModeType;
   onStartConfiguredExam: (config: {
     mode: ExamModeType;
@@ -84,6 +86,7 @@ type PrimaryCenterMode =
 
 export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   db,
+  examLaunching = false,
   defaultMode = 'exam',
   onStartConfiguredExam,
   onStartOfflinePractice,
@@ -316,7 +319,13 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
   ];
 
   return (
-    <div className="space-y-6">
+    <fieldset disabled={examLaunching} className="space-y-6 border-0 p-0 m-0 min-w-0">
+      {examLaunching && (
+        <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm font-semibold text-[#0F4C81]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          กำลังสร้างชุดข้อสอบ… กรุณารอสักครู่
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
@@ -1940,6 +1949,6 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
         }}
         onCancel={() => setSessionToDelete(null)}
       />
-    </div>
+    </fieldset>
   );
 };

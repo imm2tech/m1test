@@ -26,6 +26,11 @@ import {
 } from '../types/exam';
 import { getSessionToken } from './sessionToken';
 import { getStoredPretestPassToken } from './pretestPassToken';
+import {
+  examAutoRetryWaitSec,
+  examCreateRateLimitMessage,
+  parseExamRetryAfterSeconds,
+} from './examLaunchRetry';
 
 export interface QuestionMetadataIndexItem {
   id: string;
@@ -205,15 +210,30 @@ async function apiJson<T>(
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // A proxy/host 429 may have no JSON body; never show a bare
+    // "Server request failed (429)" — surface the real wait instead.
+    const retryAfterSeconds =
+      res.status === 429
+        ? parseExamRetryAfterSeconds(
+            data && typeof data === 'object' ? (data as Record<string, unknown>) : null,
+            res.headers.get('Retry-After')
+          )
+        : null;
     const errMsg =
-      typeof data?.error === 'string' ? data.error : `Server request failed (${res.status})`;
+      typeof data?.error === 'string'
+        ? data.error
+        : res.status === 429
+          ? examCreateRateLimitMessage(retryAfterSeconds)
+          : `Server request failed (${res.status})`;
     const err = new Error(errMsg) as Error & {
       status?: number;
       code?: string;
+      retryAfterSeconds?: number | null;
       shortfall?: UnseenShortfallProposal;
       data?: Record<string, unknown>;
     };
     err.status = res.status;
+    err.retryAfterSeconds = retryAfterSeconds;
     if (res.status === 401 && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('smart-m1:session-expired'));
     }
@@ -438,11 +458,31 @@ export async function createSecureExamSession(payload: {
   subjectQuotas?: Partial<Record<SubjectKey, number>>;
   subjectWeights?: Partial<Record<SubjectKey, number>>;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
-  return apiJson('/api/exam/sessions', {
-    method: 'POST',
-    body: payload,
-    timeoutMs: 45000,
-  });
+  // One request id per launch: the server returns the already-created
+  // set for a repeated id, so the single 429 retry below can never
+  // mint a duplicate set in any mode (Daily/mock/Gifted/EP included).
+  const clientRequestId =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  const body = { ...payload, clientRequestId };
+  try {
+    return await apiJson('/api/exam/sessions', {
+      method: 'POST',
+      body,
+      timeoutMs: 45000,
+    });
+  } catch (err) {
+    const typed = err as Error & { status?: number; retryAfterSeconds?: number | null };
+    const waitSec = examAutoRetryWaitSec(payload.mode, typed?.status, typed?.retryAfterSeconds, 0);
+    if (waitSec === null) throw err;
+    await new Promise((resolve) => globalThis.setTimeout(resolve, waitSec * 1000));
+    return apiJson('/api/exam/sessions', {
+      method: 'POST',
+      body,
+      timeoutMs: 45000,
+    });
+  }
 }
 
 export async function listSecureExamSessions(): Promise<{

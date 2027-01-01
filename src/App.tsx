@@ -429,6 +429,7 @@ export default function App() {
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
   const examLaunchInFlightRef = useRef(false);
+  const [examLaunching, setExamLaunching] = useState(false);
   const [examLaunchRetry, setExamLaunchRetry] = useState<(() => void) | null>(null);
   const [pretestFeedback, setPretestFeedback] = useState<{
     passed: boolean;
@@ -2291,6 +2292,7 @@ export default function App() {
     ): Promise<boolean> => {
       if (examLaunchInFlightRef.current) return false;
       examLaunchInFlightRef.current = true;
+      setExamLaunching(true);
       setExamErrorBanner(null);
       setExamLaunchRetry(null);
       try {
@@ -2398,6 +2400,7 @@ export default function App() {
       }
       } finally {
         examLaunchInFlightRef.current = false;
+        setExamLaunching(false);
       }
     },
     [
@@ -3213,7 +3216,7 @@ export default function App() {
         : normalizeGradeLevel(db.profile.grade);
     const policy = getDailyPretestPolicy(activeGrade);
     const count = policy.totalQuestions;
-    void launchServerExam({
+    return launchServerExam({
       mode: 'daily_pretest',
       title: `Daily Pretest ${policy.thaiLabel} (${count} ข้อ · ครบ 6 วิชา)`,
       subject: 'all',
@@ -4733,6 +4736,7 @@ export default function App() {
                           ? 'speed'
                           : 'exam'
                     }
+                    examLaunching={examLaunching}
                     onStartConfiguredExam={handleStartConfiguredExam}
                     onStartOfflinePractice={handleStartOfflinePractice}
                     onStartRemedialExam={(title, ids) =>

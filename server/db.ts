@@ -700,6 +700,12 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   if (!colNames.has('curfew_paused_at')) {
     db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN curfew_paused_at TEXT;');
   }
+  if (!colNames.has('client_request_id')) {
+    db.exec('ALTER TABLE secure_exam_sessions ADD COLUMN client_request_id TEXT;');
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_secure_sessions_client_request ON secure_exam_sessions(owner_user_id, client_request_id);'
+  );
   const gameSessionCols = db
     .prepare('PRAGMA table_info(server_game_sessions)')
     .all() as Array<{ name: string }>;
