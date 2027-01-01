@@ -10,6 +10,11 @@ import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
 import { adminListActiveSessions } from './tursoAuth.ts';
 import { listFunLabProgressRows } from './tursoFunLabStore.ts';
+import { getTursoClient } from './tursoDb.ts';
+import {
+  getDailyPretestPolicy,
+  requiredDailyPretestPassScore,
+} from '../src/lib/pretestGradePolicy.ts';
 import { getCurfewStatus } from './curfewService.ts';
 import {
   normalizeMathFoundationProgress,
@@ -151,6 +156,17 @@ export interface TodayStudentSource {
   username: string;
   display_name: string;
   adminHidden?: boolean;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
+}
+
+export interface TodayDailyRow {
+  id?: string;
+  session_id?: string;
+  student_user_id: string;
+  score: number;
+  total_questions: number;
+  passed: number;
+  created_at: string;
 }
 
 export interface TodayDashboardSource {
@@ -160,6 +176,10 @@ export interface TodayDashboardSource {
   sessionLastSeenByUid?: Map<string, string>;
   /** Authoritative Turso funlab_progress data, keyed `${subject}:${uid}`. */
   foundationDataBySubjectUid?: Map<string, unknown>;
+  /** Durable Daily rows restored/read from Turso (snapshot + exam history). */
+  dailyRows?: TodayDailyRow[];
+  /** Turso student_states.daily_pretest_json parsed per uid. */
+  dailyStateByUid?: Map<string, Record<string, unknown>>;
 }
 
 export function buildAdminTodayDashboard(
@@ -190,35 +210,146 @@ export function buildAdminTodayDashboard(
   const hiddenUidSet = new Set(students.filter((s) => s.adminHidden).map((s) => s.id));
 
   // Daily Pretest rows for today (bangkok_date is authoritative).
-  const dailyRows = tableExists(db, 'daily_pretest_passes')
+  // The local daily_pretest_passes table is ephemeral on Render and is
+  // only restored from the Turso durable snapshot at boot. A partial
+  // restore followed by another deploy/write can therefore make a real
+  // morning pass disappear from this panel ("ยังไม่เริ่ม") while the
+  // student still sees Daily passed. The live builder reads the Turso
+  // snapshot, Turso exam_history and Turso student state directly and
+  // passes those rows in; merge every source here, de-duplicated by
+  // row/session id, so a cancelled or superseded set can never replace
+  // an earlier pass.
+  const localDailyRows = tableExists(db, 'daily_pretest_passes')
     ? (db
         .prepare(
-          `SELECT student_user_id, score, total_questions, passed, created_at
+          `SELECT id, session_id, student_user_id, score, total_questions, passed, created_at
            FROM daily_pretest_passes WHERE bangkok_date = ?
            ORDER BY created_at ASC`
         )
         .all(dateKey) as Array<Record<string, unknown>>)
     : [];
-  const dailyByUid = new Map<string, Array<Record<string, unknown>>>();
-  for (const r of dailyRows) {
-    const uid = String(r.student_user_id);
-    if (!dailyByUid.has(uid)) dailyByUid.set(uid, []);
-    dailyByUid.get(uid)!.push(r);
-  }
+  const gradeByUid = new Map(students.map((stu) => [stu.id, stu.gradeLevel]));
+  const p6PassScore = (() => {
+    try {
+      if (!tableExists(db, 'system_settings')) return 14;
+      const row = db
+        .prepare("SELECT value_json FROM system_settings WHERE key = 'governance'")
+        .get() as { value_json?: string } | undefined;
+      const parsed = safeJson(row?.value_json);
+      const value = Number(parsed.pretestPassScore);
+      return Number.isFinite(value) && value > 0 ? value : 14;
+    } catch {
+      return 14;
+    }
+  })();
+  const dailyPasses = (
+    uid: string,
+    score: number,
+    totalQuestions: number,
+    storedPassed?: unknown
+  ): boolean => {
+    if (Number(storedPassed) === 1) return true;
+    const grade =
+      gradeByUid.get(uid) ??
+      (totalQuestions === 12 ? 'P4' : totalQuestions === 18 ? 'P5' : 'P6');
+    const policy = getDailyPretestPolicy(grade);
+    const base = grade === 'P6' ? p6PassScore : policy.passScore;
+    return score >= requiredDailyPretestPassScore(policy, totalQuestions, base);
+  };
+  const mergedDaily = new Map<string, TodayDailyRow>();
+  const addDailyRow = (raw: Record<string, unknown>) => {
+    const uid = String(raw.student_user_id || raw.uid || '');
+    if (!uid) return;
+    const score = Number(raw.score) || 0;
+    const total = Number(raw.total_questions ?? raw.questionCount) || 0;
+    const createdAt = String(raw.created_at || raw.completedAt || raw.completed_at || '');
+    const sessionId = String(raw.session_id || raw.sessionId || '');
+    const id = String(raw.id || '');
+    const row: TodayDailyRow = {
+      id: id || undefined,
+      session_id: sessionId || undefined,
+      student_user_id: uid,
+      score,
+      total_questions: total,
+      passed: dailyPasses(uid, score, total, raw.passed) ? 1 : 0,
+      created_at: createdAt,
+    };
+    // Same sitting can arrive as a snapshot row (with id), a history
+    // row (session only) and a student-state record (session only):
+    // key by session first so attempts are never double-counted.
+    const key = sessionId
+      ? `session:${uid}:${sessionId}`
+      : id
+        ? `id:${id}`
+        : `row:${uid}:${createdAt}:${score}/${total}`;
+    const prev = mergedDaily.get(key);
+    if (!prev || row.passed > prev.passed || (row.score > 0 && prev.score === 0)) {
+      mergedDaily.set(key, { ...prev, ...row, passed: Math.max(prev?.passed ?? 0, row.passed) });
+    }
+  };
+  for (const r of localDailyRows) addDailyRow(r);
+  for (const r of source.dailyRows ?? []) addDailyRow(r as unknown as Record<string, unknown>);
 
-  // Streak from student state (client-maintained currentStreak).
+  // Turso student state is the same dailyPretest object the student
+  // dashboard reads (records + passTokenDate). Use it as a durable
+  // fallback when the snapshot/history rows are missing, and for streak.
   const streakByUid = new Map<string, number>();
+  for (const [uid, state] of source.dailyStateByUid ?? []) {
+    const streak = Number(state.currentStreak);
+    if (Number.isFinite(streak) && streak > 0) {
+      streakByUid.set(uid, Math.floor(streak));
+    }
+    const records = Array.isArray(state.records) ? state.records : [];
+    for (const rec of records) {
+      if (!rec || typeof rec !== 'object') continue;
+      const r = rec as Record<string, unknown>;
+      if (String(r.date || '') !== dateKey) continue;
+      addDailyRow({
+        student_user_id: uid,
+        session_id: r.sessionId,
+        score: r.score,
+        total_questions: r.questionCount,
+        created_at: r.completedAt,
+      });
+    }
+    if (String(state.passTokenDate || '') === dateKey && typeof state.passToken === 'string') {
+      const already = [...mergedDaily.values()].some(
+        (r) => r.student_user_id === uid && r.passed === 1
+      );
+      if (!already) {
+        // Token date is UTC-sliced in the client, so only trust it when
+        // it also matches the Bangkok date key checked above.
+        addDailyRow({
+          id: `pass-token:${uid}:${dateKey}`,
+          student_user_id: uid,
+          score: 0,
+          total_questions: 0,
+          passed: 1,
+          created_at: '',
+        });
+      }
+    }
+  }
   if (tableExists(db, 'student_states')) {
     const rows = db
       .prepare('SELECT owner_user_id, daily_pretest_json FROM student_states')
       .all() as Array<Record<string, unknown>>;
     for (const r of rows) {
+      const uid = String(r.owner_user_id);
+      if (streakByUid.has(uid)) continue;
       const parsed = safeJson(r.daily_pretest_json);
       const streak = Number(parsed.currentStreak);
       if (Number.isFinite(streak) && streak > 0) {
-        streakByUid.set(String(r.owner_user_id), Math.floor(streak));
+        streakByUid.set(uid, Math.floor(streak));
       }
     }
+  }
+  const dailyByUid = new Map<string, TodayDailyRow[]>();
+  for (const r of [...mergedDaily.values()].sort((a, b) =>
+    a.created_at.localeCompare(b.created_at)
+  )) {
+    if (!dailyByUid.has(r.student_user_id)) dailyByUid.set(r.student_user_id, []);
+    dailyByUid.get(r.student_user_id)!.push(r);
   }
 
   // Foundation progress per subject.
@@ -454,8 +585,16 @@ export function buildAdminTodayDashboard(
       username: stu.username,
       daily: {
         state: dailyState,
-        score: latestDaily ? Number(latestDaily.score) || 0 : null,
-        totalQuestions: latestDaily ? Number(latestDaily.total_questions) || 0 : null,
+        score: passedRow
+          ? Number(passedRow.score) || null
+          : latestDaily
+            ? Number(latestDaily.score) || 0
+            : null,
+        totalQuestions: passedRow
+          ? Number(passedRow.total_questions) || null
+          : latestDaily
+            ? Number(latestDaily.total_questions) || 0
+            : null,
         passedAt: passedRow ? String(passedRow.created_at || '') : null,
         attemptsToday: dailyList.length,
         streak: streakByUid.get(stu.id) ?? 0,
@@ -517,8 +656,9 @@ export function buildAdminTodayDashboard(
  * top bar reads. The legacy local user_*_foundation tables are only a
  * same-deploy mirror and are empty after a deploy, so reading them here
  * showed permanent unlock 0/8 for students who had already passed.
- * Today's Daily / activity detail comes from the local tables that are
- * mirrored/restored from Turso. Falls back to the legacy local users
+ * Today's Daily pass state is read from Turso durable sources
+ * (snapshot, exam history, student state) merged with the local
+ * restored table; activity detail comes from local session tables. Falls back to the legacy local users
  * table only when Turso has no users at all (local dev), mirroring
  * computeCohortSnapshot in adminCommandRoutes.ts.
  */
@@ -537,6 +677,7 @@ export async function buildAdminTodayDashboardLive(
           username: u.username,
           display_name: u.displayName || u.username,
           adminHidden: u.adminHidden,
+          gradeLevel: u.gradeLevel,
         }))
         .sort((a, b) => a.display_name.localeCompare(b.display_name, 'th'));
     }
@@ -567,9 +708,88 @@ export async function buildAdminTodayDashboardLive(
     // Legacy local mirror remains the fallback inside the builder.
   }
 
+  // Durable Daily truth from Turso, read directly instead of trusting
+  // the ephemeral local table restored at boot:
+  // 1) durable_snapshots copy of daily_pretest_passes,
+  // 2) exam_history completed Daily sets today (same fallback the
+  //    access gate uses),
+  // 3) student_states.daily_pretest_json (same object the student
+  //    dashboard reads).
+  const dateKey = getBangkokDateKey(now);
+  const { startIso, endIso } = bangkokDayBoundsIso(dateKey);
+  const dailyRows: TodayDailyRow[] = [];
+  const dailyStateByUid = new Map<string, Record<string, unknown>>();
+  try {
+    const client = getTursoClient();
+    try {
+      const snap = await client.execute({
+        sql: 'SELECT rows_json FROM durable_snapshots WHERE table_name = ? ORDER BY chunk_index ASC',
+        args: ['daily_pretest_passes'],
+      });
+      for (const chunk of snap.rows as unknown as Array<Record<string, unknown>>) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(chunk.rows_json || '[]'));
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed)) continue;
+        for (const r of parsed as Array<Record<string, unknown>>) {
+          if (String(r.bangkok_date || '') !== dateKey) continue;
+          dailyRows.push({
+            id: r.id ? String(r.id) : undefined,
+            session_id: r.session_id ? String(r.session_id) : undefined,
+            student_user_id: String(r.student_user_id || ''),
+            score: Number(r.score) || 0,
+            total_questions: Number(r.total_questions) || 0,
+            passed: Number(r.passed) || 0,
+            created_at: String(r.created_at || ''),
+          });
+        }
+      }
+    } catch {
+      // Snapshot may not exist yet; history/state below still apply.
+    }
+    try {
+      const hist = await client.execute({
+        sql: `SELECT uid, session_id, score, total_questions, completed_at
+              FROM exam_history
+              WHERE mode = 'daily_pretest' AND completed_at >= ? AND completed_at < ?
+              ORDER BY completed_at ASC`,
+        args: [startIso, endIso],
+      });
+      for (const r of hist.rows as unknown as Array<Record<string, unknown>>) {
+        dailyRows.push({
+          session_id: r.session_id ? String(r.session_id) : undefined,
+          student_user_id: String(r.uid || ''),
+          score: Number(r.score) || 0,
+          total_questions: Number(r.total_questions) || 0,
+          passed: 0,
+          created_at: String(r.completed_at || ''),
+        });
+      }
+    } catch {
+      // History is a fallback only.
+    }
+    try {
+      const states = await client.execute(
+        'SELECT uid, daily_pretest_json FROM student_states LIMIT 2000'
+      );
+      for (const r of states.rows as unknown as Array<Record<string, unknown>>) {
+        dailyStateByUid.set(String(r.uid), safeJson(r.daily_pretest_json));
+      }
+    } catch {
+      // Local table remains the fallback inside the builder.
+    }
+  } catch {
+    // Turso unavailable: local restored tables still drive the panel.
+  }
+
   return buildAdminTodayDashboard(db, now, {
     students,
     sessionLastSeenByUid,
     foundationDataBySubjectUid,
+    dailyRows,
+    dailyStateByUid,
   });
 }

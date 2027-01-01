@@ -82,7 +82,7 @@ export function sanitizeUsername(raw: string, fallbackUid: string): string {
   return cleaned || `user_${fallbackUid.slice(0, 8).toLowerCase()}`;
 }
 
-const DEFAULT_HIDDEN_USERNAMES = new Set(['mungstd', 'test']);
+const DEFAULT_HIDDEN_USERNAMES = new Set(['mungstd', 'malistd', 'test']);
 export function defaultAdminHidden(username: string, displayName: string, role: string): boolean {
   if (role === 'ADMIN' || role === 'SUPER_ADMIN') return true;
   const u = username.trim().toLowerCase();

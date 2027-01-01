@@ -399,7 +399,14 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
   for (const spec of DURABLE_TABLES) {
     if (!localTableExists(db, spec.table)) continue;
     const countRow = db.prepare(`SELECT COUNT(*) AS c FROM ${spec.table}`).get() as { c: number };
-    if (Number(countRow.c) > 0) {
+    // daily_pretest_passes must merge, never skip: a partial local table
+    // (one new attempt written after a failed/empty restore) previously
+    // counted as "newer", skipped the Turso snapshot, and then mirrored
+    // the partial table back over the snapshot — erasing real Daily
+    // passes from the admin panel after later deploys. INSERT OR IGNORE
+    // below unions snapshot rows into local rows by primary key.
+    const mergeDailyPasses = spec.table === 'daily_pretest_passes';
+    if (Number(countRow.c) > 0 && !mergeDailyPasses) {
       summary.skippedNonEmpty.push(spec.table);
       scheduleDurableMirror(db, spec.table);
       continue;
@@ -474,6 +481,11 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
       continue;
     }
     summary.restored[spec.table] = inserted;
+    if (mergeDailyPasses && Number(countRow.c) > 0) {
+      // Persist the union back so the snapshot can never shrink to the
+      // partial local table that existed before this boot.
+      scheduleDurableMirror(db, spec.table);
+    }
   }
   const restoredTables = Object.entries(summary.restored).filter(([, n]) => n > 0);
   if (restoredTables.length > 0) {
