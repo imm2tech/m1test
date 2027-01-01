@@ -42,7 +42,7 @@
     <div id="root">
       <!-- โครงรอโหลด: แสดงทันทีก่อน JS มาถึง กันจอขาวบนเน็ตช้า React จะแทนที่เองเมื่อพร้อม -->
       <div style="min-height:100vh;background:#f8fafc;padding:24px;font-family:system-ui,sans-serif" aria-label="กำลังโหลด">
-        <div style="max-width:960px;margin:0 auto">
+        <div id="boot-skeleton-inner" style="max-width:960px;margin:0 auto">
           <div style="height:28px;width:280px;border-radius:8px;background:#e2e8f0"></div>
           <div style="margin-top:10px;height:16px;width:200px;border-radius:8px;background:#e2e8f0"></div>
           <div style="margin-top:28px;height:120px;border-radius:16px;background:#e0f2fe"></div>
@@ -51,10 +51,12 @@
             <div style="height:96px;border-radius:16px;background:#e2e8f0"></div>
             <div style="height:96px;border-radius:16px;background:#e2e8f0"></div>
           </div>
-          <p style="margin-top:24px;color:#64748b;font-size:14px">กำลังโหลด SMART M.1 EXAM MASTER รอสักครู่...</p>
+          <p id="boot-loading-text" style="margin-top:24px;color:#64748b;font-size:14px">กำลังโหลด SMART M.1 EXAM MASTER รอสักครู่...</p>
         </div>
       </div>
     </div>
+    <!-- เฝ้าหน้าโหลด: ถ้า bundle โหลดไม่สำเร็จ/ค้างเกิน 10 วิ แสดงปุ่มลองใหม่แทน skeleton ค้างตลอด -->
+    <script src="/boot-watchdog.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

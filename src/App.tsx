@@ -400,6 +400,10 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [forcedPasswordChanged, setForcedPasswordChanged] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authGateSlow, setAuthGateSlow] = useState(false);
+  // User chose the login screen while session restore was still
+  // pending: a late restore result must not yank them away mid-login.
+  const authGateChoseLoginRef = useRef(false);
   const [pendingAuthState, setPendingAuthState] = useState<PersistentAuthResult | null>(null);
   const [firestoreOfflineMsg, setFirestoreOfflineMsg] = useState<string | null>(null);
   const [hydratedUserId, setHydratedUserId] = useState<string | null>(null);
@@ -1409,6 +1413,18 @@ export default function App() {
     }
   }, []);
 
+  // Session restore taking too long: offer retry / login instead of
+  // an endless checking screen (restore itself is deadline-bounded
+  // in firestoreAuthStore, this is the visible escape hatch).
+  useEffect(() => {
+    if (authChecked) {
+      setAuthGateSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setAuthGateSlow(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [authChecked]);
+
   // Persistent Firebase Auth Readiness Gate + Authenticated Cloud Firestore Connectivity Check
   useEffect(() => {
     let active = true;
@@ -1459,6 +1475,10 @@ export default function App() {
     const authTimeout = window.setTimeout(() => {
       if (!active || authSettled) return;
       authSettled = true;
+      if (authGateChoseLoginRef.current) {
+        setAuthChecked(true);
+        return;
+      }
       const cachedUser = getLastAuthenticatedUserForOffline();
       if (cachedUser) {
         setAuthUser(cachedUser);
@@ -1471,6 +1491,11 @@ export default function App() {
     const unsub = subscribeAuthSession((res) => {
       if (!active) return;
       authSettled = true;
+      if (authGateChoseLoginRef.current) {
+        // Already on the login screen by choice; do not auto-enter.
+        setAuthChecked(true);
+        return;
+      }
       if (offlineTimeout !== null) window.clearTimeout(offlineTimeout);
       if (res.user) {
         if (!isOfflineUser(res.user)) {
@@ -3595,15 +3620,45 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
-  // Loading state while verifying HttpOnly session cookie with server
+  // Loading state while verifying HttpOnly session cookie with server.
+  // Bounded: restore has per-attempt deadlines, the 12s gate timeout
+  // settles to login/cached user, and after 6s the user can leave
+  // this screen manually instead of waiting on a stuck request.
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <div className="rounded-xl border border-slate-200 bg-white px-6 py-5 text-center shadow-xs">
+        <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white px-6 py-5 text-center shadow-xs">
           <div className="font-display text-sm font-bold text-slate-900">
             {APP_BRAND_NAME}
           </div>
           <p className="mt-1.5 text-xs text-slate-500">กำลังตรวจสอบเซสชันความปลอดภัย...</p>
+          {authGateSlow && (
+            <div className="mt-4 space-y-3">
+              <p className="text-xs leading-relaxed text-slate-500">
+                ใช้เวลานานผิดปกติ อาจเป็นเน็ตสะดุดหรือเซิร์ฟเวอร์กำลังเริ่มใหม่
+                ลองใหม่อีกครั้ง หรือไปหน้าเข้าสู่ระบบได้เลย
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0F4C81] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+                >
+                  ลองใหม่
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    authGateChoseLoginRef.current = true;
+                    setAuthChecked(true);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2 text-sm font-semibold text-[#0F4C81] hover:bg-slate-50"
+                >
+                  ไปหน้าเข้าสู่ระบบ
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

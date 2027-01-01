@@ -74,23 +74,59 @@ let cachedCurrentUser: AuthUser | null = null;
 let cachedStateVersion: number | null = null;
 const loginAttemptTimestamps: number[] = [];
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+/**
+ * fetch with a hard deadline. Without it a hung connection (deploy
+ * window, proxy stall, Render cold start) left session restore
+ * pending forever and the boot screen never settled.
+ */
+async function fetchWithTimeout(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(path, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const timeoutErr = new Error(
+        'หมดเวลารอเซิร์ฟเวอร์ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่'
+      ) as Error & { code?: string };
+      timeoutErr.code = 'FETCH_TIMEOUT';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 30_000
+): Promise<T> {
   // After a reload / PWA update the in-memory token is gone by design;
   // the HttpOnly session cookie (30 days with remember-me) is the
   // credential. Never refuse to call the API just because the memory
   // copy is absent — that forced a fresh login after every update
   // even though the server session was still valid in Turso.
   const token = getSessionToken();
-  const res = await fetch(path, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'SmartM1Client',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.headers || {}),
+  const res = await fetchWithTimeout(
+    path,
+    {
+      ...init,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SmartM1Client',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers || {}),
+      },
     },
-  });
+    timeoutMs
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const err = new Error(
@@ -103,11 +139,15 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 async function publicFetch<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
-    body: JSON.stringify(body),
-  });
+  const res = await fetchWithTimeout(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SmartM1Client' },
+      body: JSON.stringify(body),
+    },
+    30_000
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`);
@@ -155,7 +195,7 @@ export function clearFirestoreClientCaches(): void {
 
 export async function getBootstrapStatusFirestore(): Promise<BootstrapStatus> {
   try {
-    const res = await fetch('/api/bootstrap-status');
+    const res = await fetchWithTimeout('/api/bootstrap-status', {}, 6_000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as BootstrapStatus;
   } catch {
@@ -163,11 +203,17 @@ export async function getBootstrapStatusFirestore(): Promise<BootstrapStatus> {
   }
 }
 
-export async function resolveFirebaseUserProfile(): Promise<PersistentAuthResult> {
-  const result = await apiFetch<PersistentAuthResult>('/api/auth/resolve-profile', {
-    method: 'POST',
-    body: '{}',
-  });
+export async function resolveFirebaseUserProfile(
+  timeoutMs = 7_000
+): Promise<PersistentAuthResult> {
+  const result = await apiFetch<PersistentAuthResult>(
+    '/api/auth/resolve-profile',
+    {
+      method: 'POST',
+      body: '{}',
+    },
+    timeoutMs
+  );
   cachedCurrentUser = result.user ?? null;
   if (result.user) {
     markCookieSessionActive();
@@ -768,9 +814,10 @@ export function subscribePersistentAuth(
     // a Render deploy all wipe module memory but must not wipe the
     // login. No cookie / expired / revoked / hidden account answers
     // 401 and lands on the login screen exactly as before.
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    const attemptTimeoutsMs = [6_000, 4_000, 3_000, 3_000];
+    for (let attempt = 0; attempt < attemptTimeoutsMs.length; attempt += 1) {
       try {
-        const resolved = await resolveFirebaseUserProfile();
+        const resolved = await resolveFirebaseUserProfile(attemptTimeoutsMs[attempt]);
         if (!resolved.user) {
           // Pending/suspended: the session must not linger in storage.
           clearSessionToken();
@@ -789,8 +836,8 @@ export function subscribePersistentAuth(
         // Transient failure (deploy window 502/503, network blip):
         // retry briefly instead of dumping a logged-in user back to
         // the login screen mid-update.
-        if (attempt < 3) {
-          await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+        if (attempt < attemptTimeoutsMs.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
           if (cancelled) return;
           continue;
         }
