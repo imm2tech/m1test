@@ -17,6 +17,8 @@ import {
   clearSessionToken,
   getSessionExpiresAt,
   getSessionToken,
+  hasActiveSession,
+  markCookieSessionActive,
   setSessionToken,
 } from './sessionToken';
 import {
@@ -73,14 +75,19 @@ let cachedStateVersion: number | null = null;
 const loginAttemptTimestamps: number[] = [];
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // After a reload / PWA update the in-memory token is gone by design;
+  // the HttpOnly session cookie (30 days with remember-me) is the
+  // credential. Never refuse to call the API just because the memory
+  // copy is absent — that forced a fresh login after every update
+  // even though the server session was still valid in Turso.
   const token = getSessionToken();
-  if (!token) throw new Error('Authentication required');
   const res = await fetch(path, {
     ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'SmartM1Client',
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.headers || {}),
     },
   });
@@ -162,7 +169,10 @@ export async function resolveFirebaseUserProfile(): Promise<PersistentAuthResult
     body: '{}',
   });
   cachedCurrentUser = result.user ?? null;
-  if (result.user) clearPendingSignupMeta();
+  if (result.user) {
+    markCookieSessionActive();
+    clearPendingSignupMeta();
+  }
   return result;
 }
 
@@ -264,7 +274,6 @@ export async function getSystemSettingsFirestore(): Promise<FirestoreSystemSetti
     curfewEnabled: true,
     curfewStartHour: 20,
   };
-  if (!getSessionToken()) return defaults;
   try {
     const d = await apiFetch<FirestoreSystemSettings>('/api/system-settings');
     return {
@@ -306,7 +315,6 @@ export interface FirestoreAnnouncement {
 export async function listAnnouncementsFirestore(
   includeInactive = false
 ): Promise<FirestoreAnnouncement[]> {
-  if (!getSessionToken()) return [];
   try {
     const res = await apiFetch<{ announcements: FirestoreAnnouncement[] }>(
       `/api/announcements${includeInactive ? '?includeInactive=1' : ''}`
@@ -529,7 +537,7 @@ export async function adminCreateUserWithPasswordFirestore(payload: {
   role: 'STUDENT' | 'PARENT' | 'ADMIN';
 }): Promise<{ ok: true; user: AuthUser; message: string }> {
   const actor = cachedCurrentUser;
-  if (!getSessionToken() || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
+  if (!hasActiveSession() || !actor || (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN')) {
     throw new Error('เฉพาะผู้ดูแลระบบ (ADMIN/SUPER_ADMIN) เท่านั้นที่สร้างบัญชีผู้ใช้พร้อมรหัสผ่านได้');
   }
   if (payload.role === 'ADMIN' && actor.role !== 'SUPER_ADMIN') {
@@ -708,10 +716,6 @@ export function subscribePersistentAuth(
 ): () => void {
   let cancelled = false;
   (async () => {
-    if (!getSessionToken()) {
-      if (!cancelled) onReady({ user: null });
-      return;
-    }
     const expiresAt = getSessionExpiresAt();
     if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
       clearSessionToken();
@@ -719,23 +723,40 @@ export function subscribePersistentAuth(
       if (!cancelled) onReady({ user: null });
       return;
     }
-    try {
-      const resolved = await resolveFirebaseUserProfile();
-      if (!resolved.user) {
-        // Pending/suspended: the session must not linger in storage.
-        clearSessionToken();
-        clearFirestoreClientCaches();
+    // Always ask the server who the HttpOnly cookie belongs to, even
+    // with no in-memory token: a reload, a PWA update hard-refresh and
+    // a Render deploy all wipe module memory but must not wipe the
+    // login. No cookie / expired / revoked / hidden account answers
+    // 401 and lands on the login screen exactly as before.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const resolved = await resolveFirebaseUserProfile();
+        if (!resolved.user) {
+          // Pending/suspended: the session must not linger in storage.
+          clearSessionToken();
+          clearFirestoreClientCaches();
+        }
+        if (!cancelled) onReady(resolved);
+        return;
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+          clearSessionToken();
+          clearFirestoreClientCaches();
+          if (!cancelled) onReady({ user: null });
+          return;
+        }
+        // Transient failure (deploy window 502/503, network blip):
+        // retry briefly instead of dumping a logged-in user back to
+        // the login screen mid-update.
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+          if (cancelled) return;
+          continue;
+        }
+        if (!cancelled) onReady({ user: null });
+        return;
       }
-      if (!cancelled) onReady(resolved);
-    } catch (err) {
-      // Only an auth rejection ends the session. A network blip or a
-      // 503 from Turso must not permanently log the user out.
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        clearSessionToken();
-        clearFirestoreClientCaches();
-      }
-      if (!cancelled) onReady({ user: null });
     }
   })();
   return () => {
@@ -834,7 +855,6 @@ export async function resendVerificationEmailPersistent(): Promise<void> {
 }
 
 export async function reloadEmailVerificationStatusPersistent(): Promise<PersistentAuthResult> {
-  if (!getSessionToken()) return { user: null };
   return resolveFirebaseUserProfile();
 }
 
@@ -849,6 +869,7 @@ export async function logoutPersistent(): Promise<void> {
     const token = getSessionToken();
     const res = await fetch('/api/auth/logout', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'SmartM1Client',
@@ -865,7 +886,7 @@ export async function logoutPersistent(): Promise<void> {
 }
 
 export function listCurrentFirebaseSessionSummary(): AuthSessionSummary[] {
-  if (!getSessionToken() || !cachedCurrentUser) return [];
+  if (!hasActiveSession() || !cachedCurrentUser) return [];
   const now = new Date().toISOString();
   return [
     {
@@ -897,7 +918,7 @@ export async function setOrChangeMyPasswordFirestore(payload: {
   currentPassword?: string;
   newPassword: string;
 }): Promise<{ ok: boolean; mode: 'created' | 'updated'; message: string }> {
-  if (!getSessionToken() || !cachedCurrentUser) {
+  if (!hasActiveSession() || !cachedCurrentUser) {
     throw new Error('กรุณาเข้าสู่ระบบก่อนตั้งหรือแก้ไขรหัสผ่าน');
   }
   if (payload.newPassword.length < 6) throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
@@ -925,7 +946,6 @@ export interface VenueChecklistItem {
 }
 
 export async function getVenueChecklistFirestore(): Promise<VenueChecklistItem[]> {
-  if (!getSessionToken()) return [];
   try {
     const d = await apiFetch<{ checklist: VenueChecklistItem[] }>('/api/venue-checklist');
     return Array.isArray(d.checklist) ? d.checklist : [];
