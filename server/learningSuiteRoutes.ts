@@ -12,7 +12,8 @@ import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { adminListActiveSessions } from './tursoAuth.ts';
 import {
-  homeworkCountsForStudent,
+  assignmentTargetsStudent,
+  homeworkTotalsForStudents,
   isAdminOnline,
   parseAssignmentDueMs,
 } from './adminCounters.ts';
@@ -198,27 +199,24 @@ function checkStudentAssignmentAccess(
   studentGrade: GradeLevel
 ): { allowed: true } | { allowed: false; error: string } {
   if (user.role !== 'STUDENT') return { allowed: true };
-  if (assignment.targetStudentIds.length > 0 && !assignment.targetStudentIds.includes(user.id)) {
+  // Same targeting rule the counters use (adminCounters): an explicit
+  // student list overrides grade targeting. The old AND-of-all-three
+  // rule counted homework as pending for a named student who could
+  // never open it when the grade fields disagreed.
+  const targeted = assignmentTargetsStudent(
+    {
+      id: assignment.id,
+      active: assignment.active,
+      dueAt: assignment.dueAt,
+      targetStudentIds: assignment.targetStudentIds,
+      targetGradeLevels: (assignment.targetGradeLevels ?? []) as string[],
+      targetGradeLevel: assignment.targetGradeLevel,
+    },
+    user.id,
+    studentGrade
+  );
+  if (!targeted) {
     return { allowed: false, error: 'การบ้านนี้ไม่ได้มอบหมายให้บัญชีของคุณ' };
-  }
-  if (
-    Array.isArray(assignment.targetGradeLevels) &&
-    assignment.targetGradeLevels.length > 0 &&
-    !assignment.targetGradeLevels.includes(studentGrade)
-  ) {
-    const labels = assignment.targetGradeLevels
-      .map((g) => ASSIGNMENT_GRADE_SHORT_LABELS[g as AssignmentGradeTarget] ?? g)
-      .join(', ');
-    return {
-      allowed: false,
-      error: `การบ้านนี้สำหรับนักเรียนระดับชั้น ${labels} เท่านั้น`,
-    };
-  }
-  if (assignment.targetGradeLevel !== 'ALL' && assignment.targetGradeLevel !== studentGrade) {
-    return {
-      allowed: false,
-      error: `การบ้านนี้สำหรับนักเรียนระดับชั้น ${ASSIGNMENT_GRADE_SHORT_LABELS[assignment.targetGradeLevel]} เท่านั้น`,
-    };
   }
   return { allowed: true };
 }
@@ -1153,7 +1151,7 @@ export function createLearningSuiteRouter(
     await ensureTodayAutoHomework(db, tdb);
     const assignmentRows = (
       await tdb.execute(
-        'SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 50'
+        'SELECT * FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 500'
       )
     ).rows as unknown as RawAssignmentRow[];
 
@@ -3532,7 +3530,7 @@ export function createLearningSuiteRouter(
   router.get('/admin/assignments', requireVerifiedUser, requireAdmin, async (req: SuiteReq, res: Response) => {
     const hwPerm = await checkAdminPermissionAsync(db, req.verifiedPrincipal!, 'canManageHomework');
     if (!hwPerm.allowed) {
-      return res.status(403).json({ error: hwPerm.error });
+      return res.status(hwPerm.status).json({ error: hwPerm.error });
     }
     const tdb = await turso();
     await ensureTodayAutoHomework(db, tdb);
@@ -3559,21 +3557,29 @@ export function createLearningSuiteRouter(
       grade_level?: string | null;
     }>;
 
-    const presenceRows = db
-      .prepare(
-        `SELECT user_id, email, display_name, role, current_label, last_seen_at
-         FROM user_presence
-         ORDER BY last_seen_at DESC
-         LIMIT 250`
-      )
-      .all() as Array<{
+    // Presence is auxiliary online decoration only. The local table is
+    // ephemeral (empty after every deploy); if it is missing or fails,
+    // the Turso homework truth below must still render, never zeros.
+    let presenceRows: Array<{
       user_id: string;
       email: string | null;
       display_name: string | null;
       role: string | null;
       current_label: string | null;
       last_seen_at: string | null;
-    }>;
+    }> = [];
+    try {
+      presenceRows = db
+        .prepare(
+          `SELECT user_id, email, display_name, role, current_label, last_seen_at
+           FROM user_presence
+           ORDER BY last_seen_at DESC
+           LIMIT 250`
+        )
+        .all() as typeof presenceRows;
+    } catch {
+      presenceRows = [];
+    }
 
     const nowMs = Date.now();
     // Online truth matches the today panel: Turso auth session seen
@@ -3610,9 +3616,16 @@ export function createLearningSuiteRouter(
         presenceSeenAt: p?.last_seen_at,
         sessionSeenAt: sessionSeenByUid.get(s.id),
       });
-      const resolvedGrade = s.grade_level
-        ? normalizeStudentGradeOrDefault(s.grade_level, 'P6')
-        : getStudentGradeRecord(db, s.id).effectiveGrade;
+      let resolvedGrade: GradeLevel;
+      if (s.grade_level) {
+        resolvedGrade = normalizeStudentGradeOrDefault(s.grade_level, 'P6');
+      } else {
+        try {
+          resolvedGrade = getStudentGradeRecord(db, s.id).effectiveGrade;
+        } catch {
+          resolvedGrade = 'P6';
+        }
+      }
       studentMap.set(s.id, {
         id: s.id,
         username: s.username,
@@ -3639,7 +3652,13 @@ export function createLearningSuiteRouter(
         id: p.user_id,
         username: emailLocal,
         display_name: (p.display_name || '').trim() || emailLocal,
-        gradeLevel: getStudentGradeRecord(db, p.user_id).effectiveGrade,
+        gradeLevel: (() => {
+          try {
+            return getStudentGradeRecord(db, p.user_id).effectiveGrade;
+          } catch {
+            return 'P6' as GradeLevel;
+          }
+        })(),
         isOnline,
         currentLabel: p.current_label || undefined,
         lastSeenAt: p.last_seen_at || undefined,
@@ -3693,10 +3712,17 @@ export function createLearningSuiteRouter(
       firstAnswerRows = [];
     }
     const firstAnswersBySubmission = new Map<string, AssignmentSubmissionRecord['firstAnswers']>();
-    const firstAnswerBank = getProtectedQuestionsByIds(
-      db,
-      Array.from(new Set(firstAnswerRows.map((r) => String(r.question_id))))
-    );
+    // Question text for the first-answer detail is decoration; a bank
+    // lookup failure must not fail the whole homework panel into zeros.
+    let firstAnswerBank = new Map<string, { question: string; choices: string[] }>();
+    try {
+      firstAnswerBank = getProtectedQuestionsByIds(
+        db,
+        Array.from(new Set(firstAnswerRows.map((r) => String(r.question_id))))
+      ) as typeof firstAnswerBank;
+    } catch {
+      firstAnswerBank = new Map();
+    }
     for (const r of firstAnswerRows) {
       const key = `${String(r.assignment_id)}::${String(r.student_id)}`;
       const arr = firstAnswersBySubmission.get(key) ?? [];
@@ -3754,7 +3780,10 @@ export function createLearningSuiteRouter(
         a.targetStudentIds.length > 0
           ? activeStudents.filter((st) => a.targetStudentIds.includes(st.id))
           : gradeFilteredPool;
-      const submissions = subsByAssignment.get(a.id) ?? [];
+      const visibleIds = new Set(activeStudents.map((st) => st.id));
+      const submissions = (subsByAssignment.get(a.id) ?? []).filter((sub) =>
+        visibleIds.has(sub.studentId)
+      );
       const submittedIdSet = new Set(submissions.map((s) => s.studentId));
       const pendingStudents = targetPool
         .filter((st) => !submittedIdSet.has(st.id))
@@ -3790,22 +3819,25 @@ export function createLearningSuiteRouter(
       }
       submittedByStudent.get(sub.student_id)!.add(sub.assignment_id);
     }
+    // One aggregation over visible students only: headline totals,
+    // per-student rows and per-student analysis all read this truth.
+    const { totals: homeworkTotals, perStudent } = homeworkTotalsForStudents(
+      assignmentLikes,
+      submittedByStudent,
+      activeStudents.map((st) => ({ id: st.id, gradeLevel: st.gradeLevel })),
+      nowMs
+    );
     const homeworkSummary = activeStudents.map((st) => ({
       studentId: st.id,
       displayName: st.display_name,
       username: st.username,
       gradeLevel: st.gradeLevel,
       isOnline: st.isOnline,
-      ...homeworkCountsForStudent(
-        assignmentLikes,
-        submittedByStudent.get(st.id) ?? new Set<string>(),
-        st.id,
-        st.gradeLevel,
-        nowMs
-      ),
+      ...(perStudent.get(st.id) ?? { open: 0, pending: 0, overdue: 0, submitted: 0 }),
     }));
 
     return res.json({
+      homeworkTotals,
       homeworkSummary,
       onlineNow: activeStudents.filter((st) => st.isOnline).length,
       assignments,

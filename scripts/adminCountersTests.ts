@@ -142,7 +142,7 @@ assert.ok(overview.includes('englishFoundationPassedUnits'), 'overview sends eng
 assert.ok(overview.includes('scienceFoundationPassedUnits'), 'overview sends science units');
 assert.ok(!overview.includes("FROM user_math_foundation')"), 'no math-only local read');
 const suite = readFileSync(new URL('../server/learningSuiteRoutes.ts', import.meta.url), 'utf8');
-assert.ok(suite.includes('homeworkCountsForStudent'), 'homework tab uses shared counts');
+assert.ok(suite.includes('homeworkTotalsForStudents'), 'homework tab uses shared counts');
 assert.ok(suite.includes('isAdminOnline'), 'homework tab uses shared online');
 assert.ok(!suite.includes('ONLINE_WINDOW_MS'), 'no 90s local-only online window');
 const analysis = readFileSync(new URL('../server/studentAnalysis.ts', import.meta.url), 'utf8');

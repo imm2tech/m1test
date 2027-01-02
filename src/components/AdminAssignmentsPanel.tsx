@@ -181,9 +181,14 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         }
       }
     } catch (err) {
-      if (!silent) {
-        setError(err instanceof Error ? err.message : 'โหลดรายการการบ้านไม่สำเร็จ');
-      }
+      // Never let a failed load masquerade as "0 homework": keep the
+      // last good data on silent refresh and say the numbers may be
+      // stale; a first-load failure shows the error at the top.
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'โหลดรายการการบ้านไม่สำเร็จ ตัวเลขที่เห็นอาจไม่ใช่ค่าล่าสุด'
+      );
     } finally {
       if (!silent) setLoading(false);
     }
@@ -261,28 +266,21 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     if (!data?.assignments) return [];
     return data.assignments.map((hw) => {
       const gradeTag: AssignmentGradeTarget = hw.targetGradeLevel ?? 'ALL';
-      const gradePool =
-        gradeTag === 'ALL'
-          ? mergedStudents
-          : mergedStudents.filter((s) => s.gradeLevel === gradeTag);
+      // Same targeting as the server counters, visible students only:
+      // explicit student list overrides grade; hidden/test accounts in
+      // the list never become phantom pending students.
       const targetPool =
         hw.targetStudentIds.length > 0
-          ? hw.targetStudentIds.map((id) => {
-              const found = studentLookup.get(id);
-              return (
-                found ?? {
-                  id,
-                  displayName: id,
-                  username: id.slice(0, 10),
-                  gradeLevel: (gradeTag === 'ALL' ? 'P6' : gradeTag) as GradeLevel,
-                  isOnline: false,
-                }
-              );
-            })
-          : gradePool;
+          ? mergedStudents.filter((st) => hw.targetStudentIds.includes(st.id))
+          : hw.targetGradeLevels && hw.targetGradeLevels.length > 0
+            ? mergedStudents.filter((st) => hw.targetGradeLevels!.includes(st.gradeLevel))
+            : gradeTag === 'ALL'
+              ? mergedStudents
+              : mergedStudents.filter((st) => st.gradeLevel === gradeTag);
 
-      const submittedIdSet = new Set(hw.submissions.map((s) => s.studentId));
-      const enrichedSubmissions = hw.submissions.map((sub) => {
+      const visibleSubmissions = hw.submissions.filter((sub) => studentLookup.has(sub.studentId));
+      const submittedIdSet = new Set(visibleSubmissions.map((s) => s.studentId));
+      const enrichedSubmissions = visibleSubmissions.map((sub) => {
         const known = studentLookup.get(sub.studentId);
         return {
           ...sub,
@@ -307,6 +305,8 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
         targetGradeLevel: gradeTag,
         maxAttemptsPerQuestion: 1,
         totalAssigned: targetPool.length,
+        submittedCount: enrichedSubmissions.length,
+        passedCount: enrichedSubmissions.filter((sub) => sub.passed).length,
         submissions: enrichedSubmissions,
         pendingStudents,
       };
@@ -404,11 +404,24 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const gradeOverviewStats = useMemo(() => {
     return (['P4', 'P5', 'P6'] as const).map((g) => {
       const studentsInGrade = mergedStudents.filter((s) => s.gradeLevel === g).length;
+      const targetsGrade = (hw: (typeof enrichedAssignments)[number]) =>
+        hw.targetStudentIds.length > 0
+          ? mergedStudents.some(
+              (st) => st.gradeLevel === g && hw.targetStudentIds.includes(st.id)
+            )
+          : hw.targetGradeLevels && hw.targetGradeLevels.length > 0
+            ? hw.targetGradeLevels.includes(g)
+            : hw.targetGradeLevel === g || hw.targetGradeLevel === 'ALL';
       const activeHwForGrade = enrichedAssignments.filter(
-        (hw) => hw.active && (hw.targetGradeLevel === g || hw.targetGradeLevel === 'ALL')
+        (hw) => hw.active && targetsGrade(hw)
       ).length;
       const gradeOnlyHw = enrichedAssignments.filter(
-        (hw) => hw.active && hw.targetGradeLevel === g
+        (hw) =>
+          hw.active &&
+          hw.targetStudentIds.length === 0 &&
+          ((hw.targetGradeLevels?.length ?? 0) > 0
+            ? hw.targetGradeLevels!.length === 1 && hw.targetGradeLevels![0] === g
+            : hw.targetGradeLevel === g)
       ).length;
       return { grade: g, studentsInGrade, activeHwForGrade, gradeOnlyHw };
     });
@@ -449,8 +462,37 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
     }
   };
 
+  const homeworkTotals = data?.homeworkTotals ?? null;
   return (
     <div className="space-y-6">
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+          {error}
+          {!data &&
+            ' ตัวเลขด้านล่างยังไม่ใช่ข้อมูลจริง (แสดง — ไม่ใช่ศูนย์) กดรีเฟรชเพื่อลองอีกครั้ง'}
+        </div>
+      )}
+      {/* Headline totals: same Turso truth and definitions as analysis */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {(
+          [
+            ['การบ้านทั้งหมด', homeworkTotals?.open],
+            ['ส่งแล้ว', homeworkTotals?.submitted],
+            ['ค้างส่ง', homeworkTotals?.pending],
+            ['เกินกำหนด', homeworkTotals?.overdue],
+          ] as const
+        ).map(([label, value]) => (
+          <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="text-xs font-medium text-slate-500">{label}</div>
+            <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+              {value ?? '—'}
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="-mt-3 text-[11px] text-slate-500">
+        นับเฉพาะนักเรียนจริงที่แสดงอยู่ เกินกำหนดเป็นส่วนหนึ่งของค้างส่ง ไม่บวกซ้ำ
+      </p>
       {/* Per-student homework truth: same counts as student analysis */}
       {(data?.homeworkSummary?.length ?? 0) > 0 && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">

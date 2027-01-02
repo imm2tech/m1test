@@ -18,7 +18,7 @@ import { getProtectedQuestionsByIds } from './secureQuestionStore.ts';
 import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import type { TodayStudentRow } from './todayDashboard.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
-import { parseAssignmentDueMs } from './adminCounters.ts';
+import { assignmentTargetsStudent, parseAssignmentDueMs } from './adminCounters.ts';
 import { getDailyPretestPolicy, requiredDailyPretestPassScore } from '../src/lib/pretestGradePolicy.ts';
 
 export type AnalysisSubjectKey =
@@ -835,12 +835,26 @@ export async function buildStudentAnalysisLive(
     );
     homework = (assignments.rows as unknown as Array<Record<string, unknown>>)
       .filter((r) => {
+        // Same targeting rule as the homework tab counters, so
+        // pending/overdue/submitted here match that panel exactly.
         const ids = safeParse(r.target_student_ids_json);
-        if (Array.isArray(ids) && ids.length > 0) return ids.includes(uid);
         const grades = safeParse(r.target_grade_levels_json);
-        if (Array.isArray(grades) && grades.length > 0) return grades.includes(gradeLevel);
-        const target = String(r.target_grade_level || 'ALL');
-        return target === 'ALL' || target === gradeLevel;
+        return assignmentTargetsStudent(
+          {
+            id: String(r.id),
+            active: true,
+            dueAt: String(r.due_at || ''),
+            targetStudentIds: Array.isArray(ids)
+              ? ids.filter((x): x is string => typeof x === 'string')
+              : [],
+            targetGradeLevels: Array.isArray(grades)
+              ? grades.filter((x): x is string => typeof x === 'string')
+              : [],
+            targetGradeLevel: String(r.target_grade_level || 'ALL'),
+          },
+          uid,
+          gradeLevel
+        );
       })
       .map((r) => {
         const sub = subByAssignment.get(String(r.id));

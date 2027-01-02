@@ -33,6 +33,13 @@ export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
 }
 
 export interface AdminAssignmentsOverviewResponse {
+  /** Headline totals over visible students; overdue is a subset of pending. */
+  homeworkTotals?: {
+    open: number;
+    pending: number;
+    overdue: number;
+    submitted: number;
+  };
   /** Per-student counts with the same definition as student analysis. */
   homeworkSummary?: Array<{
     studentId: string;

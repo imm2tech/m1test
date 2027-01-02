@@ -108,6 +108,44 @@ export function homeworkCountsForStudent(
   return { open, pending, overdue, submitted };
 }
 
+export interface HomeworkStudentLike {
+  id: string;
+  gradeLevel: string;
+}
+
+/**
+ * Panel totals over the visible students only. Hidden/test/admin
+ * accounts never enter the sum, overdue stays a subset of pending
+ * (never added on top), and submitted is never pending. The homework
+ * tab headline and the per-student analysis rows both come from this
+ * one aggregation over Turso assignments/submissions, so the panels
+ * cannot disagree while local SQLite is empty after a deploy.
+ */
+export function homeworkTotalsForStudents(
+  assignments: HomeworkAssignmentLike[],
+  submittedByStudent: ReadonlyMap<string, ReadonlySet<string>>,
+  students: HomeworkStudentLike[],
+  nowMs: number
+): { totals: HomeworkCounts; perStudent: Map<string, HomeworkCounts> } {
+  const totals: HomeworkCounts = { open: 0, pending: 0, overdue: 0, submitted: 0 };
+  const perStudent = new Map<string, HomeworkCounts>();
+  for (const st of students) {
+    const counts = homeworkCountsForStudent(
+      assignments,
+      submittedByStudent.get(st.id) ?? new Set<string>(),
+      st.id,
+      st.gradeLevel,
+      nowMs
+    );
+    perStudent.set(st.id, counts);
+    totals.open += counts.open;
+    totals.pending += counts.pending;
+    totals.overdue += counts.overdue;
+    totals.submitted += counts.submitted;
+  }
+  return { totals, perStudent };
+}
+
 export type FoundationSubjectKey = 'math' | 'english' | 'science';
 
 export interface FoundationSubjectCounts {
