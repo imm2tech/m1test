@@ -106,11 +106,10 @@ function normalizeStudentGradeOrDefault(raw: unknown, fallback: GradeLevel = 'P6
   return fallback;
 }
 
-function normalizeMaxAttemptsPerQuestion(raw: unknown): number {
-  if (raw === undefined || raw === null || raw === '') return 2;
-  const n = Math.round(Number(raw));
-  if (!Number.isFinite(n)) return 2;
-  return Math.max(1, Math.min(2, n));
+function normalizeMaxAttemptsPerQuestion(_raw?: unknown): number {
+  // Homework is one locked first answer per question. Legacy rows/configs
+  // that still say 2 must not reopen guessing after a wrong reveal.
+  return 1;
 }
 
 function resolveStudentEffectiveGrade(db: DatabaseSync, user: VerifiedExamPrincipal): GradeLevel {
@@ -533,7 +532,7 @@ function getAutopilotConfig(db: DatabaseSync): AutopilotHomeworkConfigRow {
       targetQuestions: 10,
       targetMinAccuracyPct: 70,
       rewardCoins: 45,
-      maxAttemptsPerQuestion: 2,
+      maxAttemptsPerQuestion: 1,
       updatedBy: 'system',
       updatedAt: new Date().toISOString(),
     };
@@ -622,6 +621,10 @@ interface DrawSessionAnswerEntry {
   eliminatedChoices: number[];
   locked: boolean;
   answeredAt: string;
+  reasoningChoiceId?: string;
+  reasoningChoiceText?: string;
+  reasoningText?: string;
+  repeatAttempts?: number;
 }
 
 interface DrawSessionRecord {
@@ -832,6 +835,87 @@ export function createLearningSuiteRouter(
     ).run(JSON.stringify(answers), drawSessionId);
   };
 
+
+  const restoreAssignmentDrawSession = (params: {
+    drawSessionId: string;
+    userId: string;
+    assignmentId: string;
+    questionIds: string[];
+    choiceOrders: Record<string, [number, number, number, number]>;
+    answers: Record<string, DrawSessionAnswerEntry>;
+    createdAt: string;
+    expiresAt: string;
+  }) => {
+    db.prepare(
+      `INSERT INTO learning_suite_draw_sessions
+        (id, user_id, kind, target_id, question_ids_json, choice_orders_json, answers_json, lifeline_used_question_id, saved_at, created_at, expires_at)
+       VALUES (?, ?, 'assignment', ?, ?, ?, ?, NULL, NULL, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         question_ids_json = excluded.question_ids_json,
+         choice_orders_json = excluded.choice_orders_json,
+         answers_json = excluded.answers_json,
+         expires_at = excluded.expires_at`
+    ).run(
+      params.drawSessionId,
+      params.userId,
+      params.assignmentId,
+      JSON.stringify(params.questionIds),
+      JSON.stringify(params.choiceOrders),
+      JSON.stringify(params.answers),
+      params.createdAt,
+      params.expiresAt
+    );
+  };
+
+  type AssignmentFirstAnswerRow = {
+    question_id: string;
+    selected_index: number;
+    is_correct: number;
+    reasoning_choice_id: string;
+    reasoning_choice_text: string;
+    reasoning_text: string;
+    answered_at: string;
+    repeat_attempts: number;
+  };
+
+  const loadAssignmentFirstAnswers = async (
+    tdb: Awaited<ReturnType<typeof turso>>,
+    assignmentId: string,
+    studentId: string
+  ): Promise<Map<string, AssignmentFirstAnswerRow>> => {
+    const rows = (
+      await tdb.execute({
+        sql: `SELECT question_id, selected_index, is_correct, reasoning_choice_id,
+                     reasoning_choice_text, reasoning_text, answered_at, repeat_attempts
+              FROM assignment_first_answers
+              WHERE assignment_id = ? AND student_id = ?`,
+        args: [assignmentId, studentId],
+      })
+    ).rows as unknown as AssignmentFirstAnswerRow[];
+    return new Map(rows.map((r) => [String(r.question_id), r]));
+  };
+
+  const firstAnswersToDrawAnswers = (
+    rows: Map<string, AssignmentFirstAnswerRow>
+  ): Record<string, DrawSessionAnswerEntry> => {
+    const out: Record<string, DrawSessionAnswerEntry> = {};
+    for (const [qid, r] of rows) {
+      out[qid] = {
+        selectedIndex: Number(r.selected_index),
+        isCorrect: Boolean(r.is_correct),
+        attempts: 1,
+        eliminatedChoices: r.is_correct ? [] : [Number(r.selected_index)],
+        locked: true,
+        answeredAt: String(r.answered_at),
+        reasoningChoiceId: String(r.reasoning_choice_id || ''),
+        reasoningChoiceText: String(r.reasoning_choice_text || ''),
+        reasoningText: String(r.reasoning_text || ''),
+        repeatAttempts: Number(r.repeat_attempts || 0),
+      };
+    }
+    return out;
+  };
+
   const recordWrongEvidence = (userId: string, questionIds: string[]) => {
     if (questionIds.length === 0) return;
     const nowIso = new Date().toISOString();
@@ -868,7 +952,7 @@ export function createLearningSuiteRouter(
       target_questions INTEGER NOT NULL DEFAULT 10,
       target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
       reward_coins INTEGER NOT NULL DEFAULT 45,
-      max_attempts_per_question INTEGER NOT NULL DEFAULT 2,
+      max_attempts_per_question INTEGER NOT NULL DEFAULT 1,
       updated_by TEXT NOT NULL DEFAULT 'system',
       updated_at TEXT NOT NULL
     );
@@ -878,7 +962,7 @@ export function createLearningSuiteRouter(
     .all() as Array<{ name: string }>;
   if (!autoCols.some((c) => c.name === 'max_attempts_per_question')) {
     db.exec(
-      'ALTER TABLE autopilot_homework_config ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2;'
+      'ALTER TABLE autopilot_homework_config ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 1;'
     );
   }
   if (!autoCols.some((c) => c.name === 'target_grade_levels_json')) {
@@ -889,7 +973,7 @@ export function createLearningSuiteRouter(
   db.prepare(
     `INSERT OR IGNORE INTO autopilot_homework_config
       (id, enabled, target_grade_levels_json, target_questions, target_min_accuracy_pct, reward_coins, max_attempts_per_question, updated_by, updated_at)
-     VALUES (1, 1, '[]', 10, 70, 45, 2, 'system', ?)`
+     VALUES (1, 1, '[]', 10, 70, 45, 1, 'system', ?)`
   ).run(new Date().toISOString());
 
   const logAudit = (params: {
@@ -2284,6 +2368,106 @@ export function createLearningSuiteRouter(
           : requestedPreviewGrade ?? studentGrade;
 
       const target = Math.max(1, Math.min(50, Math.round(assignment.targetQuestions || 10)));
+
+      // Refresh / second window / deploy: the same homework set, choice
+      // order and locked first answers come back. Never draw a fresh set
+      // for the same student+assignment.
+      const persistentSession = (
+        await tdb.execute({
+          sql: `SELECT draw_session_id, question_ids_json, choice_orders_json, created_at, expires_at, submitted_at
+                FROM assignment_attempt_sessions
+                WHERE assignment_id = ? AND student_id = ?`,
+          args: [assignmentId, user.id],
+        })
+      ).rows[0] as unknown as
+        | {
+            draw_session_id: string;
+            question_ids_json: string;
+            choice_orders_json: string;
+            created_at: string;
+            expires_at: string;
+            submitted_at: string | null;
+          }
+        | undefined;
+      if (persistentSession) {
+        let questionIds: string[] = [];
+        let choiceOrders: Record<string, [number, number, number, number]> = {};
+        try { questionIds = JSON.parse(persistentSession.question_ids_json); } catch { questionIds = []; }
+        try { choiceOrders = JSON.parse(persistentSession.choice_orders_json || '{}'); } catch { choiceOrders = {}; }
+        const firstAnswers = await loadAssignmentFirstAnswers(tdb, assignmentId, user.id);
+        const answers = firstAnswersToDrawAnswers(firstAnswers);
+        const expiresAt = persistentSession.expires_at > new Date().toISOString()
+          ? persistentSession.expires_at
+          : new Date(Date.now() + DRAW_SESSION_TTL_MS).toISOString();
+        restoreAssignmentDrawSession({
+          drawSessionId: persistentSession.draw_session_id,
+          userId: user.id,
+          assignmentId,
+          questionIds,
+          choiceOrders,
+          answers,
+          createdAt: persistentSession.created_at,
+          expiresAt,
+        });
+        const bank = getProtectedQuestionsByIds(db, questionIds);
+        const questions = questionIds.flatMap((qid) => {
+          const q = bank.get(qid);
+          if (!q) return [];
+          const enriched = withMathScienceIllustration({
+            id: q.id,
+            subject: q.subject as SubjectKey,
+            topic: q.topic || '',
+            subtopic: q.subtopic || '',
+            question: q.question,
+            choices: q.choices.slice(0, 4),
+            correctIndex: q.correctIndex,
+            illustration_type: (q.illustration_type || 'none') as IllustrationType,
+            illustration_data: q.illustration_data as Record<string, unknown> | undefined,
+          });
+          const locked = answers[qid];
+          return [{
+            id: q.id,
+            subject: q.subject,
+            topic: q.topic || assignment.topic || '',
+            gradeLevel: effectiveQuestionGrade,
+            questionText: q.question,
+            choices: displayedChoices(q.id, q.choices.slice(0, 4), choiceOrders),
+            illustrationType: (enriched.illustration_type || 'none') as IllustrationType,
+            illustrationData: enriched.illustration_data as Record<string, unknown> | undefined,
+            lockedAnswer: locked
+              ? {
+                  selectedIndex: locked.selectedIndex,
+                  isCorrect: locked.isCorrect,
+                  correctIndex: displayedCorrectIndex(
+                    { choiceOrders } as DrawSessionRecord,
+                    q.id,
+                    q.correctIndex
+                  ),
+                  explanation: q.explanation || '',
+                  reasoningChoiceId: locked.reasoningChoiceId || '',
+                  reasoningChoiceText: locked.reasoningChoiceText || '',
+                  reasoningText: locked.reasoningText || '',
+                  answeredAt: locked.answeredAt,
+                  repeatAttempts: locked.repeatAttempts || 0,
+                }
+              : null,
+          }];
+        });
+        return res.json({
+          ok: true,
+          drawSessionId: persistentSession.draw_session_id,
+          drawSessionExpiresAt: expiresAt,
+          assignmentId,
+          targetQuestions: target,
+          targetGradeLevel: assignment.targetGradeLevel,
+          effectiveGradeLevel: effectiveQuestionGrade,
+          maxAttemptsPerQuestion: 1,
+          resumedExistingSet: true,
+          alreadySubmitted: Boolean(persistentSession.submitted_at),
+          questions,
+        });
+      }
+
       const exposureMap = getStudentQuestionExposureMap(db, user.id);
       const picked: Array<{
         id: string;
@@ -2392,6 +2576,37 @@ export function createLearningSuiteRouter(
         assignmentId,
         pickedIds
       );
+      const nowIso = new Date().toISOString();
+      await tdb.execute({
+        sql: `INSERT OR IGNORE INTO assignment_attempt_sessions
+              (assignment_id, student_id, draw_session_id, question_ids_json, choice_orders_json, created_at, expires_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          assignmentId,
+          user.id,
+          drawSessionId,
+          JSON.stringify(pickedIds),
+          JSON.stringify(choiceOrders),
+          nowIso,
+          drawSessionExpiresAt,
+        ],
+      });
+      const winner = (
+        await tdb.execute({
+          sql: `SELECT draw_session_id FROM assignment_attempt_sessions
+                WHERE assignment_id = ? AND student_id = ?`,
+          args: [assignmentId, user.id],
+        })
+      ).rows[0] as unknown as { draw_session_id: string } | undefined;
+      if (winner && winner.draw_session_id !== drawSessionId) {
+        // Another window won the race; its set is the only set. The next
+        // draw call resumes it instead of exposing this losing draw.
+        return res.status(409).json({
+          error: 'ชุดการบ้านเดิมกำลังเปิดอยู่ กรุณาโหลดชุดเดิมอีกครั้ง',
+          code: 'ASSIGNMENT_SET_ALREADY_DRAWN',
+          retryDraw: true,
+        });
+      }
       for (const item of picked) {
         item.choices = displayedChoices(item.id, item.choices, choiceOrders);
       }
@@ -2403,8 +2618,9 @@ export function createLearningSuiteRouter(
         targetQuestions: target,
         targetGradeLevel: assignment.targetGradeLevel,
         effectiveGradeLevel: effectiveQuestionGrade,
-        maxAttemptsPerQuestion: assignment.maxAttemptsPerQuestion,
-        questions: picked,
+        maxAttemptsPerQuestion: 1,
+        resumedExistingSet: false,
+        questions: picked.map((q) => ({ ...q, lockedAnswer: null })),
       });
     }
   );
@@ -2413,9 +2629,9 @@ export function createLearningSuiteRouter(
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/assignments/:id/check
    * Requires a server-issued drawSessionId (no foreign question oracle).
-   * Supports up to assignment.maxAttemptsPerQuestion (default 2) chances per question.
-   * On wrong attempt 1, withholds correctIndex & explanation and returns a hint
-   * so the student gets a fair second chance without answer leakage.
+   * One locked first answer per question, submitted with a reasoning choice
+   * (or short own working) before any reveal. Refresh/repeat returns the
+   * stored first answer and never changes score.
    * ========================================================================== */
   router.post(
     '/learning-suite/assignments/:id/check',
@@ -2431,12 +2647,24 @@ export function createLearningSuiteRouter(
         drawSessionId?: unknown;
         questionId?: unknown;
         selectedIndex?: unknown;
+        reasoningChoiceId?: unknown;
+        reasoningChoiceText?: unknown;
+        reasoningText?: unknown;
       };
       const drawSessionId = typeof body.drawSessionId === 'string' ? body.drawSessionId.trim() : '';
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
       const selectedIndex = Number(body.selectedIndex);
+      const reasoningChoiceId = sanitizeText(body.reasoningChoiceId, 80).trim();
+      const reasoningChoiceText = sanitizeText(body.reasoningChoiceText, 240).trim();
+      const reasoningText = sanitizeText(body.reasoningText, 500).trim();
       if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
         return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
+      }
+      if (!reasoningChoiceId && reasoningText.length < 3) {
+        return res.status(400).json({
+          error: 'เลือกวิธีคิดก่อนส่งคำตอบ หรือเขียนวิธีทำสั้น ๆ ของตัวเอง',
+          code: 'REASONING_REQUIRED',
+        });
       }
       const session = loadDrawSession(drawSessionId, user.id, 'assignment', assignmentId);
       if (!session) {
@@ -2466,83 +2694,79 @@ export function createLearningSuiteRouter(
         return res.status(404).json({ error: 'ไม่พบข้อนี้ในชุดการบ้าน' });
       }
 
-      const maxAttempts = assignment.maxAttemptsPerQuestion;
-      const existing = session.answers[questionId];
+      const maxAttempts = 1;
       const isCorrect = selectedIndex === displayedCorrectIndex(session, questionId, q.correctIndex);
-
-      if (existing?.locked) {
-        return res.json({
-          ok: true,
-          questionId,
-          selectedIndex: existing.selectedIndex,
-          isCorrect: existing.isCorrect,
-          attemptNumber: existing.attempts,
-          maxAttempts,
-          attemptsRemaining: 0,
-          canRetry: false,
-          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
-          explanation: q.explanation || '',
-          alreadyAnswered: true,
-        });
-      }
-
-      if (existing && existing.eliminatedChoices.includes(selectedIndex)) {
-        return res.status(400).json({
-          error: 'คุณเลือกตัวเลือกนี้ไปแล้วในครั้งที่ 1 กรุณาเลือกคำตอบอื่น',
-        });
-      }
-
       const nowIso = new Date().toISOString();
-      const nextAttempt = (existing?.attempts ?? 0) + 1;
-      const nextEliminated = isCorrect
-        ? existing?.eliminatedChoices ?? []
-        : Array.from(new Set([...(existing?.eliminatedChoices ?? []), selectedIndex]));
 
-      if (isCorrect || nextAttempt >= maxAttempts) {
-        session.answers[questionId] = {
-          selectedIndex,
-          isCorrect,
-          attempts: nextAttempt,
-          eliminatedChoices: nextEliminated,
-          locked: true,
-          answeredAt: nowIso,
-        };
-        saveDrawSessionAnswers(session.id, session.answers);
-        if (!isCorrect) {
-          recordWrongEvidence(user.id, [questionId]);
-        }
-        return res.json({
-          ok: true,
+      // Atomic first-answer lock in Turso. Concurrent windows/requests race
+      // on the primary key; only the winner's answer+reasoning is stored.
+      const inserted = await tdb.execute({
+        sql: `INSERT OR IGNORE INTO assignment_first_answers
+              (assignment_id, student_id, question_id, draw_session_id, selected_index,
+               is_correct, reasoning_choice_id, reasoning_choice_text, reasoning_text, answered_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          assignmentId,
+          user.id,
           questionId,
+          session.id,
           selectedIndex,
-          isCorrect,
-          attemptNumber: nextAttempt,
-          maxAttempts,
-          attemptsRemaining: 0,
-          canRetry: false,
-          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
-          explanation: q.explanation || '',
-        });
+          isCorrect ? 1 : 0,
+          reasoningChoiceId,
+          reasoningChoiceText,
+          reasoningText,
+          nowIso,
+        ],
+      });
+      const first = (await loadAssignmentFirstAnswers(tdb, assignmentId, user.id)).get(questionId);
+      if (!first) {
+        return res.status(500).json({ error: 'บันทึกคำตอบแรกไม่สำเร็จ กรุณาลองอีกครั้ง' });
       }
-
-      session.answers[questionId] = {
-        selectedIndex,
-        isCorrect: false,
-        attempts: nextAttempt,
-        eliminatedChoices: nextEliminated,
-        locked: false,
-        answeredAt: nowIso,
+      const alreadyAnswered = Number(inserted.rowsAffected || 0) === 0;
+      let repeatAttempts = Number(first.repeat_attempts || 0);
+      if (alreadyAnswered) {
+        await tdb.execute({
+          sql: `UPDATE assignment_first_answers
+                SET repeat_attempts = repeat_attempts + 1, last_repeat_at = ?
+                WHERE assignment_id = ? AND student_id = ? AND question_id = ?`,
+          args: [nowIso, assignmentId, user.id, questionId],
+        });
+        repeatAttempts += 1;
+      }
+      const lockedEntry: DrawSessionAnswerEntry = {
+        selectedIndex: Number(first.selected_index),
+        isCorrect: Boolean(first.is_correct),
+        attempts: 1,
+        eliminatedChoices: first.is_correct ? [] : [Number(first.selected_index)],
+        locked: true,
+        answeredAt: String(first.answered_at),
+        reasoningChoiceId: String(first.reasoning_choice_id || ''),
+        reasoningChoiceText: String(first.reasoning_choice_text || ''),
+        reasoningText: String(first.reasoning_text || ''),
+        repeatAttempts,
       };
+      session.answers[questionId] = lockedEntry;
       saveDrawSessionAnswers(session.id, session.answers);
+      if (!alreadyAnswered && !lockedEntry.isCorrect) {
+        recordWrongEvidence(user.id, [questionId]);
+      }
       return res.json({
         ok: true,
         questionId,
-        isCorrect: false,
-        attemptNumber: nextAttempt,
+        selectedIndex: lockedEntry.selectedIndex,
+        isCorrect: lockedEntry.isCorrect,
+        attemptNumber: 1,
         maxAttempts,
-        attemptsRemaining: maxAttempts - nextAttempt,
-        canRetry: true,
-        hint: sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex], q.subject, q.question),
+        attemptsRemaining: 0,
+        canRetry: false,
+        correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
+        explanation: q.explanation || '',
+        alreadyAnswered,
+        reasoningChoiceId: lockedEntry.reasoningChoiceId,
+        reasoningChoiceText: lockedEntry.reasoningChoiceText,
+        reasoningText: lockedEntry.reasoningText,
+        answeredAt: lockedEntry.answeredAt,
+        repeatAttempts,
       });
     }
   );
@@ -2590,21 +2814,17 @@ export function createLearningSuiteRouter(
         return res.status(403).json({ error: access.error });
       }
 
-      if (!Array.isArray(body.answers) || body.answers.length === 0 || body.answers.length > 50) {
-        return res.status(400).json({ error: 'กรุณาส่งคำตอบรายข้อให้ครบก่อนส่งการบ้าน' });
-      }
-      const issuedSet = new Set(session.questionIds);
-      const answerByQuestion = new Map<string, number>();
-      for (const item of body.answers as Array<{ questionId?: unknown; selectedIndex?: unknown }>) {
-        const qid = typeof item?.questionId === 'string' ? item.questionId.trim() : '';
-        const sel = Number(item?.selectedIndex);
-        if (!qid || !Number.isInteger(sel) || sel < 0 || sel > 3) {
-          return res.status(400).json({ error: 'รูปแบบคำตอบรายข้อไม่ถูกต้อง' });
-        }
-        if (!issuedSet.has(qid)) {
-          return res.status(400).json({ error: 'มีข้อสอบที่ไม่ได้อยู่ในชุดการบ้านที่ระบบสุ่มให้' });
-        }
-        if (!answerByQuestion.has(qid)) answerByQuestion.set(qid, sel);
+      // Score only the atomic first answers stored in Turso. Client-sent
+      // answers at submit time are ignored, so refresh/repeat/guessing
+      // after reveal can never raise the score.
+      const firstAnswers = await loadAssignmentFirstAnswers(tdb, assignmentId, user.id);
+      const unanswered = session.questionIds.filter((qid) => !firstAnswers.has(qid));
+      if (unanswered.length > 0) {
+        return res.status(400).json({
+          error: `ยังตอบไม่ครบ เหลือ ${unanswered.length} ข้อ กรุณาตอบพร้อมเลือกวิธีคิดให้ครบก่อนส่ง`,
+          code: 'HOMEWORK_ANSWERS_INCOMPLETE',
+          unansweredCount: unanswered.length,
+        });
       }
       const bank = getProtectedQuestionsByIds(db, session.questionIds);
       let score = 0;
@@ -2614,21 +2834,33 @@ export function createLearningSuiteRouter(
         const q = bank.get(qid);
         if (!q || !q.active) continue;
         totalQuestions += 1;
-        const lockedEntry = session.answers[qid]?.locked ? session.answers[qid] : null;
-        const effectiveSel = lockedEntry ? lockedEntry.selectedIndex : answerByQuestion.get(qid);
-        if (
-          effectiveSel !== undefined &&
-          effectiveSel === displayedCorrectIndex(session, qid, q.correctIndex)
-        ) {
-          score += 1;
-        } else {
-          missedQuestionIds.push(qid);
-        }
+        if (firstAnswers.get(qid)?.is_correct) score += 1;
+        else missedQuestionIds.push(qid);
       }
       if (totalQuestions === 0) {
         return res.status(400).json({ error: 'ไม่พบข้อสอบที่ตรวจได้ในคำตอบที่ส่งมา' });
       }
       const nowIso = new Date().toISOString();
+      const existingSubmission = (
+        await tdb.execute({
+          sql: 'SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_id = ?',
+          args: [assignmentId, user.id],
+        })
+      ).rows[0] as unknown as
+        | { score: number; total_questions: number; accuracy_pct: number; passed: number }
+        | undefined;
+      if (existingSubmission) {
+        return res.json({
+          ok: true,
+          score: Number(existingSubmission.score || 0),
+          totalQuestions: Number(existingSubmission.total_questions || totalQuestions),
+          accuracyPct: Number(existingSubmission.accuracy_pct || 0),
+          passed: Boolean(existingSubmission.passed),
+          coinsAwarded: 0,
+          missedAddedToFixer: 0,
+          alreadySubmitted: true,
+        });
+      }
       db.prepare('UPDATE learning_suite_draw_sessions SET saved_at = ? WHERE id = ?').run(
         nowIso,
         session.id
@@ -2681,7 +2913,20 @@ export function createLearningSuiteRouter(
           | { id: string; score: number; total_questions: number; accuracy_pct: number; passed: number; coins_awarded: number }
           | undefined;
 
-        let recordedCoins = Number(prevSub?.coins_awarded || 0);
+        if (prevSub) {
+          return res.json({
+            ok: true,
+            score: Number(prevSub.score || 0),
+            totalQuestions: Number(prevSub.total_questions || totalQuestions),
+            accuracyPct: Number(prevSub.accuracy_pct || 0),
+            passed: Boolean(prevSub.passed),
+            late,
+            coinsAwarded: 0,
+            missedAddedToFixer: 0,
+            alreadySubmitted: true,
+          });
+        }
+        let recordedCoins = 0;
         if (passed && !late && recordedCoins === 0) {
           const r = creditWalletAndLedger(db, {
             userId: user.id,
@@ -2696,48 +2941,29 @@ export function createLearningSuiteRouter(
           recordedCoins = Math.max(recordedCoins, r.awarded, r.alreadyAwarded ?? 0);
         }
 
-        const bestPassed = passed || Boolean(prevSub?.passed);
+        const bestPassed = passed;
         const totalCoinsRecorded = recordedCoins;
-
-        if (prevSub) {
-          const prevAccuracy = Number(prevSub.accuracy_pct || 0);
-          const prevScore = Number(prevSub.score || 0);
-          const isBetterAttempt =
-            (passed && !prevSub.passed) ||
-            accuracyPct > prevAccuracy ||
-            (accuracyPct === prevAccuracy && score > prevScore);
-          await tdb.execute({
-            sql: `UPDATE assignment_submissions
-             SET score = ?, total_questions = ?, accuracy_pct = ?, passed = ?, coins_awarded = ?, submitted_at = ?
-             WHERE id = ?`,
-            args: [
-              isBetterAttempt ? score : prevScore,
-              isBetterAttempt ? totalQuestions : Number(prevSub.total_questions || totalQuestions),
-              isBetterAttempt ? accuracyPct : prevAccuracy,
-              bestPassed ? 1 : 0,
-              totalCoinsRecorded,
-              nowIso,
-              prevSub.id,
-            ],
-          });
-        } else {
-          await tdb.execute({
-            sql: `INSERT INTO assignment_submissions
-              (id, assignment_id, student_id, score, total_questions, accuracy_pct, passed, coins_awarded, submitted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            args: [
-              `hws_${crypto.randomUUID()}`,
-              assignmentId,
-              user.id,
-              score,
-              totalQuestions,
-              accuracyPct,
-              bestPassed ? 1 : 0,
-              totalCoinsRecorded,
-              nowIso,
-            ],
-          });
-        }
+        await tdb.execute({
+          sql: `INSERT OR IGNORE INTO assignment_submissions
+            (id, assignment_id, student_id, score, total_questions, accuracy_pct, passed, coins_awarded, submitted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            `hws_${crypto.randomUUID()}`,
+            assignmentId,
+            user.id,
+            score,
+            totalQuestions,
+            accuracyPct,
+            bestPassed ? 1 : 0,
+            totalCoinsRecorded,
+            nowIso,
+          ],
+        });
+        await tdb.execute({
+          sql: `UPDATE assignment_attempt_sessions SET submitted_at = COALESCE(submitted_at, ?)
+                WHERE assignment_id = ? AND student_id = ?`,
+          args: [nowIso, assignmentId, user.id],
+        });
       } catch (err) {
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกการส่งการบ้านไม่สำเร็จ',
@@ -2907,6 +3133,49 @@ export function createLearningSuiteRouter(
       submitted_at: string;
     }>;
 
+    let firstAnswerRows: Array<Record<string, unknown>> = [];
+    try {
+      firstAnswerRows = (
+        await tdb.execute(
+          `SELECT fa.assignment_id, fa.student_id, fa.question_id, fa.selected_index, fa.is_correct,
+                  fa.reasoning_choice_text, fa.reasoning_text, fa.answered_at, fa.repeat_attempts,
+                  s.choice_orders_json
+           FROM assignment_first_answers fa
+           LEFT JOIN assignment_attempt_sessions s
+             ON s.assignment_id = fa.assignment_id AND s.student_id = fa.student_id
+           ORDER BY fa.answered_at ASC`
+        )
+      ).rows as unknown as Array<Record<string, unknown>>;
+    } catch {
+      firstAnswerRows = [];
+    }
+    const firstAnswersBySubmission = new Map<string, AssignmentSubmissionRecord['firstAnswers']>();
+    const firstAnswerBank = getProtectedQuestionsByIds(
+      db,
+      Array.from(new Set(firstAnswerRows.map((r) => String(r.question_id))))
+    );
+    for (const r of firstAnswerRows) {
+      const key = `${String(r.assignment_id)}::${String(r.student_id)}`;
+      const arr = firstAnswersBySubmission.get(key) ?? [];
+      const q = firstAnswerBank.get(String(r.question_id));
+      let choiceOrders: Record<string, number[]> = {};
+      try { choiceOrders = JSON.parse(String(r.choice_orders_json || '{}')); } catch { choiceOrders = {}; }
+      const displayedIndex = Number(r.selected_index);
+      const originalIndex = choiceOrders[String(r.question_id)]?.[displayedIndex] ?? displayedIndex;
+      arr.push({
+        questionId: String(r.question_id),
+        questionText: q?.question || '',
+        selectedIndex: displayedIndex,
+        selectedText: q?.choices[originalIndex] || '',
+        isCorrect: Boolean(r.is_correct),
+        reasoningChoiceText: String(r.reasoning_choice_text || ''),
+        reasoningText: String(r.reasoning_text || ''),
+        answeredAt: String(r.answered_at || ''),
+        repeatAttempts: Number(r.repeat_attempts || 0),
+      });
+      firstAnswersBySubmission.set(key, arr);
+    }
+
     const subsByAssignment = new Map<string, AssignmentSubmissionRecord[]>();
     for (const s of subs) {
       const arr = subsByAssignment.get(s.assignment_id) ?? [];
@@ -2925,6 +3194,7 @@ export function createLearningSuiteRouter(
         passed: Boolean(s.passed),
         coinsAwarded: Number(s.coins_awarded || 0),
         submittedAt: s.submitted_at,
+        firstAnswers: firstAnswersBySubmission.get(`${s.assignment_id}::${s.student_id}`) ?? [],
       });
       subsByAssignment.set(s.assignment_id, arr);
     }
@@ -3373,6 +3643,115 @@ export function createLearningSuiteRouter(
       return res.json({ ok: true });
     }
   );
+
+  /* Problem reports from students (no answer keys are ever returned). */
+  const PROBLEM_CATEGORIES = new Set([
+    'wrong_question', 'wrong_choices', 'wrong_image', 'no_audio',
+    'cannot_click', 'slow_loading', 'other',
+  ]);
+  router.post('/learning-suite/problem-reports', requireCsrfHeader, requireVerifiedUser, async (req: SuiteReq, res: Response) => {
+    const user = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const category = sanitizeText(body.category, 40).trim();
+    const message = sanitizeText(body.message, 500).trim();
+    if (!PROBLEM_CATEGORIES.has(category)) {
+      return res.status(400).json({ error: 'เลือกประเภทปัญหาก่อนส่ง' });
+    }
+    const screenshot = typeof body.screenshotDataUrl === 'string' ? body.screenshotDataUrl : '';
+    if (screenshot && (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(screenshot) || screenshot.length > 360000)) {
+      return res.status(400).json({ error: 'ภาพหน้าจอใหญ่เกินไป กรุณาลบภาพหรือเลือกภาพที่เล็กกว่า' });
+    }
+    const tdb = await turso();
+    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const recent = Number((await tdb.execute({
+      sql: 'SELECT COUNT(*) AS c FROM problem_reports WHERE student_id = ? AND created_at >= ?',
+      args: [user.id, since],
+    })).rows[0]?.c || 0);
+    if (recent >= 5) {
+      return res.status(429).json({ error: 'ส่งปัญหาไปหลายครั้งแล้ว รอสักครู่แล้วค่อยส่งใหม่', code: 'PROBLEM_REPORT_RATE_LIMITED' });
+    }
+    const duplicate = (await tdb.execute({
+      sql: `SELECT id FROM problem_reports
+            WHERE student_id = ? AND category = ? AND message = ? AND question_id = ? AND created_at >= ?
+            LIMIT 1`,
+      args: [user.id, category, message, sanitizeText(body.questionId, 128).trim(), new Date(Date.now() - 10 * 60 * 1000).toISOString()],
+    })).rows[0] as unknown as { id: string } | undefined;
+    if (duplicate) return res.json({ ok: true, id: duplicate.id, duplicate: true });
+    const id = `pr_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const grade = user.role === 'STUDENT'
+      ? (await resolveStudentGradeFromTurso(db, user)) ?? resolveStudentEffectiveGrade(db, user)
+      : '';
+    await tdb.execute({
+      sql: `INSERT INTO problem_reports
+            (id, student_id, student_name, username, grade_level, category, message,
+             page_label, session_id, question_id, screenshot_data_url, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
+      args: [
+        id, user.id, sanitizeText(user.displayName, 80), sanitizeText(user.username, 80), grade,
+        category, message, sanitizeText(body.pageLabel, 120).trim(),
+        sanitizeText(body.sessionId, 128).trim(), sanitizeText(body.questionId, 128).trim(),
+        screenshot || null, nowIso, nowIso,
+      ],
+    });
+    return res.status(201).json({ ok: true, id });
+  });
+
+  router.get('/learning-suite/problem-reports/mine', requireVerifiedUser, async (req: SuiteReq, res: Response) => {
+    const user = req.verifiedPrincipal!;
+    const tdb = await turso();
+    const rows = (await tdb.execute({
+      sql: `SELECT id, category, message, page_label, question_id, status, admin_reply, created_at, updated_at,
+                   CASE WHEN screenshot_data_url IS NULL THEN 0 ELSE 1 END AS has_screenshot
+            FROM problem_reports WHERE student_id = ? ORDER BY created_at DESC LIMIT 30`,
+      args: [user.id],
+    })).rows;
+    return res.json({ ok: true, reports: rows });
+  });
+
+  router.get('/admin/problem-reports', requireVerifiedUser, requireAdmin, async (req: SuiteReq, res: Response) => {
+    const status = sanitizeText(req.query.status, 20).trim();
+    const tdb = await turso();
+    const rows = (await tdb.execute({
+      sql: `SELECT id, student_id, student_name, username, grade_level, category, message,
+                   page_label, session_id, question_id, status, admin_reply, created_at, updated_at,
+                   CASE WHEN screenshot_data_url IS NULL THEN 0 ELSE 1 END AS has_screenshot
+            FROM problem_reports
+            WHERE (? = '' OR status = ?)
+            ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'read' THEN 1 ELSE 2 END, created_at DESC
+            LIMIT 200`,
+      args: [status, status],
+    })).rows;
+    return res.json({ ok: true, reports: rows });
+  });
+
+  router.get('/admin/problem-reports/:id/screenshot', requireVerifiedUser, requireAdmin, async (req: SuiteReq, res: Response) => {
+    const id = sanitizeText(req.params.id, 128).trim();
+    const tdb = await turso();
+    const row = (await tdb.execute({
+      sql: 'SELECT screenshot_data_url FROM problem_reports WHERE id = ?',
+      args: [id],
+    })).rows[0] as unknown as { screenshot_data_url: string | null } | undefined;
+    if (!row?.screenshot_data_url) return res.status(404).json({ error: 'ไม่มีภาพแนบ' });
+    return res.json({ ok: true, screenshotDataUrl: row.screenshot_data_url });
+  });
+
+  router.patch('/admin/problem-reports/:id', requireCsrfHeader, requireVerifiedUser, requireAdmin, async (req: SuiteReq, res: Response) => {
+    const id = sanitizeText(req.params.id, 128).trim();
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const status = sanitizeText(body.status, 20).trim();
+    if (!['new', 'read', 'resolved'].includes(status)) {
+      return res.status(400).json({ error: 'สถานะไม่ถูกต้อง' });
+    }
+    const tdb = await turso();
+    const r = await tdb.execute({
+      sql: 'UPDATE problem_reports SET status = ?, admin_reply = ?, updated_at = ? WHERE id = ?',
+      args: [status, sanitizeText(body.adminReply, 500).trim(), new Date().toISOString(), id],
+    });
+    if (Number(r.rowsAffected || 0) === 0) return res.status(404).json({ error: 'ไม่พบรายการแจ้งปัญหา' });
+    return res.json({ ok: true });
+  });
+
 
   return router;
 }

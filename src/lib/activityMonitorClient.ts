@@ -959,7 +959,7 @@ export async function adminAssignHomeworkFromAnalysis(
       targetQuestions: suggestion.targetQuestions,
       targetMinAccuracyPct: suggestion.targetMinAccuracyPct,
       rewardCoins: 40,
-      maxAttemptsPerQuestion: 2,
+      maxAttemptsPerQuestion: 1,
       dueAt,
       targetStudentIds: [uid],
       targetGradeLevels: [],

@@ -139,7 +139,13 @@ async function suiteFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       parsed && typeof parsed === 'object' && 'error' in parsed
         ? String((parsed as { error: unknown }).error ?? '')
         : '';
-    throw new Error(msg.trim() || `HTTP ${res.status}`);
+    const err = new Error(msg.trim() || `HTTP ${res.status}`) as Error & { status?: number; code?: string; retryDraw?: boolean };
+    err.status = res.status;
+    if (parsed && typeof parsed === 'object') {
+      err.code = String((parsed as { code?: unknown }).code || '');
+      err.retryDraw = Boolean((parsed as { retryDraw?: unknown }).retryDraw);
+    }
+    throw err;
   }
   return parsed as T;
 }
@@ -290,6 +296,11 @@ export interface DrawSessionCheckResult {
   correctIndex: number;
   explanation: string;
   alreadyAnswered?: boolean;
+  reasoningChoiceId?: string;
+  reasoningChoiceText?: string;
+  reasoningText?: string;
+  answeredAt?: string;
+  repeatAttempts?: number;
 }
 
 /** Reveal the key for one question in a server-issued set, after the first
@@ -341,6 +352,18 @@ export async function saveSprint30DayRecord(payload: {
 }
 
 
+export interface HomeworkLockedAnswer {
+  selectedIndex: number;
+  isCorrect: boolean;
+  correctIndex: number;
+  explanation: string;
+  reasoningChoiceId: string;
+  reasoningChoiceText: string;
+  reasoningText: string;
+  answeredAt: string;
+  repeatAttempts: number;
+}
+
 export interface HomeworkQuestionItem {
   id: string;
   subject: string;
@@ -350,11 +373,15 @@ export interface HomeworkQuestionItem {
   choices: string[];
   illustrationType?: IllustrationType;
   illustrationData?: Record<string, unknown>;
+  lockedAnswer?: HomeworkLockedAnswer | null;
 }
 
 export interface HomeworkAnswerInput {
   questionId: string;
   selectedIndex: number;
+  reasoningChoiceId?: string;
+  reasoningChoiceText?: string;
+  reasoningText?: string;
 }
 
 export interface HomeworkCheckResponse {
@@ -393,12 +420,21 @@ export async function fetchStudentAssignmentQuestions(
   targetGradeLevel?: AssignmentGradeTarget;
   effectiveGradeLevel?: GradeLevel;
   maxAttemptsPerQuestion?: number;
+  resumedExistingSet?: boolean;
+  alreadySubmitted?: boolean;
   questions: HomeworkQuestionItem[];
 }> {
-  return suiteFetch(
-    `/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/questions`,
-    { method: 'GET' }
-  );
+  const path = `/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/questions`;
+  try {
+    return await suiteFetch(path, { method: 'GET' });
+  } catch (err) {
+    const e = err as Error & { retryDraw?: boolean; code?: string };
+    if (e.retryDraw || e.code === 'ASSIGNMENT_SET_ALREADY_DRAWN') {
+      // Another window drew the persistent set first; resume that same set.
+      return suiteFetch(path, { method: 'GET' });
+    }
+    throw err;
+  }
 }
 
 export async function submitStudentAssignment(
@@ -413,6 +449,7 @@ export async function submitStudentAssignment(
   late?: boolean;
   coinsAwarded: number;
   missedAddedToFixer?: number;
+  alreadySubmitted?: boolean;
 }> {
   return suiteFetch(`/api/learning-suite/assignments/${encodeURIComponent(assignmentId)}/submit`, {
     method: 'POST',

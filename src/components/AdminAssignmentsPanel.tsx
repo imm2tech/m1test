@@ -65,7 +65,7 @@ const QUICK_PRESETS: Array<{
     label: 'ป.4 คณิตพื้นฐาน (8 ข้อ)',
     title: 'การบ้าน ป.4 คณิต: ฝึกคำนวณและเศษส่วนพื้นฐาน 8 ข้อ',
     targetGradeLevel: 'P4',
-    maxAttemptsPerQuestion: 2,
+    maxAttemptsPerQuestion: 1,
     subject: 'math',
     topic: '',
     targetQuestions: 8,
@@ -77,7 +77,7 @@ const QUICK_PRESETS: Array<{
     label: 'ป.5 ร้อยละ & เศษส่วน (10 ข้อ)',
     title: 'การบ้าน ป.5 คณิต: ร้อยละ บัญญัติไตรยางศ์ และเศษส่วน',
     targetGradeLevel: 'P5',
-    maxAttemptsPerQuestion: 2,
+    maxAttemptsPerQuestion: 1,
     subject: 'math',
     topic: 'ร้อยละ',
     targetQuestions: 10,
@@ -89,7 +89,7 @@ const QUICK_PRESETS: Array<{
     label: 'ป.6 สอบเข้า ม.1 รวม 5 วิชา (15 ข้อ)',
     title: 'การบ้าน ป.6: ตะลุยโจทย์รวม 5 วิชา เตรียมสอบ ม.1 & O-NET',
     targetGradeLevel: 'P6',
-    maxAttemptsPerQuestion: 2,
+    maxAttemptsPerQuestion: 1,
     subject: 'all',
     topic: '',
     targetQuestions: 15,
@@ -101,7 +101,7 @@ const QUICK_PRESETS: Array<{
     label: 'ทุกชั้น: วิทย์ ไฟฟ้า & แรง (10 ข้อ)',
     title: 'การบ้านวิทย์ประจำวัน: วงจรไฟฟ้า แรง และความหนาแน่น',
     targetGradeLevel: 'ALL',
-    maxAttemptsPerQuestion: 2,
+    maxAttemptsPerQuestion: 1,
     subject: 'science',
     topic: 'ไฟฟ้า',
     targetQuestions: 10,
@@ -138,7 +138,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [subject, setSubject] = useState<LearningSubjectFilter>('math');
   const [topic, setTopic] = useState('');
   const [targetGradeLevel, setTargetGradeLevel] = useState<AssignmentGradeTarget>('ALL');
-  const [maxAttemptsPerQuestion, setMaxAttemptsPerQuestion] = useState<number>(2);
+  const [maxAttemptsPerQuestion, setMaxAttemptsPerQuestion] = useState<number>(1);
   const [targetQuestions, setTargetQuestions] = useState('10');
   const [targetMinAccuracyPct, setTargetMinAccuracyPct] = useState('70');
   const [rewardCoins, setRewardCoins] = useState('45');
@@ -154,7 +154,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
   const [autoQuestions, setAutoQuestions] = useState('10');
   const [autoMinAcc, setAutoMinAcc] = useState('70');
   const [autoCoins, setAutoCoins] = useState('45');
-  const [autoMaxAttempts, setAutoMaxAttempts] = useState<number>(2);
+  const [autoMaxAttempts, setAutoMaxAttempts] = useState<number>(1);
   const [autoSaving, setAutoSaving] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
@@ -177,7 +177,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           setAutoQuestions(String(autoRes.config.targetQuestions));
           setAutoMinAcc(String(autoRes.config.targetMinAccuracyPct));
           setAutoCoins(String(autoRes.config.rewardCoins));
-          setAutoMaxAttempts(autoRes.config.maxAttemptsPerQuestion === 1 ? 1 : 2);
+          setAutoMaxAttempts(1);
         }
       }
     } catch (err) {
@@ -305,7 +305,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
       return {
         ...hw,
         targetGradeLevel: gradeTag,
-        maxAttemptsPerQuestion: hw.maxAttemptsPerQuestion ?? 2,
+        maxAttemptsPerQuestion: 1,
         totalAssigned: targetPool.length,
         submissions: enrichedSubmissions,
         pendingStudents,
@@ -435,7 +435,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
       setAutoQuestions(String(updated.config.targetQuestions));
       setAutoMinAcc(String(updated.config.targetMinAccuracyPct));
       setAutoCoins(String(updated.config.rewardCoins));
-      setAutoMaxAttempts(updated.config.maxAttemptsPerQuestion === 1 ? 1 : 2);
+      setAutoMaxAttempts(1);
       setMessage(
         updated.config.enabled
           ? `เปิดโหมดสั่งการบ้านอัตโนมัติแล้ว (${tq} ข้อ · ตอบได้ ${attempts} ครั้ง/ข้อ · เกณฑ์ผ่าน ${acc}% · +${coins} เหรียญ)`
@@ -571,14 +571,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-600">โอกาสตอบต่อข้อ</label>
-            <select
-              value={autoMaxAttempts}
-              onChange={(e) => setAutoMaxAttempts(Number(e.target.value) === 1 ? 1 : 2)}
-              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F4C81]"
-            >
-              <option value={2}>2 ครั้ง/ข้อ (แนะนำ)</option>
-              <option value={1}>1 ครั้ง/ข้อ</option>
-            </select>
+            <div className="mt-1 flex min-h-[38px] items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800">1 ครั้ง/ข้อ + วิธีคิด</div>
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-600">เกณฑ์ผ่านขั้นต่ำ (50–95%)</label>
@@ -755,14 +748,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
           <div className="md:col-span-2">
             <label className="block text-xs font-semibold text-slate-700">โอกาสตอบต่อข้อ</label>
-            <select
-              value={maxAttemptsPerQuestion}
-              onChange={(e) => setMaxAttemptsPerQuestion(Number(e.target.value) === 1 ? 1 : 2)}
-              className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-[#0F4C81]"
-            >
-              <option value={2}>2 ครั้ง/ข้อ (แนะนำ)</option>
-              <option value={1}>1 ครั้ง/ข้อ</option>
-            </select>
+            <div className="mt-1 flex min-h-[40px] items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">1 ครั้ง/ข้อ พร้อมเลือกวิธีคิดก่อนเห็นเฉลย</div>
           </div>
 
           <div className="md:col-span-2">
@@ -1030,7 +1016,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                         {hw.submissions.map((sub) => (
                           <li
                             key={sub.id}
-                            className="flex items-center justify-between text-[11px] text-slate-700"
+                            className="rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-2 text-[11px] text-slate-700"
                           >
                             <span className="inline-flex items-center gap-1.5">
                               <CheckCircle2
@@ -1047,9 +1033,32 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
                               )}
                               {sub.studentName || sub.studentId}
                             </span>
-                            <span className="font-mono font-semibold tabular-nums">
+                            <span className="float-right font-mono font-semibold tabular-nums">
                               {sub.score}/{sub.totalQuestions} ({sub.accuracyPct}%)
                             </span>
+                            {(sub.firstAnswers?.length ?? 0) > 0 && (
+                              <details className="mt-2 clear-both">
+                                <summary className="cursor-pointer font-semibold text-[#0F4C81]">
+                                  ดูคำตอบแรก วิธีคิด เวลา และครั้งที่กดซ้ำ
+                                </summary>
+                                <div className="mt-2 space-y-2">
+                                  {sub.firstAnswers!.map((a, i) => (
+                                    <div key={a.questionId} className="rounded border border-slate-200 bg-white p-2">
+                                      <div className="font-semibold text-slate-900">
+                                        ข้อ {i + 1}: {a.isCorrect ? 'ถูก' : 'ผิด'} · คำตอบแรก {a.selectedText || a.selectedIndex + 1}
+                                      </div>
+                                      {a.questionText && <div className="mt-1 text-slate-600">{a.questionText}</div>}
+                                      <div className="mt-1">วิธีคิด: {a.reasoningChoiceText || '-'}</div>
+                                      {a.reasoningText && <div>วิธีทำที่เขียน: {a.reasoningText}</div>}
+                                      <div className="mt-1 text-slate-500">
+                                        เวลา {a.answeredAt ? new Date(a.answeredAt).toLocaleString('th-TH') : '-'} ·
+                                        พยายามกดซ้ำ {a.repeatAttempts} ครั้ง (ข้อมูลประกอบ ไม่ใช่ข้อสรุปว่าเดา)
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
                           </li>
                         ))}
                       </ul>

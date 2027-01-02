@@ -580,7 +580,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
       subject TEXT NOT NULL DEFAULT 'math',
       topic TEXT NOT NULL DEFAULT '',
       target_grade_level TEXT NOT NULL DEFAULT 'ALL',
-      max_attempts_per_question INTEGER NOT NULL DEFAULT 2,
+      max_attempts_per_question INTEGER NOT NULL DEFAULT 1,
       target_questions INTEGER NOT NULL DEFAULT 10,
       target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
       reward_coins INTEGER NOT NULL DEFAULT 40,
@@ -825,7 +825,7 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     db.exec("ALTER TABLE daily_assignments ADD COLUMN target_grade_level TEXT NOT NULL DEFAULT 'ALL';");
   }
   if (!assignmentColNames.has('max_attempts_per_question')) {
-    db.exec('ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 2;');
+    db.exec('ALTER TABLE daily_assignments ADD COLUMN max_attempts_per_question INTEGER NOT NULL DEFAULT 1;');
   }
   if (!assignmentColNames.has('target_grade_levels_json')) {
     db.exec("ALTER TABLE daily_assignments ADD COLUMN target_grade_levels_json TEXT NOT NULL DEFAULT '[]';");

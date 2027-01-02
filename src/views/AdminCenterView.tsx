@@ -112,6 +112,7 @@ import type { GlobalLiveControlRecord } from '../lib/userControlTypes';
 import { AdminExecutiveOverviewPanel } from '../components/AdminExecutiveOverviewPanel';
 import { AdminTodayDashboardPanel } from '../components/AdminTodayDashboardPanel';
 import { AdminAssignmentsPanel } from '../components/AdminAssignmentsPanel';
+import { AdminProblemReportsPanel } from '../components/AdminProblemReportsPanel';
 import FirestoreRestorePanel from '../components/FirestoreRestorePanel';
 import {
   adminBatchApprovePendingUsers,
@@ -1324,7 +1325,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
       {tab === 'assignments' &&
         (isSuperAdmin || myAdminPermissions.canManageHomework ? (
-          <AdminAssignmentsPanel users={managedUsers} />
+          <div className="space-y-4"><AdminProblemReportsPanel /><AdminAssignmentsPanel users={managedUsers} /></div>
         ) : (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
             บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "สั่งการบ้านรายวัน & ตรวจส่งงาน" จากแอดมินหลัก

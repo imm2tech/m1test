@@ -226,6 +226,7 @@ import {
 import { ActiveLiveAlert, LiveControlOverlay } from './components/LiveControlOverlay';
 import { AppUpdateOverlay } from './components/AppUpdateOverlay';
 import { VisibleToastStack } from './components/VisibleToastStack';
+import { ProblemReportButton } from './components/ProblemReportButton';
 import { visibleToastAutoDismissMs } from './lib/visibleToastPolicy';
 import {
   PendingAppRefreshRequest,
@@ -5282,6 +5283,11 @@ export default function App() {
       {updateFailedWarningToast}
 
       {!isAdminRole && <StudentComfortTools username={authUser.username} />}
+      <ProblemReportButton
+        pageLabel={runningSession ? `กำลังทำชุด: ${runningSession.title}` : activeModule}
+        sessionId={runningSession?.id}
+        questionId={runningSession?.questionIds?.[runningSession.currentIndex]}
+      />
     </div>
   );
 }

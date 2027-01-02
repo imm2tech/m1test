@@ -2140,11 +2140,11 @@ async function main(): Promise<void> {
           Cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
         },
         body: JSON.stringify({
-          title: 'การบ้านทดสอบ ป.4 (ตอบได้ 2 ครั้ง)',
+          title: 'การบ้านทดสอบ ป.4 (ตอบได้ 1 ครั้ง)',
           subject: 'math',
           topic: '',
           targetGradeLevel: 'P4',
-          maxAttemptsPerQuestion: 2,
+          maxAttemptsPerQuestion: 1,
           targetQuestions: 4,
           targetMinAccuracyPct: 75,
           rewardCoins: 30,
@@ -2160,7 +2160,7 @@ async function main(): Promise<void> {
       };
       assert.equal(created.ok, true);
       assert.equal(created.assignment.targetGradeLevel, 'P4');
-      assert.equal(created.assignment.maxAttemptsPerQuestion, 2);
+      assert.equal(created.assignment.maxAttemptsPerQuestion, 1);
       const hwId = created.assignment.id;
 
       try {
@@ -2189,7 +2189,7 @@ async function main(): Promise<void> {
         assert.equal(p4Me.studentGradeLevel, 'P4');
         const foundHw = p4Me.assignments.find((a) => a.id === hwId);
         assert.ok(foundHw, 'P4 student must see P4 assignment');
-        assert.equal(foundHw.maxAttemptsPerQuestion, 2);
+        assert.equal(foundHw.maxAttemptsPerQuestion, 1);
 
         const drawRes = await fetch(`${baseUrl}/api/learning-suite/assignments/${hwId}/questions`, {
           headers: { Cookie: `${SESSION_COOKIE_NAME}=${p4Token}` },
@@ -2205,7 +2205,7 @@ async function main(): Promise<void> {
         assert.equal(drawn.ok, true);
         assert.ok(drawn.drawSessionId, 'draw must issue a session');
         assert.equal(drawn.effectiveGradeLevel, 'P4');
-        assert.equal(drawn.maxAttemptsPerQuestion, 2);
+        assert.equal(drawn.maxAttemptsPerQuestion, 1);
         assert.equal(drawn.questions.length, 4);
         assert.ok(drawn.questions.every((q) => q.gradeLevel === 'P4'));
         assert.ok(
@@ -2367,14 +2367,14 @@ async function main(): Promise<void> {
             targetQuestions: 10,
             targetMinAccuracyPct: 70,
             rewardCoins: 45,
-            maxAttemptsPerQuestion: 2,
+            maxAttemptsPerQuestion: 1,
           }),
         });
         assert.equal(autoPutRes.status, 200);
         const autoPut = (await autoPutRes.json()) as {
           config: { maxAttemptsPerQuestion: number };
         };
-        assert.equal(autoPut.config.maxAttemptsPerQuestion, 2);
+        assert.equal(autoPut.config.maxAttemptsPerQuestion, 1);
       } finally {
         // Archive test assignment so local test DB stays clean
         await fetch(`${baseUrl}/api/admin/assignments/${hwId}`, {

@@ -34,6 +34,8 @@ import { MathScratchpad, ScratchpadToggleButton } from '../MathScratchpad';
 import { MathText } from '../MathText';
 import { QuestionIllustration } from '../QuestionIllustration';
 import { ThaiAudioBar } from '../ThaiAudioBar';
+import { buildReasoningOptions } from '../../lib/reasoningChoice';
+import type { HomeworkLockedAnswer } from '../../lib/learningSuiteClient';
 
 interface StudentAssignmentsPanelProps {
   userId: string;
@@ -71,6 +73,7 @@ interface HomeworkQuizQuestion {
   choices: string[];
   illustrationType?: IllustrationType;
   illustrationData?: Record<string, unknown>;
+  lockedAnswer?: HomeworkLockedAnswer | null;
 }
 
 interface HomeworkMissedReviewItem {
@@ -90,7 +93,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
 }) => {
   const [activeHomework, setActiveHomework] = useState<StudentAssignmentView | null>(null);
   const [effectiveGradeLevel, setEffectiveGradeLevel] = useState<GradeLevel | null>(null);
-  const [maxAttemptsPerQuestion, setMaxAttemptsPerQuestion] = useState(2);
+  const [maxAttemptsPerQuestion, setMaxAttemptsPerQuestion] = useState(1);
   const [questions, setQuestions] = useState<HomeworkQuizQuestion[]>([]);
   const [qIdx, setQIdx] = useState(0);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
@@ -118,6 +121,10 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const [drawSessionId, setDrawSessionId] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [reasoningChoiceId, setReasoningChoiceId] = useState('');
+  const [reasoningChoiceText, setReasoningChoiceText] = useState('');
+  const [reasoningText, setReasoningText] = useState('');
+  const [reasoningWarning, setReasoningWarning] = useState<string | null>(null);
   const [resultBanner, setResultBanner] = useState<{
     title: string;
     score: number;
@@ -141,6 +148,23 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
     setLastCheckOutcome(null);
     setRevealed(null);
     setSubmitError(null);
+    setReasoningChoiceId('');
+    setReasoningChoiceText('');
+    setReasoningText('');
+    setReasoningWarning(null);
+  };
+
+  const applyLockedQuestionState = (q: HomeworkQuizQuestion | undefined) => {
+    resetQuestionTurnState();
+    const locked = q?.lockedAnswer;
+    if (!locked) return;
+    setSelectedChoice(locked.selectedIndex);
+    setChecked(true);
+    setRevealed({ correctIndex: locked.correctIndex, explanation: locked.explanation || '' });
+    setLastCheckOutcome({ isCorrect: locked.isCorrect, usedAttempt: 1 });
+    setReasoningChoiceId(locked.reasoningChoiceId || '');
+    setReasoningChoiceText(locked.reasoningChoiceText || '');
+    setReasoningText(locked.reasoningText || '');
   };
 
   const startHomework = async (hw: StudentAssignmentView) => {
@@ -165,6 +189,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         choices: q.choices.slice(0, 4),
         illustrationType: q.illustrationType,
         illustrationData: q.illustrationData,
+        lockedAnswer: q.lockedAnswer ?? null,
       }));
       if (built.length < hw.targetQuestions) {
         setStartError(
@@ -172,22 +197,43 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         );
         return;
       }
-      const allowedAttempts = Math.max(
-        1,
-        Math.min(2, res.maxAttemptsPerQuestion ?? hw.maxAttemptsPerQuestion ?? 2)
-      );
+      const allowedAttempts = 1;
       setActiveHomework(hw);
       setEffectiveGradeLevel(res.effectiveGradeLevel ?? studentGradeLevel ?? null);
       setMaxAttemptsPerQuestion(allowedAttempts);
-      setQuestions(built.slice(0, hw.targetQuestions));
-      setQIdx(0);
-      setCorrectCount(0);
-      setFirstTryCorrectCount(0);
+      const sliced = built.slice(0, hw.targetQuestions);
+      const lockedQuestions = sliced.filter((q) => q.lockedAnswer);
+      setQuestions(sliced);
+      const firstOpen = sliced.findIndex((q) => !q.lockedAnswer);
+      const startIdx = firstOpen >= 0 ? firstOpen : Math.max(0, sliced.length - 1);
+      setQIdx(startIdx);
+      setCorrectCount(lockedQuestions.filter((q) => q.lockedAnswer?.isCorrect).length);
+      setFirstTryCorrectCount(lockedQuestions.filter((q) => q.lockedAnswer?.isCorrect).length);
       setSecondTryCorrectCount(0);
-      setMissedReviewItems([]);
-      setAnswers([]);
+      setMissedReviewItems(
+        sliced.flatMap((q, i) =>
+          q.lockedAnswer && !q.lockedAnswer.isCorrect
+            ? [{
+                questionNumber: i + 1,
+                questionText: q.questionText,
+                yourAnswer: `${CHOICE_LETTERS[q.lockedAnswer.selectedIndex]}. ${q.choices[q.lockedAnswer.selectedIndex] ?? ''}`,
+                correctAnswer: `${CHOICE_LETTERS[q.lockedAnswer.correctIndex]}. ${q.choices[q.lockedAnswer.correctIndex] ?? ''}`,
+                explanation: q.lockedAnswer.explanation || '',
+              }]
+            : []
+        )
+      );
+      setAnswers(
+        lockedQuestions.map((q) => ({
+          questionId: q.id,
+          selectedIndex: q.lockedAnswer!.selectedIndex,
+          reasoningChoiceId: q.lockedAnswer!.reasoningChoiceId,
+          reasoningChoiceText: q.lockedAnswer!.reasoningChoiceText,
+          reasoningText: q.lockedAnswer!.reasoningText,
+        }))
+      );
       setResultBanner(null);
-      resetQuestionTurnState();
+      applyLockedQuestionState(sliced[startIdx]);
     } catch (err) {
       setStartError(
         err instanceof Error ? err.message : 'โหลดชุดการบ้านไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
@@ -200,27 +246,22 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const handleCheck = async () => {
     const q = questions[qIdx];
     if (!q || !activeHomework || !drawSessionId || selectedChoice === null || checked || checking) return;
+    if (!reasoningChoiceId && reasoningText.trim().length < 3) {
+      setReasoningWarning('เลือกวิธีคิดก่อนส่งคำตอบ หรือเขียนวิธีทำสั้น ๆ ของตัวเองก่อนนะ');
+      return;
+    }
+    setReasoningWarning(null);
     setChecking(true);
     setSubmitError(null);
     try {
       const res = await checkStudentAssignmentAnswer(activeHomework.id, drawSessionId, {
         questionId: q.id,
         selectedIndex: selectedChoice,
+        reasoningChoiceId,
+        reasoningChoiceText,
+        reasoningText: reasoningText.trim(),
       });
 
-      if (!res.isCorrect && res.canRetry) {
-        playWrongBuzz();
-        setEliminatedChoices((prev) =>
-          prev.includes(selectedChoice) ? prev : [...prev, selectedChoice]
-        );
-        setSelectedChoice(null);
-        setAttemptNumber(Math.min(res.maxAttempts, res.attemptNumber + 1));
-        setRetryFeedback({
-          attemptsRemaining: res.attemptsRemaining,
-          hint: (res.hint || '').trim(),
-        });
-        return;
-      }
 
       const correctIdx = typeof res.correctIndex === 'number' ? res.correctIndex : -1;
       const explanationText = res.explanation || '';
@@ -235,7 +276,25 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         isCorrect: res.isCorrect,
         usedAttempt: res.attemptNumber,
       });
-      setAnswers((prev) => [...prev, { questionId: q.id, selectedIndex: selectedChoice }]);
+      const lockedAnswer: HomeworkLockedAnswer = {
+        selectedIndex: res.selectedIndex ?? selectedChoice,
+        isCorrect: res.isCorrect,
+        correctIndex: correctIdx,
+        explanation: explanationText,
+        reasoningChoiceId: res.reasoningChoiceId ?? reasoningChoiceId,
+        reasoningChoiceText: res.reasoningChoiceText ?? reasoningChoiceText,
+        reasoningText: res.reasoningText ?? reasoningText.trim(),
+        answeredAt: res.answeredAt ?? new Date().toISOString(),
+        repeatAttempts: res.repeatAttempts ?? 0,
+      };
+      setQuestions((prev) => prev.map((item) => item.id === q.id ? { ...item, lockedAnswer } : item));
+      setAnswers((prev) => prev.some((a) => a.questionId === q.id) ? prev : [...prev, {
+        questionId: q.id,
+        selectedIndex: lockedAnswer.selectedIndex,
+        reasoningChoiceId: lockedAnswer.reasoningChoiceId,
+        reasoningChoiceText: lockedAnswer.reasoningChoiceText,
+        reasoningText: lockedAnswer.reasoningText,
+      }]);
       if (res.isCorrect) {
         setCorrectCount((c) => c + 1);
         if (res.attemptNumber === 1) {
@@ -250,7 +309,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           {
             questionNumber: qIdx + 1,
             questionText: q.questionText,
-            yourAnswer: `${CHOICE_LETTERS[selectedChoice]}. ${q.choices[selectedChoice] ?? ''}`,
+            yourAnswer: `${CHOICE_LETTERS[lockedAnswer.selectedIndex]}. ${q.choices[lockedAnswer.selectedIndex] ?? ''}`,
             correctAnswer:
               correctIdx >= 0 && correctIdx < q.choices.length
                 ? `${CHOICE_LETTERS[correctIdx]}. ${q.choices[correctIdx]}`
@@ -272,8 +331,9 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
   const handleNextOrSubmit = async () => {
     if (!activeHomework || !drawSessionId) return;
     if (qIdx < questions.length - 1) {
-      setQIdx((i) => i + 1);
-      resetQuestionTurnState();
+      const nextIdx = qIdx + 1;
+      setQIdx(nextIdx);
+      applyLockedQuestionState(questions[nextIdx]);
       return;
     }
     if (submitting) return;
@@ -303,7 +363,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
         late: res.late,
         coinsAwarded: res.coinsAwarded,
         firstTryCorrect: firstTryCorrectCount,
-        secondTryCorrect: secondTryCorrectCount,
+        secondTryCorrect: answers.length,
         missedAddedToFixer: res.missedAddedToFixer ?? missedReviewItems.length,
         missedItems: missedReviewItems,
       });
@@ -437,6 +497,67 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           })}
         </div>
 
+        <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 space-y-3">
+          <div className="text-sm font-bold text-slate-900">วิธีคิดของข้อนี้</div>
+          <p className="text-xs text-slate-600">
+            เลือกวิธีที่ตรงกับที่คิดจริงก่อนส่งคำตอบ ตัวเลือกวิธีคิดไม่เฉลยคำตอบ และจะล็อกพร้อมคำตอบแรก
+          </p>
+          <div className="grid grid-cols-1 gap-2">
+            {buildReasoningOptions(
+              {
+                subject: q.subject as never,
+                topic: q.topic,
+                subtopic: '',
+                question: q.questionText,
+                questionType: 'mcq' as never,
+              },
+              `${activeHomework.id}:${q.id}`
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                disabled={checked}
+                onClick={() => {
+                  setReasoningChoiceId(option.id);
+                  setReasoningChoiceText(option.text);
+                  setReasoningWarning(null);
+                }}
+                className={`min-h-[42px] rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                  reasoningChoiceId === option.id
+                    ? 'border-[#0F4C81] bg-white font-semibold text-[#0F4C81]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                } disabled:opacity-70`}
+              >
+                {option.text}
+              </button>
+            ))}
+          </div>
+          <label className="block text-xs font-semibold text-slate-700">
+            เขียนวิธีทำเองเสริม (ไม่บังคับ ถ้าเลือกวิธีคิดแล้ว)
+            <textarea
+              value={reasoningText}
+              disabled={checked}
+              onChange={(e) => {
+                setReasoningText(e.target.value.slice(0, 500));
+                if (e.target.value.trim().length >= 3) setReasoningWarning(null);
+              }}
+              rows={2}
+              placeholder="เช่น แทนค่าในสูตรก่อน แล้วค่อยคำนวณขั้นสุดท้าย"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-normal text-slate-900 outline-none focus:border-[#0F4C81] disabled:opacity-70"
+            />
+          </label>
+          {reasoningWarning && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+              {reasoningWarning}
+            </div>
+          )}
+          {checked && (
+            <div className="text-xs font-semibold text-slate-600">
+              คำตอบและวิธีคิดแรกถูกล็อกแล้ว รีเฟรชหรือเปิดอีกหน้าต่างก็เปลี่ยนไม่ได้
+            </div>
+          )}
+        </div>
+
         {retryFeedback && !checked && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-1.5">
             <div className="font-bold text-amber-900">
@@ -466,8 +587,8 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
                 {lastCheckOutcome.isCorrect
                   ? lastCheckOutcome.usedAttempt === 1
                     ? 'ตอบถูกต้องในครั้งที่ 1 เยี่ยมมาก!'
-                    : `แก้ตัวสำเร็จ! ตอบถูกต้องในครั้งที่ ${lastCheckOutcome.usedAttempt}`
-                  : 'ใช้โอกาสตอบครบแล้ว ดูเฉลยเพื่อจำหลักคิดไว้ใช้ข้อต่อไปนะ'}
+                    : 'ตอบถูกต้อง'
+                  : 'คำตอบแรกถูกล็อกแล้ว ดูเฉลยเพื่อจำหลักคิดไว้ใช้ข้อต่อไปนะ'}
               </div>
               {revealed?.explanation && (
                 <ThaiAudioBar text={revealed.explanation} label="ฟังเฉลย" compact />
@@ -541,7 +662,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
             </span>
           </div>
           <span className="font-semibold text-[#0F4C81]">
-            มีโอกาสตอบได้ 2 ครั้ง/ข้อ พร้อมคำใบ้และเสียงอ่านโจทย์
+            ตอบได้ 1 ครั้ง/ข้อ เลือกวิธีคิดก่อนเห็นเฉลย พร้อมเสียงอ่านโจทย์
           </span>
         </div>
       )}
@@ -557,7 +678,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
           <div>
             <div className="text-sm font-bold">
               ส่งการบ้าน “{resultBanner.title}” แล้ว: ได้ {resultBanner.score}/{resultBanner.total} ข้อ ({resultBanner.accuracyPct}%) —{' '}
-              {resultBanner.passed ? 'ผ่านเกณฑ์!' : 'ยังไม่ถึงเกณฑ์ ลองทำซ้ำได้อีกครั้ง'}
+              {resultBanner.passed ? 'ผ่านเกณฑ์!' : 'ยังไม่ถึงเกณฑ์ ข้อที่ผิดเข้าคิวติวซ่อมให้แล้ว'}
             </div>
             {resultBanner.late && resultBanner.passed && (
               <div className="mt-1 font-semibold text-amber-800">
@@ -578,11 +699,11 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
               <div className="text-base font-bold text-emerald-700">{resultBanner.firstTryCorrect} ข้อ</div>
             </div>
             <div className="rounded-lg border border-sky-200/80 bg-white/80 px-3 py-2">
-              <div className="font-sans text-[11px] text-slate-500">แก้ตัวถูกครั้งที่ 2</div>
+              <div className="font-sans text-[11px] text-slate-500">วิธีคิดถูกล็อกพร้อมคำตอบ</div>
               <div className="text-base font-bold text-[#0F4C81]">{resultBanner.secondTryCorrect} ข้อ</div>
             </div>
             <div className="rounded-lg border border-rose-200/80 bg-white/80 px-3 py-2">
-              <div className="font-sans text-[11px] text-slate-500">ผิดครบ 2 ครั้ง</div>
+              <div className="font-sans text-[11px] text-slate-500">ตอบผิดครั้งแรก</div>
               <div className="text-base font-bold text-rose-700">{resultBanner.missedItems.length} ข้อ</div>
             </div>
           </div>
@@ -659,7 +780,7 @@ export const StudentAssignmentsPanel: React.FC<StudentAssignmentsPanelProps> = (
             const sub = hw.submission;
             const isPassed = Boolean(sub?.passed);
             const gradeTag: AssignmentGradeTarget = hw.targetGradeLevel ?? 'ALL';
-            const attemptsAllowed = hw.maxAttemptsPerQuestion ?? 2;
+            const attemptsAllowed = 1;
             const dueMs = hw.dueAt ? Date.parse(`${hw.dueAt}+07:00`) : NaN;
             const isOverdue = Number.isFinite(dueMs) && Date.now() > dueMs && !isPassed;
             return (

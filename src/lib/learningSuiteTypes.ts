@@ -97,7 +97,7 @@ export interface DailyAssignmentRecord {
   subject: LearningSubjectFilter;
   topic: string;
   targetGradeLevel: AssignmentGradeTarget; // 'ALL' | 'P4' | 'P5' | 'P6'
-  maxAttemptsPerQuestion: number; // default 2 (clamped 1..2)
+  maxAttemptsPerQuestion: number; // always 1: first answer + reasoning lock
   targetQuestions: number;
   targetMinAccuracyPct: number;
   rewardCoins: number;
@@ -125,6 +125,17 @@ export interface AssignmentSubmissionRecord {
   passed: boolean;
   coinsAwarded: number;
   submittedAt: string;
+  firstAnswers?: Array<{
+    questionId: string;
+    questionText: string;
+    selectedIndex: number;
+    selectedText: string;
+    isCorrect: boolean;
+    reasoningChoiceText: string;
+    reasoningText: string;
+    answeredAt: string;
+    repeatAttempts: number;
+  }>;
 }
 
 export interface StudentAssignmentView extends DailyAssignmentRecord {

@@ -508,7 +508,8 @@ export function checkFunLabStageAnswer(
     attempts,
     firstSelectedIndex: existing?.firstSelectedIndex ?? selectedIndex,
     finalSelectedIndex: selectedIndex,
-    isCorrect,
+    // Learning retry may reveal the method, but score stays on first answer.
+    isCorrect: existing ? existing.firstSelectedIndex === item.correctIndex : isCorrect,
     answeredAt: new Date().toISOString(),
   };
   db.prepare('UPDATE funlab_stage_sessions SET answers_json = ? WHERE id = ?').run(
@@ -536,7 +537,7 @@ export interface FunLabStageScore {
   dateKey: string;
 }
 
-/** คะแนนจากคำตอบสุดท้ายที่บันทึกไว้ฝั่งเซิร์ฟเวอร์ ข้อไม่ตอบ/ยังไม่ final นับผิด */
+/** คะแนนจากคำตอบแรกที่บันทึกไว้ฝั่งเซิร์ฟเวอร์ การลองแก้เพื่อเรียนรู้ไม่เพิ่มคะแนน */
 export function scoreFunLabStageSession(
   db: DatabaseSync,
   params: {
@@ -555,8 +556,8 @@ export function scoreFunLabStageSession(
   let correctCount = 0;
   for (const item of session.items) {
     const rec = session.answers[item.id];
-    const ok = rec?.finalSelectedIndex !== null && rec?.finalSelectedIndex !== undefined
-      ? Boolean(rec.isCorrect)
+    const ok = rec?.firstSelectedIndex !== null && rec?.firstSelectedIndex !== undefined
+      ? rec.firstSelectedIndex === item.correctIndex
       : false;
     questionResults[item.id] = ok;
     if (ok) correctCount += 1;
