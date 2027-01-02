@@ -169,24 +169,56 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
+    // The app shell and everything that points at hashed chunks must
+    // never come from an HTTP cache after a deploy: a stale index.html
+    // (or sw.js / boot-watchdog.js / manifest) references chunk hashes
+    // the new deploy removed, which is the "โหลดนานผิดปกติ อาจเป็นแคช
+    // เวอร์ชันเก่า" boot hang. no-store only stops the HTTP cache; the
+    // service worker precache (CacheStorage) still holds the shell for
+    // offline use, and hashed /assets/ below stay immutable.
+    const NO_STORE_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
+    const NO_STORE_BASENAMES = new Set([
+      'index.html',
+      'sw.js',
+      'boot-watchdog.js',
+      'manifest.webmanifest',
+    ]);
     app.use(
       express.static(distDir, {
         // Hashed build assets never change: let browsers/CDN keep them so
         // the free instance is not re-serving multi-MB chunks every visit.
         setHeaders: (res, filePath) => {
-          if (/\/assets\//.test(filePath)) {
+          if (NO_STORE_BASENAMES.has(path.basename(filePath))) {
+            res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
+          } else if (/\/assets\//.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (/\.(?:jpg|jpeg|png|webp|svg|ico|woff2?)$/i.test(filePath)) {
             // Unhashed artwork/icons: cache a week instead of
             // re-downloading ~1 MB images on every visit.
             res.setHeader('Cache-Control', 'public, max-age=604800');
-          } else if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
-            res.setHeader('Cache-Control', 'no-cache');
           }
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      // A missing static file must 404, never return the SPA shell with
+      // 200: index.html served as a .js chunk fails module loading, and
+      // the service worker's CacheFirst runtime cache would store that
+      // HTML under the chunk URL and keep serving it. Real files are
+      // already served by express.static above, so anything reaching
+      // here under /assets/ or /ws/, under /api/ (unknown API route),
+      // or with a file extension does not exist. Plain GET /ws/* is not
+      // the WebSocket upgrade (handled on the HTTP server), so 404ing
+      // it cannot break multiplayer.
+      if (
+        /^\/(?:assets|ws|api)\//.test(req.path) ||
+        /\.[a-z0-9]+$/i.test(req.path)
+      ) {
+        res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
+      res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

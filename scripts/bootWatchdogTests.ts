@@ -12,6 +12,17 @@
  * 5. Session restore fetch has a hard deadline (hung API rejects as
  *    timeout instead of pending forever) and no-session 401 settles
  *    to the login screen.
+ * 6. Server: shell/sw/watchdog/manifest are no-store, missing static
+ *    files 404 as text/plain (never the SPA shell with 200), and
+ *    hashed /assets/ stay immutable.
+ * 7. Workbox: navigate fallback denylist covers /assets/, /ws/ and
+ *    /boot-watchdog.js; the lazy-chunk runtime cache refuses HTML
+ *    bodies and uses a fresh cache name (v1 may hold poisoned HTML).
+ * 8. Auth timeout scope: only resolve-profile gets the short 10s
+ *    deadline; the shared apiFetch default stays generous so
+ *    student-state saves / large loads are not aborted mid-flight.
+ * 9. Updating screen releases itself after 5s when no reload arrives
+ *    in this tab, without ever reloading (cannot cut an exam).
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -265,6 +276,87 @@ function bootWatchdog() {
   assert.equal(settled.user, null);
 
   globalThis.fetch = realFetch;
+}
+
+// 6) Server cache headers + honest 404 for missing static files.
+{
+  const server = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../server.ts'),
+    'utf8'
+  );
+  assert.match(server, /'no-cache, no-store, must-revalidate'/);
+  for (const name of ['index.html', 'sw.js', 'boot-watchdog.js', 'manifest.webmanifest']) {
+    assert.ok(server.includes(`'${name}'`), `no-store list must include ${name}`);
+  }
+  // SPA fallback: missing asset/ws/api/extension paths 404 text/plain,
+  // everything else gets the shell with no-store.
+  assert.ok(server.includes('/^\\/(?:assets|ws|api)\\//'), 'fallback must 404 assets/ws/api');
+  assert.match(server, /res\.status\(404\)\.type\('text\/plain'\)\.send\('Not found'\)/);
+  assert.match(
+    server,
+    /res\.setHeader\('Cache-Control', NO_STORE_CACHE_CONTROL\);\s*res\.sendFile\(path\.join\(distDir, 'index\.html'\)\)/
+  );
+  // Real hashed assets keep their long immutable cache (offline/PWA
+  // behaviour for actual chunks is unchanged).
+  assert.match(server, /public, max-age=31536000, immutable/);
+}
+
+// 7) Workbox denylist + HTML-proof lazy-chunk runtime cache.
+{
+  const vite = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../vite.config.ts'),
+    'utf8'
+  );
+  assert.match(vite, /navigateFallbackDenylist: \[/);
+  for (const pattern of ['/^\\/api\\//', '/^\\/assets\\//', '/^\\/ws\\//', '/^\\/boot-watchdog\\.js$/']) {
+    assert.ok(vite.includes(pattern), `denylist must include ${pattern}`);
+  }
+  assert.match(vite, /cacheName: 'smart-m1-lazy-chunks-v2'/);
+  assert.match(vite, /cacheWillUpdate:/);
+  assert.ok(vite.includes('text\\/html'), 'cacheWillUpdate must reject HTML bodies');
+}
+
+// 8) Timeout scope: short deadline only on the auth/profile path.
+{
+  const store = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/lib/firestoreAuthStore.ts'),
+    'utf8'
+  );
+  assert.match(store, /timeoutMs = 60_000/);
+  assert.match(store, /timeoutMs = 10_000/);
+  assert.match(store, /หมดเวลารอเซิร์ฟเวอร์/);
+  assert.match(store, /new AbortController\(\)/);
+
+  // A slow-but-alive profile response inside the deadline succeeds.
+  const { resolveFirebaseUserProfile } = await import(
+    '../src/lib/firestoreAuthStore.ts'
+  );
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    await new Promise((r) => setTimeout(r, 80));
+    return new Response(JSON.stringify({ user: null }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const slow = await resolveFirebaseUserProfile(2_000);
+  assert.equal(slow.user, null);
+  globalThis.fetch = realFetch;
+}
+
+// 9) Updating-screen watchdog releases after 5s, never reloads.
+{
+  const app = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/App.tsx'),
+    'utf8'
+  );
+  const start = app.indexOf('Updating-screen watchdog');
+  assert.ok(start >= 0, 'updating watchdog must exist');
+  const block = app.slice(start, app.indexOf('const handleUpdateDetected', start));
+  assert.match(block, /bootUpdatePhase !== 'updating'/);
+  assert.match(block, /5_000/);
+  assert.match(block, /setBootUpdatePhase\('done'\)/);
+  assert.doesNotMatch(block, /location\.reload/);
 }
 
 console.log('bootWatchdogTests: PASS');

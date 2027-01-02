@@ -87,7 +87,17 @@ export default defineConfig(() => {
             '**/src/assets/images/**',
           ],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          // Never answer these with the precached shell: a stale chunk
+          // URL, the WebSocket endpoint, or the boot watchdog must hit
+          // the network (and 404 honestly) instead of receiving
+          // index.html with a 200 that the browser then tries to run
+          // as JavaScript.
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/assets\//,
+            /^\/ws\//,
+            /^\/boot-watchdog\.js$/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -122,7 +132,11 @@ export default defineConfig(() => {
               urlPattern: /\/assets\/.*\.(?:js|css)$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'smart-m1-lazy-chunks-v1',
+                // v2: v1 may already hold index.html stored under chunk
+                // URLs from when the SPA fallback answered missing
+                // chunks with 200 HTML; a new cache name abandons those
+                // poisoned entries instead of serving them forever.
+                cacheName: 'smart-m1-lazy-chunks-v2',
                 expiration: {
                   maxEntries: 40,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
@@ -130,6 +144,20 @@ export default defineConfig(() => {
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
+                plugins: [
+                  {
+                    // Workbox serializes this function into sw.js, so it
+                    // must stay a single self-contained expression. An
+                    // HTML body is never a JS/CSS chunk: refuse to cache
+                    // it (returning null) so a fallback/proxy mistake
+                    // cannot poison the chunk cache. The response is
+                    // still returned to the page either way.
+                    cacheWillUpdate: async ({ response }: { response: Response }) =>
+                      /text\/html/i.test(response.headers.get('content-type') || '')
+                        ? null
+                        : response,
+                  },
+                ],
               },
             },
             // Game arena images load from jsDelivr CDN (saves Render

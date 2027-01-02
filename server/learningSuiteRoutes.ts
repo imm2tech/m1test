@@ -13,6 +13,7 @@ import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { adminListActiveSessions } from './tursoAuth.ts';
 import { defaultAdminHidden, resolveAdminHidden } from './tursoStore.ts';
 import { verifyBase64FileSignature } from './problemReportImage.ts';
+import { collapseDuplicatedProblemMessage } from '../src/lib/problemReportText.ts';
 import {
   assignmentTargetsStudent,
   homeworkTotalsForStudents,
@@ -4354,7 +4355,7 @@ export function createLearningSuiteRouter(
     const user = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const category = sanitizeText(body.category, 40).trim();
-    const message = sanitizeText(body.message, 500).trim();
+    const message = collapseDuplicatedProblemMessage(sanitizeText(body.message, 500).trim());
     if (!PROBLEM_CATEGORIES.has(category)) {
       return res.status(400).json({ error: 'เลือกประเภทปัญหาก่อนส่ง' });
     }

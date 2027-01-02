@@ -4,6 +4,8 @@ import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  GRADE_LEVEL_ORDER,
+  normalizeGradeLevel,
   normalizeGradeLevelFilter,
 } from '../src/types/exam.ts';
 import type {
@@ -31,6 +33,7 @@ import {
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { recordRateLimitHit } from './rateLimiter.ts';
+import { getStudentGradeRecord } from './governanceService.ts';
 
 export interface PrintableExamRouterOptions {
   sessionCookieName: string;
@@ -278,9 +281,45 @@ export function createPrintableExamRouter(
           ? (rawSubject as SubjectKey | 'all')
           : 'all';
 
-      const gradeLevel = normalizeGradeLevelFilter(
+      const requestedGradeLevel = normalizeGradeLevelFilter(
         typeof body.gradeLevel === 'string' ? body.gradeLevel : 'P6'
       );
+
+      // Server-side grade ceiling for students: the client grade
+      // selector must never pull questions above the student's own
+      // grade (a P4 student asking for P6/'all' gets a P4 sheet).
+      // Asking for a lower grade stays allowed (revision). Parents
+      // and admins keep the requested grade. The recorded grade is
+      // the source; the verified principal's grade only fills in
+      // when no grade record exists yet (record default is P6).
+      let studentGradeCeiling: GradeLevel | null = null;
+      if (principal.role === 'STUDENT') {
+        try {
+          const record = getStudentGradeRecord(db, principal.id);
+          studentGradeCeiling = record.isRecorded
+            ? record.effectiveGrade
+            : (principal.gradeLevel ?? record.effectiveGrade);
+        } catch {
+          studentGradeCeiling = principal.gradeLevel ?? null;
+        }
+      }
+      const gradeLevel: GradeLevel | 'all' =
+        studentGradeCeiling === null
+          ? requestedGradeLevel
+          : requestedGradeLevel === 'all'
+            ? studentGradeCeiling === 'P6'
+              ? 'all'
+              : studentGradeCeiling
+            : GRADE_LEVEL_ORDER[
+                Math.min(
+                  GRADE_LEVEL_ORDER.indexOf(requestedGradeLevel),
+                  GRADE_LEVEL_ORDER.indexOf(studentGradeCeiling)
+                )
+              ];
+      const withinStudentGrade = (q: ProtectedQuestion): boolean =>
+        studentGradeCeiling === null ||
+        GRADE_LEVEL_ORDER.indexOf(normalizeGradeLevel(q.gradeLevel)) <=
+          GRADE_LEVEL_ORDER.indexOf(studentGradeCeiling);
 
       const rawTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
       const examTrack = (VALID_TRACKS.has(rawTrack) ? rawTrack : 'all') as
@@ -356,7 +395,13 @@ export function createPrintableExamRouter(
         const requestedTier = preset === 'wrong_book' ? 'practice' : 'exam';
         for (const id of requestedQuestionIds) {
           const found = byId.get(id);
-          if (found && isQuestionAllowedForUsage(db, found, requestedTier)) {
+          // Explicit ids are not a way around the grade ceiling:
+          // above-grade ids are refused (dropped), the rest serve.
+          if (
+            found &&
+            withinStudentGrade(found) &&
+            isQuestionAllowedForUsage(db, found, requestedTier)
+          ) {
             selected.push(found);
           }
           if (selected.length >= count) break;
@@ -393,6 +438,13 @@ export function createPrintableExamRouter(
         if (principal.role === 'STUDENT' && selected.length > 0) {
           recordStudentSeenQuestions(db, principal.id, selected.map((q) => q.id));
         }
+      }
+
+      // Defense in depth: whatever path selected the set (quotas,
+      // track, fresh generation), a student sheet never carries an
+      // above-grade question.
+      if (studentGradeCeiling !== null) {
+        selected = selected.filter(withinStudentGrade);
       }
 
       if (selected.length === 0) {

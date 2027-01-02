@@ -74,24 +74,71 @@ export interface MigrationRunResult {
 let cachedCurrentUser: AuthUser | null = null;
 let cachedStateVersion: number | null = null;
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  // Hard deadline so a hung request can never pend forever (the boot
+  // hang: session restore waited on an API that never answered). The
+  // default is deliberately generous: this helper also carries
+  // student-state saves/loads, shared-question loads and admin insight
+  // on a free instance that can take tens of seconds to wake, and
+  // aborting those mid-flight would lose saves. Only the auth/profile
+  // path below passes the short 10s deadline, because it blocks the
+  // first screen and its caller already retries transient failures.
+  // (Daily/set creation does not go through this helper.)
+  timeoutMs = 60_000
+): Promise<T> {
   // After a reload / PWA update the in-memory token is gone by design;
   // the HttpOnly session cookie (30 days with remember-me) is the
   // credential. Never refuse to call the API just because the memory
   // copy is absent — that forced a fresh login after every update
   // even though the server session was still valid in Turso.
   const token = getSessionToken();
-  const res = await fetch(path, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'SmartM1Client',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.headers || {}),
-    },
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+  // Respect a caller-supplied signal as well as our deadline.
+  const callerSignal = init.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  let res: Response;
+  let data: Record<string, unknown>;
+  try {
+    res = await fetch(path, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SmartM1Client',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers || {}),
+      },
+    });
+    // The deadline covers reading the body too, not just the headers:
+    // a response that stalls mid-body must settle the same way.
+    data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (timedOut) {
+      throw new Error('หมดเวลารอเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง');
+    }
+  } catch (err) {
+    if (timedOut && !(err instanceof Error && err.message.startsWith('หมดเวลารอเซิร์ฟเวอร์'))) {
+      throw new Error('หมดเวลารอเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
   if (!res.ok) {
     const retryAfterSeconds = parseRetryAfterSeconds(data, res.headers.get('Retry-After'));
     const err = new Error(apiErrorMessage(res.status, data.error, retryAfterSeconds)) as Error & {
@@ -179,11 +226,22 @@ export async function getBootstrapStatusFirestore(): Promise<BootstrapStatus> {
   }
 }
 
-export async function resolveFirebaseUserProfile(): Promise<PersistentAuthResult> {
-  const result = await apiFetch<PersistentAuthResult>('/api/auth/resolve-profile', {
-    method: 'POST',
-    body: '{}',
-  });
+export async function resolveFirebaseUserProfile(
+  // Short deadline: this blocks session restore on the first screen.
+  // subscribePersistentAuth retries transient failures (including this
+  // timeout) before settling to the login screen, so a slow-but-alive
+  // server still gets several chances; a hung one now settles instead
+  // of leaving the boot screen up forever.
+  timeoutMs = 10_000
+): Promise<PersistentAuthResult> {
+  const result = await apiFetch<PersistentAuthResult>(
+    '/api/auth/resolve-profile',
+    {
+      method: 'POST',
+      body: '{}',
+    },
+    timeoutMs
+  );
   cachedCurrentUser = result.user ?? null;
   if (result.user) {
     markCookieSessionActive();

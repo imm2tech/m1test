@@ -15,6 +15,7 @@ import type {
   Difficulty,
   GradeLevel,
   IllustrationType,
+  ProtectedQuestion,
   Question,
   QuestionInputType,
   SubjectKey,
@@ -22,6 +23,7 @@ import type {
 import type { DbUserRow } from './db.ts';
 import { sha256Hex } from './authCrypto.ts';
 import {
+  automaticQuestionDecisionStats,
   dedupeQuestionsForDelivery,
   ensureProtectedQuestionBankSeeded,
   getAutomaticQuestionDecisions,
@@ -37,6 +39,12 @@ import {
 } from './firebaseFirestoreAuthCheck.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { verifyOfflineAccessCode } from './offlineAccessStore.ts';
+import {
+  clearRateLimit,
+  peekRateLimit,
+  recordRateLimitHit,
+} from './rateLimiter.ts';
+import type { RateLimitDecision, RateLimitRule } from './rateLimiter.ts';
 import { serverErrorMessage } from './publicError.ts';
 import {
   encryptOfflineAnswerVaultServer,
@@ -48,7 +56,34 @@ export interface OfflinePackRouterOptions {
   sessionCookieName: string;
   googleTokenVerifier?: typeof verifyFirebaseGoogleIdToken;
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
+  /** Test seam: defaults to the Turso-backed offline code check. */
+  offlineCodeVerifier?: (
+    pin: string
+  ) => Promise<'ok' | 'wrong' | 'not_configured'>;
+  /** Test seam: defaults to the durable rateLimiter buckets. */
+  bundleCodeRateLimit?: {
+    peek: (bucket: string, rule: RateLimitRule) => Promise<RateLimitDecision>;
+    record: (bucket: string, rule: RateLimitRule) => Promise<RateLimitDecision>;
+    clear: (bucket: string) => Promise<void>;
+  };
 }
+
+/**
+ * Wrong offline-code guesses against POST /offline-pack/bundle.
+ * The endpoint is admin-only (SUPER_ADMIN/ADMIN + canManageQuestions)
+ * and the only caller is the Offline Pack studio, which verifies the
+ * code first via /offline-access/verify — so a normal typo is stopped
+ * there and never reaches this bucket. The bucket is per admin
+ * principal (not per IP) so one admin guessing cannot lock out other
+ * admins or students sharing the school NAT, and rotating IPs does
+ * not reset it. Same rule as /offline-access/verify: 10 wrong codes
+ * inside 5 minutes locks bundle creation for 2 minutes.
+ */
+export const OFFLINE_BUNDLE_CODE_RULE: RateLimitRule = {
+  limit: 10,
+  windowMs: 5 * 60_000,
+  lockMs: 2 * 60_000,
+};
 
 interface OfflinePackReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -402,20 +437,58 @@ export function createOfflinePackRouter(
       }
       const pinHint = sanitizePinHint(body.pinHint);
 
+      // Only a definitively wrong code counts (see below): a malformed
+      // pin (400 above), a not-configured code (404) and server errors
+      // never lock the admin out. Peek first so a locked bucket answers
+      // 429 without spending a scrypt verification.
+      const rateLimit = options.bundleCodeRateLimit ?? {
+        peek: peekRateLimit,
+        record: recordRateLimitHit,
+        clear: clearRateLimit,
+      };
+      const codeBucket = `offline-pack-bundle:admin:${principal.id}`;
+      const peek = await rateLimit.peek(codeBucket, OFFLINE_BUNDLE_CODE_RULE);
+      if (!peek.allowed) {
+        res.setHeader('Retry-After', String(peek.retryAfterSeconds));
+        return res.status(429).json({
+          error: `กรอกรหัสออฟไลน์ผิดหลายครั้ง กรุณารออีก ${peek.retryAfterSeconds} วินาทีแล้วลองใหม่`,
+          code: 'OFFLINE_BUNDLE_CODE_RATE_LIMITED',
+          retryAfterSeconds: peek.retryAfterSeconds,
+        });
+      }
+
       // Single-code invariant, enforced server-side (not just by the
       // client verifying first): the pack/answer vault must be keyed
       // by the admin offline code, or offline unlock with that code
       // could never open the answers.
-      const codeCheck = await verifyOfflineAccessCode(pinCheck.pin);
+      const codeCheck = await (options.offlineCodeVerifier ?? verifyOfflineAccessCode)(
+        pinCheck.pin
+      );
       if (codeCheck === 'not_configured') {
         return res.status(404).json({
           error: 'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาตั้งรหัสใน Admin Center ก่อนแพ็กชุดข้อสอบ',
         });
       }
       if (codeCheck !== 'ok') {
+        const hit = await rateLimit.record(codeBucket, OFFLINE_BUNDLE_CODE_RULE);
+        if (!hit.allowed) {
+          res.setHeader('Retry-After', String(hit.retryAfterSeconds));
+          return res.status(429).json({
+            error: `กรอกรหัสออฟไลน์ผิดหลายครั้ง กรุณารออีก ${hit.retryAfterSeconds} วินาทีแล้วลองใหม่`,
+            code: 'OFFLINE_BUNDLE_CODE_RATE_LIMITED',
+            retryAfterSeconds: hit.retryAfterSeconds,
+          });
+        }
         return res.status(401).json({
           error: 'รหัสออฟไลน์ไม่ถูกต้อง ชุดข้อสอบต้องเข้ารหัสด้วยรหัสออฟไลน์ของแอดมินรหัสเดียวกันกับหน้าเข้าสู่ระบบ',
         });
+      }
+      // A correct code clears earlier typos so they cannot accumulate
+      // across successful packs inside the window.
+      try {
+        await rateLimit.clear(codeBucket);
+      } catch {
+        // best-effort; the fixed window expires on its own
       }
 
       ensureProtectedQuestionBankSeeded(db);
@@ -457,6 +530,31 @@ export function createOfflinePackRouter(
 
       const decisions = getAutomaticQuestionDecisions(db);
       const eligibleRows = rows.filter((r) => decisions.get(r.id)?.examEligible);
+      if (eligibleRows.length === 0) {
+        // Never answer 200 with a 0-question pack: the client would
+        // install it over the previous pack. Right after a deploy the
+        // automatic-QC cache can still be warming (large diff audited
+        // in background slices, pending questions excluded), which
+        // makes every row ineligible for a short while — that is a
+        // retryable 503, not an empty pack. Existing clients already
+        // surface `error` for any non-2xx bundle response, so this
+        // does not break them; it stops the silent empty install.
+        if (rows.length > 0) {
+          const qcStats = automaticQuestionDecisionStats(db);
+          res.setHeader('Retry-After', '30');
+          return res.status(503).json({
+            error:
+              'ระบบกำลังตรวจคุณภาพคลังข้อสอบหลังเริ่มเครื่องใหม่ ชุดออฟไลน์ยังไม่พร้อม กรุณารอประมาณ 30 วินาทีแล้วกดแพ็กใหม่อีกครั้ง (ชุดเดิมในเครื่องยังใช้ได้ตามปกติ)',
+            code: 'OFFLINE_PACK_QC_WARMING',
+            retryAfterSeconds: 30,
+            qcPending: qcStats.pending,
+          });
+        }
+        return res.status(404).json({
+          error: 'ไม่พบข้อสอบที่ตรงกับระดับชั้นและวิชาที่เลือก กรุณาปรับตัวกรองแล้วลองใหม่',
+          code: 'OFFLINE_PACK_NO_QUESTIONS',
+        });
+      }
       const exposureMap = getStudentQuestionExposureMap(db, principal.id);
       let selectedRows: RawProtectedQuestionRow[];
       if (preset === 'full' || eligibleRows.length <= targetCap) {
@@ -503,11 +601,20 @@ export function createOfflinePackRouter(
       }
 
       const fullQuestions = dedupeQuestionsForDelivery(
-        selectedRows.map(rowToFullQuestion) as never[]
+        selectedRows.map(rowToFullQuestion) as unknown as ProtectedQuestion[]
       ).map((q) => {
         const shuffled = shuffleChoicesForDelivery(q.choices, q.correctIndex);
         return { ...q, choices: shuffled.choices, correctIndex: shuffled.correctIndex };
       });
+      if (fullQuestions.length === 0) {
+        res.setHeader('Retry-After', '30');
+        return res.status(503).json({
+          error:
+            'ระบบกำลังตรวจคุณภาพคลังข้อสอบหลังเริ่มเครื่องใหม่ ชุดออฟไลน์ยังไม่พร้อม กรุณารอประมาณ 30 วินาทีแล้วกดแพ็กใหม่อีกครั้ง (ชุดเดิมในเครื่องยังใช้ได้ตามปกติ)',
+          code: 'OFFLINE_PACK_QC_WARMING',
+          retryAfterSeconds: 30,
+        });
+      }
       const { sanitizedQuestions, encryptedAnswerVault } = await encryptOfflineAnswerVaultServer({
         questions: fullQuestions,
         pin: pinCheck.pin,

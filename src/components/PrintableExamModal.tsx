@@ -387,7 +387,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                 <div className="hidden print:block border-b-2 border-[#0F4C81] pb-2 mb-3">
                   <div className="text-lg font-bold text-slate-900">{sheet.title}</div>
                   <div className="text-xs text-slate-600">
-                    ชื่อ-นามสกุล: {db.profile.name || '________________________'} · ระดับชั้น: {GRADE_LEVEL_LABELS[gradeLevel]} · โรงเรียนเป้าหมาย: {db.profile.targetSchool || '________________________'} · วันที่สอบ: {new Date().toLocaleDateString('th-TH')} · รหัสชุด: {sheet.sheetId} · {sheet.totalQuestions} ข้อ · เวลาแนะนำ {sheet.estimatedMinutes} นาที
+                    ชื่อ-นามสกุล: {db.profile.name || '________________________'} · ระดับชั้น: {GRADE_LEVEL_LABELS[sheet.gradeLevel === 'all' ? gradeLevel : sheet.gradeLevel]} · โรงเรียนเป้าหมาย: {db.profile.targetSchool || '________________________'} · วันที่สอบ: {new Date().toLocaleDateString('th-TH')} · รหัสชุด: {sheet.sheetId} · {sheet.totalQuestions} ข้อ · เวลาแนะนำ {sheet.estimatedMinutes} นาที
                   </div>
                 </div>
                 {sheet.questions.map((q) => (
@@ -446,7 +446,7 @@ export const PrintableExamModal: React.FC<PrintableExamModalProps> = ({
                   </div>
                   <div className="grid grid-cols-1 gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-800 sm:grid-cols-2">
                     <div><strong>ชื่อ-นามสกุล:</strong> {db.profile.name || '________________________'}</div>
-                    <div><strong>ระดับชั้น:</strong> {GRADE_LEVEL_LABELS[gradeLevel]}</div>
+                    <div><strong>ระดับชั้น:</strong> {GRADE_LEVEL_LABELS[sheet.gradeLevel === 'all' ? gradeLevel : sheet.gradeLevel]}</div>
                     <div><strong>โรงเรียนเป้าหมาย:</strong> {db.profile.targetSchool || '________________________'}</div>
                     <div><strong>วันที่สอบ:</strong> {new Date().toLocaleDateString('th-TH')}</div>
                     <div><strong>รหัสชุด:</strong> {sheet.sheetId}</div>

@@ -12,6 +12,7 @@ import {
   EncryptedAnswerVault,
   EncryptedOfflinePayload,
   OFFLINE_VAULT_ALG,
+  OFFLINE_VAULT_KDF,
   checkOfflineCodeVerifier,
   decryptOfflineAnswerVault,
   decryptOfflinePayload,
@@ -286,9 +287,109 @@ export function setOfflineForceModePref(enabled: boolean): void {
 /* ===== Offline access code gate (admin-set) ===== */
 const OFFLINE_UNLOCK_CACHE_KEY='smart-m1:offline-unlock-cache';
 let offlineAccessCodeMemory='';
+
+/* ===== On-device offline-code guessing lock =====
+ * Online verification is already rate-limited server-side, but the
+ * cached-verifier check and the answer-vault unlock run entirely on
+ * the device, so guesses there were unbounded (PBKDF2 slowed each
+ * try, nothing stopped a script). 5 definitively-wrong codes inside
+ * 5 minutes lock further code entry on this device for 2 minutes.
+ * Only definitive wrong-code results count: a missing/expired cache,
+ * a not-configured code, a network failure or a broken pack never
+ * lock a student or admin who typed the right code. A correct code
+ * clears the counter. This is a speed bump on a device the attacker
+ * already holds, not a substitute for a strong admin code. */
+export const OFFLINE_CODE_LOCK_RULE = {
+  maxFailures: 5,
+  windowMs: 5 * 60_000,
+  lockMs: 2 * 60_000,
+} as const;
+const OFFLINE_CODE_LOCK_KEY = 'smart_m1_offline_code_lock_v1';
+
+export interface OfflineCodeLockState {
+  failures: number[];
+  lockedUntil: number;
+}
+
+export function evaluateOfflineCodeLock(
+  state: OfflineCodeLockState,
+  now: number
+): { locked: boolean; retryAfterSeconds: number } {
+  if (state.lockedUntil > now) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((state.lockedUntil - now) / 1000)),
+    };
+  }
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+export function applyOfflineCodeFailure(
+  state: OfflineCodeLockState,
+  now: number
+): OfflineCodeLockState {
+  if (state.lockedUntil > now) return state;
+  const failures = [
+    ...state.failures.filter((t) => t > now - OFFLINE_CODE_LOCK_RULE.windowMs),
+    now,
+  ];
+  if (failures.length >= OFFLINE_CODE_LOCK_RULE.maxFailures) {
+    return { failures: [], lockedUntil: now + OFFLINE_CODE_LOCK_RULE.lockMs };
+  }
+  return { failures, lockedUntil: 0 };
+}
+
+function readOfflineCodeLockState(): OfflineCodeLockState {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_CODE_LOCK_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Partial<OfflineCodeLockState>) : null;
+    return {
+      failures: Array.isArray(parsed?.failures)
+        ? parsed.failures.filter((t): t is number => typeof t === 'number')
+        : [],
+      lockedUntil: typeof parsed?.lockedUntil === 'number' ? parsed.lockedUntil : 0,
+    };
+  } catch {
+    return { failures: [], lockedUntil: 0 };
+  }
+}
+
+function writeOfflineCodeLockState(state: OfflineCodeLockState): void {
+  try {
+    window.localStorage.setItem(OFFLINE_CODE_LOCK_KEY, JSON.stringify(state));
+  } catch {
+    // storage unavailable: lock simply does not persist
+  }
+}
+
+export function assertOfflineCodeNotLocked(now: number = Date.now()): void {
+  const { locked, retryAfterSeconds } = evaluateOfflineCodeLock(
+    readOfflineCodeLockState(),
+    now
+  );
+  if (locked) {
+    throw new Error(
+      `กรอกรหัสออฟไลน์ผิดหลายครั้ง กรุณารออีก ${retryAfterSeconds} วินาทีแล้วลองใหม่`
+    );
+  }
+}
+
+export function recordOfflineCodeFailure(now: number = Date.now()): void {
+  writeOfflineCodeLockState(applyOfflineCodeFailure(readOfflineCodeLockState(), now));
+}
+
+export function clearOfflineCodeFailures(): void {
+  writeOfflineCodeLockState({ failures: [], lockedUntil: 0 });
+}
+
+function isWrongOfflineCodeError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes('รหัสออฟไลน์') && err.message.includes('ไม่ถูกต้อง');
+}
+
 export function getOfflineAccessCodeMemory(){return offlineAccessCodeMemory;}
 export async function verifyOfflineAccessCode(code:string):Promise<void>{
   const clean=code.trim(); if(clean.length<4) throw new Error('กรุณาใส่รหัสออฟไลน์ที่ผู้ดูแลระบบตั้งไว้');
+  assertOfflineCodeNotLocked();
   // Online: server verifies against Turso hash
   try{
     const res=await fetch('/api/offline-access/verify',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Requested-With':'SmartM1Client'},body:JSON.stringify({code:clean})});
@@ -296,21 +397,34 @@ export async function verifyOfflineAccessCode(code:string):Promise<void>{
     if(res.ok&&data?.ok){
       const v=await makeOfflineCodeVerifier(clean);
       try{window.localStorage.setItem(OFFLINE_UNLOCK_CACHE_KEY,JSON.stringify({...v,expiresAt:Date.now()+7*24*3600*1000}));}catch{}
+      clearOfflineCodeFailures();
       offlineAccessCodeMemory=clean; return;
     }
-    if(res.status===401||res.status===403||res.status===429) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
+    if(res.status===401){
+      // Definitive wrong code: counts toward the on-device lock.
+      recordOfflineCodeFailure();
+      throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
+    }
+    if(res.status===403||res.status===429) throw new Error(typeof data?.error==='string'?data.error:'รหัสออฟไลน์ไม่ถูกต้อง');
     if(res.status===404) throw new Error(typeof data?.error==='string'?data.error:'ผู้ดูแลระบบยังไม่ได้ตั้งรหัสออฟไลน์ กรุณาล็อกอินเป็นแอดมินแล้วตั้งรหัสใน Admin Center ก่อน');
     throw new Error('offline');
   }catch(err){
     if(err instanceof Error && err.message!=='offline' && !/fetch|network/i.test(err.message)) throw err;
     // Offline: check cached verifier with expiry (7 days from last online verify)
+    let cacheUsable=false;
     try{
       const raw=window.localStorage.getItem(OFFLINE_UNLOCK_CACHE_KEY);
       const cache=raw?JSON.parse(raw):null;
-      if(cache&&cache.expiresAt>Date.now()&&await checkOfflineCodeVerifier(clean,cache.saltB64,cache.verifierB64)){
+      cacheUsable=Boolean(cache&&cache.expiresAt>Date.now()&&cache.saltB64&&cache.verifierB64);
+      if(cacheUsable&&await checkOfflineCodeVerifier(clean,cache.saltB64,cache.verifierB64)){
+        clearOfflineCodeFailures();
         offlineAccessCodeMemory=clean; return;
       }
     }catch{}
+    // Only a mismatch against a live cached verifier is a definitive
+    // wrong code; no/expired cache may mean the right code typed on
+    // a device that simply has not verified online recently.
+    if(cacheUsable) recordOfflineCodeFailure();
     throw new Error('รหัสออฟไลน์ไม่ถูกต้อง หรือการปลดล็อกในเครื่องหมดอายุ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่');
   }
 }
@@ -395,11 +509,16 @@ export async function fetchOfflinePackBundleFromServer(params: {
     }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !Array.isArray(data?.questions) || !data?.encryptedAnswerVault) {
+  if (
+    !res.ok ||
+    !Array.isArray(data?.questions) ||
+    data.questions.length === 0 ||
+    !data?.encryptedAnswerVault
+  ) {
     throw new Error(
       typeof data?.error === 'string'
         ? data.error
-        : 'ดาวน์โหลดชุดข้อสอบออฟไลน์แบบเข้ารหัสไม่สำเร็จ'
+        : 'ดาวน์โหลดชุดข้อสอบออฟไลน์แบบเข้ารหัสไม่สำเร็จ (เซิร์ฟเวอร์ส่งชุดว่างกลับมา ชุดเดิมในเครื่องยังไม่ถูกแทนที่)'
     );
   }
   return data;
@@ -594,28 +713,102 @@ export async function loadAllOfflineVaultQuestions(): Promise<Question[]> {
   return OFFLINE_PRACTICE_POOL;
 }
 
+function decodedBase64Length(value: unknown): number {
+  if (typeof value !== 'string' || value.length === 0) return -1;
+  // Canonical base64 only (real packs are produced by Buffer/btoa).
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    return -1;
+  }
+  try {
+    if (typeof atob === 'function') return atob(value).length;
+    return Buffer.from(value, 'base64').length;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Strict envelope check for an imported pack, applied to BOTH the
+ * encrypted questions and the encrypted answer vault before any
+ * decryption: exact alg/kdf, present canonical-base64 salt/iv/tag/ct
+ * with the real lengths (salt 16, iv 16, HMAC tag 32), and a sane
+ * PBKDF2 iteration count. A legacy plaintext pack, a missing/partial
+ * envelope, or a plaintext questions array riding along is refused
+ * here; a tampered ciphertext then fails the HMAC tag check during
+ * decryption in the import below.
+ */
+export function assertValidOfflinePackEnvelopes(parsed: Partial<OfflinePackBundle>): {
+  encryptedQuestions: EncryptedOfflinePayload;
+  encryptedAnswerVault: EncryptedAnswerVault;
+} {
+  const refuse = (detail: string): never => {
+    throw new Error(
+      `ปฏิเสธการนำเข้า: ${detail} กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go ของแอดมิน`
+    );
+  };
+  if (Array.isArray(parsed?.questions) && parsed.questions.length > 0) {
+    refuse('ไฟล์มีข้อสอบแบบไม่เข้ารหัส (แพ็กเก่า)');
+  }
+  const checkEnvelope = (envelope: unknown, label: string): void => {
+    const env = envelope as Record<string, unknown> | null | undefined;
+    if (!env || typeof env !== 'object') refuse(`ไม่พบส่วนเข้ารหัส${label}`);
+    if (env!.alg !== OFFLINE_VAULT_ALG) refuse(`ส่วนเข้ารหัส${label}ใช้ alg ไม่ถูกต้อง`);
+    if (env!.kdf !== OFFLINE_VAULT_KDF) refuse(`ส่วนเข้ารหัส${label}ใช้ kdf ไม่ถูกต้อง`);
+    const iterations = Number(env!.iterations);
+    if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 600_000) {
+      refuse(`ส่วนเข้ารหัส${label}มีจำนวนรอบ PBKDF2 ไม่ถูกต้อง`);
+    }
+    if (decodedBase64Length(env!.saltB64) !== 16) refuse(`ส่วนเข้ารหัส${label}ขาด salt ที่ถูกต้อง`);
+    if (decodedBase64Length(env!.ivB64) !== 16) refuse(`ส่วนเข้ารหัส${label}ขาด iv ที่ถูกต้อง`);
+    if (decodedBase64Length(env!.tagB64) !== 32) refuse(`ส่วนเข้ารหัส${label}ขาดแท็กยืนยันที่ถูกต้อง`);
+    if (decodedBase64Length(env!.ctB64) <= 0) refuse(`ส่วนเข้ารหัส${label}ขาดข้อมูลเข้ารหัส`);
+  };
+  checkEnvelope(parsed?.encryptedQuestions, 'ข้อสอบทั้งชุด');
+  checkEnvelope(parsed?.encryptedAnswerVault, 'เฉลย');
+  return {
+    encryptedQuestions: parsed.encryptedQuestions as EncryptedOfflinePayload,
+    encryptedAnswerVault: parsed.encryptedAnswerVault as EncryptedAnswerVault,
+  };
+}
+
 export async function importOfflinePackFromJsonFile(file: File): Promise<OfflinePackBundle> {
   const text = await file.text();
   const parsed = JSON.parse(text) as Partial<OfflinePackBundle>;
-  if (!parsed?.encryptedQuestions?.ctB64) {
-    throw new Error('ปฏิเสธการนำเข้า: ไฟล์แพ็กเก่าไม่ได้เข้ารหัสข้อสอบทั้งชุด กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go');
-  }
+  const { encryptedQuestions, encryptedAnswerVault: vault } =
+    assertValidOfflinePackEnvelopes(parsed);
   if (!offlineAccessCodeMemory) throw new Error('กรุณาใส่รหัสออฟไลน์ก่อนนำเข้าไฟล์');
-  parsed.questions = JSON.parse(await decryptOfflinePayload(parsed.encryptedQuestions, offlineAccessCodeMemory)) as Question[];
-  const vault = parsed.encryptedAnswerVault;
-  if (!vault || vault.alg !== OFFLINE_VAULT_ALG || !vault.ctB64 || !vault.tagB64) {
+  // HMAC tag verification inside decrypt refuses a tampered
+  // ciphertext (or a pack made with a different code) for both parts.
+  try {
+    parsed.questions = JSON.parse(
+      await decryptOfflinePayload(encryptedQuestions, offlineAccessCodeMemory)
+    ) as Question[];
+  } catch {
     throw new Error(
-      'ปฏิเสธการนำเข้า: ไฟล์ชุดออฟไลน์นี้ไม่ได้เข้ารหัสเฉลย (AES-256) กรุณาสร้างไฟล์ใหม่จากระบบ Offline Pack & Go ของแอดมิน'
+      'ปฏิเสธการนำเข้า: ข้อสอบในไฟล์นี้เปิดด้วยรหัสออฟไลน์ปัจจุบันไม่ได้ หรือไฟล์ถูกแก้ไข กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบัน'
     );
+  }
+  if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+    throw new Error('ปฏิเสธการนำเข้า: ไฟล์ชุดออฟไลน์นี้ไม่มีข้อสอบ กรุณาแพ็กชุดใหม่');
   }
   // Verify the answer vault opens with the same code before
   // overwriting the installed pack; otherwise the exam would start
   // fine and only fail at answer-unlock time.
+  let answerMap: Awaited<ReturnType<typeof decryptOfflineAnswerVault>>;
   try {
-    await decryptOfflineAnswerVault(vault, offlineAccessCodeMemory);
+    answerMap = await decryptOfflineAnswerVault(vault, offlineAccessCodeMemory);
   } catch {
     throw new Error(
       'ปฏิเสธการนำเข้า: เฉลยในไฟล์นี้เปิดด้วยรหัสออฟไลน์ปัจจุบันไม่ได้ (อาจแพ็กด้วยรหัสเก่า) กรุณาแพ็กชุดใหม่ด้วยรหัสปัจจุบัน'
+    );
+  }
+  // Questions and vault must be a matched pair from one pack.
+  if (
+    (typeof vault.keyCount === 'number' && vault.keyCount !== parsed.questions.length) ||
+    parsed.questions.some((q) => !q || typeof q.id !== 'string' || !answerMap[q.id])
+  ) {
+    throw new Error(
+      'ปฏิเสธการนำเข้า: ข้อสอบกับเฉลยในไฟล์นี้ไม่ใช่ชุดเดียวกัน กรุณาแพ็กชุดใหม่จากระบบ Offline Pack & Go'
     );
   }
 
@@ -661,7 +854,7 @@ export async function importOfflinePackFromJsonFile(file: File): Promise<Offline
     meta,
     artworkUrls: Array.isArray(parsed.artworkUrls) ? parsed.artworkUrls : [],
     questions: normalizedQuestions,
-    encryptedQuestions: parsed.encryptedQuestions,
+    encryptedQuestions,
     encryptedAnswerVault: vault,
   };
   await idbPut(PACK_KEY_PRIMARY, { ...bundle, questions: [] });
@@ -894,12 +1087,23 @@ export async function decryptAndHydrateOfflineSessionQuestions(params: {
   choiceOrders?: Record<string, [number, number, number, number]>;
   pin: string;
 }): Promise<Question[]> {
-  const bundle = await loadInstalledOfflinePack(params.pin);
-  if (!bundle?.encryptedAnswerVault) {
-    throw new Error('ไม่พบคลังเฉลยเข้ารหัสในเครื่องนี้');
+  assertOfflineCodeNotLocked();
+  let bundle: OfflinePackBundle | null;
+  let answerMap: Awaited<ReturnType<typeof decryptOfflineAnswerVault>>;
+  try {
+    bundle = await loadInstalledOfflinePack(params.pin);
+    if (!bundle?.encryptedAnswerVault) {
+      throw new Error('ไม่พบคลังเฉลยเข้ารหัสในเครื่องนี้');
+    }
+    answerMap = await decryptOfflineAnswerVault(bundle.encryptedAnswerVault, params.pin);
+  } catch (err) {
+    // A wrong unlock code counts toward the on-device lock; a
+    // missing/broken pack does not.
+    if (isWrongOfflineCodeError(err)) recordOfflineCodeFailure();
+    throw err;
   }
-  const answerMap = await decryptOfflineAnswerVault(bundle.encryptedAnswerVault, params.pin);
-  const bundleMap = new Map(bundle.questions.map((q) => [q.id, q]));
+  clearOfflineCodeFailures();
+  const bundleMap = new Map(bundle!.questions.map((q) => [q.id, q]));
 
   const hydrated: Question[] = [];
   for (const qId of params.sessionQuestionIds) {

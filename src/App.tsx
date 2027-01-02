@@ -557,9 +557,32 @@ export default function App() {
       }
       // On success the page reloads into the new build; the remember
       // cookie restores the same session, so no sign-in is repeated.
+      // If that reload never happens in this tab (two tabs open: the
+      // service worker's controllerchange reloads the tab that asked
+      // for SKIP_WAITING, not necessarily this one), the watchdog
+      // below releases the updating screen instead of trapping the
+      // student on it forever.
     },
     []
   );
+
+  // Updating-screen watchdog: release after 5s if no reload arrived.
+  // This only ever leaves the updating screen — it never reloads — so
+  // it cannot cut an exam; if a set is somehow running behind the
+  // screen, releasing returns to it untouched. Staying on the current
+  // version is safe: the fingerprint is already marked attempted, so
+  // the same update is not applied again in this session.
+  useEffect(() => {
+    if (bootUpdatePhase !== 'updating') return;
+    const timer = window.setTimeout(() => {
+      setPendingAppRefresh(null);
+      setUpdateFailedWarning(
+        'อัปเดตเวอร์ชันใหม่ยังไม่เสร็จในแท็บนี้ ใช้เวอร์ชันเดิมต่อได้เลย ระบบจะลองใหม่เมื่อเปิดเว็บครั้งถัดไป'
+      );
+      setBootUpdatePhase('done');
+    }, 5_000);
+    return () => window.clearTimeout(timer);
+  }, [bootUpdatePhase]);
 
   const handleUpdateDetected = useCallback(
     (req: PendingAppRefreshRequest) => {

@@ -1173,7 +1173,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             { label: 'สนาม pretest โรงเรียนเป้าหมาย', tab: 'governance', anchor: 'สนาม pretest โรงเรียนเป้าหมาย', keywords: 'pretest สนามสอบ โรงเรียนเป้าหมาย ntun สตรีวิทยา' },
             { label: 'เซสชันที่กำลังเข้าสู่ระบบ / บังคับออก', tab: 'overview', anchor: 'เซสชัน', keywords: 'เซสชัน session ล็อกอิน อุปกรณ์ ip ออกทุกอุปกรณ์' },
             { label: 'ภาพรวมและบริหารนักเรียน', tab: 'overview', anchor: 'ภาพรวม', keywords: 'ภาพรวม นักเรียน เหรียญ' },
-            { label: 'สั่งการบ้านรายวันและตรวจส่งงาน', tab: 'assignments', anchor: 'การบ้าน', keywords: 'การบ้าน homework สั่งงาน ตรวจงาน' },
+            { label: 'ปัญหาที่เด็กแจ้งและการบ้าน', tab: 'assignments', anchor: 'ปัญหาที่เด็กแจ้ง', keywords: 'ปัญหา เด็กแจ้ง problem report การบ้าน homework สั่งงาน ตรวจงาน' },
             { label: 'เปิด/ปิดระบบและควบคุมผู้ใช้สด', tab: 'live_control', anchor: 'ควบคุม', keywords: 'ล็อกระบบ เปิดปิดระบบ ควบคุมสด เกม game arena ลานเกม' },
             { label: 'แอดมินหลักและแอดมินรอง', tab: 'sub_admins', anchor: 'แอดมิน', keywords: 'แอดมินรอง สิทธิ์ admin' },
             { label: 'ติดตามผู้ใช้งานและภาพหน้าจอ', tab: 'monitor', anchor: 'ภาพหน้าจอ', keywords: 'ภาพหน้าจอ screenshot ติดตาม monitor ออนไลน์' },
@@ -1235,7 +1235,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             },
             {
               key: 'assignments',
-              label: 'สั่งการบ้านรายวัน & ตรวจส่งงาน',
+              label: 'ปัญหาที่เด็กแจ้ง & การบ้าน',
             },
             {
               key: 'live_control',
@@ -1323,14 +1323,21 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 000.5: DAILY HOMEWORK & ASSIGNMENTS ==================== */}
-      {tab === 'assignments' &&
-        (isSuperAdmin || myAdminPermissions.canManageHomework ? (
-          <div className="space-y-4"><AdminProblemReportsPanel /><AdminAssignmentsPanel users={managedUsers} /></div>
-        ) : (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
-            บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "สั่งการบ้านรายวัน & ตรวจส่งงาน" จากแอดมินหลัก
-          </div>
-        ))}
+      {tab === 'assignments' && (
+        <div className="space-y-4">
+          {/* Problem reports are visible to every admin who can enter the
+              Admin Center (the endpoints already require ADMIN+); only the
+              homework panel stays behind canManageHomework. */}
+          <AdminProblemReportsPanel />
+          {isSuperAdmin || myAdminPermissions.canManageHomework ? (
+            <AdminAssignmentsPanel users={managedUsers} />
+          ) : (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+              บัญชีแอดมินรองของคุณไม่ได้รับสิทธิ์ "สั่งการบ้านรายวัน & ตรวจส่งงาน" จากแอดมินหลัก
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ==================== TAB 00: REAL-TIME LIVE USER CONTROL CENTER & SYSTEM ON/OFF ==================== */}
       {tab === 'live_control' && (
