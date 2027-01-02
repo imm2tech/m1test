@@ -4662,9 +4662,15 @@ export function createSecureExamRouter(
           let weighted = 0;
           let weightSum = 0;
           for (const [subject, weight] of Object.entries(preservedTargetMeta.subjectWeights)) {
+            if (!weight) continue;
+            // A weighted subject with no questions in the delivered set
+            // (quota shortfall) scores 0 for its weight. Dropping it and
+            // renormalizing over the remaining subjects would inflate the
+            // simulator score above what the announced structure earns.
             const entry = perSubject.get(subject as SubjectKey);
-            if (!entry || entry.total === 0 || !weight) continue;
-            weighted += (entry.correct / entry.total) * weight;
+            if (entry && entry.total > 0) {
+              weighted += (entry.correct / entry.total) * weight;
+            }
             weightSum += weight;
           }
           if (weightSum > 0) {

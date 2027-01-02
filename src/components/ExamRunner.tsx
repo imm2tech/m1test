@@ -1178,6 +1178,55 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     onCompleteSession,
   ]);
 
+  // Server-deadline watcher: the wall-clock tick above freezes while the
+  // screen is idle/violation locked (or the rules gate is still open), but
+  // the server deadline (started_at + timeLimitSec) keeps running and the
+  // server rejects answers after it. Without this watcher a locked screen
+  // past the deadline never auto-submits: on unlock the tick anchor resets,
+  // elapsedSec is still below the limit, and every answer is rejected with
+  // EXAM_DEADLINE_EXCEEDED until the student finds the submit button.
+  // Fire exactly once when the server deadline passes, locked or not.
+  const deadlineAutoSubmitRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (
+      !secureMode ||
+      session.status !== 'in_progress' ||
+      !session.deadlineAt ||
+      isSubmitting ||
+      deadlineAutoSubmitRef.current
+    ) {
+      return;
+    }
+    const deadlineMs = Date.parse(session.deadlineAt);
+    if (!Number.isFinite(deadlineMs)) return;
+    const checkDeadline = () => {
+      if (deadlineAutoSubmitRef.current) return;
+      const latest = sessionRef.current;
+      if (latest.status !== 'in_progress') return;
+      if (Date.now() < deadlineMs) return;
+      deadlineAutoSubmitRef.current = true;
+      void onCompleteSession({
+        ...latest,
+        elapsedSec:
+          latest.timeLimitSec !== null
+            ? Math.max(latest.elapsedSec, latest.timeLimitSec)
+            : latest.elapsedSec,
+        isPaused: false,
+        updatedAt: new Date().toISOString(),
+      });
+    };
+    checkDeadline();
+    const timer = window.setInterval(checkDeadline, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkDeadline();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [secureMode, session.status, session.deadlineAt, isSubmitting, onCompleteSession]);
+
   // Live wall-clock accurate Break/Pause timer (counts minutes/seconds spent resting while paused)
   const lastPauseTickMsRef = useRef<number>(Date.now());
   const pauseSyncCounterRef = useRef<number>(0);
