@@ -13,6 +13,16 @@ import { getTursoClient } from './tursoDb.ts';
  * only whether a named variable is configured.
  */
 export type QuotaStatus = 'ok' | 'warn' | 'danger' | 'unknown';
+/**
+ * Where the `used` number comes from, shown as its own badge so it is
+ * never confused with the ok/warn/danger status:
+ * - measured: read directly from this process / DB metadata / ledger.
+ * - app_estimate: counted by the app itself, approximate or partial
+ *   (e.g. bandwidth, request counts, assumed single Turso database).
+ * - unknown: only the provider dashboard knows; used is always null
+ *   and no number is ever guessed.
+ */
+export type QuotaSourceKind = 'measured' | 'app_estimate' | 'unknown';
 export interface QuotaItem {
   id: string;
   label: string;
@@ -23,12 +33,14 @@ export interface QuotaItem {
   remaining: number | null;
   resetLabel: string;
   source: string;
+  sourceKind: QuotaSourceKind;
   status: QuotaStatus;
   detail: string;
 }
 export interface QuotaGroup { id: string; title: string; note: string; items: QuotaItem[] }
 export interface QuotaDashboard {
   generatedAt: string;
+  sourceSummary: { measured: number; appEstimate: number; unknown: number; total: number };
   dateKey: string;
   app: { version: string; revision: string; commit: string | null; uptimeSec: number; nodeEnv: string };
   groups: QuotaGroup[];
@@ -49,7 +61,11 @@ export function quotaItem(
     : null;
   const status = partial.status ?? (percent === null ? 'unknown'
     : percent >= 90 ? 'danger' : percent >= 70 ? 'warn' : 'ok');
-  return { ...partial, percent, remaining, status };
+  // A missing value is unknown no matter what the item declared
+  // (e.g. Turso metadata read failed, no dist build, ledger unread):
+  // the badge must never claim "measured" next to ไม่ทราบ.
+  const sourceKind: QuotaSourceKind = partial.used === null ? 'unknown' : partial.sourceKind;
+  return { ...partial, sourceKind, percent, remaining, status };
 }
 
 function nextMonthReset(dateKey: string): string {
@@ -272,44 +288,51 @@ export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): P
 
   const groups: QuotaGroup[] = [
     { id: 'render', title: 'Render (เว็บเซิร์ฟเวอร์)', note: 'เพดานที่แสดงคือแผน Free/Hobby ถ้าเปลี่ยนเป็นแผนเสียเงิน ตัวเลขเพดานจริงให้ยึด Render dashboard ยอด billing จริงระบบดึงเองไม่ได้', items: [
-      quotaItem({ id: 'render-bandwidth', label: 'Bandwidth เดือนนี้ (ระบบนับเองโดยประมาณ)', used: bw.monthTotals.totalBytes, limit: 5 * GB, unit: 'bytes', resetLabel: monthReset, source: 'ตัวนับในแอป (bandwidth_daily) ไม่ใช่ยอดทางการของ Render', status: bw.todayRateExceedsQuota ? 'warn' : undefined, detail: `วันนี้ ${(bw.today.totalBytes / MB).toFixed(2)} MB (ภาพขึ้น ${(bw.today.snapshotUploadBytes / MB).toFixed(2)} MB · ภาพลง ${(bw.today.snapshotDownloadBytes / MB).toFixed(2)} MB · heartbeat ${(bw.today.heartbeatBytes / MB).toFixed(2)} MB · API อื่น ${((bw.today.apiOtherBytesIn + bw.today.apiOtherBytesOut) / MB).toFixed(2)} MB · ส่งไป Turso mirror ${(bw.today.tursoMirrorBytes / MB).toFixed(2)} MB/${bw.today.tursoMirrorCount} ครั้ง · QC override ${(bw.today.tursoQcBytes / MB).toFixed(2)} MB/${bw.today.tursoQcCount} ครั้ง · เดือนนี้ mirror ${(bw.monthTotals.tursoMirrorBytes / MB).toFixed(2)} MB QC ${(bw.monthTotals.tursoQcBytes / MB).toFixed(2)} MB · Turso อื่นวันนี้ ${(bw.today.tursoOtherBytes / MB).toFixed(2)} MB/${bw.today.tursoOtherCount} ครั้ง${outboundTop ? ` · ตารางที่ส่งมากสุดตั้งแต่เปิดเครื่อง: ${outboundTop}` : ''}) · ${bw.trailing7Days > 0 ? `เฉลี่ย 7 วันล่าสุด ${(bw.trailing7AvgBytesPerDay / MB).toFixed(2)} MB/วัน (${bw.trailing7Days} วัน) · คาดการณ์สิ้นเดือน ${(bw.forecastMonthBytes / GB).toFixed(2)} GB` : 'ยังไม่มีข้อมูลวันก่อนหน้า คาดการณ์สิ้นเดือนยังไม่แสดงแบบขยายวันเดียว'}${bw.todayRateExceedsQuota ? ' · ⚠️ อัตราวันนี้ถ้าใช้เท่านี้ทุกวันจะเกินเพดาน 5 GB' : ''} · ${bw.note}` }),
-      quotaItem({ id: 'render-instance-hours', label: 'ชั่วโมง instance ต่อเดือน (Free)', used: null, limit: 750, unit: 'ชั่วโมง', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: `โปรเซสปัจจุบันทำงานต่อเนื่อง ${uptimeSec.toLocaleString('th-TH')} วินาที แต่ยอดสะสมทั้ง workspace เดือนนี้แอปไม่ทราบ` }),
-      quotaItem({ id: 'render-build-minutes', label: 'Build minutes ต่อเดือน (Hobby)', used: null, limit: 500, unit: 'นาที', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: 'จำนวน deploy/build ที่ใช้ไปจริงแอปไม่ทราบ' }),
-      quotaItem({ id: 'render-memory', label: 'หน่วยความจำโปรเซสตอนนี้ (RSS) เทียบเพดาน Free 512 MB', used: mem.rss, limit: 512 * MB, unit: 'bytes', resetLabel: 'ค่าขณะนี้ ไม่รีเซ็ต', source: 'วัดจากโปรเซส Node', detail: `heap ใช้ ${(mem.heapUsed / MB).toFixed(1)} MB / heap รวม ${(mem.heapTotal / MB).toFixed(1)} MB · external ${(mem.external / MB).toFixed(1)} MB` }),
-      quotaItem({ id: 'render-cpu', label: 'เวลา CPU สะสมของโปรเซสนี้ (Free 0.1 CPU)', used: Math.round((cpu.user + cpu.system) / 1e6), limit: null, unit: 'วินาที CPU', resetLabel: 'เริ่มนับใหม่ทุก deploy/restart', source: 'วัดจากโปรเซส Node', detail: `load average 1/5/15 นาที ${os.loadavg().map((n) => n.toFixed(2)).join(' / ')} · uptime ${uptimeSec.toLocaleString('th-TH')} วินาที` }),
-      quotaItem({ id: 'render-requests', label: 'คำขอที่นับได้วันนี้ (ภาพหน้าจอ+heartbeat)', used: requestsToday, limit: null, unit: 'ครั้ง', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'ตัวนับในแอป', detail: `ภาพส่งขึ้น ${bw.today.snapshotUploadCount} · แอดมินดาวน์โหลดภาพ ${bw.today.snapshotDownloadCount} · heartbeat ${bw.today.heartbeatCount} · API อื่นนับเฉพาะไบต์ ไม่นับจำนวนครั้ง` }),
-      quotaItem({ id: 'session-secret', label: 'SESSION_SECRET บน Render', used: (process.env.SESSION_SECRET || '').trim() ? 1 : 0, limit: 1, unit: 'ตั้งค่าแล้ว', resetLabel: 'ไม่รีเซ็ต', source: 'ตรวจเฉพาะว่าตั้งค่าหรือไม่ ไม่แสดงค่า', status: (process.env.SESSION_SECRET || '').trim() ? 'ok' : 'warn', detail: (process.env.SESSION_SECRET || '').trim() ? 'ตั้งค่าแล้ว แยกหมุนกุญแจเซสชันได้อิสระ' : '⚠️ ยังไม่ตั้ง SESSION_SECRET ระบบยังทำงานโดยใช้ PRETEST_PASS_SECRET แทนชั่วคราว ควรตั้งค่าแยกบน Render (Environment) เป็นข้อความสุ่มยาว แล้ว deploy ใหม่ เด็กอาจต้องล็อกอินใหม่หนึ่งครั้งหลังเปลี่ยนกุญแจ' }),
-      quotaItem({ id: 'bundle-size', label: 'ขนาดไฟล์เว็บที่ build แล้ว (dist ทั้งหมด)', used: dist.bytes, limit: null, unit: 'bytes', resetLabel: 'เปลี่ยนทุก deploy', source: 'วัดจากไฟล์บนเซิร์ฟเวอร์', detail: dist.files === null ? 'ไม่พบโฟลเดอร์ dist (อาจรันโหมดพัฒนา)' : `${dist.files} ไฟล์ · precache ใน service worker ${dist.precacheEntries ?? 'ไม่ทราบ'} รายการ · ไฟล์ต่อรายการเพดานแคช 6 MB ตาม vite config` }),
+      quotaItem({ id: 'render-bandwidth', sourceKind: 'app_estimate', label: 'Bandwidth เดือนนี้ (ระบบนับเองโดยประมาณ)', used: bw.monthTotals.totalBytes, limit: 5 * GB, unit: 'bytes', resetLabel: monthReset, source: 'ตัวนับในแอป (bandwidth_daily) ไม่ใช่ยอดทางการของ Render', status: bw.todayRateExceedsQuota ? 'warn' : undefined, detail: `วันนี้ ${(bw.today.totalBytes / MB).toFixed(2)} MB (ภาพขึ้น ${(bw.today.snapshotUploadBytes / MB).toFixed(2)} MB · ภาพลง ${(bw.today.snapshotDownloadBytes / MB).toFixed(2)} MB · heartbeat ${(bw.today.heartbeatBytes / MB).toFixed(2)} MB · API อื่น ${((bw.today.apiOtherBytesIn + bw.today.apiOtherBytesOut) / MB).toFixed(2)} MB · ส่งไป Turso mirror ${(bw.today.tursoMirrorBytes / MB).toFixed(2)} MB/${bw.today.tursoMirrorCount} ครั้ง · QC override ${(bw.today.tursoQcBytes / MB).toFixed(2)} MB/${bw.today.tursoQcCount} ครั้ง · เดือนนี้ mirror ${(bw.monthTotals.tursoMirrorBytes / MB).toFixed(2)} MB QC ${(bw.monthTotals.tursoQcBytes / MB).toFixed(2)} MB · Turso อื่นวันนี้ ${(bw.today.tursoOtherBytes / MB).toFixed(2)} MB/${bw.today.tursoOtherCount} ครั้ง${outboundTop ? ` · ตารางที่ส่งมากสุดตั้งแต่เปิดเครื่อง: ${outboundTop}` : ''}) · ${bw.trailing7Days > 0 ? `เฉลี่ย 7 วันล่าสุด ${(bw.trailing7AvgBytesPerDay / MB).toFixed(2)} MB/วัน (${bw.trailing7Days} วัน) · คาดการณ์สิ้นเดือน ${(bw.forecastMonthBytes / GB).toFixed(2)} GB` : 'ยังไม่มีข้อมูลวันก่อนหน้า คาดการณ์สิ้นเดือนยังไม่แสดงแบบขยายวันเดียว'}${bw.todayRateExceedsQuota ? ' · ⚠️ อัตราวันนี้ถ้าใช้เท่านี้ทุกวันจะเกินเพดาน 5 GB' : ''} · ${bw.note}` }),
+      quotaItem({ id: 'render-instance-hours', sourceKind: 'unknown', label: 'ชั่วโมง instance ต่อเดือน (Free)', used: null, limit: 750, unit: 'ชั่วโมง', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: `โปรเซสปัจจุบันทำงานต่อเนื่อง ${uptimeSec.toLocaleString('th-TH')} วินาที แต่ยอดสะสมทั้ง workspace เดือนนี้แอปไม่ทราบ` }),
+      quotaItem({ id: 'render-build-minutes', sourceKind: 'unknown', label: 'Build minutes ต่อเดือน (Hobby)', used: null, limit: 500, unit: 'นาที', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: 'จำนวน deploy/build ที่ใช้ไปจริงแอปไม่ทราบ' }),
+      quotaItem({ id: 'render-memory', sourceKind: 'measured', label: 'หน่วยความจำโปรเซสตอนนี้ (RSS) เทียบเพดาน Free 512 MB', used: mem.rss, limit: 512 * MB, unit: 'bytes', resetLabel: 'ค่าขณะนี้ ไม่รีเซ็ต', source: 'วัดจากโปรเซส Node', detail: `heap ใช้ ${(mem.heapUsed / MB).toFixed(1)} MB / heap รวม ${(mem.heapTotal / MB).toFixed(1)} MB · external ${(mem.external / MB).toFixed(1)} MB` }),
+      quotaItem({ id: 'render-cpu', sourceKind: 'measured', label: 'เวลา CPU สะสมของโปรเซสนี้ (Free 0.1 CPU)', used: Math.round((cpu.user + cpu.system) / 1e6), limit: null, unit: 'วินาที CPU', resetLabel: 'เริ่มนับใหม่ทุก deploy/restart', source: 'วัดจากโปรเซส Node', detail: `load average 1/5/15 นาที ${os.loadavg().map((n) => n.toFixed(2)).join(' / ')} · uptime ${uptimeSec.toLocaleString('th-TH')} วินาที` }),
+      quotaItem({ id: 'render-requests', sourceKind: 'app_estimate', label: 'คำขอที่นับได้วันนี้ (ภาพหน้าจอ+heartbeat)', used: requestsToday, limit: null, unit: 'ครั้ง', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: 'ตัวนับในแอป', detail: `ภาพส่งขึ้น ${bw.today.snapshotUploadCount} · แอดมินดาวน์โหลดภาพ ${bw.today.snapshotDownloadCount} · heartbeat ${bw.today.heartbeatCount} · API อื่นนับเฉพาะไบต์ ไม่นับจำนวนครั้ง` }),
+      quotaItem({ id: 'session-secret', sourceKind: 'measured', label: 'SESSION_SECRET บน Render', used: (process.env.SESSION_SECRET || '').trim() ? 1 : 0, limit: 1, unit: 'ตั้งค่าแล้ว', resetLabel: 'ไม่รีเซ็ต', source: 'ตรวจเฉพาะว่าตั้งค่าหรือไม่ ไม่แสดงค่า', status: (process.env.SESSION_SECRET || '').trim() ? 'ok' : 'warn', detail: (process.env.SESSION_SECRET || '').trim() ? 'ตั้งค่าแล้ว แยกหมุนกุญแจเซสชันได้อิสระ' : '⚠️ ยังไม่ตั้ง SESSION_SECRET ระบบยังทำงานโดยใช้ PRETEST_PASS_SECRET แทนชั่วคราว ควรตั้งค่าแยกบน Render (Environment) เป็นข้อความสุ่มยาว แล้ว deploy ใหม่ เด็กอาจต้องล็อกอินใหม่หนึ่งครั้งหลังเปลี่ยนกุญแจ' }),
+      quotaItem({ id: 'bundle-size', sourceKind: 'measured', label: 'ขนาดไฟล์เว็บที่ build แล้ว (dist ทั้งหมด)', used: dist.bytes, limit: null, unit: 'bytes', resetLabel: 'เปลี่ยนทุก deploy', source: 'วัดจากไฟล์บนเซิร์ฟเวอร์', detail: dist.files === null ? 'ไม่พบโฟลเดอร์ dist (อาจรันโหมดพัฒนา)' : `${dist.files} ไฟล์ · precache ใน service worker ${dist.precacheEntries ?? 'ไม่ทราบ'} รายการ · ไฟล์ต่อรายการเพดานแคช 6 MB ตาม vite config` }),
     ]},
     { id: 'turso', title: 'Turso (ฐานข้อมูลหลัก)', note: 'เพดานแผน Free: 100 ฐานข้อมูล · พื้นที่ 5 GB · อ่าน 500 ล้านแถว/เดือน · เขียน 10 ล้านแถว/เดือน · sync 3 GB/เดือน ยอดอ่าน/เขียน/sync จริงต้องดู Turso dashboard', items: [
-      quotaItem({ id: 'turso-storage', label: 'พื้นที่ฐานข้อมูลที่ใช้ (ประมาณจาก page_count × page_size)', used: turso.bytes, limit: 5 * GB, unit: 'bytes', resetLabel: 'ไม่รีเซ็ต เป็นพื้นที่สะสม', source: 'อ่าน metadata จาก Turso ตอนเปิดแผง', detail: turso.error ? `อ่านไม่สำเร็จ: ${turso.error}` : turso.configured ? `ตารางทั้งหมด ${turso.tables ?? 'ไม่ทราบ'} ตาราง` : 'ไม่ได้ตั้งค่า TURSO_DATABASE_URL ใช้ไฟล์ในเครื่องแทน' }),
-      quotaItem({ id: 'turso-databases', label: 'จำนวนฐานข้อมูล', used: turso.configured ? 1 : null, limit: 100, unit: 'ฐานข้อมูล', resetLabel: 'เพดานจำนวน ไม่รีเซ็ต', source: 'แอปเชื่อมฐานข้อมูลเดียวตาม env', detail: 'ถ้าองค์กรมีฐานข้อมูลอื่นนอกแอปนี้ แอปไม่ทราบ ต้องดู Turso dashboard' }),
-      quotaItem({ id: 'turso-rows-read', label: 'แถวที่อ่านเดือนนี้', used: null, limit: 500_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: rowsDetail }),
-      quotaItem({ id: 'turso-rows-written', label: 'แถวที่เขียนเดือนนี้', used: null, limit: 10_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'รวมการเขียน index ตามวิธีนับของ Turso' }),
-      quotaItem({ id: 'turso-sync', label: 'ปริมาณ sync เดือนนี้', used: null, limit: 3 * GB, unit: 'bytes', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'แอปใช้การเชื่อมต่อระยะไกล ไม่ได้ใช้ embedded replica sync โดยตรง' }),
+      quotaItem({ id: 'turso-storage', sourceKind: 'measured', label: 'พื้นที่ฐานข้อมูลที่ใช้ (ประมาณจาก page_count × page_size)', used: turso.bytes, limit: 5 * GB, unit: 'bytes', resetLabel: 'ไม่รีเซ็ต เป็นพื้นที่สะสม', source: 'อ่าน metadata จาก Turso ตอนเปิดแผง', detail: turso.error ? `อ่านไม่สำเร็จ: ${turso.error}` : turso.configured ? `ตารางทั้งหมด ${turso.tables ?? 'ไม่ทราบ'} ตาราง` : 'ไม่ได้ตั้งค่า TURSO_DATABASE_URL ใช้ไฟล์ในเครื่องแทน' }),
+      quotaItem({ id: 'turso-databases', sourceKind: 'app_estimate', label: 'จำนวนฐานข้อมูล', used: turso.configured ? 1 : null, limit: 100, unit: 'ฐานข้อมูล', resetLabel: 'เพดานจำนวน ไม่รีเซ็ต', source: 'แอปเชื่อมฐานข้อมูลเดียวตาม env', detail: 'ถ้าองค์กรมีฐานข้อมูลอื่นนอกแอปนี้ แอปไม่ทราบ ต้องดู Turso dashboard' }),
+      quotaItem({ id: 'turso-rows-read', sourceKind: 'unknown', label: 'แถวที่อ่านเดือนนี้', used: null, limit: 500_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: rowsDetail }),
+      quotaItem({ id: 'turso-rows-written', sourceKind: 'unknown', label: 'แถวที่เขียนเดือนนี้', used: null, limit: 10_000_000, unit: 'แถว', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'รวมการเขียน index ตามวิธีนับของ Turso' }),
+      quotaItem({ id: 'turso-sync', sourceKind: 'unknown', label: 'ปริมาณ sync เดือนนี้', used: null, limit: 3 * GB, unit: 'bytes', resetLabel: monthReset, source: 'Turso dashboard เท่านั้น', detail: 'แอปใช้การเชื่อมต่อระยะไกล ไม่ได้ใช้ embedded replica sync โดยตรง' }),
     ]},
     { id: 'github', title: 'GitHub (โค้ดและ CI)', note: 'แอปบน Render ไม่ได้เรียก GitHub API เอง ตัวเลขใช้จริงต้องดู GitHub billing/settings', items: [
-      quotaItem({ id: 'github-actions', label: 'GitHub Actions นาที Linux (แผน Free repo ส่วนตัว)', used: null, limit: 2000, unit: 'นาที/เดือน', resetLabel: monthReset, source: 'GitHub billing เท่านั้น', detail: 'มี workflow ci.yml 1 ไฟล์ ถ้า repo เป็นสาธารณะ runner มาตรฐานไม่คิดนาทีโควตานี้' }),
-      quotaItem({ id: 'github-api', label: 'GitHub API rate limit (ผู้ใช้ที่ล็อกอิน)', used: null, limit: 5000, unit: 'คำขอ/ชั่วโมง', resetLabel: 'รีเซ็ตทุกชั่วโมงตาม token', source: 'GitHub API headers ตอนเรียกจริง', detail: 'การ push/deploy จากเครื่องมือภายนอกใช้โควตานี้ แอปเด็กไม่ได้ใช้' }),
-      quotaItem({ id: 'github-artifacts', label: 'พื้นที่ artifact ของ Actions (แผน Free)', used: null, limit: 500 * MB, unit: 'bytes', resetLabel: 'พื้นที่สะสม ลบตามอายุ artifact', source: 'GitHub billing เท่านั้น', detail: 'cache ต่อ repo เพดาน 10 GB' }),
+      quotaItem({ id: 'github-actions', sourceKind: 'unknown', label: 'GitHub Actions นาที Linux (แผน Free repo ส่วนตัว)', used: null, limit: 2000, unit: 'นาที/เดือน', resetLabel: monthReset, source: 'GitHub billing เท่านั้น', detail: 'มี workflow ci.yml 1 ไฟล์ ถ้า repo เป็นสาธารณะ runner มาตรฐานไม่คิดนาทีโควตานี้' }),
+      quotaItem({ id: 'github-api', sourceKind: 'unknown', label: 'GitHub API rate limit (ผู้ใช้ที่ล็อกอิน)', used: null, limit: 5000, unit: 'คำขอ/ชั่วโมง', resetLabel: 'รีเซ็ตทุกชั่วโมงตาม token', source: 'GitHub API headers ตอนเรียกจริง', detail: 'การ push/deploy จากเครื่องมือภายนอกใช้โควตานี้ แอปเด็กไม่ได้ใช้' }),
+      quotaItem({ id: 'github-artifacts', sourceKind: 'unknown', label: 'พื้นที่ artifact ของ Actions (แผน Free)', used: null, limit: 500 * MB, unit: 'bytes', resetLabel: 'พื้นที่สะสม ลบตามอายุ artifact', source: 'GitHub billing เท่านั้น', detail: 'cache ต่อ repo เพดาน 10 GB' }),
     ]},
     { id: 'google', title: 'Google / Firebase / Gemini', note: 'Firestore เป็นระบบเดิมสำหรับกู้ข้อมูล Google Drive/Sheets ใช้สิทธิ์บัญชีผู้ใช้ในเบราว์เซอร์ Gemini ใช้เฉพาะนำเข้า/สร้างข้อสอบฝั่งแอดมิน', items: [
-      quotaItem({ id: 'firestore-reads', label: 'Firestore อ่านเอกสารต่อวัน (Free)', used: null, limit: 50_000, unit: 'ครั้ง/วัน', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาแปซิฟิก', source: 'Firebase console เท่านั้น (ตัวนับในเบราว์เซอร์นับเฉพาะเครื่องนั้น)', detail: 'เขียน/ลบเพดานอย่างละ 20,000 ครั้ง/วัน · พื้นที่ 1 GiB · egress 10 GiB/เดือน' }),
-      quotaItem({ id: 'gemini', label: 'Gemini API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามรุ่นโมเดลและระดับบัญชี', source: geminiConfigured ? 'ตั้งค่า GEMINI_API_KEY แล้ว แต่ยอดใช้จริงดู Google AI Studio/Cloud console' : 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY', detail: 'เพดานขึ้นกับโมเดลและ tier จึงไม่ใส่ตัวเลขเดา' }),
-      quotaItem({ id: 'google-workspace', label: 'Google Drive / Sheets API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามโควตาโปรเจกต์ Google Cloud', source: 'Google Cloud console เท่านั้น', detail: 'สิทธิ์ที่ใช้ drive.file และ spreadsheets ผ่านบัญชีผู้ใช้ ไม่มี env ฝั่งเซิร์ฟเวอร์ให้วัด' }),
+      quotaItem({ id: 'firestore-reads', sourceKind: 'unknown', label: 'Firestore อ่านเอกสารต่อวัน (Free)', used: null, limit: 50_000, unit: 'ครั้ง/วัน', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาแปซิฟิก', source: 'Firebase console เท่านั้น (ตัวนับในเบราว์เซอร์นับเฉพาะเครื่องนั้น)', detail: 'เขียน/ลบเพดานอย่างละ 20,000 ครั้ง/วัน · พื้นที่ 1 GiB · egress 10 GiB/เดือน' }),
+      quotaItem({ id: 'gemini', sourceKind: 'unknown', label: 'Gemini API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามรุ่นโมเดลและระดับบัญชี', source: geminiConfigured ? 'ตั้งค่า GEMINI_API_KEY แล้ว แต่ยอดใช้จริงดู Google AI Studio/Cloud console' : 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY', detail: 'เพดานขึ้นกับโมเดลและ tier จึงไม่ใส่ตัวเลขเดา' }),
+      quotaItem({ id: 'google-workspace', sourceKind: 'unknown', label: 'Google Drive / Sheets API', used: null, limit: null, unit: 'คำขอ', resetLabel: 'ตามโควตาโปรเจกต์ Google Cloud', source: 'Google Cloud console เท่านั้น', detail: 'สิทธิ์ที่ใช้ drive.file และ spreadsheets ผ่านบัญชีผู้ใช้ ไม่มี env ฝั่งเซิร์ฟเวอร์ให้วัด' }),
     ]},
     { id: 'local', title: 'พื้นที่ในเครื่องและแคชเบราว์เซอร์', note: 'SQLite ในเครื่องบน Render เป็นข้อมูลชั่วคราว หายเมื่อ deploy/restart ข้อมูลถาวรอยู่ Turso', items: [
-      quotaItem({ id: 'local-sqlite', label: 'ขนาด SQLite ชั่วคราวในเครื่อง', used: local.bytes, limit: null, unit: 'bytes', resetLabel: 'หาย/สร้างใหม่เมื่อ deploy', source: 'PRAGMA ของฐานข้อมูลในเครื่อง', detail: `ตารางในเครื่อง ${local.tables ?? 'ไม่ทราบ'} ตาราง` }),
-      quotaItem({ id: 'pwa-cache', label: 'PWA precache', used: dist.precacheEntries, limit: null, unit: 'รายการ', resetLabel: 'อัปเดตเมื่อมีเวอร์ชันใหม่', source: 'service worker ของ build ปัจจุบัน', detail: 'เพดานไฟล์ต่อรายการ 6 MB · แคชจริงในเครื่องเด็กแต่ละเครื่องแอปวัดจากเซิร์ฟเวอร์ไม่ได้' }),
+      quotaItem({ id: 'local-sqlite', sourceKind: 'measured', label: 'ขนาด SQLite ชั่วคราวในเครื่อง', used: local.bytes, limit: null, unit: 'bytes', resetLabel: 'หาย/สร้างใหม่เมื่อ deploy', source: 'PRAGMA ของฐานข้อมูลในเครื่อง', detail: `ตารางในเครื่อง ${local.tables ?? 'ไม่ทราบ'} ตาราง` }),
+      quotaItem({ id: 'pwa-cache', sourceKind: 'measured', label: 'PWA precache', used: dist.precacheEntries, limit: null, unit: 'รายการ', resetLabel: 'อัปเดตเมื่อมีเวอร์ชันใหม่', source: 'service worker ของ build ปัจจุบัน', detail: 'เพดานไฟล์ต่อรายการ 6 MB · แคชจริงในเครื่องเด็กแต่ละเครื่องแอปวัดจากเซิร์ฟเวอร์ไม่ได้' }),
     ]},
     { id: 'economy', title: 'โควตาในระบบ (เหรียญ/XP รายวัน)', note: 'แยกจากโควตาบริการภายนอก เป็นเพดานรางวัลต่อเด็กต่อวัน', items: [
-      quotaItem({ id: 'coins-today-max', label: 'เหรียญสูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 600/วัน', used: eco?.maxCoins ?? null, limit: 600, unit: 'เหรียญ', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? `${eco.source} (ไม่รวมการย้ายยอดเดิม/แอดมินปรับยอด)` : 'บัญชีเหรียญในระบบ', detail: eco ? `เด็กที่มีรายได้วันนี้ ${eco.users} คน · ถึงเพดานแล้ว ${eco.atCoinCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
-      quotaItem({ id: 'xp-today-max', label: 'XP สูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 900/วัน', used: eco?.maxXp ?? null, limit: 900, unit: 'XP', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? eco.source : 'บัญชีเหรียญในระบบ', detail: eco ? `ถึงเพดานแล้ว ${eco.atXpCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+      quotaItem({ id: 'coins-today-max', sourceKind: 'measured', label: 'เหรียญสูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 600/วัน', used: eco?.maxCoins ?? null, limit: 600, unit: 'เหรียญ', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? `${eco.source} (ไม่รวมการย้ายยอดเดิม/แอดมินปรับยอด)` : 'บัญชีเหรียญในระบบ', detail: eco ? `เด็กที่มีรายได้วันนี้ ${eco.users} คน · ถึงเพดานแล้ว ${eco.atCoinCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
+      quotaItem({ id: 'xp-today-max', sourceKind: 'measured', label: 'XP สูงสุดที่เด็กหนึ่งคนได้วันนี้ เทียบเพดาน 900/วัน', used: eco?.maxXp ?? null, limit: 900, unit: 'XP', resetLabel: 'รีเซ็ตเที่ยงคืนเวลาไทย', source: eco ? eco.source : 'บัญชีเหรียญในระบบ', detail: eco ? `ถึงเพดานแล้ว ${eco.atXpCap} คน` : 'อ่านบัญชีเหรียญไม่ได้' }),
     ]},
   ];
 
+  const allItems = groups.flatMap((g) => g.items);
   return {
     generatedAt: now.toISOString(),
+    sourceSummary: {
+      measured: allItems.filter((i) => i.sourceKind === 'measured').length,
+      appEstimate: allItems.filter((i) => i.sourceKind === 'app_estimate').length,
+      unknown: allItems.filter((i) => i.sourceKind === 'unknown').length,
+      total: allItems.length,
+    },
     dateKey,
     app: {
       version: process.env.npm_package_version || 'ไม่ทราบ',

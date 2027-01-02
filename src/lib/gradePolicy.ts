@@ -959,10 +959,17 @@ export function computeVenueReminders(
       });
     }
   }
-  // สนามหลัก O-NET: ถึงวันประกาศเลขที่นั่งแล้วยังไม่กรอก
+  // สนามหลัก O-NET: ถึงวันประกาศเลขที่นั่ง (8 ม.ค. 2570) แล้วยังไม่กรอก
+  // เฉพาะรุ่น ป.6 เท่านั้น — เดิมไม่เช็กชั้น ทำให้เส้นเวลา ป.4/ป.5 (เลื่อนปีตามรุ่น)
+  // สร้างคำเตือนเลขที่นั่ง O-NET ได้เมื่อพ้นวันประกาศของรุ่นนั้น
   const onetSeat = timeline.milestones.find((m) => m.id === 'onet-seat');
   const onetState = byId.get('ONET');
-  if (onetSeat && onetSeat.status !== 'UPCOMING' && !onetState?.seatNumber) {
+  if (
+    timeline.gradeLevel === 'P6' &&
+    onetSeat &&
+    onetSeat.status !== 'UPCOMING' &&
+    !onetState?.seatNumber
+  ) {
     reminders.push({
       venueId: 'ONET',
       labelTh: 'O-NET ป.6',
@@ -983,8 +990,10 @@ export interface P6PretestApplyPopupItem {
 
 /**
  * รายการเด้งเตือนสมัครพรีเทสสำหรับเด็ก ป.6 ทุกบัญชี (สั่ง 28 ธ.ค. 2569)
- * เตือนเฉพาะสองสนามที่ใกล้ปิดรับสมัคร: เตรียมน้อมเกล้า (NTUN EP/Gifted)
- * ปิดรับ 22 ม.ค. 2570 สอบ 24 ม.ค. และสตรีวิทยา ๒ ปิดรับ 27 ม.ค. 2570 สอบ 31 ม.ค.
+ * เตือนครบทั้งสามรอบพรีเทส: เตรียมน้อมเกล้า (NTUN EP/Gifted) ปิดรับ 22 ม.ค. 2570
+ * สอบ 24 ม.ค., สตรีวิทยา ๒ ปิดรับ 27 ม.ค. 2570 สอบ 31 ม.ค. และเตรียมน้อมเกล้า
+ * ห้องเรียนปกติ ปิดรับ 12 ก.พ. 2570 สอบ 14 ก.พ. (เดิมรอบห้องปกติหลุดจาก popup
+ * เหลือเตือนเฉพาะในเส้นเวลาภายใน 7 วันก่อนปิดรับเท่านั้น)
  * สนามที่ติ๊กสมัครแล้วในเช็กลิสต์ หรือพ้นวันปิดรับสมัครแล้ว ไม่เตือนสนามนั้นอีก
  * NTUN EP กับ Gifted เป็นสนามเดียวกันคนละโครงการ ติ๊กสมัครโครงการใดโครงการหนึ่ง
  * ถือว่าสมัครสนามเตรียมน้อมเกล้าแล้ว ไม่เตือนซ้ำ
@@ -1009,6 +1018,11 @@ export function computeP6PretestApplyPopupItems(
       id: 'nmrsw2-pre-entrance',
       labelTh: 'สตรีวิทยา ๒ Pre-Entrance',
       venueIds: ['nmrsw2-pre-entrance'],
+    },
+    {
+      id: 'ntun-general-pretest',
+      labelTh: 'เตรียมน้อมเกล้า (NTUN) ห้องเรียนปกติ',
+      venueIds: ['ntun-general'],
     },
   ];
   const items: P6PretestApplyPopupItem[] = [];

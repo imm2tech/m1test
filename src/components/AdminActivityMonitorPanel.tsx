@@ -37,6 +37,17 @@ import {
 import { formatDateTimeTh } from '../lib/storageEngine';
 import { AdminQuotaPanel } from './AdminQuotaPanel';
 import {
+  isBackgroundCoolingDown,
+  isForegroundBusy,
+  markBackgroundCooldown,
+} from '../lib/backgroundTrafficPolicy';
+import {
+  PANEL_POLL_INTERVAL_MS,
+  isRateLimitError,
+  nextPanelPollDelayMs,
+  shouldPollPanel,
+} from '../lib/panelPolling';
+import {
   isSnapshotStaleWhileOnline,
   presenceDisplayState,
   snapshotAgeLabel,
@@ -53,7 +64,7 @@ type EventCategoryFilter = 'ALL' | 'GAME' | 'EXAM' | 'PAUSE' | 'INTEGRITY' | 'NA
 
 // Snapshots now arrive as cacheable image URLs (binary endpoint)
 // instead of inline base64, to save outbound bandwidth on the
-// 15-second admin poll. Data URLs stay allowed for older payloads.
+// 60-second admin poll. Data URLs stay allowed for older payloads.
 const SAFE_SNAPSHOT_REGEX =
   /^(?:data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+|\/api\/admin\/activity\/snapshot\/[A-Za-z0-9_-]+\/image)$/;
 
@@ -293,8 +304,14 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
   // Consecutive poll failures drive exponential backoff below so a
   // struggling 512 MB server is not hammered every cycle (502 storms).
   const pollFailuresRef = useRef(0);
+  const loadInFlightRef = useRef(false);
+  const detailInFlightRef = useRef(false);
+  const resetSubmittingRef = useRef(false);
+  useEffect(() => { resetSubmittingRef.current = resetSubmitting; }, [resetSubmitting]);
 
   const loadOverview = useCallback(async (silent = false) => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
@@ -303,13 +320,17 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
       pollFailuresRef.current = 0;
     } catch (err) {
       pollFailuresRef.current += 1;
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลติดตามผู้ใช้งานได้');
     } finally {
+      loadInFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   }, []);
 
   const loadUserDetail = useCallback(async (uid: string) => {
+    if (detailInFlightRef.current) return;
+    detailInFlightRef.current = true;
     setDetailLoading(true);
     setDetailError(null);
     try {
@@ -317,8 +338,10 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
       setDetail(data);
       setActiveSnapshotIdx(0);
     } catch (err) {
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       setDetailError(err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติรายบุคคลได้');
     } finally {
+      detailInFlightRef.current = false;
       setDetailLoading(false);
     }
   }, []);
@@ -360,28 +383,47 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
     if (!autoRefresh) return;
     // 60s base interval (was 15s): the overview is the heaviest admin
     // endpoint and the Render free instance has only 512 MB. On
-    // consecutive failures back off 60s -> 120s -> 240s -> 300s cap,
-    // and skip cycles while the tab is hidden.
+    // consecutive failures back off 60s -> 120s -> 240s -> 300s cap.
+    // Automatic cycles also pause while the tab is hidden, foreground
+    // work is busy, a 429 cooldown is active, or a coin reset is
+    // mid-flight; returning to the tab refreshes immediately instead
+    // of waiting out the (possibly backed-off) timer. The manual
+    // refresh button and inspector open bypass this gate.
     let cancelled = false;
     let timer = 0;
+    const gate = () =>
+      shouldPollPanel({
+        visible: document.visibilityState === 'visible',
+        foregroundBusy: isForegroundBusy(),
+        coolingDown: isBackgroundCoolingDown(),
+        panelBusy: resetSubmittingRef.current,
+        inFlight: loadInFlightRef.current,
+      });
+    const runCycle = () => {
+      void loadOverview(true);
+      if (selectedUserId) {
+        void loadUserDetail(selectedUserId);
+      }
+    };
     const schedule = () => {
-      const failures = pollFailuresRef.current;
-      const delay = Math.min(60_000 * 2 ** failures, 300_000);
       timer = window.setTimeout(() => {
         if (cancelled) return;
-        if (document.visibilityState === 'visible') {
-          void loadOverview(true);
-          if (selectedUserId) {
-            void loadUserDetail(selectedUserId);
-          }
-        }
+        if (gate()) runCycle();
         schedule();
-      }, delay);
+      }, nextPanelPollDelayMs(PANEL_POLL_INTERVAL_MS.activityMonitor, pollFailuresRef.current));
+    };
+    const onVisible = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !gate()) return;
+      window.clearTimeout(timer);
+      runCycle();
+      schedule();
     };
     schedule();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [autoRefresh, loadOverview, loadUserDetail, selectedUserId]);
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -29,6 +29,17 @@ import {
   formatThaiDateShort,
   recommendPretestTracks,
 } from '../lib/gradePolicy';
+import {
+  isBackgroundCoolingDown,
+  isForegroundBusy,
+  markBackgroundCooldown,
+} from '../lib/backgroundTrafficPolicy';
+import {
+  PANEL_POLL_INTERVAL_MS,
+  isRateLimitError,
+  nextPanelPollDelayMs,
+  shouldPollPanel,
+} from '../lib/panelPolling';
 
 interface GovernanceBannerProps {
   compact?: boolean;
@@ -56,39 +67,89 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
   const [checklistLoaded, setChecklistLoaded] = useState(false);
   const [popupAckVersion, setPopupAckVersion] = useState(0);
   const [seatDrafts, setSeatDrafts] = useState<Record<string, string>>({});
+  const loadInFlightRef = useRef(false);
+  const pollFailuresRef = useRef(0);
 
   const loadStatus = useCallback(async () => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     try {
       const data = await fetchGovernanceStatus('exam');
       setStatus(data);
-      // สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings รวมเข้าเส้นเวลาเดียวกัน
-      void getSystemSettingsFirestore()
-        .then((sys) => setPretestVenues(sys.pretestVenues ?? []))
-        .catch(() => undefined)
-        .finally(() => setVenuesLoaded(true));
-      void getVenueChecklistFirestore()
-        .then(setChecklist)
-        .catch(() => undefined)
-        .finally(() => setChecklistLoaded(true));
+      // ปฏิทินสนามสอบเป็นของ ป.6 เท่านั้น: ป.4/ป.5 ไม่ดึงสนาม pretest
+      // และเช็กลิสต์สนามสอบเลย (เดิมดึงทุกชั้นแล้วค่อยซ่อนตอนแสดงผล)
+      // แอดมิน (isExemptRole) ยังดึงและเห็นทุกสนามตามเดิม
+      const showExamCalendar =
+        data.gate.grade.effectiveGrade === 'P6' || data.gate.isExemptRole;
+      if (showExamCalendar) {
+        // สนาม pretest โรงเรียนเป้าหมายเก็บใน Turso settings รวมเข้าเส้นเวลาเดียวกัน
+        void getSystemSettingsFirestore()
+          .then((sys) => setPretestVenues(sys.pretestVenues ?? []))
+          .catch(() => undefined)
+          .finally(() => setVenuesLoaded(true));
+        void getVenueChecklistFirestore()
+          .then(setChecklist)
+          .catch(() => undefined)
+          .finally(() => setChecklistLoaded(true));
+      } else {
+        setPretestVenues([]);
+        setChecklist([]);
+        setVenuesLoaded(true);
+        setChecklistLoaded(true);
+      }
       onStatusLoaded?.(data);
-    } catch {
+      pollFailuresRef.current = 0;
+    } catch (err) {
+      pollFailuresRef.current += 1;
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       // Gracefully hide banner when offline or unauthenticated
     } finally {
+      loadInFlightRef.current = false;
       setLoading(false);
     }
   }, [onStatusLoaded]);
 
+  // 60s cadence (unchanged). Automatic cycles pause while the tab is
+  // hidden, foreground work (exam create / sync) is busy, or a 429
+  // cooldown is active, and back off on consecutive failures;
+  // returning to the tab refreshes immediately so the banner never
+  // sits on stale gate data. The explicit governance-refresh event
+  // still loads right away.
   useEffect(() => {
     void loadStatus();
-    const timer = window.setInterval(() => {
+    let cancelled = false;
+    let timer = 0;
+    const gate = () =>
+      shouldPollPanel({
+        visible: document.visibilityState === 'visible',
+        foregroundBusy: isForegroundBusy(),
+        coolingDown: isBackgroundCoolingDown(),
+        panelBusy: false,
+        inFlight: loadInFlightRef.current,
+      });
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (gate()) void loadStatus();
+        schedule();
+      }, nextPanelPollDelayMs(PANEL_POLL_INTERVAL_MS.governance, pollFailuresRef.current));
+    };
+    const onVisible = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !gate()) return;
+      window.clearTimeout(timer);
       void loadStatus();
-    }, 60_000);
+      schedule();
+    };
     const onRefresh = () => {
       void loadStatus();
     };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('smart-m1:governance-refresh', onRefresh);
     return () => {
-      window.clearInterval(timer);
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('smart-m1:governance-refresh', onRefresh);
     };
   }, [loadStatus]);
@@ -116,18 +177,34 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
       : onet.examStatus === 'EXAM_DAY'
         ? 'วันนี้วันสอบ O-NET'
         : `O-NET เหลือ ${onet.daysRemaining} วัน`;
-  const timeline = computeExamTimeline(gate.grade.effectiveGrade, {
-    onetExamDateP6: gate.settings.onetExamDateP6,
-    m1SpecialExamDateP6: gate.settings.m1SpecialExamDateP6,
-    m1ExamDateP6: gate.settings.m1ExamDateP6,
-    pretestVenues,
-  });
-  const upcomingMilestones = timeline.milestones.filter((m) => m.status !== 'PASSED');
   // ปฏิทินสนามสอบ เส้นเวลา และเหตุการณ์ถัดไป แสดงเฉพาะบัญชี ป.6 เท่านั้น
   // ป.4/ป.5 เหลือเฉพาะ Daily Pretest และแผนรายวันแบบสั้น ไม่นับถอยหลังสนามสอบ
+  // และไม่คำนวณเส้นเวลาสนามสอบเลย (เดิมคำนวณทุกชั้นแล้วค่อยซ่อนตอนแสดงผล)
+  // แอดมิน (isExemptRole) ยังเห็นทุกสนามตามเดิม
   const isP6 = gate.grade.effectiveGrade === 'P6';
-  const visiblePretestVenues = isP6 ? pretestVenues : [];
-  const venueReminders = computeVenueReminders(timeline, visiblePretestVenues, checklist);
+  const showExamCalendar = isP6 || gate.isExemptRole;
+  const timeline = showExamCalendar
+    ? computeExamTimeline(gate.grade.effectiveGrade, {
+        onetExamDateP6: gate.settings.onetExamDateP6,
+        m1SpecialExamDateP6: gate.settings.m1SpecialExamDateP6,
+        m1ExamDateP6: gate.settings.m1ExamDateP6,
+        pretestVenues,
+        // แอดมินที่ชั้นไม่ใช่ ป.6 ต้องเห็นสนาม pretest ครบทุกสนามด้วย
+        ...(gate.isExemptRole ? { includePretestVenues: true } : {}),
+      })
+    : null;
+  const upcomingMilestones = timeline
+    ? timeline.milestones.filter((m) => m.status !== 'PASSED')
+    : [];
+  const visiblePretestVenues = showExamCalendar ? pretestVenues : [];
+  const venueReminders = timeline
+    ? computeVenueReminders(timeline, visiblePretestVenues, checklist)
+    : [];
+  // ประกาศเลขที่นั่ง O-NET แล้ว (ตั้งแต่ 8 ม.ค. 2570) จึงเปิดช่องกรอกเลขที่นั่ง
+  // ในเช็กลิสต์ให้ตรงกับคำเตือนของ computeVenueReminders (เดิมเตือนให้กรอก
+  // แต่ไม่มีช่องกรอกเลขที่นั่ง O-NET ในเช็กลิสต์เลย มีเฉพาะสนาม pretest)
+  const onetSeatMilestone = timeline?.milestones.find((m) => m.id === 'onet-seat');
+  const onetSeatAnnounced = Boolean(onetSeatMilestone && onetSeatMilestone.status !== 'UPCOMING');
   // เด้งเตือนสมัครพรีเทสเด็ก ป.6 ทุกบัญชี (28 ธ.ค. 2569): แสดงบนแดชบอร์ดเท่านั้น
   // จึงไม่เด้งกลางชุดสอบที่กำลังทำ (หน้าแดชบอร์ดถูกแทนที่ด้วยห้องสอบ)
   // แอดมิน (isExemptRole) ไม่โดนเตือนแบบเด็ก ป.4/ป.5 ไม่เห็นเลย
@@ -205,10 +282,10 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  {isP6 ? (
+                  {showExamCalendar ? (
                     <>
                       ปฏิทินสนามสอบ ({gradeLabel})
-                      {timeline.nextExamVenue
+                      {timeline?.nextExamVenue
                         ? ` — สนามถัดไป ${timeline.nextExamVenue.labelTh} เหลือ ${timeline.nextExamVenue.daysRemaining} วัน`
                         : onetCountdownLabel
                           ? ` — ${onetCountdownLabel}`
@@ -218,7 +295,8 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                     <>แผนวันนี้ ({gradeLabel})</>
                   )}
                 </span>
-                {isP6 &&
+                {showExamCalendar &&
+                  timeline &&
                   timeline.venues
                   .filter((v) => v.examStatus !== 'PASSED')
                   .slice(0, 8)
@@ -298,7 +376,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
         </div>
 
         {/* Exam timeline milestones */}
-        {isP6 && !compact && upcomingMilestones.length > 0 && (
+        {showExamCalendar && !compact && upcomingMilestones.length > 0 && (
           <div
             id="exam-timeline-checklist"
             className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
@@ -365,11 +443,50 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                 ))}
               </div>
             )}
-            {showTimeline && visiblePretestVenues.length > 0 && (
+            {showTimeline && (visiblePretestVenues.length > 0 || onetSeatAnnounced) && (
               <div className="mt-3 space-y-2">
                 <p className="text-xs font-bold text-slate-800">
                   เช็กลิสต์สมัครสอบรายสนาม (เก็บในบัญชีนักเรียน)
                 </p>
+                {onetSeatAnnounced && (() => {
+                  const state = checklist.find((c) => c.venueId === 'ONET') ?? {
+                    venueId: 'ONET',
+                    applied: true,
+                    paid: false,
+                  };
+                  const save = (next: VenueChecklistItem) =>
+                    void saveVenueChecklistItemFirestore(next)
+                      .then(setChecklist)
+                      .catch(() => undefined);
+                  return (
+                    <div className="rounded-lg border border-sky-200 bg-white px-2.5 py-2 text-xs">
+                      <p className="font-bold text-slate-800">
+                        O-NET ป.6 · ประกาศเลขที่นั่งสอบแล้ว กรอกเลขที่นั่งและสนามสอบไว้เลย
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                        <input
+                          type="text"
+                          placeholder="เลขที่นั่งสอบ O-NET"
+                          value={seatDrafts.ONET ?? state.seatNumber ?? ''}
+                          onChange={(e) =>
+                            setSeatDrafts((d) => ({ ...d, ONET: e.target.value }))
+                          }
+                          onBlur={() =>
+                            save({ ...state, seatNumber: seatDrafts.ONET ?? state.seatNumber })
+                          }
+                          className="w-36 rounded-md border border-slate-300 px-2 py-1"
+                        />
+                        <input
+                          type="text"
+                          placeholder="สนามสอบ/อาคาร"
+                          defaultValue={state.examSite ?? ''}
+                          onBlur={(e) => save({ ...state, examSite: e.target.value })}
+                          className="w-36 rounded-md border border-slate-300 px-2 py-1"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
                 {visiblePretestVenues.map((venue) => {
                   const state = checklist.find((c) => c.venueId === venue.id) ?? {
                     venueId: venue.id,
@@ -532,7 +649,7 @@ export const GovernanceBanner: React.FC<GovernanceBannerProps> = ({
                   บอกผู้ปกครองสมัครพรีเทสด้วยนะ
                 </h2>
                 <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                  พรีเทสสองสนามนี้ใกล้ปิดรับสมัครแล้ว ผู้ปกครองเป็นคนสมัครให้
+                  พรีเทสเหล่านี้ใกล้ปิดรับสมัครแล้ว ผู้ปกครองเป็นคนสมัครให้
                   สมัครแล้วอย่าลืมมาติ๊ก &quot;สมัครแล้ว&quot; ในเช็กลิสต์ จะได้ไม่เตือนอีก
                 </p>
               </div>

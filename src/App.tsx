@@ -606,6 +606,11 @@ export default function App() {
         setBootUpdatePhase('done');
         return;
       }
+      // A fresh pending update (quiet chip / exam badge) or an update
+      // starting now replaces any earlier "update failed" warning.
+      // The two notices render in the same corner and say opposite
+      // things, so they must never be visible together.
+      if (decision.clearFailedWarning) setUpdateFailedWarning(null);
       if (decision.action === 'update_now_before_login') {
         void applyDetectedUpdate(req, true);
         return;

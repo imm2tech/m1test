@@ -17,8 +17,17 @@ import {
 import { getBangkokDateKey } from '../lib/dateUtils';
 
 interface OfficialExamCalendar2570CardProps {
-  /** Student grade (P4/P5/P6). The 2570 rounds belong to the current P6 cohort. */
+  /**
+   * Student grade (P4/P5/P6). The 2570 rounds belong to the current P6 cohort:
+   * an explicit non-P6 grade hides the whole card (no M.1/O-NET calendar for
+   * P4/P5 at all). Omitting gradeLevel keeps the card visible for admin /
+   * no-grade callers; pass forceShow to show it for an admin viewing as P4/P5.
+   * This only hides the calendar card — NTUN simulator practice in Exam
+   * Center stays available to every grade.
+   */
   gradeLevel?: string;
+  /** Admin override: show every round even when gradeLevel is P4/P5. */
+  forceShow?: boolean;
   /** Scope for the exam-day checklist so siblings sharing a device do not share ticks. */
   checklistScopeKey?: string;
   /** Currently selected target exam date in YYYY-MM-DD (if shown inside Study Planner) */
@@ -84,6 +93,7 @@ const ACCENT_TAG: Record<'sky' | 'indigo' | 'emerald' | 'amber', string> = {
 
 export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570CardProps> = ({
   gradeLevel,
+  forceShow = false,
   checklistScopeKey,
   currentTargetExamDate,
   onSelectExamDate,
@@ -95,7 +105,6 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
     loadCheckedIds(checklistScopeKey)
   );
   const isCurrentP6Cohort = !gradeLevel || gradeLevel === 'P6';
-  const gradeLabelTh = gradeLevel === 'P4' ? 'ป.4' : gradeLevel === 'P5' ? 'ป.5' : 'ป.6';
 
   const toggleChecklist = (id: string) => {
     setCheckedMap((prev) => {
@@ -106,6 +115,11 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
   };
 
   const checkedCount = EXAM_DAY_CHECKLIST_2570.filter((item) => checkedMap[item.id]).length;
+
+  // ป.4/ป.5 ปิดปฏิทิน ม.1/O-NET สนิท: ไม่แสดงการ์ดเลย (เดิมแสดงครบทุกสนาม
+  // ปิดแค่ปุ่มตั้งวันสอบเป้าหมาย) แอดมินยังเห็นทุกสนามผ่าน forceShow
+  // หรือการเรียกโดยไม่ส่ง gradeLevel ตามเดิม
+  if (!isCurrentP6Cohort && !forceShow) return null;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
@@ -137,14 +151,6 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
           )}
         </button>
       </div>
-
-      {!isCurrentP6Cohort && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-950">
-          ปฏิทินชุดนี้เป็นรอบของนักเรียน <strong>ป.6 รุ่นปัจจุบัน</strong> (สอบเข้า ม.1 ปีการศึกษา 2570)
-          นักเรียนชั้น {gradeLabelTh} ยังไม่ใช่รอบสมัครของตนเอง — ใช้ดูเป็นแนวทางเตรียมตัวล่วงหน้าเท่านั้น
-          วันสมัคร/วันสอบของรุ่นตนเองต้องรอประกาศทางการในปีที่เรียน ป.6 จึงปิดปุ่มตั้งวันสอบเป้าหมายไว้
-        </div>
-      )}
 
       {/* 4 Official Exam Round Cards */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -206,7 +212,7 @@ export const OfficialExamCalendar2570Card: React.FC<OfficialExamCalendar2570Card
                     }`}
                   >
                     {!isCurrentP6Cohort ? (
-                      <>ยังไม่ใช่รอบของชั้น {gradeLabelTh}</>
+                      <>มุมมองแอดมิน — ยังไม่ใช่รอบของชั้นนี้</>
                     ) : daysLeft < 0 ? (
                       <>ผ่านวันสอบแล้ว</>
                     ) : isSelectedTarget ? (

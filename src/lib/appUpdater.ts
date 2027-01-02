@@ -11,6 +11,11 @@
  */
 
 import { CLIENT_BUILD_INFO, fetchServerSystemVersion } from './appVersion';
+import {
+  isAttemptedUpdateStillBlocking,
+  parseAttemptedUpdateRecord,
+  serializeAttemptedUpdateRecord,
+} from './updatePolicy';
 import type { ServerForceRefreshInfo, ServerSystemVersionInfo } from './appVersion';
 import type { ForceRefreshMode } from './userControlTypes';
 
@@ -437,7 +442,10 @@ export async function checkForServerAppUpdate(): Promise<ServerUpdateCheckResult
 export function getAttemptedUpdateFingerprint(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return window.sessionStorage.getItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY) || '';
+    const record = parseAttemptedUpdateRecord(
+      window.sessionStorage.getItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY)
+    );
+    return record?.fingerprint || '';
   } catch {
     return '';
   }
@@ -446,14 +454,49 @@ export function getAttemptedUpdateFingerprint(): string {
 export function markUpdateAttempted(fingerprint: string): void {
   if (typeof window === 'undefined' || !fingerprint) return;
   try {
-    window.sessionStorage.setItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY, fingerprint);
+    // Record which build attempted the update, not just the
+    // fingerprint: the version tag inside the fingerprint is the
+    // same across deploys, so after a successful update the new
+    // build would otherwise still look "already attempted" and the
+    // page would warn that the update failed (see updatePolicy.ts).
+    window.sessionStorage.setItem(
+      UPDATE_ATTEMPTED_FINGERPRINT_KEY,
+      serializeAttemptedUpdateRecord({
+        fingerprint,
+        clientBuildTime: CLIENT_BUILD_INFO.buildTime,
+      })
+    );
   } catch {
     // Ignore storage errors; the 90s reload cooldown still guards loops.
   }
 }
 
 export function hasAttemptedUpdate(fingerprint: string): boolean {
-  return Boolean(fingerprint) && getAttemptedUpdateFingerprint() === fingerprint;
+  if (!fingerprint || typeof window === 'undefined') return false;
+  try {
+    const record = parseAttemptedUpdateRecord(
+      window.sessionStorage.getItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY)
+    );
+    const blocking = isAttemptedUpdateStillBlocking({
+      record,
+      fingerprint,
+      currentBuildTime: CLIENT_BUILD_INFO.buildTime,
+    });
+    if (
+      !blocking &&
+      record?.clientBuildTime &&
+      CLIENT_BUILD_INFO.buildTime &&
+      record.clientBuildTime !== CLIENT_BUILD_INFO.buildTime
+    ) {
+      // The recorded attempt produced this newer build; drop the
+      // stale record so a genuinely newer deploy later in this
+      // session is not suppressed by it.
+      window.sessionStorage.removeItem(UPDATE_ATTEMPTED_FINGERPRINT_KEY);
+    }
+    return blocking;
+  } catch {
+    return false;
+  }
 }
 
 type ServiceWorkerUpdater = (reloadPage?: boolean) => Promise<void>;

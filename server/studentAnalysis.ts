@@ -20,6 +20,7 @@ import type { TodayStudentRow } from './todayDashboard.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
 import { assignmentTargetsStudent, parseAssignmentDueMs } from './adminCounters.ts';
 import { getDailyPretestPolicy, requiredDailyPretestPassScore } from '../src/lib/pretestGradePolicy.ts';
+import { buildP6DailyPlan } from '../src/lib/p6DailyPlan.ts';
 
 export type AnalysisSubjectKey =
   | 'math'
@@ -369,7 +370,7 @@ export function analyzeStudent(
   }
   const readinessLevel =
     readinessScore === null
-      ? 'หลักฐานไม่พอประเมิน'
+      ? 'ข้อมูลยังไม่พอประเมิน'
       : readinessScore >= 75
         ? 'พร้อมสอบระดับแข่งขัน'
         : readinessScore >= 60
@@ -436,8 +437,11 @@ export function analyzeStudent(
         idx === 0
           ? 'เริ่มจากอ่านเฉลยข้อผิดเดิมทีละข้อ เขียนวิธีคิดของตัวเองก่อน แล้วทำชุดเฉพาะหัวข้อนี้แบบจับเวลาเบา ๆ ตรวจทันทีหลังจบชุด'
           : 'ทำชุดเฉพาะหัวข้อสั้น ๆ สลับกับทบทวนข้อผิดเดิมในสมุด เน้นข้อที่ผิดซ้ำก่อนข้อใหม่',
-      questionsPerDay: idx < 2 ? baseQuestions : Math.max(8, baseQuestions - 5),
-      minutesPerDay: idx < 2 ? (isP6 ? 20 : 15) : isP6 ? 15 : 10,
+      // P6 load mirrors the live daily plan weak step (10 questions,
+      // ~8 minutes) so this panel never prescribes more than the
+      // plan the student sees; other grades keep their own load.
+      questionsPerDay: isP6 ? (idx === 0 ? 10 : 8) : idx < 2 ? baseQuestions : Math.max(8, baseQuestions - 5),
+      minutesPerDay: isP6 ? 8 : idx < 2 ? 15 : 10,
     }));
   const insufficientTopics = [...topicMap.values()]
     .filter((t) => t.attempted > 0 && t.attempted < 3)
@@ -452,19 +456,34 @@ export function analyzeStudent(
   // ---- Daily plan ----
   const dailyPlanTh: string[] = [];
   if (isP6) {
-    dailyPlanTh.push('Daily Pretest 20 ข้อทุกวันก่อนอย่างอื่น เป้าผ่านอย่างน้อย 14/20');
-    if (focusTopics[0]) {
-      dailyPlanTh.push(
-        `จุดอ่อนอันดับ 1 ${focusTopics[0].subjectLabelTh} · ${focusTopics[0].topic} วันละ ${focusTopics[0].questionsPerDay} ข้อ ประมาณ ${focusTopics[0].minutesPerDay} นาที`
-      );
+    // Same builder as the student's own P6 daily plan
+    // (src/lib/p6DailyPlan.ts): weekday Daily 20 -> weak 10 ->
+    // one foundation stage of the weakest subject (~25 min);
+    // weekend Daily -> one timed set -> weak 10. This panel must
+    // never prescribe a heavier plan than the student sees.
+    const foundationTodayBySubject: Partial<Record<'math' | 'science' | 'english', number>> = {};
+    for (const f of input.foundation) foundationTodayBySubject[f.subject] = f.todayUnits;
+    const p6Plan = buildP6DailyPlan({
+      dateKey,
+      dailyDone: false,
+      weakQuestionsDone: 0,
+      foundationTodayBySubject,
+      timedDoneThisWeekend: false,
+      subjectStats: subjects.map((s) => ({
+        subject: s.subject,
+        attempted: s.attempted,
+        accuracy: s.accuracyPct ?? 0,
+      })),
+    });
+    for (const step of p6Plan.steps) {
+      const topicNote =
+        step.key === 'weak' && focusTopics[0]
+          ? ` หัวข้อแรก ${focusTopics[0].subjectLabelTh} · ${focusTopics[0].topic}`
+          : '';
+      dailyPlanTh.push(`${step.titleTh} — ${step.detailTh}${topicNote} (ประมาณ ${step.minutes} นาที)`);
     }
-    if (focusTopics[1]) {
-      dailyPlanTh.push(
-        `จุดอ่อนอันดับ 2 ${focusTopics[1].subjectLabelTh} · ${focusTopics[1].topic} วันละ ${focusTopics[1].questionsPerDay} ข้อ ประมาณ ${focusTopics[1].minutesPerDay} นาที`
-      );
-    }
-    dailyPlanTh.push('ชุดรวมแนวข้อสอบจับเวลาจริงสัปดาห์ละ 2 ชุด และทบทวนข้อผิดทุกชุดในวันเดียวกัน');
-    dailyPlanTh.push('รวมเวลาเรียนวันละประมาณ 45–60 นาที แบ่งเป็นช่วงสั้น ไม่ทำรวดเดียวจนล้า');
+    dailyPlanTh.push(`รวมแผนหลักประมาณ ${p6Plan.totalMinutes} นาที ${p6Plan.noteTh.replace(/^แผนหลัก 25 นาที /, '')}`);
+    dailyPlanTh.push(p6Plan.bonusNoteTh);
   } else {
     dailyPlanTh.push(
       `Daily Pretest ${input.gradeLevel === 'P4' ? 12 : 18} ข้อทุกวัน เน้นทำสม่ำเสมอมากกว่าทำเยอะในวันเดียว`
@@ -539,7 +558,7 @@ export function analyzeStudent(
     weeklyPlanTh.push(
       `สัปดาห์นี้ถึง 8 ม.ค.: เช็กเลขที่นั่ง O-NET และสมัครพรีเทส NTUN ก่อนปิดรับ 22 ม.ค. สตรีวิทยา ๒ ก่อน 27 ม.ค. โดยผู้ปกครองเป็นผู้สมัครและชำระเอง`
     );
-    weeklyPlanTh.push('ก่อนสอบ O-NET 30 ม.ค.: Daily ทุกวัน จุดอ่อนอันดับ 1–2 วันละชุดสั้น ชุดรวมจับเวลาสัปดาห์ละ 2 ชุด');
+    weeklyPlanTh.push('ก่อนสอบ O-NET 30 ม.ค.: วันธรรมดา Daily 20 ข้อ แก้จุดอ่อน 10 ข้อ พื้นฐานคิดสนุก 1 ด่านวิชาอ่อนสุด สุดสัปดาห์เพิ่มชุดจับเวลา 1 ชุดแทนด่านพื้นฐาน');
     weeklyPlanTh.push('หลัง O-NET ถึง 27 ก.พ.: เน้นวิชาของห้องเรียนพิเศษที่เลือกจริง เพิ่มข้อระดับยากและจับเวลาเข้มขึ้น');
     weeklyPlanTh.push('1–6 มี.ค.: ทบทวนข้อผิดซ้ำและชุดจำลองสั้น ไม่เรียนหัวข้อใหม่หนักก่อนสอบวัตถุประสงค์พิเศษ');
     weeklyPlanTh.push('หลัง 6 มี.ค. ถึง 27 มี.ค.: โค้งสุดท้ายรอบทั่วไป ชุดรวมครบวิชา แก้ข้อผิดซ้ำ และพักให้พอใน 2 วันก่อนสอบ');
@@ -592,6 +611,9 @@ export function analyzeStudent(
     dueInDays: 1,
     noteTh: `${foundationTarget.noteTh} วันนี้ฝึก ${f.todayUnits}/${f.todayTargetUnits ?? foundationTarget.perSubject} ด่าน มอบเฉพาะเมื่อแอดมินกดยืนยัน`,
   }));
+  // At most 3 suggestions in total (foundation + focus combined).
+  // These are suggestions only: nothing here creates an assignment;
+  // an admin must press assign and confirm each one.
   const homeworkSuggestions: HomeworkSuggestion[] = [...foundationHomework, ...focusTopics.slice(0, 3).map((t) => ({
     title: `เสริมจุดอ่อน ${t.subjectLabelTh} · ${t.topic}`.slice(0, 140),
     subject: t.subject,
@@ -600,8 +622,8 @@ export function analyzeStudent(
     targetQuestions: Math.min(30, Math.max(10, t.questionsPerDay)),
     targetMinAccuracyPct: 70,
     dueInDays: 2,
-    noteTh: `จากผลวิเคราะห์รายคน: ${t.reasonTh} ทำแล้วอ่านเฉลยข้อที่ผิดทุกข้อ`,
-  }))];
+    noteTh: `จากผลวิเคราะห์รายคน: ${t.reasonTh} ทำแล้วอ่านเฉลยข้อที่ผิดทุกข้อ มอบเฉพาะเมื่อแอดมินกดยืนยัน`,
+  }))].slice(0, 3);
   if (homeworkSuggestions.length === 0) {
     adminAdviceTh.push('ยังไม่มีหัวข้ออ่อนที่มีหลักฐานพอสำหรับมอบการบ้านเฉพาะจุด ให้เก็บหลักฐานจาก Daily และชุดรวมก่อน');
   }

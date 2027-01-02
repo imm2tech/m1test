@@ -21,16 +21,35 @@ const STATUS_CLS: Record<AdminQuotaItem['status'], { bar: string; badge: string;
   ok: { bar: 'bg-emerald-500', badge: 'bg-emerald-100 text-emerald-800', text: 'ปกติ' },
   warn: { bar: 'bg-amber-500', badge: 'bg-amber-100 text-amber-800', text: 'ใกล้เต็ม' },
   danger: { bar: 'bg-red-500', badge: 'bg-red-100 text-red-800', text: 'ใกล้หมดมาก' },
-  unknown: { bar: 'bg-slate-300', badge: 'bg-slate-100 text-slate-600', text: 'ไม่ทราบยอดจริง' },
+  // Status only says how full the quota is. Items with no limit to
+  // compare against (CPU time, bundle size, ...) land here even
+  // though their value is measured — the source badge below is the
+  // one that says whether the number itself is real.
+  unknown: { bar: 'bg-slate-300', badge: 'bg-slate-100 text-slate-600', text: 'เทียบเพดานไม่ได้' },
 };
+
+const SOURCE_KIND_CLS: Record<NonNullable<AdminQuotaItem['sourceKind']>, { badge: string; text: string }> = {
+  measured: { badge: 'bg-sky-100 text-sky-800', text: 'วัดจริง' },
+  app_estimate: { badge: 'bg-amber-100 text-amber-800', text: 'แอปนับเองโดยประมาณ' },
+  unknown: { badge: 'bg-slate-200 text-slate-700', text: 'ไม่ทราบยอดจริง' },
+};
+
+function sourceKindOf(item: AdminQuotaItem): NonNullable<AdminQuotaItem['sourceKind']> {
+  if (item.used === null) return 'unknown';
+  return item.sourceKind ?? 'measured';
+}
 
 function QuotaRow({ item }: { item: AdminQuotaItem }) {
   const cls = STATUS_CLS[item.status];
+  const sourceCls = SOURCE_KIND_CLS[sourceKindOf(item)];
   return (
     <div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="text-xs font-bold text-slate-900">{item.label}</div>
-        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls.badge}`}>{cls.text}</span>
+        <span className="flex flex-wrap gap-1">
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${sourceCls.badge}`}>{sourceCls.text}</span>
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls.badge}`}>{cls.text}</span>
+        </span>
       </div>
       <div className="mt-1 text-xs text-slate-700">
         ใช้ไป <b>{formatValue(item.used, item.unit)}</b>
@@ -84,6 +103,12 @@ export const AdminQuotaPanel: React.FC = () => {
           {data.app.commit ? ` · commit ${data.app.commit}` : ''} ·
           เซิร์ฟเวอร์ทำงานต่อเนื่อง {data.app.uptimeSec.toLocaleString('th-TH')} วินาที ·
           โหลดเฉพาะตอนเปิดแผง/กดรีเฟรช ไม่ดึงซ้ำอัตโนมัติ
+          {data.sourceSummary && (
+            <>
+              {' '}· แหล่งตัวเลข {data.sourceSummary.total} รายการ: วัดจริง {data.sourceSummary.measured} ·
+              แอปนับเองโดยประมาณ {data.sourceSummary.appEstimate} · ไม่ทราบยอดจริง {data.sourceSummary.unknown} (แสดง “ไม่ทราบ” ไม่เดาตัวเลข)
+            </>
+          )}
         </div>
       )}
       {error && <div className="mt-2 rounded-lg bg-red-50 p-3 text-xs text-red-700">{error}</div>}

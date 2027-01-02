@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -87,6 +87,18 @@ import {
   evaluateScienceFoundationGate,
 } from '../lib/scienceFunLabTypes';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import {
+  isBackgroundCoolingDown,
+  isForegroundBusy,
+  markBackgroundCooldown,
+} from '../lib/backgroundTrafficPolicy';
+import {
+  PANEL_POLL_INTERVAL_MS,
+  formatPollClockTh,
+  isRateLimitError,
+  nextPanelPollDelayMs,
+  shouldPollPanel,
+} from '../lib/panelPolling';
 
 interface AdminLiveControlPanelProps {
   currentAdmin: AuthUser;
@@ -151,6 +163,11 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [lastUpdatedAtMs, setLastUpdatedAtMs] = useState<number | null>(null);
+  const loadInFlightRef = useRef(false);
+  const pollFailuresRef = useRef(0);
+  const busyKeyRef = useRef<string | null>(null);
+  useEffect(() => { busyKeyRef.current = busyKey; }, [busyKey]);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -215,6 +232,8 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
   const isSuperAdmin = currentAdmin.role === 'SUPER_ADMIN';
 
   const loadOverview = useCallback(async (silent = false) => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
@@ -243,21 +262,56 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
       if (res.globalControl.globalGameKillReason) {
         setGlobalKillReason(res.globalControl.globalGameKillReason);
       }
+      pollFailuresRef.current = 0;
+      setLastUpdatedAtMs(Date.now());
     } catch (err) {
+      pollFailuresRef.current += 1;
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       if (!silent) {
         setErrorMsg(err instanceof Error ? err.message : 'โหลดข้อมูลการควบคุมผู้ใช้ไม่สำเร็จ');
       }
     } finally {
+      loadInFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   }, []);
 
+  // 30s cadence (was 8s x 4 requests). Automatic cycles pause while
+  // the tab is hidden, foreground work is busy, a 429 cooldown is
+  // active, or an admin action is mid-flight; returning to the tab
+  // refreshes immediately. The manual refresh button bypasses this.
   useEffect(() => {
     void loadOverview(false);
-    const interval = window.setInterval(() => {
+    let cancelled = false;
+    let timer = 0;
+    const gate = () =>
+      shouldPollPanel({
+        visible: document.visibilityState === 'visible',
+        foregroundBusy: isForegroundBusy(),
+        coolingDown: isBackgroundCoolingDown(),
+        panelBusy: busyKeyRef.current !== null,
+        inFlight: loadInFlightRef.current,
+      });
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (gate()) void loadOverview(true);
+        schedule();
+      }, nextPanelPollDelayMs(PANEL_POLL_INTERVAL_MS.liveControl, pollFailuresRef.current));
+    };
+    const onVisible = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !gate()) return;
+      window.clearTimeout(timer);
       void loadOverview(true);
-    }, 8000);
-    return () => window.clearInterval(interval);
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadOverview]);
 
   const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
@@ -850,6 +904,11 @@ export const AdminLiveControlPanel: React.FC<AdminLiveControlPanelProps> = ({
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               รีเฟรช
             </button>
+            <span className="text-[11px] text-slate-500">
+              {lastUpdatedAtMs
+                ? `อัปเดตล่าสุด ${formatPollClockTh(lastUpdatedAtMs)} น. · อัตโนมัติทุก 30 วิ (พักเมื่อซ่อนแท็บ)`
+                : 'อัตโนมัติทุก 30 วิ (พักเมื่อซ่อนแท็บ)'}
+            </span>
           </div>
         </div>
 

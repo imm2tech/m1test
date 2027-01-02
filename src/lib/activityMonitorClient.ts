@@ -803,10 +803,12 @@ export interface AdminQuotaItem {
   id: string; label: string; used: number | null; limit: number | null;
   unit: string; percent: number | null; remaining: number | null;
   resetLabel: string; source: string;
+  sourceKind?: 'measured' | 'app_estimate' | 'unknown';
   status: 'ok' | 'warn' | 'danger' | 'unknown'; detail: string;
 }
 export interface AdminQuotaDashboard {
   generatedAt: string; dateKey: string;
+  sourceSummary?: { measured: number; appEstimate: number; unknown: number; total: number };
   app: { version: string; revision: string; commit: string | null; uptimeSec: number; nodeEnv: string };
   groups: Array<{ id: string; title: string; note: string; items: AdminQuotaItem[] }>;
   envConfigured: Array<{ name: string; configured: boolean }>;

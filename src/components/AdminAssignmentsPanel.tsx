@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
@@ -30,6 +30,18 @@ import type { AuthUser } from '../types/auth';
 import type { GradeLevel } from '../types/exam';
 import { formatDateTimeTh } from '../lib/storageEngine';
 import { getBangkokDateKey } from '../lib/dateUtils';
+import {
+  isBackgroundCoolingDown,
+  isForegroundBusy,
+  markBackgroundCooldown,
+} from '../lib/backgroundTrafficPolicy';
+import {
+  PANEL_POLL_INTERVAL_MS,
+  formatPollClockTh,
+  isRateLimitError,
+  nextPanelPollDelayMs,
+  shouldPollPanel,
+} from '../lib/panelPolling';
 
 const SUBJECT_LABELS: Record<LearningSubjectFilter, string> = {
   math: 'คณิตศาสตร์',
@@ -150,14 +162,21 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
   // Autopilot daily homework state
   const [autopilot, setAutopilot] = useState<AutopilotHomeworkResponse | null>(null);
-  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoEnabled, setAutoEnabled] = useState(false); // ค่าเริ่มต้นปิด ตรงเซิร์ฟเวอร์ โหลด config สำเร็จแล้ว sync ทับ
   const [autoQuestions, setAutoQuestions] = useState('10');
   const [autoMinAcc, setAutoMinAcc] = useState('70');
   const [autoCoins, setAutoCoins] = useState('45');
   const [autoMaxAttempts, setAutoMaxAttempts] = useState<number>(1);
   const [autoSaving, setAutoSaving] = useState(false);
+  const [lastUpdatedAtMs, setLastUpdatedAtMs] = useState<number | null>(null);
+  const loadInFlightRef = useRef(false);
+  const pollFailuresRef = useRef(0);
+  const panelBusyRef = useRef(false);
+  useEffect(() => { panelBusyRef.current = busy || autoSaving; }, [busy, autoSaving]);
 
   const loadData = useCallback(async (silent = false) => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     if (!silent) setLoading(true);
     setError(null);
     try {
@@ -180,7 +199,11 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           setAutoMaxAttempts(1);
         }
       }
+      pollFailuresRef.current = 0;
+      setLastUpdatedAtMs(Date.now());
     } catch (err) {
+      pollFailuresRef.current += 1;
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       // Never let a failed load masquerade as "0 homework": keep the
       // last good data on silent refresh and say the numbers may be
       // stale; a first-load failure shows the error at the top.
@@ -190,16 +213,47 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
           : 'โหลดรายการการบ้านไม่สำเร็จ ตัวเลขที่เห็นอาจไม่ใช่ค่าล่าสุด'
       );
     } finally {
+      loadInFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   }, []);
 
+  // 45s cadence (was 15s x 3 requests). Automatic cycles pause while
+  // the tab is hidden, foreground work is busy, a 429 cooldown is
+  // active, or a create/save action is mid-flight; returning to the
+  // tab refreshes immediately. Manual refresh bypasses this gate.
   useEffect(() => {
     void loadData(false);
-    const interval = window.setInterval(() => {
+    let cancelled = false;
+    let timer = 0;
+    const gate = () =>
+      shouldPollPanel({
+        visible: document.visibilityState === 'visible',
+        foregroundBusy: isForegroundBusy(),
+        coolingDown: isBackgroundCoolingDown(),
+        panelBusy: panelBusyRef.current,
+        inFlight: loadInFlightRef.current,
+      });
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (gate()) void loadData(true);
+        schedule();
+      }, nextPanelPollDelayMs(PANEL_POLL_INTERVAL_MS.assignments, pollFailuresRef.current));
+    };
+    const onVisible = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !gate()) return;
+      window.clearTimeout(timer);
       void loadData(true);
-    }, 15_000);
-    return () => window.clearInterval(interval);
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadData]);
 
   // Merge Firestore active students + SQLite/user_presence students + live SSE onlineUserIds
@@ -670,6 +724,11 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             รีเฟรช
           </button>
+          <span className="text-[11px] text-slate-500">
+            {lastUpdatedAtMs
+              ? `อัปเดตล่าสุด ${formatPollClockTh(lastUpdatedAtMs)} น. · อัตโนมัติทุก 45 วิ (พักเมื่อซ่อนแท็บ)`
+              : 'อัตโนมัติทุก 45 วิ (พักเมื่อซ่อนแท็บ)'}
+          </span>
         </div>
 
         {/* Quick Presets */}

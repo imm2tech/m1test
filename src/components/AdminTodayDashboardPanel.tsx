@@ -8,6 +8,17 @@ import {
   type StudentAnalysis,
   type TodayStudentRow,
 } from '../lib/activityMonitorClient';
+import {
+  isBackgroundCoolingDown,
+  isForegroundBusy,
+  markBackgroundCooldown,
+} from '../lib/backgroundTrafficPolicy';
+import {
+  PANEL_POLL_INTERVAL_MS,
+  isRateLimitError,
+  nextPanelPollDelayMs,
+  shouldPollPanel,
+} from '../lib/panelPolling';
 
 function timeTh(iso: string | null): string {
   if (!iso) return '-';
@@ -405,35 +416,64 @@ export function AdminTodayDashboardPanel() {
   const [showHidden, setShowHidden] = useState(false);
   const [analysisStudent, setAnalysisStudent] = useState<TodayStudentRow | null>(null);
   const failuresRef = useRef(0);
+  const loadInFlightRef = useRef(false);
 
   const load = useCallback(async () => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     setLoading(true);
     try {
       const res = await adminFetchTodayDashboard();
       setData(res);
       setError('');
       failuresRef.current = 0;
-    } catch {
+    } catch (err) {
       failuresRef.current += 1;
+      if (isRateLimitError(err)) markBackgroundCooldown(null);
       setError('โหลดข้อมูลวันนี้ไม่สำเร็จ จะลองใหม่อัตโนมัติ');
     } finally {
+      loadInFlightRef.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
-    // Same 60s cadence as the Admin activity overview; back off on error.
-    let timer: number | undefined;
-    const tick = () => {
-      const delay = failuresRef.current >= 3 ? 300_000 : 60_000;
+    // Same 60s cadence as the Admin activity overview, backing off
+    // 60s -> 120s -> 240s -> 300s cap on consecutive failures.
+    // Automatic cycles pause while the tab is hidden, foreground
+    // work is busy, or a 429 cooldown is active; returning to the
+    // tab refreshes immediately. Manual refresh bypasses this gate.
+    let cancelled = false;
+    let timer = 0;
+    const gate = () =>
+      shouldPollPanel({
+        visible: document.visibilityState === 'visible',
+        foregroundBusy: isForegroundBusy(),
+        coolingDown: isBackgroundCoolingDown(),
+        panelBusy: false,
+        inFlight: loadInFlightRef.current,
+      });
+    const schedule = () => {
       timer = window.setTimeout(() => {
-        if (!document.hidden) void load();
-        tick();
-      }, delay);
+        if (cancelled) return;
+        if (gate()) void load();
+        schedule();
+      }, nextPanelPollDelayMs(PANEL_POLL_INTERVAL_MS.todayDashboard, failuresRef.current));
     };
-    tick();
-    return () => window.clearTimeout(timer);
+    const onVisible = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !gate()) return;
+      window.clearTimeout(timer);
+      void load();
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [load]);
 
   const summary = data?.summary;
@@ -462,6 +502,11 @@ export function AdminTodayDashboardPanel() {
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           รีเฟรช
         </button>
+        <span className="text-[11px] text-slate-500">
+          {data?.generatedAt
+            ? `อัปเดตล่าสุด ${timeTh(data.generatedAt)} น. · อัตโนมัติทุก 60 วิ (พักเมื่อซ่อนแท็บ)`
+            : 'อัตโนมัติทุก 60 วิ (พักเมื่อซ่อนแท็บ)'}
+        </span>
       </div>
 
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}

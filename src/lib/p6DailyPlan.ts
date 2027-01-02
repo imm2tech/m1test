@@ -3,7 +3,9 @@ export type P6PlanStepKey='daily'|'weak'|'foundation'|'timed';
 export interface P6PlanStep{key:P6PlanStepKey;titleTh:string;detailTh:string;minutes:number;done:boolean;optional:boolean;subject?:P6PlanSubject}
 export interface P6DailyPlan{dateKey:string;weekend:boolean;steps:P6PlanStep[];completedSteps:number;requiredSteps:number;complete:boolean;totalMinutes:number;focusSubject:P6PlanSubject;focusLabelTh:string;nearestExam:{labelTh:string;dateKey:string;daysLeft:number}|null;noteTh:string;bonusNoteTh:string}
 const LABEL:Record<P6PlanSubject,string>={math:'คณิตศาสตร์',science:'วิทยาศาสตร์',english:'ภาษาอังกฤษ',thai:'ภาษาไทย',social:'สังคมศึกษา',aptitude:'เชาวน์ปัญญา'};
-const EXAMS=[{labelTh:'พรีเทสเตรียมน้อมเกล้า (NTUN)',dateKey:'2027-01-24'},{labelTh:'O-NET ป.6',dateKey:'2027-01-30'},{labelTh:'พรีเทสสตรีวิทยา ๒',dateKey:'2027-01-31'}];
+// วันสอบจริงทุกสนามของรุ่น ป.6 ปี 2570 (หมุดประกาศเลขที่นั่ง O-NET 8 ม.ค. อยู่ในเส้นเวลาปฏิทิน ไม่ใช่สนามสอบ จึงไม่ใส่ที่นี่)
+// เดิมมีแค่ 3 สนามแรก ทำให้หลัง 31 ม.ค. nearestExam เป็น null ทั้งที่ยังเหลือพรีเทสห้องปกติและสนาม ม.1 อีก 3 รอบ
+const EXAMS=[{labelTh:'พรีเทสเตรียมน้อมเกล้า (NTUN) ห้องเรียนพิเศษ',dateKey:'2027-01-24'},{labelTh:'O-NET ป.6',dateKey:'2027-01-30'},{labelTh:'พรีเทสสตรีวิทยา ๒',dateKey:'2027-01-31'},{labelTh:'พรีเทสเตรียมน้อมเกล้า (NTUN) ห้องเรียนปกติ',dateKey:'2027-02-14'},{labelTh:'สอบห้องเรียนพิเศษ ม.1',dateKey:'2027-02-27'},{labelTh:'สอบโรงเรียนวัตถุประสงค์พิเศษ ม.1',dateKey:'2027-03-06'},{labelTh:'สอบห้องเรียนทั่วไป ม.1',dateKey:'2027-03-27'}];
 export function p6FocusSubject(stats:Array<{subject:string;attempted:number;accuracy:number}>):P6PlanSubject{
  const eligible=stats.filter(s=>s.attempted>=15&&s.subject in LABEL).sort((a,b)=>a.accuracy-b.accuracy);
  if(eligible[0])return eligible[0].subject as P6PlanSubject;
@@ -22,7 +24,7 @@ export function buildP6DailyPlan(input:{dateKey:string;dailyDone:boolean;weakQue
  ]:[
   {key:'daily',titleTh:'Daily Pretest 20 ข้อ',detailTh:'ทำก่อนอย่างอื่น ไม่ต้องเร่ง',minutes:12,done:input.dailyDone,optional:false},
   {key:'weak',titleTh:'แก้จุดอ่อน 10 ข้อ',detailTh:`เน้น${LABEL[focus]}จากข้อที่ผิด`,minutes:8,done:input.weakQuestionsDone>=10,optional:false,subject:focus},
-  {key:'foundation',titleTh:`พื้นฐานคิดสนุก 1 ด่าน (${LABEL[foundationSubject]})`,detailTh:'เฉพาะวิชาอ่อนสุด ไม่บังคับครบ 3 วิชา',minutes:5,done:(input.foundationTodayBySubject[foundationSubject]??0)>=1,optional:false,subject:foundationSubject},
+  {key:'foundation',titleTh:`พื้นฐานคิดสนุก 1 ด่าน (${LABEL[foundationSubject]})`,detailTh:focus===foundationSubject?'เฉพาะวิชาอ่อนสุด ไม่บังคับครบ 3 วิชา':`วิชาอ่อนสุดคือ${LABEL[focus]} แต่พื้นฐานคิดสนุกมีเฉพาะคณิตศาสตร์/วิทยาศาสตร์/ภาษาอังกฤษ จึงเริ่มที่${LABEL[foundationSubject]}`,minutes:5,done:(input.foundationTodayBySubject[foundationSubject]??0)>=1,optional:false,subject:foundationSubject},
  ];
  const required=steps.filter(s=>!s.optional);
  const completed=required.filter(s=>s.done).length;

@@ -571,8 +571,11 @@ function getAutopilotConfig(db: DatabaseSync): AutopilotHomeworkConfigRow {
       }
     | undefined;
   if (!row) {
+    // Default OFF: the system must never create homework on its
+    // own; an admin explicitly enabling autopilot (PUT) is the
+    // only way this turns on.
     return {
-      enabled: true,
+      enabled: false,
       targetGradeLevels: [],
       targetQuestions: 10,
       targetMinAccuracyPct: 70,
@@ -988,11 +991,11 @@ export function createLearningSuiteRouter(
     return out;
   };
 
-  // Ensure Autopilot Homework config table exists (enabled by default for zero-touch daily operation)
+  // Ensure Autopilot Homework config table exists (disabled by default: homework is admin-assigned only)
   db.exec(`
     CREATE TABLE IF NOT EXISTS autopilot_homework_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      enabled INTEGER NOT NULL DEFAULT 1,
+      enabled INTEGER NOT NULL DEFAULT 0,
       target_grade_levels_json TEXT NOT NULL DEFAULT '[]',
       target_questions INTEGER NOT NULL DEFAULT 10,
       target_min_accuracy_pct INTEGER NOT NULL DEFAULT 70,
@@ -1018,7 +1021,17 @@ export function createLearningSuiteRouter(
   db.prepare(
     `INSERT OR IGNORE INTO autopilot_homework_config
       (id, enabled, target_grade_levels_json, target_questions, target_min_accuracy_pct, reward_coins, max_attempts_per_question, updated_by, updated_at)
-     VALUES (1, 1, '[]', 10, 70, 45, 1, 'system', ?)`
+     VALUES (1, 0, '[]', 10, 70, 45, 1, 'system', ?)`
+  ).run(new Date().toISOString());
+  // One-way seed correction: a config row still carrying the old
+  // seeded default (enabled=1, updated_by='system', never touched
+  // by an admin PUT, which stamps the admin's name) is turned off.
+  // An admin who explicitly enabled autopilot keeps it, and no
+  // already-assigned homework is deleted or deactivated here.
+  db.prepare(
+    `UPDATE autopilot_homework_config
+     SET enabled = 0, updated_at = ?
+     WHERE id = 1 AND enabled = 1 AND updated_by = 'system'`
   ).run(new Date().toISOString());
 
   const logAudit = (params: {
