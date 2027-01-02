@@ -17,9 +17,12 @@ import type {
   UserLearningSuiteProgress,
 } from '../../lib/learningSuiteTypes';
 import {
+  checkMistakeFixerAnswer,
   hydrateMistakeFixerQuestions,
   recordMistakeFixerResults,
 } from '../../lib/learningSuiteClient';
+import type { MistakeFixerCheckResult } from '../../lib/learningSuiteClient';
+import { getBangkokDateKey } from '../../lib/dateUtils';
 import {
   playCorrectChime,
   playVictoryFanfare,
@@ -51,7 +54,13 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [hintLevel, setHintLevel] = useState(0);
   const [answered, setAnswered] = useState(false);
-  const [sessionResults, setSessionResults] = useState<Array<{ questionId: string; selectedChoiceText: string }>>([]);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState('');
+  // ผลตรวจจากเซิร์ฟเวอร์หลังล็อกคำตอบแรกเท่านั้น (panel ไม่มีเฉลยในเครื่อง)
+  const [answerResult, setAnswerResult] = useState<MistakeFixerCheckResult | null>(null);
+  const [sessionResults, setSessionResults] = useState<
+    Array<{ questionId: string; selectedChoiceText: string; isCorrect: boolean }>
+  >([]);
   const [saving, setSaving] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -82,89 +91,58 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
         }
       })
       .catch(() => {
-        // graceful fallback below
+        // 403 = ไม่มีข้อที่มีหลักฐานตอบผิดบนเซิร์ฟเวอร์ ใช้เฉพาะโจทย์กับดัก
+        if (!cancelled) setServerWrongItems([]);
       });
     return () => {
       cancelled = true;
     };
   }, [db.wrongBook, progress.graduatedMistakeIds]);
 
-  // Build prioritized queue from server-hydrated real wrongBook + fallback high-yield traps
+  // Build prioritized queue from server-hydrated real wrongBook + fallback
+  // high-yield traps. Never build items from local db.questions: that would
+  // put the answer key back in the browser before answering.
   const candidatePool = useMemo<MistakeFixerItem[]>(() => {
-    const fromWrongBook: MistakeFixerItem[] = [...serverWrongItems];
+    const todayKey = getBangkokDateKey();
+    const fromWrongBook: MistakeFixerItem[] = serverWrongItems.filter(
+      (item) => !item.answeredToday && !progress.graduatedMistakeIds.includes(item.questionId)
+    );
     const seen = new Set(fromWrongBook.map((x) => x.questionId));
-    const qMap = new Map(db.questions.map((q) => [q.id, q]));
-
-    for (const entry of Object.values(db.wrongBook ?? {})) {
-      if (seen.has(entry.questionId)) continue;
-      const q = qMap.get(entry.questionId);
-      if (
-        !q ||
-        !q.question ||
-        !Array.isArray(q.choices) ||
-        q.choices.length < 4 ||
-        typeof q.correctIndex !== 'number' ||
-        q.correctIndex < 0 ||
-        q.correctIndex > 3
-      ) {
-        continue;
-      }
-      if (progress.graduatedMistakeIds.includes(q.id)) continue;
-      const subj =
-        q.subject === 'math' ||
-        q.subject === 'science' ||
-        q.subject === 'english' ||
-        q.subject === 'thai' ||
-        q.subject === 'social'
-          ? q.subject
-          : 'math';
-      fromWrongBook.push({
-        questionId: q.id,
-        subject: subj,
-        topic: q.topic || 'ทบทวนข้อที่เคยผิด',
-        questionText: q.question,
-        choices: [q.choices[0], q.choices[1], q.choices[2], q.choices[3]],
-        correctIndex: q.correctIndex,
-        hints: [
-          q.hint || 'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
-          q.explanation ? `แนวคิดหลัก: ${q.explanation.slice(0, 120)}` : 'ค่อยๆ แทนค่าตรวจคำตอบทีละขั้น',
-        ],
-        explanationTh: q.explanation || 'ทบทวนวิธีคิดจากคำตอบที่ถูกต้อง',
-        source: 'wrong_book',
-        wrongCount: entry.wrongCount || 1,
-      });
-      seen.add(q.id);
-    }
-
-    // Sort wrongBook by highest wrongCount first
     fromWrongBook.sort((a, b) => b.wrongCount - a.wrongCount);
 
-    const ungraduatedTraps = MISTAKE_FIXER_FALLBACK_ITEMS.filter(
-      (item) => !progress.graduatedMistakeIds.includes(item.questionId)
-    );
-
     const combined = [...fromWrongBook];
-    for (const trap of ungraduatedTraps) {
-      if (!seen.has(trap.questionId)) {
-        combined.push(trap);
-        seen.add(trap.questionId);
-      }
-    }
-
-    // If student graduated everything, allow review of trap bank
-    if (combined.length === 0) {
-      return [...MISTAKE_FIXER_FALLBACK_ITEMS];
+    for (const trap of MISTAKE_FIXER_FALLBACK_ITEMS) {
+      if (seen.has(trap.questionId)) continue;
+      if (progress.graduatedMistakeIds.includes(trap.questionId)) continue;
+      const practicedAt = progress.mistakeProgress[trap.questionId]?.lastPracticedAt;
+      if (practicedAt && getBangkokDateKey(new Date(practicedAt)) === todayKey) continue;
+      // Strip the fallback answer key before the item enters the queue.
+      combined.push({
+        questionId: trap.questionId,
+        subject: trap.subject,
+        topic: trap.topic,
+        questionText: trap.questionText,
+        choices: trap.choices,
+        hints: trap.hints,
+        source: trap.source,
+        wrongCount: trap.wrongCount,
+      });
+      seen.add(trap.questionId);
     }
     return combined;
-  }, [serverWrongItems, db.questions, db.wrongBook, progress.graduatedMistakeIds]);
+  }, [serverWrongItems, progress.graduatedMistakeIds, progress.mistakeProgress]);
 
   const startMission = () => {
     const batch = candidatePool.slice(0, 5);
+    if (batch.length === 0) return;
     setMissionQueue(batch);
     setQIdx(0);
     setSelectedChoice(null);
     setHintLevel(0);
     setAnswered(false);
+    setChecking(false);
+    setCheckError('');
+    setAnswerResult(null);
     setSessionResults([]);
     setSummary(null);
     setRunning(true);
@@ -172,13 +150,40 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
 
   const currentItem = missionQueue[qIdx];
 
-  const handleConfirmAnswer = () => {
-    if (!currentItem || selectedChoice === null || answered) return;
-    const isCorrect = selectedChoice === currentItem.correctIndex;
-    setAnswered(true);
-    setSessionResults((prev) => [...prev, { questionId: currentItem.questionId, selectedChoiceText: currentItem.choices[selectedChoice] }]);
-    if (isCorrect) playCorrectChime(2);
-    else playWrongBuzz();
+  const handleConfirmAnswer = async () => {
+    if (!currentItem || selectedChoice === null || answered || checking) return;
+    setChecking(true);
+    setCheckError('');
+    try {
+      // เซิร์ฟเวอร์ตรวจจากคลังจริงและล็อกคำตอบแรกของวันนี้
+      // ถ้าเคยตอบข้อนี้วันนี้แล้ว จะได้คำตอบแรกที่ล็อกไว้กลับมาแทน
+      const res = await checkMistakeFixerAnswer(
+        currentItem.questionId,
+        currentItem.choices[selectedChoice]
+      );
+      const lockedIdx = currentItem.choices.findIndex(
+        (c) => c.trim() === res.selectedChoiceText.trim()
+      );
+      if (lockedIdx >= 0) setSelectedChoice(lockedIdx);
+      setAnswerResult(res);
+      setAnswered(true);
+      setSessionResults((prev) => [
+        ...prev.filter((r) => r.questionId !== currentItem.questionId),
+        {
+          questionId: currentItem.questionId,
+          selectedChoiceText: res.selectedChoiceText,
+          isCorrect: res.isCorrect,
+        },
+      ]);
+      if (res.isCorrect) playCorrectChime(2);
+      else playWrongBuzz();
+    } catch {
+      // ยังไม่เฉลยในเครื่อง ให้กดตรวจซ้ำด้วยตัวเลือกเดิม
+      // (ถ้าเซิร์ฟเวอร์ล็อกไปแล้วแต่เครือข่ายหลุด ผลเดิมจะกลับมา)
+      setCheckError('ตรวจคำตอบไม่สำเร็จ กรุณากดตรวจคำตอบอีกครั้ง');
+    } finally {
+      setChecking(false);
+    }
   };
 
   const handleNextOrFinish = async () => {
@@ -187,12 +192,19 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
       setSelectedChoice(null);
       setHintLevel(0);
       setAnswered(false);
+      setCheckError('');
+      setAnswerResult(null);
       return;
     }
 
     setSaving(true);
     try {
-      const res = await recordMistakeFixerResults(sessionResults);
+      const res = await recordMistakeFixerResults(
+        sessionResults.map(({ questionId, selectedChoiceText }) => ({
+          questionId,
+          selectedChoiceText,
+        }))
+      );
       onProgressChange(res.progress);
       if (res.coinsAwarded > 0) {
         try {
@@ -208,7 +220,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
       }
       playVictoryFanfare();
       setSummary({
-        correctCount: sessionResults.filter((r) => { const it = missionQueue.find((m) => m.questionId === r.questionId); return it && r.selectedChoiceText === it.choices[it.correctIndex]; }).length,
+        correctCount: sessionResults.filter((r) => r.isCorrect).length,
         total: sessionResults.length,
         newlyGraduated: res.newlyGraduatedCount,
         coinsAwarded: res.coinsAwarded,
@@ -229,7 +241,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                 ติวซ่อมข้อผิดอัตโนมัติแบบเว้นระยะ (Smart Mistake Fixer 2x)
               </h3>
               <p className="mt-1 text-xs text-slate-600">
-                ดึงข้อที่เคยทำผิดบ่อยที่สุด (และโจทย์กับดักคณิต–วิทย์ยอดฮิต) มาฝึกวันละ 5 ข้อพร้อมคำใบ้ทีละขั้น เมื่อทำถูกติดกันครบ <strong>2 รอบ</strong> ระบบจะปิดจุดอ่อนข้อนั้นถาวรและมอบ +15 เหรียญต่อข้อ!
+                ดึงข้อที่เคยทำผิดบ่อยที่สุด (และโจทย์กับดักคณิต–วิทย์ยอดฮิต) มาฝึกวันละ 5 ข้อพร้อมคำใบ้ทีละขั้น เมื่อทำถูกติดกันครบ <strong>2 วัน</strong> (วันละครั้ง คำตอบแรกของวันถูกล็อก) ระบบจะปิดจุดอ่อนข้อนั้นถาวรและมอบ +15 เหรียญต่อข้อ!
               </p>
             </div>
             <div className="text-right font-mono tabular-nums">
@@ -246,7 +258,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                 สรุปภารกิจติวซ่อมรอบนี้: ถูก {summary.correctCount}/{summary.total} ข้อ
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-4">
-                <span>ปิดจุดอ่อนถาวรเพิ่ม (ถูกครบ 2 รอบติด): {summary.newlyGraduated} ข้อ</span>
+                <span>ปิดจุดอ่อนถาวรเพิ่ม (ถูกครบ 2 วันติด): {summary.newlyGraduated} ข้อ</span>
                 {summary.coinsAwarded > 0 && (
                   <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
                     <Coins className="h-3.5 w-3.5" />+{summary.coinsAwarded} เหรียญ
@@ -263,7 +275,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="px-3 py-2 font-semibold">หัวข้อที่จะติวซ่อม (5 ข้อถัดไป)</th>
                   <th className="px-3 py-2 font-semibold">แหล่งที่มา</th>
-                  <th className="px-3 py-2 font-semibold text-right">ความก้าวหน้า (ต้องถูก 2 รอบติด)</th>
+                  <th className="px-3 py-2 font-semibold text-right">ความก้าวหน้า (ต้องถูก 2 วันติด)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -306,11 +318,12 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
             </button>
             <button
               type="button"
+              disabled={candidatePool.length === 0}
               onClick={startMission}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F4C81] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0B3A63]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F4C81] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0B3A63] disabled:opacity-40"
             >
               <Play className="h-4 w-4" />
-              เริ่มติวซ่อม 5 ข้อเลย
+              {candidatePool.length === 0 ? 'วันนี้ติวครบแล้ว พรุ่งนี้มาใหม่' : 'เริ่มติวซ่อม 5 ข้อเลย'}
             </button>
           </div>
         </div>
@@ -383,7 +396,10 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {currentItem.choices.map((ch, idx) => {
               const isSelected = selectedChoice === idx;
-              const isCorrectChoice = idx === currentItem.correctIndex;
+              const isCorrectChoice =
+                answered &&
+                answerResult !== null &&
+                ch.trim() === answerResult.correctChoiceText.trim();
               let cls = 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50';
               if (answered) {
                 if (isCorrectChoice) cls = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold';
@@ -395,7 +411,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
                 <button
                   key={idx}
                   type="button"
-                  disabled={answered}
+                  disabled={answered || checking || Boolean(checkError)}
                   onClick={() => setSelectedChoice(idx)}
                   className={`flex min-h-[48px] items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm ${cls}`}
                 >
@@ -406,20 +422,28 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
             })}
           </div>
 
-          {answered && (
+          {checkError && !answered && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-900">
+              {checkError}
+            </div>
+          )}
+
+          {answered && answerResult && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-800">
               <div className="font-bold text-slate-900">
-                {selectedChoice === currentItem.correctIndex
-                  ? 'เยี่ยมมาก! ตอบถูกต้อง (+1 รอบสะสม)'
-                  : `ยังไม่ใช่ครับ คำตอบที่ถูกคือข้อ ${CHOICE_LETTERS[currentItem.correctIndex]} (รีเซ็ตรอบสะสมเป็น 0 เพื่อฝึกซ้ำให้แม่น)`}
+                {answerResult.isCorrect
+                  ? 'เยี่ยมมาก! ตอบถูกต้อง (+1 วันสะสม)'
+                  : `ยังไม่ใช่ครับ คำตอบที่ถูกคือ “${answerResult.correctChoiceText}” (รีเซ็ตรอบสะสมเป็น 0 เพื่อฝึกซ้ำให้แม่น)`}
+                {answerResult.alreadyAnswered && ' · ข้อนี้ตอบไปแล้ววันนี้ ใช้คำตอบแรกที่ล็อกไว้'}
               </div>
-              <p className="mt-1.5 leading-relaxed"><MathText text={currentItem.explanationTh} /></p>
+              <p className="mt-1.5 leading-relaxed"><MathText text={answerResult.explanationTh} /></p>
             </div>
           )}
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <button
               type="button"
+              disabled={checking || saving}
               onClick={() => setRunning(false)}
               className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
             >
@@ -430,12 +454,12 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
             {!answered ? (
               <button
                 type="button"
-                disabled={selectedChoice === null}
-                onClick={handleConfirmAnswer}
+                disabled={selectedChoice === null || checking}
+                onClick={() => void handleConfirmAnswer()}
                 className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-40"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                ตรวจคำตอบ
+                {checking ? 'กำลังตรวจ...' : checkError ? 'ตรวจคำตอบอีกครั้ง' : 'ตรวจคำตอบ'}
               </button>
             ) : (
               <button

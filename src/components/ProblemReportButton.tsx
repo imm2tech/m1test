@@ -90,33 +90,33 @@ export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: stri
 
   return (
     <div data-snapshot-ignore="true">
-      <button type="button" onClick={() => setOpen(true)} className="fixed bottom-24 right-3 z-40 inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100 sm:bottom-20 sm:px-3.5">
+      <button type="button" onClick={() => setOpen(true)} className="fixed bottom-[calc(6.75rem_+_env(safe-area-inset-bottom))] right-3 z-40 inline-flex min-h-[44px] max-w-[calc(100vw_-_1.5rem)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100 sm:bottom-[calc(5.5rem_+_env(safe-area-inset-bottom))] sm:px-3.5">
         <TriangleAlert className="h-4 w-4" /> แจ้งปัญหา
       </button>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-3 sm:items-center">
-          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom))] sm:items-center sm:pb-3">
+          <div className="max-h-[92dvh] w-full min-w-0 max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-5">
             <div className="flex items-start justify-between gap-3">
-              <div><h2 className="text-base font-bold text-slate-900">แจ้งปัญหาที่พบ</h2>
+              <div className="min-w-0 break-words"><h2 className="text-base font-bold text-slate-900">แจ้งปัญหาที่พบ</h2>
               <p className="mt-1 text-xs text-slate-500">ส่งพร้อมบัญชี ชั้น หน้า ชุด/ข้อ และเวลาโดยอัตโนมัติ ไม่ต้องพิมพ์ข้อมูลส่วนตัวเพิ่ม</p></div>
-              <button type="button" onClick={() => setOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="ปิด"><X className="h-5 w-5" /></button>
+              <button type="button" onClick={() => setOpen(false)} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label="ปิด"><X className="h-5 w-5" /></button>
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
-              {CATEGORIES.map((c) => <button key={c.id} type="button" onClick={() => setCategory(c.id)} className={`min-h-[38px] rounded-full border px-3 py-1.5 text-xs font-semibold ${category === c.id ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]' : 'border-slate-200 bg-white text-slate-700'}`}>{c.label}</button>)}
+              {CATEGORIES.map((c) => <button key={c.id} type="button" onClick={() => setCategory(c.id)} className={`min-h-[44px] rounded-full border px-3 py-1.5 text-xs font-semibold ${category === c.id ? 'border-[#0F4C81] bg-sky-50 text-[#0F4C81]' : 'border-slate-200 bg-white text-slate-700'}`}>{c.label}</button>)}
             </div>
-            <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, 500))} rows={3} placeholder="เขียนสั้น ๆ ว่าเกิดอะไรขึ้น (ไม่บังคับ)" className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]" />
+            <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, 500))} rows={3} placeholder="เขียนสั้น ๆ ว่าเกิดอะไรขึ้น (ไม่บังคับ)" className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-base outline-none focus:border-[#0F4C81] sm:text-sm" />
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" disabled={busy} onClick={() => void capture()} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><Camera className="h-4 w-4" /> จับภาพหน้าปัจจุบัน</button>
-              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"><ImagePlus className="h-4 w-4" /> เลือกภาพจากเครื่อง<input type="file" accept="image/*" className="hidden" onChange={(e) => void chooseFile(e.target.files?.[0])} /></label>
+              <button type="button" disabled={busy} onClick={() => void capture()} className="inline-flex min-h-[44px] min-w-[140px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 sm:flex-none"><Camera className="h-4 w-4" /> จับภาพหน้าปัจจุบัน</button>
+              <label className="inline-flex min-h-[44px] min-w-[140px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 sm:flex-none"><ImagePlus className="h-4 w-4" /> เลือกภาพจากเครื่อง<input type="file" accept="image/*" className="hidden" onChange={(e) => void chooseFile(e.target.files?.[0])} /></label>
             </div>
             <p className="mt-2 text-[11px] text-slate-500">ภาพไม่บังคับ ระบบบีบขนาดภาพและไม่จับช่องรหัสผ่าน ตรวจภาพตัวอย่างก่อนส่งได้</p>
             {screenshot && <div className="mt-3"><img src={screenshot} alt="ภาพหน้าจอที่จะแนบ" className="max-h-64 w-full rounded-xl border border-slate-200 object-contain" />
-              <button type="button" onClick={() => setScreenshot('')} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700"><Trash2 className="h-3.5 w-3.5" /> ลบภาพ</button></div>}
-            {error && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">{error}</div>}
-            {done && <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{done}</div>}
+              <button type="button" onClick={() => setScreenshot('')} className="mt-2 inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700"><Trash2 className="h-3.5 w-3.5" /> ลบภาพ</button></div>}
+            {error && <div className="mt-3 break-words rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">{error}</div>}
+            {done && <div className="mt-3 break-words rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{done}</div>}
             <button type="button" disabled={busy} onClick={() => void send()} className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F4C81] px-4 py-2 text-sm font-bold text-white disabled:opacity-50"><Send className="h-4 w-4" /> {busy ? 'กำลังส่ง...' : 'ส่งให้แอดมิน'}</button>
             {mine.length > 0 && <div className="mt-5 border-t border-slate-100 pt-3"><div className="text-xs font-bold text-slate-800">ปัญหาที่เคยแจ้ง</div>
-              <div className="mt-2 space-y-2">{mine.slice(0, 5).map((r) => <div key={r.id} className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+              <div className="mt-2 space-y-2">{mine.slice(0, 5).map((r) => <div key={r.id} className="break-words rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
                 <span className="font-semibold">{CATEGORIES.find((c) => c.id === r.category)?.label || r.category}</span>{' · '}{r.status === 'resolved' ? 'แก้แล้ว' : r.status === 'read' ? 'แอดมินอ่านแล้ว' : 'รอแอดมินดู'}
                 {r.admin_reply && <div className="mt-1 text-[#0F4C81]">แอดมินตอบ: {r.admin_reply}</div>}</div>)}</div></div>}
           </div>

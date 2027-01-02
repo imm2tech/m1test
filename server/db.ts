@@ -681,6 +681,47 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_funlab_stage_user ON funlab_stage_sessions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_funlab_stage_expires ON funlab_stage_sessions(expires_at);
+
+    -- Server-issued activity sessions (Visual Labs math/science/english,
+    -- supplementary science labs, formula flashcards, mental-math sprint).
+    -- items_json holds missions/questions incl. answer keys server-side
+    -- only; answers_json locks the first answer per mission/question;
+    -- score_json is written once when completion is claimed atomically.
+    -- See server/activitySessionService.ts.
+    CREATE TABLE IF NOT EXISTS activity_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('visual_lab', 'science_supplement_lab', 'formula_cards', 'mental_math')),
+      context_key TEXT NOT NULL,
+      date_key TEXT NOT NULL,
+      items_json TEXT NOT NULL DEFAULT '[]',
+      answers_json TEXT NOT NULL DEFAULT '{}',
+      state_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'cancelled', 'expired')),
+      score_json TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_sessions_user
+      ON activity_sessions(user_id, kind, context_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_activity_sessions_expires
+      ON activity_sessions(expires_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_activity_sessions_one_active
+      ON activity_sessions(user_id, kind, context_key, date_key)
+      WHERE status = 'active';
+
+    -- Smart Mistake Fixer first-answer lock per Bangkok day.
+    CREATE TABLE IF NOT EXISTS learning_suite_mistake_fixer_answers (
+      user_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      bangkok_date TEXT NOT NULL,
+      selected_choice_text TEXT NOT NULL,
+      is_correct INTEGER NOT NULL,
+      progress_applied_at TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, question_id, bangkok_date)
+    );
   `);
 
   // Idempotent non-destructive migration for existing secure_exam_sessions tables

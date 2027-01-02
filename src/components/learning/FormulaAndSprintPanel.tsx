@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -16,18 +16,21 @@ import {
 import {
   FORMULA_CATEGORY_LABELS,
   FORMULA_FLASHCARDS,
-  generateMentalMathQuestion,
 } from '../../lib/learningSuiteTypes';
 import type {
   FormulaCardCategory,
   MentalMathLevel,
-  MentalMathQuestion,
   UserLearningSuiteProgress,
 } from '../../lib/learningSuiteTypes';
 import {
+  checkMentalMathAnswer,
   finishMentalMathSprint,
+  recordFormulaCardFlip,
   saveMasteredFlashcards,
+  startFormulaActivitySession,
+  startMentalMathActivitySession,
 } from '../../lib/learningSuiteClient';
+import type { MentalMathQuestionPublic } from '../../lib/learningSuiteClient';
 import {
   playCorrectChime,
   playVictoryFanfare,
@@ -65,13 +68,19 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
   const [flipped, setFlipped] = useState(false);
   const [savingCards, setSavingCards] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [formulaSessionId, setFormulaSessionId] = useState<string>('');
+  const [flippedCardIds, setFlippedCardIds] = useState<Set<string>>(() => new Set());
+  const pendingFlipRef = useRef<Promise<void> | null>(null);
 
   // Mental Math Sprint state
   const [level, setLevel] = useState<MentalMathLevel>(1);
   const [sprintPhase, setSprintPhase] = useState<'ready' | 'running' | 'done'>('ready');
   const [timeLeftSec, setTimeLeftSec] = useState(SPRINT_DURATION_SEC);
-  const [currentQ, setCurrentQ] = useState<MentalMathQuestion | null>(null);
-  const [seq, setSeq] = useState(0);
+  const [currentQ, setCurrentQ] = useState<MentalMathQuestionPublic | null>(null);
+  const [sprintSessionId, setSprintSessionId] = useState<string>('');
+  const [checkingAnswer, setCheckingAnswer] = useState(false);
+  const [startingSprint, setStartingSprint] = useState(false);
+  const finishingRef = useRef(false);
   const [correctCount, setCorrectCount] = useState(0);
   const [attemptedCount, setAttemptedCount] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -92,6 +101,23 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
     [progress.masteredFlashcardIds]
   );
 
+  // Formula session of the day: refresh restores flipped-card evidence.
+  useEffect(() => {
+    let cancelled = false;
+    startFormulaActivitySession()
+      .then((session) => {
+        if (cancelled) return;
+        setFormulaSessionId(session.sessionId);
+        setFlippedCardIds(new Set(session.flippedCardIds));
+      })
+      .catch(() => {
+        // Saving will retry starting the session and surface the error.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const creditLocalWallet = (coins: number) => {
     if (coins <= 0) return;
     try {
@@ -106,7 +132,40 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
     }
   };
 
+  const handleFlipCard = () => {
+    const opening = !flipped;
+    setFlipped(opening);
+    if (!opening || !currentCard) return;
+    // Record the flip server-side; mastering requires this evidence.
+    const cardId = currentCard.id;
+    pendingFlipRef.current = (async () => {
+      let sessionId = formulaSessionId;
+      if (!sessionId) {
+        const session = await startFormulaActivitySession();
+        sessionId = session.sessionId;
+        setFormulaSessionId(sessionId);
+        setFlippedCardIds(new Set(session.flippedCardIds));
+      }
+      const res = await recordFormulaCardFlip({ sessionId, cardId });
+      setFlippedCardIds(new Set(res.flippedCardIds));
+    })().catch((err) => {
+      setNotice(
+        err instanceof Error
+          ? err.message
+          : 'บันทึกการเปิดการ์ดไม่สำเร็จ กรุณาพลิกการ์ดอีกครั้งก่อนบันทึกว่าจำแม่น'
+      );
+    });
+  };
+
   const handleToggleCardMastered = async (cardId: string, markMastered: boolean) => {
+    if (pendingFlipRef.current) {
+      await pendingFlipRef.current;
+      pendingFlipRef.current = null;
+    }
+    if (markMastered && !masteredSet.has(cardId) && !flippedCardIds.has(cardId)) {
+      setNotice('เปิดพลิกการ์ดดูสูตรก่อน แล้วจึงกดจำสูตรนี้แม่นแล้ว');
+      return;
+    }
     const nextSet = new Set(progress.masteredFlashcardIds);
     if (markMastered) nextSet.add(cardId);
     else nextSet.delete(cardId);
@@ -114,7 +173,15 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
     setSavingCards(true);
     setNotice(null);
     try {
-      const res = await saveMasteredFlashcards(Array.from(nextSet));
+      let sessionId = formulaSessionId;
+      if (!sessionId) {
+        const session = await startFormulaActivitySession();
+        sessionId = session.sessionId;
+        setFormulaSessionId(sessionId);
+        setFlippedCardIds(new Set(session.flippedCardIds));
+      }
+      const res = await saveMasteredFlashcards(Array.from(nextSet), sessionId);
+      setFlippedCardIds(new Set(res.flippedCardIds));
       onProgressChange(res.progress);
       if (res.coinsAwarded > 0) {
         creditLocalWallet(res.coinsAwarded);
@@ -135,7 +202,75 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
     }
   };
 
-  // Sprint countdown timer
+  const finishSprint = useCallback(
+    async (sessionId: string) => {
+      if (!sessionId || finishingRef.current) return;
+      finishingRef.current = true;
+      try {
+        const res = await finishMentalMathSprint({ sessionId });
+        onProgressChange(res.progress);
+        setCorrectCount(res.correctCount);
+        setAttemptedCount(res.attemptedCount);
+        setMaxStreak(res.maxStreak);
+        setSprintReward(res.coinsAwarded);
+        if (res.coinsAwarded > 0) creditLocalWallet(res.coinsAwarded);
+        try {
+          window.localStorage.removeItem(`mental-math-session:${userId}`);
+        } catch {
+          // ignore
+        }
+      } catch {
+        // Score stays locked server-side; a later finish retries the claim.
+      } finally {
+        finishingRef.current = false;
+        setSprintPhase('done');
+        playVictoryFanfare();
+      }
+    },
+    // creditLocalWallet is stable enough for this panel's lifetime
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onProgressChange, userId]
+  );
+
+  // Refresh mid-sprint: resume the same server session and locked answers.
+  useEffect(() => {
+    let cancelled = false;
+    let stored: { sessionId?: string; level?: number } | null = null;
+    try {
+      const raw = window.localStorage.getItem(`mental-math-session:${userId}`);
+      stored = raw ? (JSON.parse(raw) as { sessionId?: string; level?: number }) : null;
+    } catch {
+      stored = null;
+    }
+    if (!stored?.sessionId || !stored.level) return;
+    const storedLevel = Math.max(1, Math.min(4, stored.level)) as MentalMathLevel;
+    startMentalMathActivitySession(storedLevel)
+      .then(async (session) => {
+        if (cancelled || session.sessionId !== stored?.sessionId) return;
+        setLevel(storedLevel);
+        setSprintSessionId(session.sessionId);
+        setCorrectCount(session.correctCount);
+        setAttemptedCount(session.attemptedCount);
+        setStreak(session.streak);
+        setMaxStreak(session.maxStreak);
+        setTimeLeftSec(session.timeLeftSec);
+        if (session.expired || !session.currentQuestion) {
+          await finishSprint(session.sessionId);
+          return;
+        }
+        setCurrentQ(session.currentQuestion);
+        setSprintPhase('running');
+        setSubTab('sprint');
+      })
+      .catch(() => {
+        // No resumable sprint; the ready screen stays as-is.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, finishSprint]);
+
+  // Sprint countdown timer (server endsAt is authoritative for scoring)
   useEffect(() => {
     if (sprintPhase !== 'running') return;
     const timer = window.setInterval(() => {
@@ -152,70 +287,92 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
 
   // Finish sprint automatically when timer hits 0
   useEffect(() => {
-    if (sprintPhase === 'running' && timeLeftSec === 0) {
-      setSprintPhase('done');
-      playVictoryFanfare();
-      void (async () => {
-        try {
-          const res = await finishMentalMathSprint({
-            correctCount,
-            attemptedCount,
-            maxStreak,
-            level,
-          });
-          onProgressChange(res.progress);
-          setSprintReward(res.coinsAwarded);
-          if (res.coinsAwarded > 0) creditLocalWallet(res.coinsAwarded);
-        } catch {
-          // ignore non-fatal network issue
-        }
-      })();
+    if (sprintPhase === 'running' && timeLeftSec === 0 && sprintSessionId) {
+      void finishSprint(sprintSessionId);
     }
-  }, [sprintPhase, timeLeftSec, correctCount, attemptedCount, maxStreak, level, onProgressChange]);
+  }, [sprintPhase, timeLeftSec, sprintSessionId, finishSprint]);
 
-  const startSprint = () => {
-    setCorrectCount(0);
-    setAttemptedCount(0);
-    setStreak(0);
-    setMaxStreak(0);
-    setLastTrick(null);
-    setSprintReward(0);
-    setTimeLeftSec(SPRINT_DURATION_SEC);
-    setSeq(1);
-    setCurrentQ(generateMentalMathQuestion(level, 1));
-    setSprintPhase('running');
+  const startSprint = async () => {
+    if (startingSprint) return;
+    setStartingSprint(true);
+    setNotice(null);
+    try {
+      const session = await startMentalMathActivitySession(level, {
+        forceNew: sprintPhase === 'done',
+      });
+      setSprintSessionId(session.sessionId);
+      setCorrectCount(session.correctCount);
+      setAttemptedCount(session.attemptedCount);
+      setStreak(session.streak);
+      setMaxStreak(session.maxStreak);
+      setLastTrick(null);
+      setSprintReward(0);
+      setTimeLeftSec(session.timeLeftSec);
+      try {
+        window.localStorage.setItem(
+          `mental-math-session:${userId}`,
+          JSON.stringify({ sessionId: session.sessionId, level })
+        );
+      } catch {
+        // ignore
+      }
+      if (session.expired || !session.currentQuestion) {
+        await finishSprint(session.sessionId);
+        return;
+      }
+      setCurrentQ(session.currentQuestion);
+      setSprintPhase('running');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'เริ่มรอบคิดเลขเร็วไม่สำเร็จ กรุณาลองใหม่');
+    } finally {
+      setStartingSprint(false);
+    }
   };
 
-  const handleAnswerSprint = (choiceIdx: number) => {
-    if (!currentQ || sprintPhase !== 'running') return;
-    const isCorrect = choiceIdx === currentQ.correctIndex;
-    const nextAttempt = attemptedCount + 1;
-    setAttemptedCount(nextAttempt);
-
-    if (isCorrect) {
-      const nextStreak = streak + 1;
-      setCorrectCount((c) => c + 1);
-      setStreak(nextStreak);
-      setMaxStreak((m) => Math.max(m, nextStreak));
-      playCorrectChime(Math.min(6, nextStreak));
-      setLastTrick({ ok: true, text: `ถูกต้อง! ${currentQ.prompt} = ${currentQ.answerText}` });
-    } else {
-      setStreak(0);
-      playWrongBuzz();
-      setLastTrick({
-        ok: false,
-        text: `คำตอบที่ถูกคือ ${currentQ.answerText} — เคล็ดลับ: ${currentQ.trickTh}`,
+  const handleAnswerSprint = async (choiceIdx: number) => {
+    if (!currentQ || sprintPhase !== 'running' || checkingAnswer || !sprintSessionId) return;
+    setCheckingAnswer(true);
+    try {
+      const result = await checkMentalMathAnswer({
+        sessionId: sprintSessionId,
+        questionId: currentQ.id,
+        selectedIndex: choiceIdx,
       });
+      setCorrectCount(result.correctCount);
+      setAttemptedCount(result.attemptedCount);
+      setStreak(result.streak);
+      setMaxStreak(result.maxStreak);
+      setTimeLeftSec(result.timeLeftSec);
+      if (result.isCorrect) {
+        playCorrectChime(Math.min(6, result.streak));
+        setLastTrick({ ok: true, text: `ถูกต้อง! ${result.prompt} = ${result.answerText}` });
+      } else {
+        playWrongBuzz();
+        setLastTrick({
+          ok: false,
+          text: `คำตอบที่ถูกคือ ${result.answerText} — เคล็ดลับ: ${result.trickTh}`,
+        });
+      }
+      if (result.nextQuestion && result.timeLeftSec > 0) {
+        setCurrentQ(result.nextQuestion);
+      } else {
+        await finishSprint(sprintSessionId);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.includes('หมดเวลา')) {
+        await finishSprint(sprintSessionId);
+      } else {
+        setNotice(message || 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่');
+      }
+    } finally {
+      setCheckingAnswer(false);
     }
-
-    const nextSeq = seq + 1;
-    setSeq(nextSeq);
-    setCurrentQ(generateMentalMathQuestion(level, nextSeq));
   };
 
   const finishEarly = () => {
-    if (sprintPhase !== 'running') return;
-    setTimeLeftSec(0);
+    if (sprintPhase !== 'running' || !sprintSessionId) return;
+    void finishSprint(sprintSessionId);
   };
 
   return (
@@ -319,7 +476,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
 
             <button
               type="button"
-              onClick={() => setFlipped((f) => !f)}
+              onClick={handleFlipCard}
               className="mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 p-6 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/40"
             >
               <div className="text-center">
@@ -446,7 +603,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={startSprint}
+                  onClick={() => void startSprint()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F4C81] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0B3A63]"
                 >
                   <Play className="h-4 w-4" />
@@ -516,7 +673,8 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
                   <button
                     key={`${currentQ.id}_${idx}`}
                     type="button"
-                    onClick={() => handleAnswerSprint(idx)}
+                    disabled={checkingAnswer}
+                    onClick={() => void handleAnswerSprint(idx)}
                     className="min-h-[54px] rounded-xl border border-slate-200 bg-white px-4 py-3 font-mono text-lg font-bold text-slate-900 hover:border-[#0F4C81] hover:bg-sky-50"
                   >
                     <MathText text={choice} />
@@ -563,7 +721,7 @@ export const FormulaAndSprintPanel: React.FC<FormulaAndSprintPanelProps> = ({
               <div className="flex items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={startSprint}
+                  onClick={() => void startSprint()}
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63]"
                 >
                   <RotateCcw className="h-4 w-4" />

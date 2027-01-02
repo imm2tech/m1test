@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -36,9 +36,12 @@ import type {
   UserScienceFoundationProgress,
 } from '../lib/scienceFunLabTypes';
 import {
+  checkScienceVisualLabMission,
+  startScienceVisualLabSession,
   submitScienceQuestStageAnswers,
   submitScienceVisualLabCompletion,
 } from '../lib/scienceFunLabClient';
+import type { ScienceVisualLabSessionResponse } from '../lib/scienceFunLabClient';
 import {
   playCorrectChime as playCorrectAnswer,
   playVictoryFanfare,
@@ -105,6 +108,11 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
   const [sectionTab, setSectionTab] = useState<SectionTab>('visual_labs');
   const [activeLabId, setActiveLabId] = useState<ScienceVisualLabId>('circuit_lab');
   const [savingLab, setSavingLab] = useState(false);
+  const [labSession, setLabSession] = useState<ScienceVisualLabSessionResponse | null>(null);
+  const [labSessionLoading, setLabSessionLoading] = useState(false);
+  const [labSessionError, setLabSessionError] = useState<string | null>(null);
+  const [labSessionRetryNonce, setLabSessionRetryNonce] = useState(0);
+  const consumedLabResetNonceRef = useRef(0);
 
   // Active 5-Stage Science Quest runner state
   const countStorageKey = (kind: string) => `funlab-count:science:${userId}:${kind}`;
@@ -254,26 +262,82 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
     }
   };
 
-  const handleCompleteVisualLab = async (labId: ScienceVisualLabId, challengesCleared: number) => {
+  // ชุดภารกิจห้องทดลองจากเซิร์ฟเวอร์: รีเฟรชแล้วคืน session/คำตอบแรกเดิม
+  // labResetNonce > 0 คือเริ่มชุดใหม่จริง (ยกเลิกเพราะกันทุจริต/ไม่ผ่านเกณฑ์)
+  useEffect(() => {
+    let cancelled = false;
+    setLabSessionLoading(true);
+    setLabSessionError(null);
+    const forceNew =
+      labResetNonce > 0 && consumedLabResetNonceRef.current !== labResetNonce;
+    if (forceNew) consumedLabResetNonceRef.current = labResetNonce;
+    startScienceVisualLabSession(activeLabId, labQuestionCount, { forceNew })
+      .then((session) => {
+        if (!cancelled) setLabSession(session);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLabSession(null);
+          setLabSessionError(
+            err instanceof Error ? err.message : 'โหลดชุดภารกิจจากเซิร์ฟเวอร์ไม่สำเร็จ'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLabSessionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLabId, labQuestionCount, labResetNonce, labSessionRetryNonce]);
+
+  const handleCheckLabMission = async (missionId: number, answer: unknown) => {
+    if (!labSession || labSession.labId !== activeLabId) {
+      throw new Error('ยังไม่มีชุดภารกิจจากเซิร์ฟเวอร์ กรุณารอโหลดหรือกดลองใหม่');
+    }
+    return checkScienceVisualLabMission({
+      labId: activeLabId,
+      sessionId: labSession.sessionId,
+      missionId,
+      answer,
+    });
+  };
+
+  const handleCompleteVisualLab = async (labId: ScienceVisualLabId, _challengesCleared: number) => {
     if (integrityGuard.isCancelled()) return;
     setSavingLab(true);
     setBannerMsg(null);
     try {
-      const res = await submitScienceVisualLabCompletion(labId, challengesCleared, labQuestionCount, integrityGuard.getSubmitPayload());
+      if (!labSession || labSession.labId !== labId) {
+        throw new Error('ยังไม่มีชุดภารกิจจากเซิร์ฟเวอร์ กรุณารีเฟรชหน้าเว็บแล้วเริ่มใหม่');
+      }
+      const res = await submitScienceVisualLabCompletion(
+        labId,
+        labSession.sessionId,
+        integrityGuard.getSubmitPayload()
+      );
       onProgressChange(res.progress);
       const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId);
       if (res.coinsAwarded > 0) {
         creditLocalArenaCoins(res.coinsAwarded);
       }
-      setBannerMsg({
-        kind: 'success',
-        text:
+      if (!res.passed) {
+        setBannerMsg({
+          kind: 'error',
+          text: `ผ่านครบทุกภารกิจแล้ว แต่ตอบถูกครั้งแรก ${res.correctCount}/${res.totalQuestions} ยังไม่ถึงเกณฑ์ผ่าน ${res.passMinCorrect}/${res.totalQuestions} จึงยังไม่บันทึกผ่านและไม่ได้เหรียญ ลองชุดใหม่ได้เลย`,
+        });
+        setLabResetNonce((prev) => prev + 1);
+      } else {
+        setBannerMsg({
+          kind: 'success',
+          text:
           res.completionBonusAwarded > 0
             ? `ยินดีด้วย ${studentName}! ผ่านวิทย์สนุกปูพื้นฐานครบทั้ง 8 ด่านแล้ว (+${res.coinsAwarded} เหรียญ)`
             : res.coinsAwarded > 0
               ? `ยอดเยี่ยม! ผ่านห้องทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว รับ +${res.coinsAwarded} เหรียญ`
               : `บันทึกผลการทดลอง "${labMeta?.shortTitleTh}" เรียบร้อยแล้ว`,
-      });
+        });
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'บันทึกผลการทดลองไม่สำเร็จ กรุณาลองใหม่';
       if (message.includes('ถูกยกเลิก')) integrityGuard.cancelFromServer(message);
@@ -632,7 +696,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900">จำนวนข้อห้องทดลองภาพ</div>
-                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดจึงบันทึกผ่านห้อง (ห้องที่ผ่านแล้วไม่ต้องผ่านซ้ำ โจทย์สุ่มชุดใหม่ทุกวัน)</p> เหรียญได้ครั้งเดียวต่อห้อง เลือก 50 ข้อได้เหรียญเท่าเลือก 10 ข้อ
+                <p className="text-xs text-slate-600">เลือกชุดภารกิจภาพ {labQuestionCount} ข้อต่อห้อง ผ่านครบทุกข้อในชุดและตอบถูกครั้งแรกอย่างน้อย 60% จึงบันทึกผ่านห้อง (ห้องที่ผ่านแล้วไม่ต้องผ่านซ้ำ โจทย์ชุดใหม่จากเซิร์ฟเวอร์ทุกวัน รีเฟรชแล้วทำต่อชุดเดิมได้)</p> เหรียญได้ครั้งเดียวต่อห้อง เลือก 50 ข้อได้เหรียญเท่าเลือก 10 ข้อ
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
                 {FUN_LAB_QUESTION_COUNT_OPTIONS.map((cnt) => (
@@ -707,7 +771,7 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{lab.titleTh}</div>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">{lab.subtitleTh}</p>
-                  <p className="mt-1 text-xs font-bold text-[#0F4C81] tabular-nums">ชุดนี้ {labQuestionCount} ภารกิจ · ผ่านครบ {labQuestionCount}/{labQuestionCount} จึงบันทึกผ่าน</p>
+                  <p className="mt-1 text-xs font-bold text-[#0F4C81] tabular-nums">ชุดนี้ {labQuestionCount} ภารกิจ · ผ่านครบทุกภารกิจ + ตอบถูกครั้งแรกอย่างน้อย {Math.ceil(labQuestionCount * 0.6)}/{labQuestionCount} จึงบันทึกผ่าน</p>
                 </button>
               );
             })}
@@ -727,34 +791,60 @@ export const ScienceFunLabView: React.FC<ScienceFunLabViewProps> = ({
           )}
 
           {/* Active Visual Lab Sandbox */}
+          {labSessionLoading && (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm font-semibold text-slate-600">
+              กำลังโหลดชุดภารกิจจากเซิร์ฟเวอร์...
+            </div>
+          )}
+          {!labSessionLoading && labSessionError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-4 text-center">
+              <p className="text-sm font-semibold text-red-800">{labSessionError}</p>
+              <button
+                type="button"
+                onClick={() => setLabSessionRetryNonce((prev) => prev + 1)}
+                className="mt-3 min-h-[40px] rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63]"
+              >
+                ลองโหลดชุดภารกิจอีกครั้ง
+              </button>
+            </div>
+          )}
           <div className={integrityGuard.cancelled ? 'pointer-events-none select-none opacity-60' : 'select-none'}>
-          {activeLabId === 'circuit_lab' && (
-            <CircuitScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
+          {activeLabId === 'circuit_lab' && labSession && labSession.labId === activeLabId && !labSessionLoading && (
+            <CircuitScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}-${labSession.sessionId}`}
               alreadyPassed={Boolean(progress.labs.circuit_lab?.passed)}
               todayPassed={progress.labs.circuit_lab?.lastDailyPassedDate === getBangkokDateKey()}
               dailySeed={visualLabDailySeed(userId, 'circuit_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
+              serverMissions={labSession.missions}
+              initialAnswers={labSession.answers}
+              onCheckMission={handleCheckLabMission}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
-          {activeLabId === 'density_lab' && (
-            <DensityScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
+          {activeLabId === 'density_lab' && labSession && labSession.labId === activeLabId && !labSessionLoading && (
+            <DensityScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}-${labSession.sessionId}`}
               alreadyPassed={Boolean(progress.labs.density_lab?.passed)}
               todayPassed={progress.labs.density_lab?.lastDailyPassedDate === getBangkokDateKey()}
               dailySeed={visualLabDailySeed(userId, 'density_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
+              serverMissions={labSession.missions}
+              initialAnswers={labSession.answers}
+              onCheckMission={handleCheckLabMission}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}
-          {activeLabId === 'astronomy_lab' && (
-            <AstronomyScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}`}
+          {activeLabId === 'astronomy_lab' && labSession && labSession.labId === activeLabId && !labSessionLoading && (
+            <AstronomyScienceLab key={`lab-${activeLabId}-${labQuestionCount}-${labResetNonce}-${labSession.sessionId}`}
               alreadyPassed={Boolean(progress.labs.astronomy_lab?.passed)}
               todayPassed={progress.labs.astronomy_lab?.lastDailyPassedDate === getBangkokDateKey()}
               dailySeed={visualLabDailySeed(userId, 'astronomy_lab')}
               saving={savingLab}
               missionCount={labQuestionCount}
+              serverMissions={labSession.missions}
+              initialAnswers={labSession.answers}
+              onCheckMission={handleCheckLabMission}
               onCompleteLab={handleCompleteVisualLab}
             />
           )}

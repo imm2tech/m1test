@@ -154,24 +154,147 @@ export async function fetchMyLearningSuite(): Promise<MyLearningSuiteResponse> {
   return suiteFetch<MyLearningSuiteResponse>('/api/learning-suite/me', { method: 'GET' });
 }
 
+export interface FormulaActivitySessionResponse {
+  ok: boolean;
+  sessionId: string;
+  expiresAt: string;
+  resumed: boolean;
+  flippedCardIds: string[];
+}
+
+export interface MentalMathQuestionPublic {
+  id: string;
+  level: number;
+  prompt: string;
+  choices: string[];
+}
+
+export interface MentalMathActivitySessionResponse {
+  ok: boolean;
+  sessionId: string;
+  level: number;
+  resumed: boolean;
+  expired: boolean;
+  endsAt: string;
+  timeLeftSec: number;
+  currentQuestion: MentalMathQuestionPublic | null;
+  correctCount: number;
+  attemptedCount: number;
+  streak: number;
+  maxStreak: number;
+}
+
+export interface MentalMathCheckResponse {
+  ok: boolean;
+  questionId: string;
+  isCorrect: boolean;
+  answerText: string;
+  trickTh: string;
+  prompt: string;
+  nextQuestion: MentalMathQuestionPublic | null;
+  correctCount: number;
+  attemptedCount: number;
+  streak: number;
+  maxStreak: number;
+  timeLeftSec: number;
+  duplicate?: boolean;
+}
+
+export async function startFormulaActivitySession(): Promise<FormulaActivitySessionResponse> {
+  return suiteFetch('/api/learning-suite/activity/start', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'formula_cards' }),
+  });
+}
+
+export async function recordFormulaCardFlip(payload: {
+  sessionId: string;
+  cardId: string;
+}): Promise<{ ok: boolean; flippedCardIds: string[] }> {
+  return suiteFetch('/api/learning-suite/activity/flip', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function saveMasteredFlashcards(
-  masteredCardIds: string[]
-): Promise<{ ok: boolean; progress: UserLearningSuiteProgress; coinsAwarded: number }> {
+  masteredCardIds: string[],
+  sessionId: string
+): Promise<{
+  ok: boolean;
+  progress: UserLearningSuiteProgress;
+  coinsAwarded: number;
+  flippedCardIds: string[];
+}> {
   return suiteFetch('/api/learning-suite/flashcards/save', {
     method: 'POST',
-    body: JSON.stringify({ masteredCardIds }),
+    body: JSON.stringify({ masteredCardIds, sessionId }),
+  });
+}
+
+/** Start or resume (refresh-safe) a server-issued mental-math sprint. */
+export async function startMentalMathActivitySession(
+  level: number,
+  options?: { forceNew?: boolean }
+): Promise<MentalMathActivitySessionResponse> {
+  return suiteFetch('/api/learning-suite/activity/start', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'mental_math', level, forceNew: options?.forceNew === true }),
+  });
+}
+
+export async function checkMentalMathAnswer(payload: {
+  sessionId: string;
+  questionId: string;
+  selectedIndex: number;
+}): Promise<MentalMathCheckResponse> {
+  return suiteFetch('/api/learning-suite/activity/check', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'mental_math', ...payload }),
   });
 }
 
 export async function finishMentalMathSprint(payload: {
+  sessionId: string;
+}): Promise<{
+  ok: boolean;
+  progress: UserLearningSuiteProgress;
+  coinsAwarded: number;
+  alreadyCompleted?: boolean;
   correctCount: number;
   attemptedCount: number;
   maxStreak: number;
   level: number;
-}): Promise<{ ok: boolean; progress: UserLearningSuiteProgress; coinsAwarded: number }> {
+}> {
   return suiteFetch('/api/learning-suite/mental-math/finish', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export interface MistakeFixerCheckResult {
+  ok: boolean;
+  questionId: string;
+  /** The locked first answer for today (Asia/Bangkok), not a later retry. */
+  selectedChoiceText: string;
+  isCorrect: boolean;
+  /** Revealed only after the first answer is locked. */
+  correctChoiceText: string;
+  explanationTh: string;
+  alreadyAnswered: boolean;
+}
+
+/**
+ * Server judges the answer from the real bank and locks today's first
+ * answer. Retrying check/record the same day returns the locked result.
+ */
+export async function checkMistakeFixerAnswer(
+  questionId: string,
+  selectedChoiceText: string
+): Promise<MistakeFixerCheckResult> {
+  return suiteFetch('/api/learning-suite/mistake-fixer/check', {
+    method: 'POST',
+    body: JSON.stringify({ questionId, selectedChoiceText }),
   });
 }
 
@@ -182,6 +305,13 @@ export async function recordMistakeFixerResults(
   progress: UserLearningSuiteProgress;
   newlyGraduatedCount: number;
   coinsAwarded: number;
+  results?: Array<{
+    questionId: string;
+    selectedChoiceText: string;
+    isCorrect: boolean;
+    alreadyApplied: boolean;
+    graduated: boolean;
+  }>;
 }> {
   return suiteFetch('/api/learning-suite/mistake-fixer/record', {
     method: 'POST',
@@ -189,18 +319,70 @@ export async function recordMistakeFixerResults(
   });
 }
 
+export interface ScienceLabActivitySessionResponse {
+  ok: boolean;
+  sessionId: string;
+  labId: ScienceVisualLabId;
+  missionCount: number;
+  passMinCorrect: number;
+  expiresAt: string;
+  resumed: boolean;
+  missions: Array<Record<string, unknown> & { id: number }>;
+  answers: Record<
+    string,
+    { firstCorrect: boolean; attempts: number; cleared: boolean; state?: Record<string, unknown> }
+  >;
+}
+
+export async function startScienceLabActivitySession(
+  labId: ScienceVisualLabId,
+  options?: { forceNew?: boolean }
+): Promise<ScienceLabActivitySessionResponse> {
+  return suiteFetch('/api/learning-suite/activity/start', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'science_lab', labId, forceNew: options?.forceNew === true }),
+  });
+}
+
+export async function checkScienceLabMission(payload: {
+  labId: ScienceVisualLabId;
+  sessionId: string;
+  missionId: number;
+  answer: unknown;
+}): Promise<{
+  ok: boolean;
+  missionId: number;
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  cleared: boolean;
+  clearedCount: number;
+  correctCount: number;
+  totalQuestions: number;
+  detail?: Record<string, unknown>;
+}> {
+  return suiteFetch('/api/learning-suite/activity/check', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'science_lab', ...payload }),
+  });
+}
+
 export async function completeScienceVisualLab(
   labId: ScienceVisualLabId,
-  challengesCleared: number
+  sessionId: string
 ): Promise<{
   ok: boolean;
   progress: UserLearningSuiteProgress;
+  passed: boolean;
+  correctCount: number;
+  totalQuestions: number;
+  passMinCorrect: number;
+  alreadyCompleted?: boolean;
   coinsAwarded: number;
   allLabsBonusAwarded: number;
 }> {
   return suiteFetch('/api/learning-suite/science-lab/complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared }),
+    body: JSON.stringify({ labId, sessionId }),
   });
 }
 

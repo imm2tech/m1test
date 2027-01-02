@@ -701,20 +701,36 @@ export function generateMentalMathQuestion(level: MentalMathLevel, seq = 0): Men
  * 4. SMART MISTAKE FIXER FALLBACK TRAP BANK (Used when wrongBook < 5 items)
  * ============================================================================ */
 
+/**
+ * Public shape delivered to the browser BEFORE the student answers.
+ * It must never carry the answer key: no correctIndex and no explanation.
+ * The server judges the first answer (mistake-fixer/check) and only then
+ * reveals correctChoiceText + explanationTh.
+ */
 export interface MistakeFixerItem {
   questionId: string;
   subject: 'math' | 'science' | 'english' | 'thai' | 'social';
   topic: string;
   questionText: string;
   choices: [string, string, string, string];
-  correctIndex: number;
   hints: [string, string];
-  explanationTh: string;
   source: 'wrong_book' | 'high_yield_trap';
   wrongCount: number;
+  /** True when today's (Asia/Bangkok) first answer is already locked. */
+  answeredToday?: boolean;
 }
 
-export const MISTAKE_FIXER_FALLBACK_ITEMS: readonly MistakeFixerItem[] = [
+/**
+ * Fallback trap bank with its answer key. This is a public, fixed trap set
+ * (not protected-bank questions); the server still judges answers itself
+ * and the panel strips the key fields before putting an item in the queue.
+ */
+export interface MistakeFixerFallbackItem extends MistakeFixerItem {
+  correctIndex: number;
+  explanationTh: string;
+}
+
+export const MISTAKE_FIXER_FALLBACK_ITEMS: readonly MistakeFixerFallbackItem[] = [
   {
     questionId: 'trap_math_01',
     subject: 'math',

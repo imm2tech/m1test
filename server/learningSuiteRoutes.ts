@@ -39,9 +39,21 @@ import {
   SCIENCE_VISUAL_LABS,
   SCIENCE_VISUAL_LAB_IDS,
   createDefaultLearningSuiteProgress,
+  generateMentalMathQuestion,
   mergeExtraFunLabRecord,
   normalizeLearningSuiteProgress,
 } from '../src/lib/learningSuiteTypes.ts';
+import {
+  checkMentalMathAnswer,
+  checkVisualLabMission,
+  claimMentalMathFinish,
+  claimVisualLabCompletion,
+  getFormulaFlippedCardIds,
+  recordFormulaCardFlip,
+  startOrResumeFormulaSession,
+  startOrResumeMentalMathSession,
+  startOrResumeVisualLabSession,
+} from './activitySessionService.ts';
 import {
   detectTrapKeywords,
   getSprint30DaySpec,
@@ -1199,7 +1211,121 @@ export function createLearningSuiteRouter(
   });
 
   /* ==========================================================================
+   * STUDENT: activity sessions (formula cards / mental-math sprint /
+   * supplementary science labs) — server-issued, first answer locked.
+   * POST /api/learning-suite/activity/start  { kind, level?, labId? }
+   * POST /api/learning-suite/activity/flip   { sessionId, cardId }
+   * POST /api/learning-suite/activity/check  { kind, sessionId, ... }
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/activity/start',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { kind?: unknown; level?: unknown; labId?: unknown; forceNew?: unknown };
+      if (body.kind === 'formula_cards') {
+        return res.json(startOrResumeFormulaSession(db, { userId: user.id }));
+      }
+      if (body.kind === 'mental_math') {
+        return res.json(
+          startOrResumeMentalMathSession(db, {
+            userId: user.id,
+            level: body.level,
+            generateQuestion: (level, seq) =>
+              generateMentalMathQuestion(level as 1 | 2 | 3 | 4, seq),
+            forceNew: body.forceNew === true,
+          })
+        );
+      }
+      if (body.kind === 'science_lab') {
+        const labId = typeof body.labId === 'string' ? body.labId.trim() : '';
+        if (!SCIENCE_VISUAL_LAB_IDS.includes(labId as ScienceVisualLabId)) {
+          return res.status(400).json({ error: 'รหัสห้องทดลองวิทยาศาสตร์ไม่ถูกต้อง' });
+        }
+        const result = startOrResumeVisualLabSession(db, {
+          userId: user.id,
+          subject: 'science',
+          labId,
+          missionCount: 3,
+          kind: 'science_supplement_lab',
+          forceNew: body.forceNew === true,
+        });
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
+        return res.json(result);
+      }
+      return res.status(400).json({ error: 'ชนิดกิจกรรมไม่ถูกต้อง' });
+    }
+  );
+
+  router.post(
+    '/learning-suite/activity/flip',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { sessionId?: unknown; cardId?: unknown };
+      const result = recordFormulaCardFlip(db, {
+        userId: user.id,
+        sessionId: body.sessionId,
+        cardId: body.cardId,
+        validCardIds: new Set(FORMULA_FLASHCARDS.map((c) => c.id)),
+      });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+      return res.json(result);
+    }
+  );
+
+  router.post(
+    '/learning-suite/activity/check',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as {
+        kind?: unknown;
+        sessionId?: unknown;
+        questionId?: unknown;
+        selectedIndex?: unknown;
+        labId?: unknown;
+        missionId?: unknown;
+        answer?: unknown;
+      };
+      if (body.kind === 'mental_math') {
+        const result = checkMentalMathAnswer(db, {
+          userId: user.id,
+          sessionId: body.sessionId,
+          questionId: body.questionId,
+          selectedIndex: body.selectedIndex,
+        });
+        if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+        return res.json(result);
+      }
+      if (body.kind === 'science_lab') {
+        const labId = typeof body.labId === 'string' ? body.labId.trim() : '';
+        if (!SCIENCE_VISUAL_LAB_IDS.includes(labId as ScienceVisualLabId)) {
+          return res.status(400).json({ error: 'รหัสห้องทดลองวิทยาศาสตร์ไม่ถูกต้อง' });
+        }
+        const result = checkVisualLabMission(db, {
+          userId: user.id,
+          subject: 'science',
+          labId,
+          sessionId: body.sessionId,
+          missionId: body.missionId,
+          answer: body.answer,
+          kind: 'science_supplement_lab',
+        });
+        if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+        return res.json(result);
+      }
+      return res.status(400).json({ error: 'ชนิดกิจกรรมไม่ถูกต้อง' });
+    }
+  );
+
+  /* ==========================================================================
    * STUDENT: POST /api/learning-suite/flashcards/save
+   * Requires the day's formula activity session; a card can only be newly
+   * marked mastered after it was actually flipped in that session.
    * ========================================================================== */
   router.post(
     '/learning-suite/flashcards/save',
@@ -1207,7 +1333,7 @@ export function createLearningSuiteRouter(
     requireVerifiedUser,
     (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as { masteredCardIds?: unknown };
+      const body = (req.body ?? {}) as { masteredCardIds?: unknown; sessionId?: unknown };
       if (!Array.isArray(body.masteredCardIds)) {
         return res.status(400).json({ error: 'รูปแบบรายการการ์ดไม่ถูกต้อง' });
       }
@@ -1221,10 +1347,35 @@ export function createLearningSuiteRouter(
       const nowIso = new Date().toISOString();
       let coinsAwarded = 0;
       let nextProgress: UserLearningSuiteProgress;
+      let flippedCardIds: string[] = [];
 
       try {
         db.exec('BEGIN IMMEDIATE');
+        const flipped = getFormulaFlippedCardIds(db, {
+          userId: user.id,
+          sessionId: body.sessionId,
+        });
+        if (!flipped.ok) {
+          db.exec('ROLLBACK');
+          return res
+            .status(flipped.status)
+            .json({ error: flipped.error, code: flipped.code, coinsAwarded: 0 });
+        }
+        flippedCardIds = Array.from(flipped.flippedCardIds);
         const current = getUserSuiteProgress(db, user.id);
+        const alreadyMastered = new Set(current.masteredFlashcardIds);
+        const unflipped = cleanIds.filter(
+          (id) => !alreadyMastered.has(id) && !flipped.flippedCardIds.has(id)
+        );
+        if (unflipped.length > 0) {
+          db.exec('ROLLBACK');
+          return res.status(400).json({
+            error: 'ต้องเปิดพลิกการ์ดดูก่อนจึงจะบันทึกว่าจำแม่นได้',
+            code: 'CARD_NOT_FLIPPED',
+            unflippedCardIds: unflipped,
+            coinsAwarded: 0,
+          });
+        }
         const claimed = new Set(current.flashcardMilestonesClaimed);
 
         if (cleanIds.length >= 12 && !claimed.has(12)) {
@@ -1272,12 +1423,15 @@ export function createLearningSuiteRouter(
         });
       }
 
-      return res.json({ ok: true, progress: nextProgress, coinsAwarded });
+      return res.json({ ok: true, progress: nextProgress, coinsAwarded, flippedCardIds });
     }
   );
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/mental-math/finish
+   * Score/streak/level come from the locked answers in the server sprint
+   * session; correctCount/attemptedCount/maxStreak from the client are
+   * ignored. Claiming is atomic — concurrent finishes award coins once.
    * ========================================================================== */
   router.post(
     '/learning-suite/mental-math/finish',
@@ -1285,72 +1439,328 @@ export function createLearningSuiteRouter(
     requireVerifiedUser,
     (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as {
-        correctCount?: unknown;
-        attemptedCount?: unknown;
-        maxStreak?: unknown;
-        level?: unknown;
-      };
-
-      const correctCount = Math.max(0, Math.min(120, Math.round(Number(body.correctCount) || 0)));
-      const attemptedCount = Math.max(
-        correctCount,
-        Math.min(150, Math.round(Number(body.attemptedCount) || 0))
-      );
-      const maxStreak = Math.max(0, Math.min(correctCount, Math.round(Number(body.maxStreak) || 0)));
-      const level = Math.max(1, Math.min(4, Math.round(Number(body.level) || 1)));
-
+      const body = (req.body ?? {}) as { sessionId?: unknown };
+      if (!body.sessionId) {
+        return res.status(400).json({
+          error: 'ต้องเริ่มรอบคิดเลขเร็วจากชุดที่เซิร์ฟเวอร์ออกให้ก่อน',
+          code: 'ACTIVITY_SESSION_REQUIRED',
+          coinsAwarded: 0,
+        });
+      }
       const nowIso = new Date().toISOString();
       const todayKey = getBangkokDateKey(new Date());
-      let coinsAwarded = 0;
-      let nextProgress: UserLearningSuiteProgress;
-
       try {
-        db.exec('BEGIN IMMEDIATE');
-        const current = getUserSuiteProgress(db, user.id);
-        const runsToday =
-          current.mentalMathRewardedDate === todayKey ? current.mentalMathRewardedRunsToday : 0;
-
-        // Reward up to 3 sprint sessions per day, capped at 30 coins per run
-        if (correctCount >= 5 && runsToday < 3) {
-          const calcCoins = Math.min(30, Math.max(10, Math.round(correctCount * 1.5 + maxStreak * 0.5)));
-          const r = creditWalletAndLedger(db, {
-            userId: user.id,
-            displayName: user.displayName,
-            coins: calcCoins,
-            sourceLabel: `คิดเลขเร็ว 2 นาที (ระดับ ${level})`,
-            detail: `ตอบถูก ${correctCount}/${attemptedCount} ข้อ · ต่อเนื่องสูงสุด ${maxStreak} ข้อ`,
-            relatedRunId: `mm_${todayKey}_${runsToday + 1}_${crypto.randomBytes(3).toString('hex')}`,
-            nowIso,
-          });
-          coinsAwarded = r.awarded;
+        const claim = claimMentalMathFinish(
+          db,
+          { userId: user.id, sessionId: body.sessionId },
+          (score) => {
+            const current = getUserSuiteProgress(db, user.id);
+            const runsToday =
+              current.mentalMathRewardedDate === todayKey
+                ? current.mentalMathRewardedRunsToday
+                : 0;
+            let awarded = 0;
+            // Reward up to 3 sprint sessions per day, capped at 30 coins per run
+            if (score.correctCount >= 5 && runsToday < 3) {
+              const calcCoins = Math.min(
+                30,
+                Math.max(10, Math.round(score.correctCount * 1.5 + score.maxStreak * 0.5))
+              );
+              const r = creditWalletAndLedger(db, {
+                userId: user.id,
+                displayName: user.displayName,
+                coins: calcCoins,
+                sourceLabel: `คิดเลขเร็ว 2 นาที (ระดับ ${score.level})`,
+                detail: `ตอบถูก ${score.correctCount}/${score.attemptedCount} ข้อ · ต่อเนื่องสูงสุด ${score.maxStreak} ข้อ`,
+                relatedRunId: `mm_${String(body.sessionId)}`,
+                nowIso,
+              });
+              awarded = r.awarded;
+            }
+            saveUserSuiteProgress(db, {
+              ...current,
+              mentalMathBestScore: Math.max(current.mentalMathBestScore, score.correctCount),
+              mentalMathTotalRuns: current.mentalMathTotalRuns + 1,
+              mentalMathRewardedDate: todayKey,
+              mentalMathRewardedRunsToday: awarded > 0 ? runsToday + 1 : runsToday,
+            });
+            return awarded;
+          }
+        );
+        if (!claim.ok) {
+          return res
+            .status(claim.status)
+            .json({ error: claim.error, code: claim.code, coinsAwarded: 0 });
         }
-
-        nextProgress = saveUserSuiteProgress(db, {
-          ...current,
-          mentalMathBestScore: Math.max(current.mentalMathBestScore, correctCount),
-          mentalMathTotalRuns: current.mentalMathTotalRuns + 1,
-          mentalMathRewardedDate: todayKey,
-          mentalMathRewardedRunsToday: coinsAwarded > 0 ? runsToday + 1 : runsToday,
+        return res.json({
+          ok: true,
+          progress: getUserSuiteProgress(db, user.id),
+          coinsAwarded: claim.claimed ? claim.score.coinsAwarded : 0,
+          alreadyCompleted: !claim.claimed,
+          correctCount: claim.score.correctCount,
+          attemptedCount: claim.score.attemptedCount,
+          maxStreak: claim.score.maxStreak,
+          level: claim.score.level,
         });
-        db.exec('COMMIT');
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore
-        }
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกผลคิดเลขเร็วไม่สำเร็จ',
         });
       }
+    }
+  );
 
-      return res.json({ ok: true, progress: nextProgress, coinsAwarded });
+  /* ==========================================================================
+   * Smart Mistake Fixer (check / record / hydrate further below)
+   *
+   * Remaining holes after the first-answer audit fix, closed here:
+   * 1. hydrate used to send correctIndex + explanation before answering.
+   *    It now sends neither; check reveals them only after locking.
+   * 2. record accepted ANY bank question id, so a student could farm
+   *    graduation/coins on questions they never got wrong. Bank questions
+   *    now require server-side wrong-answer evidence for STUDENTs (403).
+   *    The fixed public fallback trap set stays available without
+   *    evidence (its answers are already in the client bundle), and
+   *    non-student preview keeps the same exemption hydrate already had.
+   * 3. There was no first-answer lock: wrong-then-correct the same day
+   *    (after seeing the reveal) still built a streak. Today's first
+   *    answer (Asia/Bangkok) is now locked in a table shared by check
+   *    and record; progress/coins are applied exactly once per day via
+   *    progress_applied_at, inside BEGIN IMMEDIATE, so same-day repeats
+   *    and concurrent duplicate submissions cannot re-apply.
+   * Graduation still needs correct answers on two different Bangkok
+   * days: the daily lock makes a second applied answer the same day
+   * impossible, and the legacy same-day streak guard is kept for
+   * progress rows written before the lock table existed.
+   * ========================================================================== */
+  interface MistakeFixerLockedAnswer {
+    questionId: string;
+    selectedChoiceText: string;
+    isCorrect: boolean;
+    progressAppliedAt: string | null;
+    alreadyAnswered: boolean;
+  }
+  interface MistakeFixerResolvedQuestion {
+    questionId: string;
+    choices: string[];
+    correctChoiceText: string;
+    explanationTh: string;
+    isFallback: boolean;
+  }
+  class MistakeFixerHttpError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
+
+  const ensureMistakeFixerAnswerTable = () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS learning_suite_mistake_fixer_answers (
+        user_id TEXT NOT NULL,
+        question_id TEXT NOT NULL,
+        bangkok_date TEXT NOT NULL,
+        selected_choice_text TEXT NOT NULL,
+        is_correct INTEGER NOT NULL,
+        progress_applied_at TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, question_id, bangkok_date)
+      );
+    `);
+  };
+
+  const mistakeFixerFallbackById = new Map(
+    MISTAKE_FIXER_FALLBACK_ITEMS.map((f) => [f.questionId, f])
+  );
+
+  /**
+   * Resolve a question from the real bank (or the public fallback set) and
+   * enforce the wrong-evidence gate. Throws MistakeFixerHttpError(403) for
+   * unknown/inactive/not-practice-allowed ids and for bank questions the
+   * student has no server-side wrong-answer evidence for, so the endpoint
+   * cannot be used as an answer oracle for unseen questions.
+   */
+  const resolveMistakeFixerQuestion = (
+    user: VerifiedExamPrincipal,
+    progress: UserLearningSuiteProgress,
+    questionId: string,
+    bankById: ReturnType<typeof getProtectedQuestionsByIds>
+  ): MistakeFixerResolvedQuestion => {
+    const fallbackQ = mistakeFixerFallbackById.get(questionId);
+    if (fallbackQ) {
+      return {
+        questionId,
+        choices: fallbackQ.choices.map((c) => String(c).trim()),
+        correctChoiceText: String(fallbackQ.choices[fallbackQ.correctIndex] ?? '').trim(),
+        explanationTh: fallbackQ.explanationTh,
+        isFallback: true,
+      };
+    }
+    const bankQ = bankById.get(questionId);
+    if (
+      !bankQ ||
+      !bankQ.active ||
+      !Array.isArray(bankQ.choices) ||
+      bankQ.choices.length < 4 ||
+      typeof bankQ.correctIndex !== 'number' ||
+      bankQ.correctIndex < 0 ||
+      bankQ.correctIndex > 3 ||
+      !isQuestionAllowedForUsage(db, bankQ, 'practice')
+    ) {
+      throw new MistakeFixerHttpError(403, 'ข้อนี้ไม่อยู่ในรายการติวซ่อมข้อผิดของคุณ');
+    }
+    if (user.role === 'STUDENT' && !getWrongEvidenceSet(user.id, progress).has(questionId)) {
+      throw new MistakeFixerHttpError(
+        403,
+        'ข้อนี้ไม่มีหลักฐานว่าเคยตอบผิด จึงติวซ่อมข้อนี้ไม่ได้'
+      );
+    }
+    return {
+      questionId,
+      choices: bankQ.choices.map((c) => String(c).trim()),
+      correctChoiceText: String(bankQ.choices[bankQ.correctIndex] ?? '').trim(),
+      explanationTh: bankQ.explanation || 'ทบทวนวิธีคิดจากคำตอบที่ถูกต้อง',
+      isFallback: false,
+    };
+  };
+
+  /**
+   * Get-or-create today's locked first answer. Caller must already hold
+   * BEGIN IMMEDIATE. A retry (check or record, any selected text) returns
+   * the original locked answer; only a brand-new lock validates that the
+   * submitted text is one of the real choices (400 otherwise, no lock).
+   */
+  const lockMistakeFixerFirstAnswer = (params: {
+    userId: string;
+    resolved: MistakeFixerResolvedQuestion;
+    selectedChoiceText: string;
+    bangkokDate: string;
+    nowIso: string;
+  }): MistakeFixerLockedAnswer => {
+    const existing = db
+      .prepare(
+        `SELECT selected_choice_text, is_correct, progress_applied_at
+         FROM learning_suite_mistake_fixer_answers
+         WHERE user_id = ? AND question_id = ? AND bangkok_date = ?`
+      )
+      .get(params.userId, params.resolved.questionId, params.bangkokDate) as
+      | { selected_choice_text: string; is_correct: number; progress_applied_at: string | null }
+      | undefined;
+    if (existing) {
+      return {
+        questionId: params.resolved.questionId,
+        selectedChoiceText: existing.selected_choice_text,
+        isCorrect: Boolean(existing.is_correct),
+        progressAppliedAt: existing.progress_applied_at,
+        alreadyAnswered: true,
+      };
+    }
+    const selected = params.selectedChoiceText.trim();
+    if (!selected || selected.length > 500 || !params.resolved.choices.includes(selected)) {
+      throw new MistakeFixerHttpError(400, 'คำตอบที่ส่งมาไม่ใช่ตัวเลือกของข้อนี้');
+    }
+    const isCorrect = selected === params.resolved.correctChoiceText;
+    db.prepare(
+      `INSERT INTO learning_suite_mistake_fixer_answers
+        (user_id, question_id, bangkok_date, selected_choice_text, is_correct, progress_applied_at, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)`
+    ).run(
+      params.userId,
+      params.resolved.questionId,
+      params.bangkokDate,
+      selected,
+      isCorrect ? 1 : 0,
+      params.nowIso
+    );
+    return {
+      questionId: params.resolved.questionId,
+      selectedChoiceText: selected,
+      isCorrect,
+      progressAppliedAt: null,
+      alreadyAnswered: false,
+    };
+  };
+
+  const mistakeFixerErrorResponse = (res: Response, err: unknown, fallback: string) => {
+    if (err instanceof MistakeFixerHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    const message = err instanceof Error ? err.message : fallback;
+    // A second process holding the write lock must not double-apply;
+    // ask the client to retry, by then the applied flag will be visible.
+    if (/database is locked|database table is locked|SQLITE_BUSY/i.test(message)) {
+      return res
+        .status(409)
+        .json({ error: 'กำลังบันทึกคำตอบอยู่ กรุณาลองอีกครั้ง', retryable: true });
+    }
+    return res.status(500).json({ error: message || fallback });
+  };
+
+  /* ==========================================================================
+   * STUDENT: POST /api/learning-suite/mistake-fixer/check
+   * Judges + locks today's first answer, then reveals the correct choice
+   * and explanation. Does not apply streak/coins (record does, once).
+   * ========================================================================== */
+  router.post(
+    '/learning-suite/mistake-fixer/check',
+    requireCsrfHeader,
+    requireVerifiedUser,
+    (req: SuiteReq, res: Response) => {
+      const user = req.verifiedPrincipal!;
+      const body = (req.body ?? {}) as { questionId?: unknown; selectedChoiceText?: unknown };
+      const questionId =
+        typeof body.questionId === 'string' ? body.questionId.trim().slice(0, 128) : '';
+      const selectedChoiceText =
+        typeof body.selectedChoiceText === 'string' ? body.selectedChoiceText : '';
+      if (!questionId || !VALID_ID_REGEX.test(questionId)) {
+        return res.status(400).json({ error: 'รหัสข้อสอบไม่ถูกต้อง' });
+      }
+      const now = new Date();
+      const nowIso = now.toISOString();
+      try {
+        ensureMistakeFixerAnswerTable();
+        db.exec('BEGIN IMMEDIATE');
+        const progress = getUserSuiteProgress(db, user.id);
+        const resolved = resolveMistakeFixerQuestion(
+          user,
+          progress,
+          questionId,
+          getProtectedQuestionsByIds(db, [questionId])
+        );
+        const locked = lockMistakeFixerFirstAnswer({
+          userId: user.id,
+          resolved,
+          selectedChoiceText,
+          bangkokDate: getBangkokDateKey(now),
+          nowIso,
+        });
+        db.exec('COMMIT');
+        return res.json({
+          ok: true,
+          questionId,
+          selectedChoiceText: locked.selectedChoiceText,
+          isCorrect: locked.isCorrect,
+          correctChoiceText: resolved.correctChoiceText,
+          explanationTh: resolved.explanationTh,
+          alreadyAnswered: locked.alreadyAnswered,
+        });
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore (no transaction active)
+        }
+        return mistakeFixerErrorResponse(res, err, 'ตรวจคำตอบติวซ่อมไม่สำเร็จ');
+      }
     }
   );
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/mistake-fixer/record
+   * Applies streak/graduation/coins from the LOCKED first answers only,
+   * exactly once per question per Bangkok day. A batch containing a
+   * question without wrong-evidence is rejected whole (403, atomic).
    * ========================================================================== */
   router.post(
     '/learning-suite/mistake-fixer/record',
@@ -1366,59 +1776,97 @@ export function createLearningSuiteRouter(
         return res.status(400).json({ error: 'รายการผลติวซ่อมไม่ถูกต้อง' });
       }
 
-      const nowIso = new Date().toISOString();
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const todayKey = getBangkokDateKey(now);
       let newlyGraduatedCount = 0;
       let coinsAwarded = 0;
       let nextProgress: UserLearningSuiteProgress;
+      const resultRows: Array<{
+        questionId: string;
+        selectedChoiceText: string;
+        isCorrect: boolean;
+        alreadyApplied: boolean;
+        graduated: boolean;
+      }> = [];
 
       try {
+        ensureMistakeFixerAnswerTable();
         db.exec('BEGIN IMMEDIATE');
         const current = getUserSuiteProgress(db, user.id);
         const mp = { ...current.mistakeProgress };
         const gradSet = new Set(current.graduatedMistakeIds);
 
-        // เซิร์ฟเวอร์ตรวจคำตอบเองจากข้อความตัวเลือกที่เด็กกดครั้งแรก
-        // ไม่เชื่อค่า correct จาก client และข้อเดียวกันในคำขอเดียวคิดครั้งเดียว
-        // (เดิมส่งข้อเดิมซ้ำ 2 รายการ = ถูกติดกัน 2 รอบ ปิดจุดอ่อน+รับเหรียญทันที)
+        // ข้อเดียวกันในคำขอเดียวคิดครั้งเดียว (รายการแรกชนะ)
         const seenInRequest = new Set<string>();
-        const bankForJudge = getProtectedQuestionsByIds(
-          db,
-          body.results
-            .map((r) => (typeof r.questionId === 'string' ? r.questionId.trim().slice(0, 120) : ''))
-            .filter(Boolean)
-        );
-        const fallbackById = new Map(MISTAKE_FIXER_FALLBACK_ITEMS.map((f) => [f.questionId, f]));
+        const deduped: Array<{ questionId: string; selectedChoiceText: string }> = [];
         for (const item of body.results) {
-          const qid = typeof item.questionId === 'string' ? item.questionId.trim().slice(0, 120) : '';
-          if (!qid || seenInRequest.has(qid)) continue;
+          const qid =
+            typeof item?.questionId === 'string' ? item.questionId.trim().slice(0, 128) : '';
+          if (!qid || !VALID_ID_REGEX.test(qid)) {
+            throw new MistakeFixerHttpError(400, 'รหัสข้อสอบในรายการผลติวซ่อมไม่ถูกต้อง');
+          }
+          if (seenInRequest.has(qid)) continue;
           seenInRequest.add(qid);
-          const selectedText =
-            typeof item.selectedChoiceText === 'string' ? item.selectedChoiceText.trim() : '';
-          if (!selectedText) continue;
-          const bankQ = bankForJudge.get(qid);
-          const fallbackQ = fallbackById.get(qid);
-          const correctText = bankQ
-            ? String(bankQ.choices[bankQ.correctIndex] ?? '').trim()
-            : fallbackQ
-              ? String(fallbackQ.choices[fallbackQ.correctIndex] ?? '').trim()
-              : '';
-          if (!correctText) continue;
-          const isCorrect = selectedText === correctText;
+          deduped.push({
+            questionId: qid,
+            selectedChoiceText:
+              typeof item.selectedChoiceText === 'string' ? item.selectedChoiceText : '',
+          });
+        }
+
+        const bankById = getProtectedQuestionsByIds(
+          db,
+          deduped.map((d) => d.questionId)
+        );
+        // Resolve + evidence-gate every item before locking/applying any,
+        // so a forbidden question rejects the whole batch atomically.
+        const resolvedById = new Map(
+          deduped.map((d) => [
+            d.questionId,
+            resolveMistakeFixerQuestion(user, current, d.questionId, bankById),
+          ])
+        );
+
+        for (const item of deduped) {
+          const qid = item.questionId;
+          const locked = lockMistakeFixerFirstAnswer({
+            userId: user.id,
+            resolved: resolvedById.get(qid)!,
+            selectedChoiceText: item.selectedChoiceText,
+            bangkokDate: todayKey,
+            nowIso,
+          });
           const prev = mp[qid] ?? {
             consecutiveCorrect: 0,
             totalAttempts: 0,
             graduated: gradSet.has(qid),
             lastPracticedAt: '',
           };
-          // ปิดจุดอ่อนต้องถูกติดกันคนละวัน (เว้นระยะจริง) รีเฟรชจำเฉลยมาตอบซ้ำวันเดียวกันไม่นับเพิ่ม
+          if (locked.progressAppliedAt) {
+            // ตอบซ้ำวันเดียวกัน / ส่งซ้ำ / ส่งพร้อมกัน: ไม่เพิ่มสตรีค
+            // ไม่ปิดจุดอ่อนเพิ่ม และไม่จ่ายเหรียญซ้ำ
+            resultRows.push({
+              questionId: qid,
+              selectedChoiceText: locked.selectedChoiceText,
+              isCorrect: locked.isCorrect,
+              alreadyApplied: true,
+              graduated: prev.graduated || gradSet.has(qid),
+            });
+            continue;
+          }
+          // ปิดจุดอ่อนต้องถูกติดกันคนละวันเวลาไทย: ล็อกประจำวันกันการ
+          // apply ซ้ำวันเดียวกันอยู่แล้ว ส่วน guard นี้กันแถวความก้าวหน้า
+          // เดิม (ก่อนมีตารางล็อก) ที่ถูกวันนี้ไปแล้วไม่ให้สตรีคเพิ่มอีก
           const lastDateKey = prev.lastPracticedAt
             ? getBangkokDateKey(new Date(prev.lastPracticedAt))
             : '';
-          const sameDayRepeat = isCorrect && prev.consecutiveCorrect > 0 && lastDateKey === getBangkokDateKey();
-          const nextConsec = isCorrect
-            ? sameDayRepeat
-              ? prev.consecutiveCorrect
-              : prev.consecutiveCorrect + 1
+          const legacySameDayCorrect =
+            locked.isCorrect && prev.consecutiveCorrect > 0 && lastDateKey === todayKey;
+          const nextConsec = locked.isCorrect
+            ? legacySameDayCorrect
+              ? Math.min(2, prev.consecutiveCorrect)
+              : Math.min(2, prev.consecutiveCorrect + 1)
             : 0;
           const wasGrad = prev.graduated || gradSet.has(qid);
           const nowGrad = wasGrad || nextConsec >= 2;
@@ -1432,6 +1880,18 @@ export function createLearningSuiteRouter(
             graduated: nowGrad,
             lastPracticedAt: nowIso,
           };
+          db.prepare(
+            `UPDATE learning_suite_mistake_fixer_answers
+             SET progress_applied_at = ?
+             WHERE user_id = ? AND question_id = ? AND bangkok_date = ?`
+          ).run(nowIso, user.id, qid, todayKey);
+          resultRows.push({
+            questionId: qid,
+            selectedChoiceText: locked.selectedChoiceText,
+            isCorrect: locked.isCorrect,
+            alreadyApplied: false,
+            graduated: nowGrad,
+          });
         }
 
         if (newlyGraduatedCount > 0) {
@@ -1441,7 +1901,7 @@ export function createLearningSuiteRouter(
             displayName: user.displayName,
             coins: grant,
             sourceLabel: 'ติวซ่อมข้อผิดปิดจุดอ่อนสำเร็จ',
-            detail: `แก้ข้อผิดถูกติดกัน 2 รอบและปิดจุดอ่อนได้เพิ่ม ${newlyGraduatedCount} ข้อ`,
+            detail: `แก้ข้อผิดถูกติดกัน 2 รอบคนละวันและปิดจุดอ่อนได้เพิ่ม ${newlyGraduatedCount} ข้อ`,
             relatedRunId: `mf_${crypto.randomBytes(6).toString('hex')}`,
             nowIso,
           });
@@ -1458,11 +1918,9 @@ export function createLearningSuiteRouter(
         try {
           db.exec('ROLLBACK');
         } catch {
-          // ignore
+          // ignore (no transaction active)
         }
-        return res.status(500).json({
-          error: err instanceof Error ? err.message : 'บันทึกผลติวซ่อมข้อผิดไม่สำเร็จ',
-        });
+        return mistakeFixerErrorResponse(res, err, 'บันทึกผลติวซ่อมข้อผิดไม่สำเร็จ');
       }
 
       return res.json({
@@ -1470,12 +1928,16 @@ export function createLearningSuiteRouter(
         progress: nextProgress,
         newlyGraduatedCount,
         coinsAwarded,
+        results: resultRows,
       });
     }
   );
 
   /* ==========================================================================
    * STUDENT: POST /api/learning-suite/science-lab/complete
+   * Supplementary science labs: server-issued 3-mission session, first
+   * answer locked per mission; challengesCleared from the client is
+   * ignored and a missing sessionId is a 400.
    * ========================================================================== */
   router.post(
     '/learning-suite/science-lab/complete',
@@ -1483,15 +1945,19 @@ export function createLearningSuiteRouter(
     requireVerifiedUser,
     (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as { labId?: unknown; challengesCleared?: unknown };
-      const labId = typeof body.labId === 'string' ? (body.labId.trim() as ScienceVisualLabId) : null;
-      const challengesCleared = Math.round(Number(body.challengesCleared) || 0);
+      const body = (req.body ?? {}) as { labId?: unknown; sessionId?: unknown };
+      const labId =
+        typeof body.labId === 'string' ? (body.labId.trim() as ScienceVisualLabId) : null;
 
       if (!labId || !SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
         return res.status(400).json({ error: 'รหัสห้องทดลองวิทยาศาสตร์ไม่ถูกต้อง' });
       }
-      if (challengesCleared < 3) {
-        return res.status(400).json({ error: 'ต้องทำภารกิจครบทั้ง 3 ข้อในห้องทดลองก่อน' });
+      if (!body.sessionId) {
+        return res.status(400).json({
+          error: 'ต้องเริ่มห้องทดลองจากชุดที่เซิร์ฟเวอร์ออกให้ก่อน',
+          code: 'ACTIVITY_SESSION_REQUIRED',
+          coinsAwarded: 0,
+        });
       }
 
       const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
@@ -1501,72 +1967,98 @@ export function createLearningSuiteRouter(
       let nextProgress: UserLearningSuiteProgress;
 
       try {
-        db.exec('BEGIN IMMEDIATE');
-        const current = getUserSuiteProgress(db, user.id);
-        const alreadyPassed = current.scienceLabs[labId].passed;
-
-        if (!alreadyPassed) {
-          const r = creditWalletAndLedger(db, {
+        const claim = claimVisualLabCompletion(
+          db,
+          {
             userId: user.id,
-            displayName: user.displayName,
-            coins: SCIENCE_LAB_REWARD_COINS,
-            sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
-            detail: `ทำภารกิจครบ 3/3 ใน ${labMeta.titleTh}`,
-            relatedRunId: `scilab_${labId}`,
-            nowIso,
-          });
-          coinsAwarded += r.awarded;
-        }
-
-        const nextScienceLabs = {
-          ...current.scienceLabs,
-          [labId]: {
-            passed: true,
-            challengesCleared: Math.max(current.scienceLabs[labId].challengesCleared, challengesCleared),
-            passedAt: current.scienceLabs[labId].passedAt || nowIso,
+            subject: 'science',
+            labId,
+            sessionId: body.sessionId,
+            kind: 'science_supplement_lab',
           },
-        };
-
-        const allCleared = SCIENCE_VISUAL_LAB_IDS.every((id) => nextScienceLabs[id].passed);
-        let bonusClaimed = current.scienceAllCompletedBonusClaimed;
-        if (allCleared && !bonusClaimed) {
-          const rBonus = creditWalletAndLedger(db, {
-            userId: user.id,
-            displayName: user.displayName,
-            coins: SCIENCE_ALL_LABS_BONUS_COINS,
-            sourceLabel: 'โบนัสผ่านวิทยาศาสตร์สนุกครบ 3 ห้องทดลอง',
-            detail: 'ผ่านครบวงจรไฟฟ้า ความหนาแน่น และข้างขึ้น-ข้างแรมแล้ว!',
-            relatedRunId: 'scilab_all_bonus',
-            nowIso,
-          });
-          allLabsBonusAwarded = rBonus.awarded;
-          coinsAwarded += rBonus.awarded;
-          bonusClaimed = true;
+          (score) =>
+            creditWalletAndLedger(db, {
+              userId: user.id,
+              displayName: user.displayName,
+              coins: SCIENCE_LAB_REWARD_COINS,
+              sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
+              detail: `ตอบถูกครั้งแรก ${score.correctCount}/${score.totalQuestions} ใน ${labMeta.titleTh}`,
+              relatedRunId: `scilab_${labId}`,
+              nowIso,
+            }).awarded
+        );
+        if (!claim.ok) {
+          return res
+            .status(claim.status)
+            .json({ error: claim.error, code: claim.code, coinsAwarded: 0 });
         }
+        coinsAwarded = claim.claimed ? claim.score.coinsAwarded : 0;
 
-        nextProgress = saveUserSuiteProgress(db, {
-          ...current,
-          scienceLabs: nextScienceLabs,
-          scienceAllCompletedBonusClaimed: bonusClaimed,
-        });
-        db.exec('COMMIT');
-      } catch (err) {
+        db.exec('BEGIN IMMEDIATE');
         try {
-          db.exec('ROLLBACK');
-        } catch {
-          // ignore
+          const current = getUserSuiteProgress(db, user.id);
+          if (!claim.score.passed) {
+            nextProgress = current;
+          } else {
+            const nextScienceLabs = {
+              ...current.scienceLabs,
+              [labId]: {
+                passed: true,
+                challengesCleared: Math.max(
+                  current.scienceLabs[labId].challengesCleared,
+                  claim.missionCount
+                ),
+                passedAt: current.scienceLabs[labId].passedAt || nowIso,
+              },
+            };
+            const allCleared = SCIENCE_VISUAL_LAB_IDS.every((id) => nextScienceLabs[id].passed);
+            let bonusClaimed = current.scienceAllCompletedBonusClaimed;
+            if (allCleared && !bonusClaimed) {
+              const rBonus = creditWalletAndLedger(db, {
+                userId: user.id,
+                displayName: user.displayName,
+                coins: SCIENCE_ALL_LABS_BONUS_COINS,
+                sourceLabel: 'โบนัสผ่านวิทยาศาสตร์สนุกครบ 3 ห้องทดลอง',
+                detail: 'ผ่านครบวงจรไฟฟ้า ความหนาแน่น และข้างขึ้น-ข้างแรมแล้ว!',
+                relatedRunId: 'scilab_all_bonus',
+                nowIso,
+              });
+              allLabsBonusAwarded = rBonus.awarded;
+              coinsAwarded += rBonus.awarded;
+              bonusClaimed = true;
+            }
+            nextProgress = saveUserSuiteProgress(db, {
+              ...current,
+              scienceLabs: nextScienceLabs,
+              scienceAllCompletedBonusClaimed: bonusClaimed,
+            });
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // ignore
+          }
+          throw err;
         }
+
+        return res.json({
+          ok: true,
+          progress: nextProgress,
+          passed: claim.score.passed,
+          correctCount: claim.score.correctCount,
+          totalQuestions: claim.score.totalQuestions,
+          passMinCorrect: claim.score.passMinCorrect,
+          alreadyCompleted: !claim.claimed,
+          coinsAwarded,
+          allLabsBonusAwarded,
+        });
+      } catch (err) {
         return res.status(500).json({
           error: err instanceof Error ? err.message : 'บันทึกผลห้องทดลองวิทยาศาสตร์ไม่สำเร็จ',
         });
       }
-
-      return res.json({
-        ok: true,
-        progress: nextProgress,
-        coinsAwarded,
-        allLabsBonusAwarded,
-      });
     }
   );
 
@@ -2275,7 +2767,10 @@ export function createLearningSuiteRouter(
    * Hydrates real wrong-book question IDs from protected_questions so Smart
    * Mistake Fixer drills actual missed questions instead of repeating fallbacks.
    * For STUDENT role, requires server-side wrong-answer evidence (exposure alone
-   * must never unlock answer keys).
+   * must never unlock answer keys). The response carries NO correctIndex and
+   * NO explanation: check reveals them only after today's first answer is
+   * locked. Mixed batches return only the evidenced subset; a batch where
+   * every requested id lacks evidence is blocked with 403.
    * ========================================================================== */
   router.post(
     '/learning-suite/mistake-fixer/hydrate',
@@ -2308,8 +2803,24 @@ export function createLearningSuiteRouter(
         user.role === 'STUDENT' ? getWrongEvidenceSet(user.id, currentProgress) : null;
       const allowedIds = wrongEvidenceIds ? ids.filter((id) => wrongEvidenceIds.has(id)) : ids;
       if (allowedIds.length === 0) {
-        return res.json({ ok: true, items: [] });
+        return res.status(403).json({
+          error: 'ข้อที่ขอไม่มีหลักฐานว่าเคยตอบผิด จึงโหลดข้อติวซ่อมไม่ได้',
+          items: [],
+        });
       }
+
+      // ข้อที่ล็อกคำตอบแรกของวันนี้ (เวลาไทย) แล้ว ให้ panel ข้ามไปก่อน
+      ensureMistakeFixerAnswerTable();
+      const answeredTodayIds = new Set(
+        (
+          db
+            .prepare(
+              `SELECT question_id FROM learning_suite_mistake_fixer_answers
+               WHERE user_id = ? AND bangkok_date = ?`
+            )
+            .all(user.id, getBangkokDateKey(new Date())) as Array<{ question_id: string }>
+        ).map((r) => r.question_id)
+      );
 
       const qMap = getProtectedQuestionsByIds(db, allowedIds);
       const qRows = Array.from(qMap.values());
@@ -2341,15 +2852,14 @@ export function createLearningSuiteRouter(
             topic: q.topic || 'ทบทวนข้อที่เคยผิด',
             questionText: q.question,
             choices: shuffled.choices,
-            correctIndex: shuffled.correctIndex,
             hints: [
               sanitizeHint(q.id, q.hint || '', q.choices[q.correctIndex], q.subject, q.question) ||
                 'ลองอ่านเงื่อนไขโจทย์และตัดตัวเลือกที่ไม่สมเหตุสมผลออกก่อน',
-              q.explanation ? `แนวคิดหลัก: ${q.explanation.slice(0, 120)}` : 'ค่อยๆ แทนค่าตรวจคำตอบทีละขั้น',
+              'ตัดตัวเลือกที่ขัดกับเงื่อนไขในโจทย์ออก แล้วตรวจสิ่งที่โจทย์ถามและหน่วยอีกครั้งก่อนตอบ',
             ],
-            explanationTh: q.explanation || 'ทบทวนวิธีคิดจากคำตอบที่ถูกต้อง',
             source: 'wrong_book' as const,
             wrongCount: countMap.get(q.id) ?? 1,
+            answeredToday: answeredTodayIds.has(q.id),
           };
         })
         .sort((a, b) => b.wrongCount - a.wrongCount);

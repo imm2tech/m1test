@@ -16,13 +16,47 @@ import {
   playWrongBuzz as playWrongAnswer,
 } from '../../lib/gameSoundFx';
 
+export interface VisualLabCheckOutcome {
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  cleared: boolean;
+  detail?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  explanationTh?: string;
+}
+
+export interface VisualLabInitialAnswer {
+  firstCorrect: boolean;
+  attempts: number;
+  cleared: boolean;
+  state?: Record<string, unknown>;
+}
+
 interface VisualEnglishLabProps {
   alreadyPassed: boolean;
   todayPassed?: boolean;
   dailySeed?: string;
   saving: boolean;
   missionCount?: number;
+  serverMissions?: Array<Record<string, unknown> & { id: number }>;
+  initialAnswers?: Record<string, VisualLabInitialAnswer>;
+  onCheckMission?: (missionId: number, answer: unknown) => Promise<VisualLabCheckOutcome>;
   onCompleteLab: (labId: EnglishVisualLabId, challengesCleared: number) => Promise<void>;
+}
+
+function initialClearedIds(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number[] {
+  return missions.filter((m) => initialAnswers?.[String(m.id)]?.cleared).map((m) => m.id);
+}
+
+function firstUnclearedIndex(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number {
+  const idx = missions.findIndex((m) => !initialAnswers?.[String(m.id)]?.cleared);
+  return idx >= 0 ? idx : 0;
 }
 
 /* ============================================================================
@@ -35,9 +69,9 @@ interface SentenceChallenge {
   thaiMeaning: string;
   patternHint: string;
   slotLabels: string[];
-  correctTokens: string[];
+  correctTokens?: string[];
   bankTokens: string[];
-  explanationTh: string;
+  explanationTh?: string;
 }
 
 const BASE_SENTENCE_CHALLENGES: SentenceChallenge[] = [
@@ -119,7 +153,7 @@ const SENTENCE_TIMES = [
 export function buildSentenceChallenges(count: number, dailySeed = ''): SentenceChallenge[] {
   const rng = createSeededRng(`${dailySeed}|sentence|${count}`);
   const out: SentenceChallenge[] = BASE_SENTENCE_CHALLENGES.map((c) => ({ ...c }));
-  const seen = new Set(out.map((c) => c.correctTokens.join(' ')));
+  const seen = new Set(out.map((c) => (c.correctTokens ?? []).join(' ')));
   for (let i = 0; out.length < count && i < 3000; i += 1) {
     const subj = rngPick(rng, SENTENCE_SUBJECTS);
     const verb = rngPick(rng, SENTENCE_VERBS);
@@ -254,7 +288,7 @@ export function buildContextChallenges(count: number, dailySeed = ''): ContextCh
     const key = c.dialogueLines.join('|');
     if (seen.has(key) || out.length >= count) return;
     seen.add(key);
-    const shuffledOptions = shuffleWithRng(rng, c.options.map((o, idx) => ({ ...o, wasCorrect: idx === c.correctIdx })));
+    const shuffledOptions = shuffleWithRng(rng, c.options.map((o, idx) => ({ ...o, wasCorrect: idx === (c.correctIdx ?? -1) })));
     out.push({
       ...c,
       options: shuffledOptions.map(({ wasCorrect: _wasCorrect, ...o }) => o),
@@ -378,12 +412,26 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const SENTENCE_CHALLENGES = useMemo(() => buildSentenceChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [challengeIdx, setChallengeIdx] = useState(0);
+  const SENTENCE_CHALLENGES = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as SentenceChallenge[])
+        : buildSentenceChallenges(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [challengeIdx, setChallengeIdx] = useState(() =>
+    firstUnclearedIndex(SENTENCE_CHALLENGES, initialAnswers)
+  );
   const [selectedBankIndices, setSelectedBankIndices] = useState<number[]>([]);
-  const [clearedSet, setClearedSet] = useState<Set<number>>(() => new Set());
+  const [clearedSet, setClearedSet] = useState<Set<number>>(
+    () => new Set(initialClearedIds(SENTENCE_CHALLENGES, initialAnswers))
+  );
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const ch = SENTENCE_CHALLENGES[challengeIdx];
@@ -408,16 +456,38 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
   };
 
   const handleCheck = async () => {
-    if (assembledTokens.length !== ch.correctTokens.length) {
+    const slotCount = ch.slotLabels.length;
+    if (assembledTokens.length !== slotCount) {
       playWrongAnswer();
       setFeedback({
         kind: 'error',
-        text: `กรุณาวางบล็อกคำศัพท์ให้ครบทั้ง ${ch.correctTokens.length} ช่องก่อนตรวจคำตอบครับ`,
+        text: `กรุณาวางบล็อกคำศัพท์ให้ครบทั้ง ${slotCount} ช่องก่อนตรวจคำตอบครับ`,
       });
       return;
     }
 
-    const isExact = ch.correctTokens.every((tok, idx) => assembledTokens[idx] === tok);
+    let isExact: boolean;
+    let explanationTh = ch.explanationTh ?? '';
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(ch.id, { tokens: assembledTokens });
+        isExact = result.cleared;
+        explanationTh = result.explanationTh ?? explanationTh;
+      } catch (err) {
+        playWrongAnswer();
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      isExact = (ch.correctTokens ?? []).every((tok, idx) => assembledTokens[idx] === tok);
+    }
     if (!isExact) {
       playWrongAnswer();
       setFeedback({
@@ -435,14 +505,14 @@ export const SentenceBuilderLab: React.FC<VisualEnglishLabProps> = ({
       playVictoryFanfare();
       setFeedback({
         kind: 'success',
-        text: `ถูกต้อง! "${ch.correctTokens.join(' ')}" — ${ch.explanationTh}`,
+        text: `ถูกต้อง! "${assembledTokens.join(' ')}" — ${explanationTh}`,
       });
       await onCompleteLab('sentence_builder', nextCleared.size);
     } else {
       playCorrectAnswer();
       setFeedback({
         kind: 'success',
-        text: `เก่งมาก! "${ch.correctTokens.join(' ')}" — ${ch.explanationTh}`,
+        text: `เก่งมาก! "${assembledTokens.join(' ')}" — ${explanationTh}`,
       });
     }
   };
@@ -650,11 +720,11 @@ interface TenseChallenge {
   sentenceBefore: string;
   sentenceAfter: string;
   keyword: string;
-  correctZone: TimeZoneKey;
+  correctZone?: TimeZoneKey;
   verbOptions: [string, string, string];
-  correctVerbIndex: number;
+  correctVerbIndex?: number;
   hintTh: string;
-  explanationTh: string;
+  explanationTh?: string;
 }
 
 const BASE_TENSE_CHALLENGES: TenseChallenge[] = [
@@ -708,13 +778,27 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const TENSE_CHALLENGES = useMemo(() => buildTenseChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [challengeIdx, setChallengeIdx] = useState(0);
+  const TENSE_CHALLENGES = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as TenseChallenge[])
+        : buildTenseChallenges(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [challengeIdx, setChallengeIdx] = useState(() =>
+    firstUnclearedIndex(TENSE_CHALLENGES, initialAnswers)
+  );
   const [selectedZone, setSelectedZone] = useState<TimeZoneKey>('now');
   const [selectedVerbIdx, setSelectedVerbIdx] = useState<number | null>(null);
-  const [clearedSet, setClearedSet] = useState<Set<number>>(() => new Set());
+  const [clearedSet, setClearedSet] = useState<Set<number>>(
+    () => new Set(initialClearedIds(TENSE_CHALLENGES, initialAnswers))
+  );
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const ch = TENSE_CHALLENGES[challengeIdx];
@@ -739,12 +823,40 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
       return;
     }
 
-    if (selectedZone !== ch.correctZone || selectedVerbIdx !== ch.correctVerbIndex) {
+    let ok: boolean;
+    let zoneCorrect: boolean;
+    let explanationTh = ch.explanationTh ?? '';
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(ch.id, {
+          zone: selectedZone,
+          verbIndex: selectedVerbIdx,
+        });
+        ok = result.cleared;
+        zoneCorrect = result.detail?.zoneCorrect === true;
+        explanationTh = result.explanationTh ?? explanationTh;
+      } catch (err) {
+        playWrongAnswer();
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      zoneCorrect = selectedZone === ch.correctZone;
+      ok = zoneCorrect && selectedVerbIdx === ch.correctVerbIndex;
+    }
+
+    if (!ok) {
       playWrongAnswer();
-      const reason =
-        selectedZone !== ch.correctZone
-          ? `เข็มเวลายังไม่ตรงกับคีย์เวิร์ด "${ch.keyword}" ครับ ลองเลื่อนเข็มเวลาบนเส้นไทม์ไลน์ใหม่!`
-          : `เข็มเวลาตรงแล้ว แต่รูปกริยายังไม่เข้าคู่กับช่วงเวลานี้ครับ — ${ch.hintTh}`;
+      const reason = !zoneCorrect
+        ? `เข็มเวลายังไม่ตรงกับคีย์เวิร์ด "${ch.keyword}" ครับ ลองเลื่อนเข็มเวลาบนเส้นไทม์ไลน์ใหม่!`
+        : `เข็มเวลาตรงแล้ว แต่รูปกริยายังไม่เข้าคู่กับช่วงเวลานี้ครับ — ${ch.hintTh}`;
       setFeedback({ kind: 'error', text: reason });
       return;
     }
@@ -752,19 +864,20 @@ export const TenseTimelineLab: React.FC<VisualEnglishLabProps> = ({
     const nextCleared = new Set(clearedSet);
     nextCleared.add(ch.id);
     setClearedSet(nextCleared);
+    const chosenVerb = ch.verbOptions[selectedVerbIdx];
 
     if (nextCleared.size >= TENSE_CHALLENGES.length) {
       playVictoryFanfare();
       setFeedback({
         kind: 'success',
-        text: `แม่นมาก! "${ch.sentenceBefore} ${ch.verbOptions[ch.correctVerbIndex]} ${ch.sentenceAfter}" — ${ch.explanationTh}`,
+        text: `แม่นมาก! "${ch.sentenceBefore} ${chosenVerb} ${ch.sentenceAfter}" — ${explanationTh}`,
       });
       await onCompleteLab('tense_timeline', nextCleared.size);
     } else {
       playCorrectAnswer();
       setFeedback({
         kind: 'success',
-        text: `ถูกต้อง! "${ch.sentenceBefore} ${ch.verbOptions[ch.correctVerbIndex]} ${ch.sentenceAfter}" — ${ch.explanationTh}`,
+        text: `ถูกต้อง! "${ch.sentenceBefore} ${chosenVerb} ${ch.sentenceAfter}" — ${explanationTh}`,
       });
     }
   };
@@ -1002,8 +1115,8 @@ interface ContextChallenge {
   cluePhrase: string;
   clueMeaningTh: string;
   options: Array<{ word: string; glossTh: string }>;
-  correctIdx: number;
-  explanationTh: string;
+  correctIdx?: number;
+  explanationTh?: string;
 }
 
 const BASE_CONTEXT_CHALLENGES: ContextChallenge[] = [
@@ -1072,13 +1185,27 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const CONTEXT_CHALLENGES = useMemo(() => buildContextChallenges(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [challengeIdx, setChallengeIdx] = useState(0);
+  const CONTEXT_CHALLENGES = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as ContextChallenge[])
+        : buildContextChallenges(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [challengeIdx, setChallengeIdx] = useState(() =>
+    firstUnclearedIndex(CONTEXT_CHALLENGES, initialAnswers)
+  );
   const [clueInspected, setClueInspected] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const [clearedSet, setClearedSet] = useState<Set<number>>(() => new Set());
+  const [clearedSet, setClearedSet] = useState<Set<number>>(
+    () => new Set(initialClearedIds(CONTEXT_CHALLENGES, initialAnswers))
+  );
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const ch = CONTEXT_CHALLENGES[challengeIdx];
@@ -1097,7 +1224,30 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
       return;
     }
 
-    if (selectedIdx !== ch.correctIdx) {
+    let ok: boolean;
+    let explanationTh = ch.explanationTh ?? '';
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(ch.id, { selectedIdx });
+        ok = result.cleared;
+        explanationTh = result.explanationTh ?? explanationTh;
+      } catch (err) {
+        playWrongAnswer();
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      ok = selectedIdx === ch.correctIdx;
+    }
+
+    if (!ok) {
       playWrongAnswer();
       setClueInspected(true);
       setFeedback({
@@ -1110,19 +1260,20 @@ export const VocabContextLab: React.FC<VisualEnglishLabProps> = ({
     const nextCleared = new Set(clearedSet);
     nextCleared.add(ch.id);
     setClearedSet(nextCleared);
+    const chosenWord = ch.options[selectedIdx].word;
 
     if (nextCleared.size >= CONTEXT_CHALLENGES.length) {
       playVictoryFanfare();
       setFeedback({
         kind: 'success',
-        text: `เยี่ยมมาก! คำตอบคือ "${ch.options[ch.correctIdx].word}" — ${ch.explanationTh}`,
+        text: `เยี่ยมมาก! คำตอบคือ "${chosenWord}" — ${explanationTh}`,
       });
       await onCompleteLab('vocab_context', nextCleared.size);
     } else {
       playCorrectAnswer();
       setFeedback({
         kind: 'success',
-        text: `ถูกต้อง! คำตอบคือ "${ch.options[ch.correctIdx].word}" — ${ch.explanationTh}`,
+        text: `ถูกต้อง! คำตอบคือ "${chosenWord}" — ${explanationTh}`,
       });
     }
   };

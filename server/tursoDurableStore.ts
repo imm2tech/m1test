@@ -55,6 +55,8 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'user_learning_suite' },
   { table: 'learning_draw_sessions', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
   { table: 'funlab_stage_sessions', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
+  { table: 'activity_sessions', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
+  { table: 'learning_suite_mistake_fixer_answers', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
   { table: 'student_seen_questions', orderBy: 'last_seen_at DESC', maxRows: 50000, perRow: true },
   // Compact automatic-QC decision cache keyed by bank content signature:
   // restoring it after a restart avoids a full-bank audit on first Daily.

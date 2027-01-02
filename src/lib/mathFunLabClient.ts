@@ -89,21 +89,83 @@ export async function fetchMyMathFoundationProgress(
 export interface CompleteMathLabResponse {
   ok: boolean;
   labId: MathVisualLabId;
+  passed: boolean;
+  correctCount: number;
+  totalQuestions: number;
+  clearedCount: number;
+  passMinCorrect: number;
+  alreadyCompleted?: boolean;
   coinsAwarded: number;
   completionBonusAwarded: number;
   progress: UserMathFoundationProgress;
   gate: MathFoundationGateEvaluation;
 }
 
+export interface MathVisualLabSessionResponse {
+  ok: boolean;
+  sessionId: string;
+  labId: MathVisualLabId;
+  missionCount: number;
+  passMinCorrect: number;
+  expiresAt: string;
+  resumed: boolean;
+  // Server-issued missions (answer-key fields stripped server-side).
+  missions: Array<Record<string, unknown> & { id: number }>;
+  answers: Record<
+    string,
+    { firstCorrect: boolean; attempts: number; cleared: boolean; state?: Record<string, unknown> }
+  >;
+}
+
+export interface MathVisualLabCheckResponse {
+  ok: boolean;
+  missionId: number;
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  firstAttempt: boolean;
+  cleared: boolean;
+  attempts: number;
+  clearedCount: number;
+  correctCount: number;
+  totalQuestions: number;
+  detail?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  explanationTh?: string;
+}
+
+/** Start or resume (refresh-safe) the server-issued visual-lab session. */
+export async function startMathVisualLabSession(
+  labId: MathVisualLabId,
+  missionCount?: number,
+  options?: { forceNew?: boolean }
+): Promise<MathVisualLabSessionResponse> {
+  return apiJson<MathVisualLabSessionResponse>('/api/math-foundation/lab-session', {
+    method: 'POST',
+    body: JSON.stringify({ labId, missionCount, forceNew: options?.forceNew === true }),
+  });
+}
+
+/** Submit one mission check/action; the first one locks the score. */
+export async function checkMathVisualLabMission(payload: {
+  labId: MathVisualLabId;
+  sessionId: string;
+  missionId: number;
+  answer: unknown;
+}): Promise<MathVisualLabCheckResponse> {
+  return apiJson<MathVisualLabCheckResponse>('/api/math-foundation/lab-check', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function submitMathVisualLabCompletion(
   labId: MathVisualLabId,
-  challengesCleared: number,
-  missionCount?: number,
+  sessionId: string,
   integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteMathLabResponse> {
   const res = await apiJson<CompleteMathLabResponse>('/api/math-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared, missionCount, ...(integrity ? { integrity } : {}) }),
+    body: JSON.stringify({ labId, sessionId, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeMathFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };

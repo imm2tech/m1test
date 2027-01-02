@@ -16,13 +16,47 @@ import {
 import type { ScienceVisualLabId } from '../../lib/learningSuiteTypes';
 import { createSeededRng, rngInt, rngPick, shuffleWithRng, visualLabStatusLabel } from '../../lib/visualLabDaily';
 
+export interface VisualLabCheckOutcome {
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  cleared: boolean;
+  detail?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  explanationTh?: string;
+}
+
+export interface VisualLabInitialAnswer {
+  firstCorrect: boolean;
+  attempts: number;
+  cleared: boolean;
+  state?: Record<string, unknown>;
+}
+
 interface SingleScienceLabProps {
   alreadyPassed: boolean;
   todayPassed?: boolean;
   dailySeed?: string;
   saving: boolean;
   missionCount?: number;
+  serverMissions?: Array<Record<string, unknown> & { id: number }>;
+  initialAnswers?: Record<string, VisualLabInitialAnswer>;
+  onCheckMission?: (missionId: number, answer: unknown) => Promise<VisualLabCheckOutcome>;
   onCompleteLab: (labId: ScienceVisualLabId, challengesCleared: number) => Promise<void>;
+}
+
+function initialClearedIds(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number[] {
+  return missions.filter((m) => initialAnswers?.[String(m.id)]?.cleared).map((m) => m.id);
+}
+
+function firstUnclearedIndex(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number {
+  const idx = missions.findIndex((m) => !initialAnswers?.[String(m.id)]?.cleared);
+  return idx >= 0 ? idx : 0;
 }
 
 /* ============================================================================
@@ -207,8 +241,9 @@ interface AstroMission {
   titleTh: string;
   goalTh: string;
   tipTh: string;
-  targetAngle: number;
-  tolerance: number;
+  targetAngle?: number;
+  tolerance?: number;
+  startAngleDeg?: number;
 }
 export function buildAstroMissions(count: number, dailySeed = ''): AstroMission[] {
   const rng = createSeededRng(`${dailySeed}|astro|${count}`);
@@ -268,16 +303,26 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const CIRCUIT_MISSIONS = useMemo(() => buildCircuitMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [missionIdx, setMissionIdx] = useState(0);
+  const CIRCUIT_MISSIONS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as CircuitMission[])
+        : buildCircuitMissions(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [missionIdx, setMissionIdx] = useState(() => firstUnclearedIndex(CIRCUIT_MISSIONS, initialAnswers));
   const [mode, setMode] = useState<'series' | 'parallel'>('series');
   const [voltage, setVoltage] = useState<3 | 6 | 9>(6);
   const [switchClosed, setSwitchClosed] = useState(false);
   const [bulb1Present, setBulb1Present] = useState(true);
   const [bulb2Present, setBulb2Present] = useState(true);
-  const [cleared, setCleared] = useState<number[]>([]);
+  const [cleared, setCleared] = useState<number[]>(() => initialClearedIds(CIRCUIT_MISSIONS, initialAnswers));
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
 
   const mission = CIRCUIT_MISSIONS[missionIdx];
@@ -312,13 +357,38 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
     };
   }, [mode, voltage, switchClosed, bulb1Present, bulb2Present]);
 
-  const handleCheckMission = () => {
-    const ok =
-      mode === mission.mode &&
-      voltage === mission.voltage &&
-      switchClosed &&
-      bulb1Present === mission.bulb1Present &&
-      bulb2Present === mission.bulb2Present;
+  const handleCheckMission = async () => {
+    let ok: boolean;
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(mission.id, {
+          mode,
+          voltage,
+          switchClosed,
+          bulb1Present,
+          bulb2Present,
+        });
+        ok = result.cleared;
+      } catch (err) {
+        playWrongBuzz();
+        setFeedback({
+          kind: 'warn',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      ok =
+        mode === mission.mode &&
+        voltage === mission.voltage &&
+        switchClosed &&
+        bulb1Present === mission.bulb1Present &&
+        bulb2Present === mission.bulb2Present;
+    }
 
     if (!ok) {
       playWrongBuzz();
@@ -651,7 +721,7 @@ export const CircuitScienceLab: React.FC<SingleScienceLabProps> = ({
             <button
               type="button"
               disabled={saving}
-              onClick={handleCheckMission}
+              onClick={() => void handleCheckMission()}
               className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
             >
               <Zap className="h-4 w-4" />
@@ -723,14 +793,24 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const DENSITY_MISSIONS = useMemo(() => buildDensityMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [missionIdx, setMissionIdx] = useState(0);
+  const DENSITY_MISSIONS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as DensityMission[])
+        : buildDensityMissions(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [missionIdx, setMissionIdx] = useState(() => firstUnclearedIndex(DENSITY_MISSIONS, initialAnswers));
   const [liquidId, setLiquidId] = useState<'oil' | 'water' | 'saltwater'>('water');
   const [massG, setMassG] = useState(80);
   const [volumeCm3, setVolumeCm3] = useState(100);
-  const [cleared, setCleared] = useState<number[]>([]);
+  const [cleared, setCleared] = useState<number[]>(() => initialClearedIds(DENSITY_MISSIONS, initialAnswers));
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
 
   const mission = DENSITY_MISSIONS[missionIdx];
@@ -749,12 +829,31 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
     return 154; // resting at bottom
   }, [density, liquid.density, floats, neutral]);
 
-  const handleCheck = () => {
-    const ok =
-      liquidId === mission.liquidId &&
-      density >= mission.minDensity &&
-      density <= mission.maxDensity &&
-      (mission.floats === null || floats === mission.floats);
+  const handleCheck = async () => {
+    let ok: boolean;
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(mission.id, { liquidId, massG, volumeCm3 });
+        ok = result.cleared;
+      } catch (err) {
+        playWrongBuzz();
+        setFeedback({
+          kind: 'warn',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      ok =
+        liquidId === mission.liquidId &&
+        density >= mission.minDensity &&
+        density <= mission.maxDensity &&
+        (mission.floats === null || floats === mission.floats);
+    }
 
     if (!ok) {
       playWrongBuzz();
@@ -996,7 +1095,7 @@ export const DensityScienceLab: React.FC<SingleScienceLabProps> = ({
           <button
             type="button"
             disabled={saving}
-            onClick={handleCheck}
+            onClick={() => void handleCheck()}
             className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
           >
             <Droplets className="h-4 w-4" />
@@ -1075,12 +1174,22 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const ASTRO_MISSIONS = useMemo(() => buildAstroMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [missionIdx, setMissionIdx] = useState(0);
+  const ASTRO_MISSIONS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as AstroMission[])
+        : buildAstroMissions(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [missionIdx, setMissionIdx] = useState(() => firstUnclearedIndex(ASTRO_MISSIONS, initialAnswers));
   const [angleDeg, setAngleDeg] = useState(45);
-  const [cleared, setCleared] = useState<number[]>([]);
+  const [cleared, setCleared] = useState<number[]>(() => initialClearedIds(ASTRO_MISSIONS, initialAnswers));
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
 
   const mission = ASTRO_MISSIONS[missionIdx];
@@ -1092,13 +1201,30 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
   const moonX = 270 - Math.cos(rad) * 78;
   const moonY = 125 - Math.sin(rad) * 78;
 
-  const handleCheck = () => {
-    const norm = ((angleDeg % 360) + 360) % 360;
-    const diff = Math.min(
-      Math.abs(norm - mission.targetAngle),
-      360 - Math.abs(norm - mission.targetAngle),
-    );
-    const ok = diff <= mission.tolerance;
+  const handleCheck = async () => {
+    let ok: boolean;
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(mission.id, { angleDeg });
+        ok = result.cleared;
+      } catch (err) {
+        playWrongBuzz();
+        setFeedback({
+          kind: 'warn',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+        return;
+      } finally {
+        setChecking(false);
+      }
+    } else {
+      const norm = ((angleDeg % 360) + 360) % 360;
+      const target = mission.targetAngle ?? 0;
+      const diff = Math.min(Math.abs(norm - target), 360 - Math.abs(norm - target));
+      ok = diff <= (mission.tolerance ?? 10);
+    }
 
     if (!ok) {
       playWrongBuzz();
@@ -1123,7 +1249,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
     } else if (missionIdx < ASTRO_MISSIONS.length - 1) {
       const nextIdx = Math.min(ASTRO_MISSIONS.length - 1, missionIdx + 1);
       const nextMission = ASTRO_MISSIONS[nextIdx];
-      const freshAngle = (nextMission.targetAngle + 120) % 360;
+      const freshAngle = nextMission.startAngleDeg ?? ((nextMission.targetAngle ?? 0) + 120) % 360;
       setTimeout(() => {
         setMissionIdx(nextIdx);
         setAngleDeg(freshAngle);
@@ -1149,7 +1275,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
                   type="button"
                   onClick={() => {
                     setMissionIdx(idx);
-                    setAngleDeg((m.targetAngle + 120) % 360);
+                    setAngleDeg(m.startAngleDeg ?? ((m.targetAngle ?? 0) + 120) % 360);
                     setFeedback(null);
                   }}
                   className={`rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
@@ -1314,7 +1440,7 @@ export const AstronomyScienceLab: React.FC<SingleScienceLabProps> = ({
           <button
             type="button"
             disabled={saving}
-            onClick={handleCheck}
+            onClick={() => void handleCheck()}
             className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
           >
             <Moon className="h-4 w-4" />

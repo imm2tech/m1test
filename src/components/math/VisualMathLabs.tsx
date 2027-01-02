@@ -17,13 +17,50 @@ import {
 import type { MathVisualLabId } from '../../lib/mathFunLabTypes';
 import { createSeededRng, rngInt, rngPick, shuffleWithRng, visualLabStatusLabel } from '../../lib/visualLabDaily';
 
+export interface VisualLabCheckOutcome {
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  cleared: boolean;
+  detail?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  explanationTh?: string;
+}
+
+export interface VisualLabInitialAnswer {
+  firstCorrect: boolean;
+  attempts: number;
+  cleared: boolean;
+  state?: Record<string, unknown>;
+}
+
 interface SingleLabProps {
   alreadyPassed: boolean;
   todayPassed?: boolean;
   dailySeed?: string;
   saving: boolean;
   missionCount?: number;
+  /** Server-issued missions (answer keys stripped); falls back to local builders. */
+  serverMissions?: Array<Record<string, unknown> & { id: number }>;
+  /** Locked first answers restored from the server session after refresh. */
+  initialAnswers?: Record<string, VisualLabInitialAnswer>;
+  /** Server check: first check/action locks the score for that mission. */
+  onCheckMission?: (missionId: number, answer: unknown) => Promise<VisualLabCheckOutcome>;
   onCompleteLab: (labId: MathVisualLabId, challengesCleared: number) => Promise<void>;
+}
+
+function initialClearedIds(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number[] {
+  return missions.filter((m) => initialAnswers?.[String(m.id)]?.cleared).map((m) => m.id);
+}
+
+function firstUnclearedIndex(
+  missions: Array<{ id: number }>,
+  initialAnswers?: Record<string, VisualLabInitialAnswer>
+): number {
+  const idx = missions.findIndex((m) => !initialAnswers?.[String(m.id)]?.cleared);
+  return idx >= 0 ? idx : 0;
 }
 
 /* ============================================================================
@@ -36,7 +73,7 @@ interface BalanceLevel {
   initialXCount: number;
   initialLeftConst: number;
   initialRightConst: number;
-  targetX: number;
+  targetX?: number;
   tipTh: string;
 }
 
@@ -93,19 +130,38 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const BALANCE_LEVELS = useMemo(() => buildBalanceLevels(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [levelIdx, setLevelIdx] = useState(0);
+  const BALANCE_LEVELS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as BalanceLevel[])
+        : buildBalanceLevels(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [levelIdx, setLevelIdx] = useState(() => firstUnclearedIndex(BALANCE_LEVELS, initialAnswers));
   const level = BALANCE_LEVELS[levelIdx];
-  const [xCount, setXCount] = useState(level.initialXCount);
-  const [leftConst, setLeftConst] = useState(level.initialLeftConst);
-  const [rightConst, setRightConst] = useState(level.initialRightConst);
+  const restoredState = initialAnswers?.[String(level.id)]?.state;
+  const [xCount, setXCount] = useState(() =>
+    typeof restoredState?.xCount === 'number' ? restoredState.xCount : level.initialXCount
+  );
+  const [leftConst, setLeftConst] = useState(() =>
+    typeof restoredState?.leftConst === 'number' ? restoredState.leftConst : level.initialLeftConst
+  );
+  const [rightConst, setRightConst] = useState(() =>
+    typeof restoredState?.rightConst === 'number' ? restoredState.rightConst : level.initialRightConst
+  );
   const [stepsLog, setStepsLog] = useState<string[]>([
     `${level.initialXCount === 1 ? 'x' : `${level.initialXCount}x`} + ${level.initialLeftConst} = ${level.initialRightConst}`,
   ]);
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'warn'; text: string } | null>(null);
-  const [clearedLevels, setClearedLevels] = useState<number[]>([]);
+  const [clearedLevels, setClearedLevels] = useState<number[]>(() =>
+    initialClearedIds(BALANCE_LEVELS, initialAnswers)
+  );
+  const [checking, setChecking] = useState(false);
 
   const formatEq = (xc: number, lc: number, rc: number) => {
     const xPart = xc === 1 ? 'x' : `${xc}x`;
@@ -116,34 +172,105 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   const resetToLevel = (idx: number) => {
     const lv = BALANCE_LEVELS[idx];
     setLevelIdx(idx);
-    setXCount(lv.initialXCount);
-    setLeftConst(lv.initialLeftConst);
-    setRightConst(lv.initialRightConst);
+    const restored = initialAnswers?.[String(lv.id)]?.state;
+    setXCount(typeof restored?.xCount === 'number' ? restored.xCount : lv.initialXCount);
+    setLeftConst(typeof restored?.leftConst === 'number' ? restored.leftConst : lv.initialLeftConst);
+    setRightConst(typeof restored?.rightConst === 'number' ? restored.rightConst : lv.initialRightConst);
     setStepsLog([formatEq(lv.initialXCount, lv.initialLeftConst, lv.initialRightConst)]);
     setFeedback(null);
   };
 
-  const isSolvedNow = xCount === 1 && leftConst === 0 && rightConst === level.targetX;
+  const restartLevel = () => {
+    resetToLevel(levelIdx);
+    if (onCheckMission) {
+      void onCheckMission(level.id, { action: 'reset' }).catch(() => undefined);
+    }
+  };
+
+  const isSolvedNow =
+    clearedLevels.includes(level.id) ||
+    (xCount === 1 && leftConst === 0 && level.targetX !== undefined && rightConst === level.targetX);
+
+  const markCleared = (nextR: number) => {
+    playCorrectAnswer();
+    setFeedback({
+      kind: 'success',
+      text: `เยี่ยมมาก! ตาชั่งสมดุลพอดี ได้คำตอบ x = ${nextR}`,
+    });
+    setClearedLevels((prev) => {
+      const merged = prev.includes(level.id) ? prev : [...prev, level.id];
+      if (merged.length >= BALANCE_LEVELS.length) {
+        playVictoryFanfare();
+        void onCompleteLab('balance_scale', merged.length);
+      }
+      return merged;
+    });
+  };
 
   const checkSolvedTransition = (nextX: number, nextL: number, nextR: number) => {
     if (nextX === 1 && nextL === 0 && nextR === level.targetX) {
-      playCorrectAnswer();
+      markCleared(nextR);
+    }
+  };
+
+  // Server mode: every action is judged server-side; the first action
+  // locks the mission score, the returned state is authoritative.
+  const applyServerAction = async (action: 'subtract' | 'divide', amount: number) => {
+    if (!onCheckMission || checking || isSolvedNow) return;
+    setChecking(true);
+    try {
+      const result = await onCheckMission(level.id, { action, amount });
+      const st = result.state;
+      const nextX = typeof st?.xCount === 'number' ? st.xCount : xCount;
+      const nextL = typeof st?.leftConst === 'number' ? st.leftConst : leftConst;
+      const nextR = typeof st?.rightConst === 'number' ? st.rightConst : rightConst;
+      const valid = result.detail?.valid === true;
+      if (valid) {
+        playCoinCollect();
+        setXCount(nextX);
+        setLeftConst(nextL);
+        setRightConst(nextR);
+        setStepsLog((prev) => [
+          ...prev,
+          action === 'subtract'
+            ? `ถอด ${amount} ทั้งสองฝั่ง → ${formatEq(nextX, nextL, nextR)}`
+            : `แบ่ง ${amount} ส่วนทั้งสองฝั่ง → ${formatEq(nextX, nextL, nextR)}`,
+        ]);
+        setFeedback({
+          kind: 'info',
+          text:
+            action === 'subtract'
+              ? `เอา ${amount} ออกทั้งซ้ายและขวา ตาชั่งยังสมดุลเท่ากัน!`
+              : `แบ่งทั้งสองฝั่งออกเป็น ${amount} กองเท่าๆ กันเรียบร้อย!`,
+        });
+      } else {
+        playWrongAnswer();
+        setFeedback({
+          kind: 'warn',
+          text:
+            action === 'subtract'
+              ? `ตุ้มน้ำหนักฝั่งซ้ายเหลือ ${leftConst} หน่วย ไม่พอถอดออก ${amount} หน่วย ลองใช้ตัวเลขที่น้อยกว่าหรือกดแบ่งส่วนดูนะครับ`
+              : leftConst > 0
+                ? `ยังมีตัวเลข +${leftConst} อยู่ฝั่งซ้าย แนะนำให้ถอดตุ้มน้ำหนักฝั่งซ้ายออกให้หมดก่อน แล้วค่อยแบ่งกลุ่ม x นะครับ`
+                : `ไม่สามารถแบ่ง ${xCount}x และ ${rightConst} ออกเป็น ${amount} กองเท่าๆ กันได้ ลองเลือกตัวหารที่ตรงกับจำนวนกล่อง x ดูนะครับ`,
+        });
+      }
+      if (result.cleared) markCleared(nextR);
+    } catch (err) {
       setFeedback({
-        kind: 'success',
-        text: `เยี่ยมมาก! ตาชั่งสมดุลพอดี ได้คำตอบ x = ${level.targetX}`,
+        kind: 'warn',
+        text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
       });
-      setClearedLevels((prev) => {
-        const merged = prev.includes(level.id) ? prev : [...prev, level.id];
-        if (merged.length >= BALANCE_LEVELS.length) {
-          playVictoryFanfare();
-          void onCompleteLab('balance_scale', merged.length);
-        }
-        return merged;
-      });
+    } finally {
+      setChecking(false);
     }
   };
 
   const handleSubtractBoth = (amount: number) => {
+    if (onCheckMission) {
+      void applyServerAction('subtract', amount);
+      return;
+    }
     if (isSolvedNow) return;
     if (leftConst < amount || rightConst < amount) {
       playWrongAnswer();
@@ -170,6 +297,10 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
   };
 
   const handleDivideBoth = (divisor: number) => {
+    if (onCheckMission) {
+      void applyServerAction('divide', divisor);
+      return;
+    }
     if (isSolvedNow) return;
     if (leftConst > 0) {
       playWrongAnswer();
@@ -205,11 +336,11 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
 
   const allCleared = clearedLevels.length >= BALANCE_LEVELS.length;
   const subtractChoices = useMemo(
-    () => buildBalanceActionChoices(leftConst, `${dailySeed || ''}|balance-subtract|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${leftConst}`, [xCount, level.targetX]),
+    () => buildBalanceActionChoices(leftConst, `${dailySeed || ''}|balance-subtract|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${leftConst}`, [xCount, level.targetX ?? 0]),
     [dailySeed, level.id, level.initialXCount, level.initialLeftConst, level.targetX, leftConst, xCount],
   );
   const divideChoices = useMemo(
-    () => buildBalanceActionChoices(xCount, `${dailySeed || ''}|balance-divide|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${xCount}`, [level.initialLeftConst, level.targetX]),
+    () => buildBalanceActionChoices(xCount, `${dailySeed || ''}|balance-divide|${level.id}|${level.initialXCount}|${level.initialLeftConst}|${xCount}`, [level.initialLeftConst, level.targetX ?? 0]),
     [dailySeed, level.id, level.initialXCount, level.initialLeftConst, level.targetX, xCount],
   );
 
@@ -457,7 +588,7 @@ export const EquationBalanceLab: React.FC<SingleLabProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
-              onClick={() => resetToLevel(levelIdx)}
+              onClick={restartLevel}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -521,7 +652,7 @@ interface PizzaOrder {
   customerTitleTh: string;
   orderPromptTh: string;
   totalSlices: number;
-  targetSlices: number;
+  targetSlices?: number;
   tipTh: string;
 }
 
@@ -569,13 +700,25 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const PIZZA_ORDERS = useMemo(() => buildPizzaOrders(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [orderIdx, setOrderIdx] = useState(0);
+  const PIZZA_ORDERS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as PizzaOrder[])
+        : buildPizzaOrders(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [orderIdx, setOrderIdx] = useState(() => firstUnclearedIndex(PIZZA_ORDERS, initialAnswers));
   const order = PIZZA_ORDERS[orderIdx];
   const [selectedSlices, setSelectedSlices] = useState<number[]>([]);
-  const [clearedOrders, setClearedOrders] = useState<number[]>([]);
+  const [clearedOrders, setClearedOrders] = useState<number[]>(() =>
+    initialClearedIds(PIZZA_ORDERS, initialAnswers)
+  );
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
 
   const count = selectedSlices.length;
@@ -599,7 +742,47 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
     );
   };
 
-  const handleServe = () => {
+  const handleServe = async () => {
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(order.id, { selectedSlices });
+        if (result.cleared) {
+          playCorrectAnswer();
+          setFeedback({
+            kind: 'success',
+            text: `เสิร์ฟตรงเป๊ะ! ${count}/${order.totalSlices} = ${simplifiedStr} = ${pct}% ลูกค้าประทับใจมาก`,
+          });
+          setClearedOrders((prev) => {
+            const merged = prev.includes(order.id) ? prev : [...prev, order.id];
+            if (merged.length >= PIZZA_ORDERS.length) {
+              playVictoryFanfare();
+              void onCompleteLab('pizza_fraction', merged.length);
+            }
+            return merged;
+          });
+        } else {
+          playWrongAnswer();
+          const direction = result.detail?.direction;
+          setFeedback({
+            kind: 'warn',
+            text:
+              direction === 'low'
+                ? `ตอนนี้เลือก ${count}/${order.totalSlices} (${pct}%) ยังน้อยไป ลองเพิ่มทีละชิ้นแล้วเทียบร้อยละกับออเดอร์ดูนะครับ`
+                : `ตอนนี้เลือก ${count}/${order.totalSlices} (${pct}%) เกินออเดอร์ไปแล้ว กดที่ชิ้นสีส้มเพื่อเอาออกทีละชิ้นได้เลย`,
+          });
+        }
+      } catch (err) {
+        setFeedback({
+          kind: 'warn',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
     if (count === order.targetSlices) {
       playCorrectAnswer();
       setFeedback({
@@ -616,7 +799,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
       });
     } else {
       playWrongAnswer();
-      const diff = order.targetSlices - count;
+      const diff = (order.targetSlices ?? 0) - count;
       setFeedback({
         kind: 'warn',
         text:
@@ -809,7 +992,7 @@ export const PizzaFractionLab: React.FC<SingleLabProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleServe}
+                onClick={() => void handleServe()}
                 className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
               >
                 เสิร์ฟพิซซ่าตรวจคำตอบ
@@ -1039,13 +1222,27 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
   dailySeed,
   saving,
   missionCount,
+  serverMissions,
+  initialAnswers,
+  onCheckMission,
   onCompleteLab,
 }) => {
-  const GEOMETRY_MISSIONS = useMemo(() => buildGeometryMissions(normalizeMissionCount(missionCount), dailySeed), [missionCount, dailySeed]);
-  const [missionIdx, setMissionIdx] = useState(0);
+  const GEOMETRY_MISSIONS = useMemo(
+    () =>
+      serverMissions && serverMissions.length > 0
+        ? (serverMissions as unknown as GeometryMission[])
+        : buildGeometryMissions(normalizeMissionCount(missionCount), dailySeed),
+    [serverMissions, missionCount, dailySeed]
+  );
+  const [missionIdx, setMissionIdx] = useState(() =>
+    firstUnclearedIndex(GEOMETRY_MISSIONS, initialAnswers)
+  );
   const mission = GEOMETRY_MISSIONS[missionIdx];
   const [filledSet, setFilledSet] = useState<Set<string>>(() => new Set());
-  const [clearedMissions, setClearedMissions] = useState<number[]>([]);
+  const [clearedMissions, setClearedMissions] = useState<number[]>(() =>
+    initialClearedIds(GEOMETRY_MISSIONS, initialAnswers)
+  );
+  const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn'; text: string } | null>(null);
 
   const metrics = useMemo(() => {
@@ -1102,10 +1299,50 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
     setFeedback(null);
   };
 
-  const handleCheckBlueprint = () => {
+  const handleCheckBlueprint = async () => {
     if (metrics.area === 0) {
       playWrongAnswer();
       setFeedback({ kind: 'warn', text: 'ลองแตะระบายช่องบนกระดานก่อนนะครับ' });
+      return;
+    }
+    if (onCheckMission) {
+      if (checking) return;
+      setChecking(true);
+      try {
+        const result = await onCheckMission(mission.id, { cells: Array.from(filledSet) });
+        if (result.cleared) {
+          playCorrectAnswer();
+          setFeedback({
+            kind: 'success',
+            text: `ถูกต้องเป๊ะ! สี่เหลี่ยมขนาด ${metrics.width} × ${metrics.height} ซม. → พื้นที่ ${metrics.area} ตร.ซม. · เส้นรอบรูป ${metrics.perimeter} ซม.`,
+          });
+          setClearedMissions((prev) => {
+            const merged = prev.includes(mission.id) ? prev : [...prev, mission.id];
+            if (merged.length >= GEOMETRY_MISSIONS.length) {
+              playVictoryFanfare();
+              void onCompleteLab('geometry_grid', merged.length);
+            }
+            return merged;
+          });
+        } else {
+          playWrongAnswer();
+          setFeedback({
+            kind: 'warn',
+            text: !metrics.isSolidRectangle
+              ? 'ช่องที่ระบายยังไม่เป็นรูปสี่เหลี่ยมเต็มรูป (มีช่องแหว่งหรือแยกกัน) ลองจัดให้เรียงติดกันเป็นสี่เหลี่ยมเต็มผืนดูนะครับ'
+              : mission.requireSquare && metrics.width !== metrics.height
+                ? `ตอนนี้เป็นสี่เหลี่ยมขนาด ${metrics.width}×${metrics.height} ยังไม่ใช่สี่เหลี่ยมจัตุรัส (ต้องกว้างเท่ายาวนะครับ)`
+                : `ตอนนี้ได้พื้นที่ ${metrics.area} ตร.ซม.${mission.targetArea ? ` (เป้า ${mission.targetArea})` : ''} และเส้นรอบรูป ${metrics.perimeter} ซม.${mission.targetPerimeter ? ` (เป้า ${mission.targetPerimeter})` : ''} ลองปรับความกว้าง-ความยาวอีกนิดนะครับ`,
+          });
+        }
+      } catch (err) {
+        setFeedback({
+          kind: 'warn',
+          text: err instanceof Error ? err.message : 'ตรวจคำตอบกับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่',
+        });
+      } finally {
+        setChecking(false);
+      }
       return;
     }
     if (!metrics.isSolidRectangle) {
@@ -1284,7 +1521,7 @@ export const GeometryGridLab: React.FC<SingleLabProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleCheckBlueprint}
+                onClick={() => void handleCheckBlueprint()}
                 className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F4C81] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B3A63] whitespace-nowrap"
               >
                 ตรวจแบบแปลน

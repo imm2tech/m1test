@@ -89,21 +89,83 @@ export async function fetchMyScienceFoundationProgress(
 export interface CompleteScienceLabResponse {
   ok: boolean;
   labId: ScienceVisualLabId;
+  passed: boolean;
+  correctCount: number;
+  totalQuestions: number;
+  clearedCount: number;
+  passMinCorrect: number;
+  alreadyCompleted?: boolean;
   coinsAwarded: number;
   completionBonusAwarded: number;
   progress: UserScienceFoundationProgress;
   gate: ScienceFoundationGateEvaluation;
 }
 
+export interface ScienceVisualLabSessionResponse {
+  ok: boolean;
+  sessionId: string;
+  labId: ScienceVisualLabId;
+  missionCount: number;
+  passMinCorrect: number;
+  expiresAt: string;
+  resumed: boolean;
+  // Server-issued missions (answer-key fields stripped server-side).
+  missions: Array<Record<string, unknown> & { id: number }>;
+  answers: Record<
+    string,
+    { firstCorrect: boolean; attempts: number; cleared: boolean; state?: Record<string, unknown> }
+  >;
+}
+
+export interface ScienceVisualLabCheckResponse {
+  ok: boolean;
+  missionId: number;
+  isCorrect: boolean;
+  firstCorrect: boolean;
+  firstAttempt: boolean;
+  cleared: boolean;
+  attempts: number;
+  clearedCount: number;
+  correctCount: number;
+  totalQuestions: number;
+  detail?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  explanationTh?: string;
+}
+
+/** Start or resume (refresh-safe) the server-issued visual-lab session. */
+export async function startScienceVisualLabSession(
+  labId: ScienceVisualLabId,
+  missionCount?: number,
+  options?: { forceNew?: boolean }
+): Promise<ScienceVisualLabSessionResponse> {
+  return apiJson<ScienceVisualLabSessionResponse>('/api/science-foundation/lab-session', {
+    method: 'POST',
+    body: JSON.stringify({ labId, missionCount, forceNew: options?.forceNew === true }),
+  });
+}
+
+/** Submit one mission check/action; the first one locks the score. */
+export async function checkScienceVisualLabMission(payload: {
+  labId: ScienceVisualLabId;
+  sessionId: string;
+  missionId: number;
+  answer: unknown;
+}): Promise<ScienceVisualLabCheckResponse> {
+  return apiJson<ScienceVisualLabCheckResponse>('/api/science-foundation/lab-check', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function submitScienceVisualLabCompletion(
   labId: ScienceVisualLabId,
-  challengesCleared: number,
-  missionCount?: number,
+  sessionId: string,
   integrity?: FunLabIntegritySubmitPayload
 ): Promise<CompleteScienceLabResponse> {
   const res = await apiJson<CompleteScienceLabResponse>('/api/science-foundation/lab-complete', {
     method: 'POST',
-    body: JSON.stringify({ labId, challengesCleared, missionCount, ...(integrity ? { integrity } : {}) }),
+    body: JSON.stringify({ labId, sessionId, ...(integrity ? { integrity } : {}) }),
   });
   const normalized = normalizeScienceFoundationProgress(res.progress.uid, res.progress);
   return { ...res, progress: normalized };

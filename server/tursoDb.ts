@@ -375,6 +375,39 @@ export const TURSO_SCHEMA_STATEMENTS: string[] = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_password_recovery_user ON password_recovery_codes(user_uid, used_at, expires_at)`,
+  // Mirror target for activity_sessions (Visual Labs / formula cards /
+  // mental-math sprint). The authoritative copy is the local SQLite table
+  // in server/db.ts written by server/activitySessionService.ts, same as
+  // funlab_stage_sessions / learning_draw_sessions which have no Turso
+  // table; this schema exists so the durable mirror
+  // (server/tursoDurableStore.ts) can persist rows across deploys when
+  // 'activity_sessions' is included in its mirrored-table list.
+  `CREATE TABLE IF NOT EXISTS activity_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    context_key TEXT NOT NULL,
+    date_key TEXT NOT NULL,
+    items_json TEXT NOT NULL DEFAULT '[]',
+    answers_json TEXT NOT NULL DEFAULT '{}',
+    state_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active',
+    score_json TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    completed_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_activity_sessions_user ON activity_sessions(user_id, kind, context_key, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS learning_suite_mistake_fixer_answers (
+    user_id TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    bangkok_date TEXT NOT NULL,
+    selected_choice_text TEXT NOT NULL,
+    is_correct INTEGER NOT NULL,
+    progress_applied_at TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, question_id, bangkok_date)
+  )`,
 ];
 
 /** Idempotent schema creation; safe to call on every server start. */

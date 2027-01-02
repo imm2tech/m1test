@@ -45,6 +45,12 @@ import {
   createFunLabStageSession,
   scoreFunLabStageSession,
 } from './funLabStageSessions.ts';
+import {
+  cancelActivitySession,
+  checkVisualLabMission,
+  claimVisualLabCompletion,
+  startOrResumeVisualLabSession,
+} from './activitySessionService.ts';
 
 interface ScienceReq extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -373,35 +379,72 @@ export function createScienceFoundationRouter(
     });
   });
 
-  router.post(
-    '/science-foundation/lab-complete',
-    requireCsrfHeader,
-    requireVerifiedUser,
-    async (req: ScienceReq, res) => {
-      const p = req.verifiedPrincipal!;
-      const body = (req.body ?? {}) as {
-        labId?: string;
-        challengesCleared?: number;
-        missionCount?: number;
-      };
-      const labId = String(body.labId || '').trim() as ScienceVisualLabId;
-      if (!SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
-        return res.status(400).json({ error: 'Invalid visual Science lab ID' });
-      }
-      const challengesCleared = Math.max(
-        0,
-        Math.min(50, Math.floor(Number(body.challengesCleared) || 0))
-      );
-      const missionCount = [10, 20, 30, 40, 50].includes(Number(body.missionCount))
-        ? Number(body.missionCount)
-        : 10;
-      if (challengesCleared < missionCount) {
-        return res.status(400).json({
-          error: `ต้องผ่านครบทั้ง ${missionCount} ภารกิจในชุดที่เลือกก่อนจึงจะบันทึกผ่านห้องได้`,
-        });
-      }
+    // ชุดภารกิจห้องทดลองภาพที่เซิร์ฟเวอร์ออกให้: เริ่ม/คืนชุดเดิมเมื่อรีเฟรช
+  // คำตอบแรกของแต่ละภารกิจถูกล็อกฝั่งเซิร์ฟเวอร์ตอน lab-check
+  router.post('/science-foundation/lab-session', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as { labId?: string; missionCount?: number; forceNew?: boolean };
+    const labId = String(body.labId || '').trim() as ScienceVisualLabId;
+    if (!SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
+      return res.status(400).json({ error: 'Invalid visual science lab ID' });
+    }
+    const result = startOrResumeVisualLabSession(db, {
+      userId: p.id,
+      subject: 'science',
+      labId,
+      missionCount: body.missionCount,
+      forceNew: body.forceNew === true,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    return res.json(result);
+  });
 
-      const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
+  // ตรวจภารกิจทีละข้อฝั่งเซิร์ฟเวอร์: ครั้งแรกถูกล็อกเป็นคะแนน ลองแก้เพื่อเรียนรู้ได้แต่คะแนนไม่เปลี่ยน
+  router.post('/science-foundation/lab-check', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    const body = (req.body ?? {}) as {
+      labId?: string;
+      sessionId?: string;
+      missionId?: number;
+      answer?: unknown;
+    };
+    const labId = String(body.labId || '').trim() as ScienceVisualLabId;
+    if (!SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
+      return res.status(400).json({ error: 'Invalid visual science lab ID' });
+    }
+    const result = checkVisualLabMission(db, {
+      userId: p.id,
+      subject: 'science',
+      labId,
+      sessionId: body.sessionId,
+      missionId: body.missionId,
+      answer: body.answer,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+    return res.json(result);
+  });
+
+  router.post('/science-foundation/lab-complete', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
+    const p = req.verifiedPrincipal!;
+    // คะแนน/ผ่าน/เหรียญมาจากคำตอบแรกที่ล็อกใน activity session เท่านั้น
+    // challengesCleared / missionCount / correctCount จาก client ถูกละเว้นทั้งหมด
+    const body = (req.body ?? {}) as {
+      labId?: string;
+      sessionId?: string;
+      activitySessionId?: string;
+    };
+    const labId = String(body.labId || '').trim() as ScienceVisualLabId;
+    if (!SCIENCE_VISUAL_LAB_IDS.includes(labId)) {
+      return res.status(400).json({ error: 'Invalid visual science lab ID' });
+    }
+    const sessionId = body.sessionId || body.activitySessionId;
+    if (!sessionId) {
+      return res.status(400).json({
+        error: 'ต้องเริ่มห้องทดลองจากชุดที่เซิร์ฟเวอร์ออกให้ก่อน กรุณารีเฟรชหน้าเว็บแล้วเริ่มใหม่',
+        code: 'ACTIVITY_SESSION_REQUIRED',
+      });
+    }
+    const labMeta = SCIENCE_VISUAL_LABS.find((l) => l.id === labId)!;
     // กันทุจริต Fun Lab: เกินเกณฑ์เดียวกับข้อสอบหลัก = ไม่บันทึกผ่าน ไม่ให้เหรียญ
     const labIntegrityVerdict = await checkFunLabSubmitIntegrity({
       uid: p.id,
@@ -413,6 +456,7 @@ export function createScienceFoundationRouter(
       role: p.role,
     });
     if (labIntegrityVerdict.cancel) {
+      cancelActivitySession(db, { sessionId, userId: p.id, kind: 'visual_lab' });
       return res.status(409).json({
         error: `ภารกิจห้องทดลองถูกยกเลิก: ${labIntegrityVerdict.reasonTh} ไม่บันทึกผ่าน กรุณาเริ่มภารกิจใหม่`,
         code: 'INTEGRITY_CANCELLED',
@@ -421,82 +465,89 @@ export function createScienceFoundationRouter(
         reasonTh: labIntegrityVerdict.reasonTh,
       });
     }
-      const nowIso = new Date().toISOString();
-      try {
-        const current = await getScienceFoundationProgress(db, p.id);
+    const nowIso = new Date().toISOString();
+    try {
+      // เคลมผลครั้งเดียวแบบ atomic: ส่งพร้อมกัน/ส่งซ้ำ เหรียญออกครั้งเดียว
+      const claim = claimVisualLabCompletion(
+        db,
+        { userId: p.id, subject: 'science', labId, sessionId },
+        (score) =>
+          awardOneTimeScienceCoins(db, {
+            userId: p.id,
+            displayName: p.displayName || p.email || 'นักเรียน',
+            relatedKey: `science_lab:${labId}`,
+            sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
+            detail: `ตอบถูกครั้งแรก ${score.correctCount}/${score.totalQuestions} ภารกิจใน${labMeta.titleTh}`,
+            coins: labMeta.rewardCoins,
+            nowIso,
+          }).awarded
+      );
+      if (!claim.ok) return res.status(claim.status).json({ error: claim.error, code: claim.code });
+      const { score } = claim;
+      let coinsAwarded = claim.claimed ? score.coinsAwarded : 0;
+      let completionBonusAwarded = 0;
+      let finalRecord = await getScienceFoundationProgress(db, p.id);
+      if (score.passed) {
+        const current = finalRecord;
         const next: UserScienceFoundationProgress = {
           ...current,
           labs: {
             ...current.labs,
             [labId]: {
               passed: true,
-              challengesCleared: Math.max(current.labs[labId].challengesCleared, challengesCleared),
+              challengesCleared: Math.max(current.labs[labId].challengesCleared, claim.missionCount),
               passedAt: current.labs[labId].passedAt || nowIso,
-            lastDailyPassedDate: getBangkokDateKey(),
+              lastDailyPassedDate: getBangkokDateKey(),
             },
           },
         };
-
-        const savedBeforeBonus = await saveScienceFoundationProgress(db, next);
-
-        let coinsAwarded = 0;
-        const labReward = awardOneTimeScienceCoins(db, {
-          userId: p.id,
-          displayName: p.displayName || p.email || 'นักเรียน',
-          relatedKey: `science_lab:${labId}`,
-          sourceLabel: `ผ่านห้องทดลองวิทย์: ${labMeta.shortTitleTh}`,
-          detail: `ผ่านครบ ${challengesCleared} ภารกิจใน${labMeta.titleTh}`,
-          coins: labMeta.rewardCoins,
-          nowIso,
-        });
-        coinsAwarded += labReward.awarded;
-
-        let completionBonusAwarded = 0;
-        let finalRecord = savedBeforeBonus;
-        if (savedBeforeBonus.completed && !savedBeforeBonus.completionBonusClaimed) {
+        finalRecord = await saveScienceFoundationProgress(db, next);
+        if (finalRecord.completed && !finalRecord.completionBonusClaimed) {
           const bonusRes = awardOneTimeScienceCoins(db, {
             userId: p.id,
             displayName: p.displayName || p.email || 'นักเรียน',
             relatedKey: 'science_foundation:completed',
             sourceLabel: 'โบนัสผ่านวิทย์สนุกปูพื้นฐานครบทุกด่าน',
-            detail:
-              'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับวิทยาศาสตร์เรียบร้อยแล้ว!',
+            detail: 'ผ่านครบ 3 ห้องทดลองภาพ และ 5 ด่านไต่ระดับวิทยาศาสตร์ ปลดล็อกลานเกมและห้องสอบแล้ว!',
             coins: SCIENCE_FOUNDATION_COMPLETION_BONUS_COINS,
             nowIso,
           });
           completionBonusAwarded = bonusRes.awarded;
           coinsAwarded += bonusRes.awarded;
           finalRecord = await saveScienceFoundationProgress(db, {
-            ...savedBeforeBonus,
+            ...finalRecord,
             completionBonusClaimed: true,
-            completedAt: savedBeforeBonus.completedAt || nowIso,
+            completedAt: finalRecord.completedAt || nowIso,
           });
         }
-
-        const globalControl = getGlobalLiveControlFromDb(db);
-        const gate = evaluateScienceFoundationGate({
-          role: p.role,
-          progress: finalRecord,
-          mandatoryEnabled: globalControl.scienceFoundationMandatory,
-          mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
-        });
-
-        return res.json({
-          ok: true,
-          labId,
-          coinsAwarded,
-          completionBonusAwarded,
-          progress: finalRecord,
-          gate,
-        });
-      } catch (err) {
-        return res.status(500).json({
-          error: serverErrorMessage(err, 'บันทึกผลการทดลองวิทยาศาสตร์ไม่สำเร็จ'),
-        });
       }
+      const globalControl = getGlobalLiveControlFromDb(db);
+      const gate = evaluateScienceFoundationGate({
+        role: p.role,
+        progress: finalRecord,
+        mandatoryEnabled: globalControl.scienceFoundationMandatory,
+        mandatoryMessageTh: globalControl.scienceFoundationMessageTh,
+      });
+      return res.json({
+        ok: true,
+        labId,
+        passed: score.passed,
+        correctCount: score.correctCount,
+        totalQuestions: score.totalQuestions,
+        clearedCount: score.clearedCount,
+        passMinCorrect: score.passMinCorrect,
+        alreadyCompleted: !claim.claimed,
+        coinsAwarded,
+        completionBonusAwarded,
+        progress: finalRecord,
+        gate,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: serverErrorMessage(err, 'บันทึกผลการทดลองวิทย์ไม่สำเร็จ'),
+      });
     }
-  );
-
+  });
 
   // ชุดข้อที่เซิร์ฟเวอร์ออกให้: ข้อประจำด่าน + ข้อจริงจากคลังหลัก (ไม่มีเฉลยใน payload)
   router.post('/science-foundation/stage-draw', requireCsrfHeader, requireVerifiedUser, async (req: ScienceReq, res) => {
