@@ -149,6 +149,18 @@ import { ExamRunner } from './components/ExamRunner';
 import StudentTopBar from './components/StudentTopBar';
 import { foundationDailyTarget } from './lib/foundationDailyTarget';
 import { isRetryableSyncStatus, syncRetryDelayMs } from './lib/loginRateLimitPolicy';
+import {
+  BACKGROUND_LEADER_KEY,
+  SYNC_COALESCE_MS,
+  clearForegroundBusy,
+  markBackgroundCooldown,
+  markForegroundBusy,
+  mergedRateNotice,
+  parseLeaderRecord,
+  shouldClaimLeadership,
+  shouldRunBackground,
+  syncPayloadFingerprint,
+} from './lib/backgroundTrafficPolicy';
 import { formatBankCount, useQuestionBankStats } from './lib/questionBankStats';
 import { fetchGovernanceStatus } from './lib/governanceClient';
 import type { AccessGateDto } from './lib/governanceClient';
@@ -683,6 +695,7 @@ export default function App() {
     }
     let cancelled = false;
     const load = () => {
+      if (!backgroundAllowed()) return;
       void fetchGovernanceStatus('status')
         .then((data) => {
           if (!cancelled) setCurfewState(data.gate.curfew);
@@ -690,7 +703,7 @@ export default function App() {
         .catch(() => undefined);
     };
     load();
-    const timer = window.setInterval(load, 30_000);
+    const timer = window.setInterval(load, 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -715,6 +728,50 @@ export default function App() {
   const syncRetryAttemptRef = useRef(0);
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
+  const lastSyncedFingerprintRef = useRef<string | null>(null);
+  // One leader tab per browser runs background polls (heartbeat,
+  // snapshot, curfew, version check). Extra windows stay quiet so
+  // their combined traffic cannot 429 the foreground Daily/sync.
+  const [isBackgroundLeader, setIsBackgroundLeader] = useState(true);
+  const isBackgroundLeaderRef = useRef(true);
+  useEffect(() => {
+    const tabId = Math.random().toString(36).slice(2);
+    const claim = () => {
+      try {
+        const current = parseLeaderRecord(window.localStorage.getItem(BACKGROUND_LEADER_KEY));
+        const mine = shouldClaimLeadership(current, tabId, Date.now());
+        if (mine) {
+          window.localStorage.setItem(
+            BACKGROUND_LEADER_KEY,
+            JSON.stringify({ tabId, at: Date.now() })
+          );
+        }
+        isBackgroundLeaderRef.current = mine;
+        setIsBackgroundLeader(mine);
+      } catch {
+        isBackgroundLeaderRef.current = true;
+        setIsBackgroundLeader(true);
+      }
+    };
+    claim();
+    const timer = window.setInterval(claim, 10_000);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BACKGROUND_LEADER_KEY) claim();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+  const backgroundAllowed = useCallback(
+    () =>
+      shouldRunBackground({
+        visible: typeof document === 'undefined' || document.visibilityState === 'visible',
+        isLeader: isBackgroundLeaderRef.current,
+      }),
+    []
+  );
   const questionBankStats = useQuestionBankStats();
   const dbRef = useRef<AppDatabase>(db);
   dbRef.current = db;
@@ -1049,7 +1106,7 @@ export default function App() {
     let cancelled = false;
 
     const runCheck = async (forceCheck = false) => {
-      if (cancelled || isBrowserOffline()) return;
+      if (cancelled || isBrowserOffline() || !backgroundAllowed()) return;
       const now = Date.now();
       if (!forceCheck && now - lastVersionCheckMsRef.current < 45_000) return;
       lastVersionCheckMsRef.current = now;
@@ -1700,22 +1757,29 @@ export default function App() {
         return false;
       }
       const target = snapshot ?? dbRef.current;
+      const syncPayload = {
+        profile: target.profile,
+        activeSessions: target.activeSessions,
+        history: target.history,
+        wrongBook: target.wrongBook,
+        dailyPretest: target.dailyPretest,
+        studyPlan: target.studyPlan,
+        targetSchools: target.targetSchools,
+      };
+      const fingerprint = syncPayloadFingerprint(syncPayload);
+      if (!manual && fingerprint === lastSyncedFingerprintRef.current) {
+        return true; // unchanged: never re-send the same payload
+      }
       saveLocalOfflineStudentState(authUser.id, target);
       if (isOfflineUser(authUser) || isBrowserOffline()) {
         setCloudSyncError(null);
         return true;
       }
       syncInFlightRef.current = true;
+      markForegroundBusy(20_000);
       try {
-        await saveStudentState({
-          profile: target.profile,
-          activeSessions: target.activeSessions,
-          history: target.history,
-          wrongBook: target.wrongBook,
-          dailyPretest: target.dailyPretest,
-          studyPlan: target.studyPlan,
-          targetSchools: target.targetSchools,
-        });
+        await saveStudentState(syncPayload);
+        lastSyncedFingerprintRef.current = fingerprint;
         syncRetryAttemptRef.current = 0;
         setCloudSyncError(null);
         markAllOfflineSyncItemsSynced();
@@ -1730,6 +1794,7 @@ export default function App() {
             ? Number((err as { retryAfterSeconds?: unknown }).retryAfterSeconds) || null
             : null;
         console.error('[Cloud Sync] Failed to save student state/history:', err);
+        if (status === 429) markBackgroundCooldown(retryAfterSeconds);
         if (isRetryableSyncStatus(status)) {
           // Keep the data queued locally and retry with backoff. The
           // PUT is version-checked/idempotent, so a retry can never
@@ -1755,9 +1820,16 @@ export default function App() {
         return false;
       } finally {
         syncInFlightRef.current = false;
+        clearForegroundBusy();
         if (syncQueuedRef.current) {
           syncQueuedRef.current = false;
-          void flushStudentStateToCloud();
+          // Coalesce queued changes into ONE later sync instead of
+          // firing the next PUT immediately after the previous one.
+          if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = window.setTimeout(() => {
+            saveTimerRef.current = null;
+            void flushStudentStateToCloud();
+          }, SYNC_COALESCE_MS);
         }
       }
     },
@@ -1774,7 +1846,7 @@ export default function App() {
     }
     saveTimerRef.current = window.setTimeout(() => {
       flushStudentStateToCloud();
-    }, 1200);
+    }, SYNC_COALESCE_MS);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -2029,7 +2101,7 @@ export default function App() {
 
   // Log navigation transitions and capture settled screen snapshot
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser || !backgroundAllowed()) return;
     const modKey = runningSession ? 'exam_runner' : activeModule;
     const label = currentModuleLabel;
     const state = currentActivityState;
@@ -2159,6 +2231,7 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const intervalId = window.setInterval(() => {
+      if (!backgroundAllowed()) return;
       // Hidden tabs already sent one PAUSED heartbeat on visibilitychange.
       // Do not keep polling from the background; the return event sends
       // the resume heartbeat immediately.
@@ -4995,7 +5068,7 @@ export default function App() {
               </div>
             )}
 
-          {cloudSyncError && (
+          {cloudSyncError && !mergedRateNotice(cloudSyncError, examErrorBanner) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-3 text-xs text-amber-950 shadow-xl backdrop-blur-md" role="alert">
               <span>{cloudSyncError}</span>
               <div className="flex items-center gap-2">
@@ -5098,7 +5171,7 @@ export default function App() {
             </div>
           )}
 
-          {examErrorBanner && (
+          {examErrorBanner && !mergedRateNotice(cloudSyncError, examErrorBanner) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50/95 px-3.5 py-3 text-xs text-red-900 shadow-xl backdrop-blur-md" role="alert">
               <span>{examErrorBanner}</span>
               <span className="flex shrink-0 items-center gap-3">
@@ -5129,6 +5202,22 @@ export default function App() {
             </div>
           )}
 
+          {mergedRateNotice(cloudSyncError, examErrorBanner) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-3 text-xs text-amber-950 shadow-xl backdrop-blur-md" role="alert">
+              <span>{mergedRateNotice(cloudSyncError, examErrorBanner)}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudSyncError(null);
+                  setExamErrorBanner(null);
+                  setExamLaunchRetry(null);
+                }}
+                className="font-semibold underline"
+              >
+                ปิด
+              </button>
+            </div>
+          )}
       </VisibleToastStack>
 
       <LiveControlOverlay

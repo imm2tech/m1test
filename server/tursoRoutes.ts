@@ -696,7 +696,7 @@ export function createTursoRouter(options: TursoRouterOptions = {}): Router {
     requireFirebase,
     requireActiveUser,
     handle(async (req, res) => {
-      const hit = await recordRateLimitHit(`sync:v1:${req.verified!.sub}`, SYNC_RULE);
+      const hit = await recordRateLimitHit(`sync:v2:${req.verified!.sub}`, SYNC_RULE);
       if (!hit.allowed) {
         res.setHeader('Retry-After', String(hit.retryAfterSeconds));
         return res.status(429).json({

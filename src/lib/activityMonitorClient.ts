@@ -1,5 +1,6 @@
 import { domToJpeg } from 'modern-screenshot';
 import { getSessionToken } from './sessionToken';
+import { isBackgroundCoolingDown, isForegroundBusy, markBackgroundCooldown } from './backgroundTrafficPolicy';
 import type { SnapshotClientStatus } from './snapshotFreshness';
 export type { SnapshotClientStatus } from './snapshotFreshness';
 
@@ -356,6 +357,9 @@ async function activityFetch<T>(url: string, init: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
+    if (res.status === 429) {
+      markBackgroundCooldown(Number(res.headers.get('Retry-After')) || null);
+    }
     const errBody = await res.json().catch(() => ({}));
     throw new Error(
       typeof (errBody as { error?: unknown }).error === 'string'
@@ -366,6 +370,9 @@ async function activityFetch<T>(url: string, init: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+let heartbeatInFlight = false;
+let lastHeartbeatAtMs = 0;
+
 export async function sendActivityHeartbeat(payload: {
   currentModule: string;
   currentLabel: string;
@@ -374,6 +381,14 @@ export async function sendActivityHeartbeat(payload: {
   deltaPausedSec: number;
   gameProfile?: Record<string, unknown> | null;
 }): Promise<void> {
+  const nowMs = Date.now();
+  if (heartbeatInFlight) return;
+  if (payload.activityState !== 'PAUSED') {
+    if (nowMs - lastHeartbeatAtMs < 20_000) return;
+    if (isForegroundBusy(nowMs) || isBackgroundCoolingDown(nowMs)) return;
+  }
+  heartbeatInFlight = true;
+  lastHeartbeatAtMs = nowMs;
   try {
     await activityFetch('/api/activity/heartbeat', {
       method: 'POST',
@@ -381,6 +396,8 @@ export async function sendActivityHeartbeat(payload: {
     });
   } catch {
     // Non-blocking background telemetry
+  } finally {
+    heartbeatInFlight = false;
   }
 }
 
@@ -570,7 +587,7 @@ export async function captureAndUploadScreenSnapshot(params: {
   }
 
   const nowMs = Date.now();
-  if (!params.force && nowMs - lastSnapshotUploadedAtMs < 45_000) {
+  if (nowMs - lastSnapshotUploadedAtMs < 45_000 || isForegroundBusy(nowMs) || isBackgroundCoolingDown(nowMs)) {
     recordSnapshotStatus('skipped', 'throttled');
     return false;
   }

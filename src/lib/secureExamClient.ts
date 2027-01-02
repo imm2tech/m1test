@@ -25,6 +25,7 @@ import {
   UnseenShortfallResolution,
 } from '../types/exam';
 import { getSessionToken } from './sessionToken';
+import { clearForegroundBusy, markBackgroundCooldown, markForegroundBusy } from './backgroundTrafficPolicy';
 import { getStoredPretestPassToken } from './pretestPassToken';
 import {
   examCreateRateLimitMessage,
@@ -483,6 +484,10 @@ export async function createSecureExamSession(payload: {
       );
     }
   };
+  // Foreground priority: background polls pause while a set is being
+  // created (including its bounded retries), so they cannot eat the
+  // proxy/host budget Daily needs.
+  markForegroundBusy(60_000);
   try {
     return await runExamCreateWithRetry(
       payload.mode,
@@ -494,7 +499,14 @@ export async function createSecureExamSession(payload: {
         }),
       { onRetry: () => dispatchReconnecting(true) }
     );
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 429) {
+      markBackgroundCooldown((err as { retryAfterSeconds?: number })?.retryAfterSeconds ?? null);
+    }
+    throw err;
   } finally {
+    clearForegroundBusy();
     dispatchReconnecting(false);
   }
 }

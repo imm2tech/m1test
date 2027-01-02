@@ -5,6 +5,7 @@ import {
 } from './firebaseClient';
 import { recordFirestoreRead, recordFirestoreWrite } from './firestoreUsage';
 import { getSessionToken } from './sessionToken';
+import { markBackgroundCooldown, sseReconnectDelayMs } from './backgroundTrafficPolicy';
 import {
   DEFAULT_GLOBAL_LIVE_CONTROL,
   ForceRefreshMode,
@@ -251,7 +252,8 @@ export function subscribeLiveUserControl(
   }
 
   // Channel 2: Authenticated Express SSE Stream (sub-50ms live push + SQLite session support)
-  let retryDelayMs = 2000;
+  let retryAttempt = 0;
+  let retryAfterSeconds: number | null = null;
 
   const connectSse = async () => {
     if (closed) return;
@@ -272,10 +274,15 @@ export function subscribeLiveUserControl(
       });
 
       if (!res.ok || !res.body) {
+        if (res.status === 429) {
+          retryAfterSeconds = Number(res.headers.get('Retry-After')) || null;
+          markBackgroundCooldown(retryAfterSeconds);
+        }
         throw new Error(`SSE HTTP ${res.status}`);
       }
 
-      retryDelayMs = 2000;
+      retryAttempt = 0;
+      retryAfterSeconds = null;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -330,10 +337,21 @@ export function subscribeLiveUserControl(
     }
 
     if (!closed) {
+      // Slow backoff (5s -> 60s, honoring Retry-After) and no
+      // reconnect storm from hidden tabs: wait until visible again.
+      const delay = sseReconnectDelayMs(retryAttempt, retryAfterSeconds);
+      retryAttempt += 1;
       reconnectTimer = window.setTimeout(() => {
-        retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.5));
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          const onVisible = () => {
+            document.removeEventListener('visibilitychange', onVisible);
+            void connectSse();
+          };
+          document.addEventListener('visibilitychange', onVisible);
+          return;
+        }
         void connectSse();
-      }, retryDelayMs);
+      }, delay);
     }
   };
 

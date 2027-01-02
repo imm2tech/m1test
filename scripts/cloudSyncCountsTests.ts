@@ -98,7 +98,7 @@ async function simulateStatsFetch(): Promise<void> {
 // Source guards: sync bucket separate, queue retry wired, no local counts.
 const root = process.cwd();
 const turso = fs.readFileSync(path.join(root, 'server/tursoRoutes.ts'), 'utf8');
-assert.ok(turso.includes('sync:v1:'), 'sync uses its own bucket');
+assert.ok(turso.includes('sync:v2:'), 'sync uses its own bucket');
 assert.ok(turso.includes('SYNC_RATE_LIMITED'));
 const app = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
 assert.ok(app.includes('syncRetryDelayMs'), 'App queues spaced sync retries');
