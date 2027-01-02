@@ -48,9 +48,15 @@ export function examAutoRetryWaitSec(
   mode: string,
   status: number | undefined,
   retryAfterSeconds: number | null | undefined,
-  attempt: number
+  attempt: number,
+  errorCode?: string | null
 ): number | null {
   void mode; // idempotent request id makes every create mode safe to retry
+  // A client-side timeout means the server may still be creating the set
+  // (same clientRequestId returns it). Retry once to collect the result;
+  // retrying a 20s timeout three more times is what made Daily spin for
+  // minutes with no way out.
+  if (errorCode === 'REQUEST_TIMEOUT') return attempt === 0 ? 1 : null;
   if (status === 429) {
     if (attempt !== 0) return null;
     const wait = retryAfterSeconds && retryAfterSeconds > 0 ? Math.ceil(retryAfterSeconds) : 2;
@@ -105,8 +111,8 @@ export async function runExamCreateWithRetry<T>(
     try {
       return await request();
     } catch (err) {
-      const typed = err as { status?: number; retryAfterSeconds?: number | null } | null;
-      const waitSec = examAutoRetryWaitSec(mode, typed?.status, typed?.retryAfterSeconds, attempt);
+      const typed = err as { status?: number; retryAfterSeconds?: number | null; code?: string } | null;
+      const waitSec = examAutoRetryWaitSec(mode, typed?.status, typed?.retryAfterSeconds, attempt, typed?.code);
       if (waitSec === null) throw err;
       options.onRetry?.({ status: typed?.status, attempt, waitSec });
       await sleep(waitSec * 1000);

@@ -2575,7 +2575,8 @@ export function createSecureExamRouter(
           effectiveGrade,
           new Date(),
           clientSeenQuestionIds,
-          dailyCount
+          dailyCount,
+          exposureMap
         );
         sessionTotalQuestions = selected.length;
         if (selected.length !== dailyCount) {

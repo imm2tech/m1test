@@ -10,7 +10,10 @@ import {
 import { createApiRouter } from './server/routes.ts';
 import { ensureTursoSchema } from './server/tursoDb.ts';
 import { flushDurableMirror, hydrateDurableTables } from './server/tursoDurableStore.ts';
-import { ensureProtectedQuestionBankSeeded } from './server/secureQuestionStore.ts';
+import {
+  ensureProtectedQuestionBankSeeded,
+  prewarmAutomaticQuestionDecisions,
+} from './server/secureQuestionStore.ts';
 import {
   applyQuestionOverrides,
   captureQuestionBaseline,
@@ -204,6 +207,20 @@ async function startServer() {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   hubHolder.current?.attachWebSocketServer(server);
+  // Warm the automatic-QC decision cache in the background right after
+  // listen: restored from the Turso signature cache this is fast, and
+  // even a full audit then happens before the first child presses Daily
+  // instead of inside that request.
+  setImmediate(() => {
+    try {
+      const warmed = prewarmAutomaticQuestionDecisions(db);
+      console.log(
+        `[qc-cache] prewarmed ${warmed.questions} decisions from ${warmed.source} in ${warmed.elapsedMs}ms`
+      );
+    } catch (err) {
+      console.error('[qc-cache] prewarm failed, first set creation will compute it:', err);
+    }
+  });
 
   const gracefulShutdown = () => {
     server.close(() => {

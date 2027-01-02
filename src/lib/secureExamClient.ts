@@ -484,28 +484,51 @@ export async function createSecureExamSession(payload: {
       );
     }
   };
+  const startedAtMs = Date.now();
+  const dispatchProgress = (
+    stage: 'connecting' | 'selecting' | 'retrying' | 'done' | 'failed',
+    attempt = 0,
+    waitSec?: number
+  ) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('smart-m1:exam-create-progress', {
+          detail: { stage, attempt, waitSec, startedAtMs, mode: payload.mode },
+        })
+      );
+    }
+  };
+  dispatchProgress('connecting');
+  const selectingTimer = globalThis.setTimeout(() => dispatchProgress('selecting'), 3000);
   // Foreground priority: background polls pause while a set is being
   // created (including its bounded retries), so they cannot eat the
   // proxy/host budget Daily needs.
   markForegroundBusy(60_000);
   try {
-    return await runExamCreateWithRetry(
+    const created = await runExamCreateWithRetry(
       payload.mode,
       () =>
         apiJson('/api/exam/sessions', {
           method: 'POST',
           body,
-          timeoutMs: 45000,
+          timeoutMs: 20000,
         }),
-      { onRetry: () => dispatchReconnecting(true) }
+      { onRetry: (info) => {
+          dispatchReconnecting(true);
+          dispatchProgress('retrying', info.attempt + 1, info.waitSec);
+        } }
     );
+    dispatchProgress('done');
+    return created;
   } catch (err) {
+    dispatchProgress('failed');
     const status = (err as { status?: number })?.status;
     if (status === 429) {
       markBackgroundCooldown((err as { retryAfterSeconds?: number })?.retryAfterSeconds ?? null);
     }
     throw err;
   } finally {
+    globalThis.clearTimeout(selectingTimer);
     clearForegroundBusy();
     dispatchReconnecting(false);
   }

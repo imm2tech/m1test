@@ -43,12 +43,13 @@ import {
 } from '../src/lib/pretestGradePolicy.ts';
 import {
   areQuestionStemsNearDuplicates,
-  filterQuestionsByAutomaticPolicy,
+  getAutomaticQuestionDecisions,
+  getProtectedQuestionsByIds,
   getStudentQuestionExposureMap,
-  isQuestionAllowedForUsage,
-  recordStudentSeenQuestions,
+  type StudentQuestionExposure,
 } from './secureQuestionStore.ts';
 import { generateAndPersistFreshQuestions } from './dynamicQuestionGenerator.ts';
+import { runAcademicQualityControlAudit } from './academicQcValidator.ts';
 import { getCurfewStatus } from './curfewService.ts';
 import { resolveDailyPretestStartHour } from './dailyPretestSchedule.ts';
 
@@ -780,9 +781,17 @@ export function evaluateAccessGate(
 }
 
 /**
- * Selects a fresh 20-question Daily Pretest matched to the student's grade:
- * math: 4, english: 4, science: 3, thai: 3, social: 3, aptitude: 3
- * Excluding any question used in Daily Pretest during the last 7 Bangkok days whenever pool allows.
+ * Selects a fresh Daily Pretest matched to the student's grade, honouring
+ * the grade policy subject quotas and excluding questions the student has
+ * already seen whenever the pool allows.
+ *
+ * Performance contract (first Daily after a restart used to spin for a
+ * very long time): automatic QC decisions are resolved once from the
+ * signature cache, candidate rows are loaded as light metadata only
+ * (id + stem for near-duplicate checks — no choices/explanation/hint/
+ * illustration JSON for thousands of rows), the all-grade fallback pool
+ * is loaded lazily only when the same-grade unseen pool is short, and
+ * full rows are fetched once for the 12-20 picked questions.
  */
 export function selectDailyPretestQuestions(
   db: DatabaseSync,
@@ -790,103 +799,87 @@ export function selectDailyPretestQuestions(
   gradeLevel: GradeLevel,
   now: Date = new Date(),
   extraSeenIds?: string[],
-  requestedCount?: number
+  requestedCount?: number,
+  precomputedExposure?: ReadonlyMap<string, StudentQuestionExposure>
 ): ProtectedQuestion[] {
   const todayYmd = getBangkokDateKey(now);
   const cutoffYmd = addDaysToYmd(todayYmd, -6);
 
-  // Exclude ALL questions previously seen by this student across ALL modes (Exam Center, Quick Exam,
-  // Game Arena, Multiplayer, and all past Daily Pretests — never limited to 7 days!)
-  const globalExposure = getStudentQuestionExposureMap(db, studentUserId, extraSeenIds);
+  // Exclude ALL questions previously seen by this student across ALL modes.
+  // The create route already computed this map; reuse it instead of
+  // rescanning the whole session history a second time.
+  const globalExposure =
+    precomputedExposure ?? getStudentQuestionExposureMap(db, studentUserId, extraSeenIds);
   const excludeIds = new Set<string>(globalExposure.keys());
+  if (precomputedExposure && extraSeenIds) {
+    for (const id of extraSeenIds) if (typeof id === 'string' && id) excludeIds.add(id);
+  }
 
   const recentRows = db
     .prepare(
       'SELECT question_ids_json FROM daily_pretest_passes WHERE student_user_id = ? AND bangkok_date >= ?'
     )
     .all(studentUserId, cutoffYmd) as Array<{ question_ids_json: string }>;
-
   for (const r of recentRows) {
     try {
       const ids = JSON.parse(r.question_ids_json) as unknown;
       if (Array.isArray(ids)) {
-        for (const id of ids) {
-          if (typeof id === 'string') excludeIds.add(id);
-        }
+        for (const id of ids) if (typeof id === 'string') excludeIds.add(id);
       }
     } catch {
       // ignore
     }
   }
 
-  // Also exclude questions currently in an open daily_pretest session from today
   const openSessions = db
     .prepare(
       "SELECT question_ids_json FROM secure_exam_sessions WHERE owner_user_id = ? AND mode = 'daily_pretest' AND started_at >= ?"
     )
     .all(studentUserId, `${cutoffYmd}T00:00:00.000Z`) as Array<{ question_ids_json: string }>;
-  for (const s of openSessions) {
+  for (const session of openSessions) {
     try {
-      const ids = JSON.parse(s.question_ids_json) as unknown;
+      const ids = JSON.parse(session.question_ids_json) as unknown;
       if (Array.isArray(ids)) {
-        for (const id of ids) {
-          if (typeof id === 'string') excludeIds.add(id);
-        }
+        for (const id of ids) if (typeof id === 'string') excludeIds.add(id);
       }
     } catch {
       // ignore
     }
   }
 
-  const picked: ProtectedQuestion[] = [];
-  const pickedIds = new Set<string>();
+  // One decisions snapshot for the whole selection. Fresh questions
+  // generated below are checked individually against the same snapshot
+  // rules; they must not invalidate the cache mid-selection and trigger
+  // another full-bank audit per subject.
+  const decisions = getAutomaticQuestionDecisions(db);
 
+  interface DailyCandidate {
+    id: string;
+    question: string;
+  }
+  const picked: DailyCandidate[] = [];
+  const pickedIds = new Set<string>();
   const isStrictLowerPrimary = gradeLevel === 'P4' || gradeLevel === 'P5';
 
   const loadCandidates = (
     subject: SubjectKey,
     matchGrade: boolean,
     schoolCurriculumOnly = false
-  ): ProtectedQuestion[] => {
+  ): DailyCandidate[] => {
     const diffClause = schoolCurriculumOnly ? " AND difficulty IN ('BASIC', 'NORMAL')" : '';
     const sql = matchGrade
-      ? `SELECT * FROM protected_questions WHERE active = 1 AND subject = ? AND grade_level = ?${diffClause} AND qc_status != 'REJECTED'`
-      : `SELECT * FROM protected_questions WHERE active = 1 AND subject = ?${diffClause} AND qc_status != 'REJECTED'`;
+      ? `SELECT id, question_text FROM protected_questions
+         WHERE active = 1 AND subject = ? AND grade_level = ?${diffClause} AND qc_status != 'REJECTED'`
+      : `SELECT id, question_text FROM protected_questions
+         WHERE active = 1 AND subject = ?${diffClause} AND qc_status != 'REJECTED'`;
     const rows = (
       matchGrade ? db.prepare(sql).all(subject, gradeLevel) : db.prepare(sql).all(subject)
-    ) as Array<Record<string, unknown>>;
-
-    const mapped = rows.map((r) => ({
-      id: String(r.id),
-      code: String(r.code),
-      subject: r.subject as SubjectKey,
-      topic: String(r.topic),
-      subtopic: String(r.subtopic),
-      difficulty: String(r.difficulty) as ProtectedQuestion['difficulty'],
-      gradeLevel: normalizeStudentGradeLevel(r.grade_level, 'P6'),
-      questionType: (String(r.question_type || 'mcq') as ProtectedQuestion['questionType']),
-      question: String(r.question_text),
-      choices: JSON.parse(String(r.choices_json)) as [string, string, string, string],
-      correctIndex: Number(r.correct_index) as 0 | 1 | 2 | 3,
-      acceptedAnswers: r.accepted_answers_json
-        ? (JSON.parse(String(r.accepted_answers_json)) as string[])
-        : undefined,
-      explanation: String(r.explanation),
-      hint: String(r.hint),
-      recommendedSeconds: Number(r.recommended_seconds) || 60,
-      active: Boolean(r.active),
-      illustration_type: String(r.illustration_type || 'none') as ProtectedQuestion['illustration_type'],
-      illustration_data: r.illustration_data_json
-        ? JSON.parse(String(r.illustration_data_json))
-        : undefined,
-      explanation_illustration_data: r.explanation_illustration_data_json
-        ? JSON.parse(String(r.explanation_illustration_data_json))
-        : undefined,
-      qcStatus: String(r.qc_status) as ProtectedQuestion['qcStatus'],
-    }));
+    ) as Array<{ id: string; question_text: string }>;
     // Daily is an important set: deterministic proof or multi-evidence
     // consensus only. Legacy APPROVED/PUBLISHED never opens it by itself.
-    return filterQuestionsByAutomaticPolicy(db, mapped, 'exam');
+    return rows
+      .filter((r) => decisions.get(String(r.id))?.examEligible)
+      .map((r) => ({ id: String(r.id), question: String(r.question_text) }));
   };
 
   const shuffleInPlace = <T,>(arr: T[]): T[] => {
@@ -899,9 +892,6 @@ export function selectDailyPretestQuestions(
     return arr;
   };
 
-  // Honour the count the student picked (warm-up 6 ... extra practice 100);
-  // the grade policy quota only defines the subject proportions. Shorter
-  // than the policy total can never pass (see requiredDailyPretestPassScore).
   const policy = getDailyPretestPolicy(gradeLevel);
   const targetCount = Math.max(
     6,
@@ -929,51 +919,33 @@ export function selectDailyPretestQuestions(
     return quota;
   })();
 
-  for (const [subject, quota] of Object.entries(quotaBySubject) as Array<[SubjectKey, number]>) {
-    let tiers: ProtectedQuestion[][];
-    if (isStrictLowerPrimary) {
-      // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY (never P6 or Gifted/Olympiad)
-      const curriculumPool = shuffleInPlace(loadCandidates(subject, true, true));
-      const unseenCurriculum = curriculumPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id));
-      if (unseenCurriculum.length < quota) {
-        const fresh = generateAndPersistFreshQuestions(db, {
-          subjects: [subject],
-          gradeLevel,
-          allowedDifficulties: ['BASIC', 'NORMAL'],
-          count: quota - unseenCurriculum.length + 2,
-        });
-        unseenCurriculum.push(
-          ...fresh.filter((q) => isQuestionAllowedForUsage(db, q, 'exam'))
-        );
-      }
-      tiers = [
-        unseenCurriculum,
-        curriculumPool.filter((q) => !pickedIds.has(q.id)),
-      ];
-    } else {
-      // P6: keep full difficulty range, auto-generate fresh unseen questions before ever repeating
-      const gradePool = shuffleInPlace(loadCandidates(subject, true, false));
-      const unseenGrade = gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id));
-      if (unseenGrade.length < quota) {
-        const fresh = generateAndPersistFreshQuestions(db, {
-          subjects: [subject],
-          gradeLevel,
-          allowedDifficulties: ['BASIC', 'NORMAL', 'HARD'],
-          count: quota - unseenGrade.length + 2,
-        });
-        unseenGrade.push(...fresh.filter((q) => isQuestionAllowedForUsage(db, q, 'exam')));
-      }
-      const fallbackPool = shuffleInPlace(loadCandidates(subject, false, false));
-      tiers = [
-        unseenGrade,
-        fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)),
-        gradePool.filter((q) => !pickedIds.has(q.id)),
-        fallbackPool.filter((q) => !pickedIds.has(q.id)),
-      ];
-    }
+  const freshCandidates = (
+    subject: SubjectKey,
+    neededCount: number
+  ): DailyCandidate[] => {
+    if (neededCount <= 0) return [];
+    const fresh = generateAndPersistFreshQuestions(db, {
+      subjects: [subject],
+      gradeLevel,
+      allowedDifficulties: isStrictLowerPrimary
+        ? ['BASIC', 'NORMAL']
+        : ['BASIC', 'NORMAL', 'HARD'],
+      count: neededCount + 2,
+    });
+    // Check only the handful of fresh rows. Asking the whole-bank
+    // decision map here would see the bank version change from the
+    // insert and re-audit all 7,020 questions mid-Daily.
+    const freshDecisions = new Map(
+      runAcademicQualityControlAudit(fresh).results.map((r) => [r.questionId, r])
+    );
+    return fresh
+      .filter((q) => q.active && q.qcStatus !== 'REJECTED' && freshDecisions.get(q.id)?.examEligible)
+      .map((q) => ({ id: q.id, question: q.question }));
+  };
 
+  for (const [subject, quota] of Object.entries(quotaBySubject) as Array<[SubjectKey, number]>) {
     let needed = quota;
-    for (const tier of tiers) {
+    const takeFrom = (tier: DailyCandidate[]) => {
       for (const q of tier) {
         if (needed <= 0) break;
         if (pickedIds.has(q.id)) continue;
@@ -982,12 +954,47 @@ export function selectDailyPretestQuestions(
         pickedIds.add(q.id);
         needed -= 1;
       }
-      if (needed <= 0) break;
+    };
+
+    if (isStrictLowerPrimary) {
+      // P4 & P5: strictly same-grade BASIC + NORMAL school curriculum ONLY.
+      const curriculumPool = shuffleInPlace(loadCandidates(subject, true, true));
+      const unseenCurriculum = curriculumPool.filter(
+        (q) => !excludeIds.has(q.id) && !pickedIds.has(q.id)
+      );
+      if (unseenCurriculum.length < quota) {
+        unseenCurriculum.push(...freshCandidates(subject, quota - unseenCurriculum.length));
+      }
+      takeFrom(unseenCurriculum);
+      if (needed > 0) takeFrom(curriculumPool.filter((q) => !pickedIds.has(q.id)));
+    } else {
+      // P6: same-grade unseen first, fresh generation before repeats, and
+      // the all-grade fallback pool only when still short (lazy load).
+      const gradePool = shuffleInPlace(loadCandidates(subject, true, false));
+      const unseenGrade = gradePool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id));
+      if (unseenGrade.length < quota) {
+        unseenGrade.push(...freshCandidates(subject, quota - unseenGrade.length));
+      }
+      takeFrom(unseenGrade);
+      if (needed > 0) {
+        const fallbackPool = shuffleInPlace(loadCandidates(subject, false, false));
+        takeFrom(
+          fallbackPool.filter((q) => !excludeIds.has(q.id) && !pickedIds.has(q.id))
+        );
+        if (needed > 0) takeFrom(gradePool.filter((q) => !pickedIds.has(q.id)));
+        if (needed > 0) takeFrom(fallbackPool.filter((q) => !pickedIds.has(q.id)));
+      }
     }
   }
 
-  recordStudentSeenQuestions(db, studentUserId, picked.map((q) => q.id));
-  return shuffleInPlace(picked);
+  // Full rows only for the picked set, in one query. Seen-recording is
+  // done by the create route after the session row exists, so a failed
+  // insert never marks questions as seen and never double-writes.
+  const full = getProtectedQuestionsByIds(
+    db,
+    picked.map((q) => q.id)
+  );
+  return shuffleInPlace(full);
 }
 
 export function recordDailyPretestCompletion(

@@ -445,6 +445,7 @@ export default function App() {
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [examErrorBanner, setExamErrorBanner] = useState<string | null>(null);
   const examLaunchInFlightRef = useRef(false);
+  const examLaunchPromiseRef = useRef<Promise<boolean> | null>(null);
   const [examLaunching, setExamLaunching] = useState(false);
   const [examLaunchRetry, setExamLaunchRetry] = useState<(() => void) | null>(null);
   const [pretestFeedback, setPretestFeedback] = useState<{
@@ -2491,7 +2492,7 @@ export default function App() {
     [authUser?.id, mergeSessionQuestionsIntoMemory]
   );
 
-  const launchServerExam = useCallback(
+  const launchServerExamInner = useCallback(
     async (
       params: {
         mode: ExamModeType;
@@ -2514,6 +2515,10 @@ export default function App() {
       },
       shortfallResolution?: UnseenShortfallResolution
     ): Promise<boolean> => {
+      // Pressing retry while a create is still running joins the same
+      // launch (same clientRequestId inside) instead of starting a
+      // second create or doing nothing.
+      if (examLaunchPromiseRef.current) return examLaunchPromiseRef.current;
       if (examLaunchInFlightRef.current) return false;
       examLaunchInFlightRef.current = true;
       setExamLaunching(true);
@@ -2636,6 +2641,21 @@ export default function App() {
       mergeSessionQuestionsIntoMemory,
       appendLog,
     ]
+  );
+
+  const launchServerExam = useCallback(
+    (
+      params: Parameters<typeof launchServerExamInner>[0],
+      shortfallResolution?: Parameters<typeof launchServerExamInner>[1]
+    ): Promise<boolean> => {
+      if (examLaunchPromiseRef.current) return examLaunchPromiseRef.current;
+      const promise = launchServerExamInner(params, shortfallResolution).finally(() => {
+        if (examLaunchPromiseRef.current === promise) examLaunchPromiseRef.current = null;
+      });
+      examLaunchPromiseRef.current = promise;
+      return promise;
+    },
+    [launchServerExamInner]
   );
 
   const handleResolveShortfall = useCallback(

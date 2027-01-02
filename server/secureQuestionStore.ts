@@ -2297,26 +2297,238 @@ function shuffleArrayInPlace<T>(arr: T[]): T[] {
 
 export type QuestionUsageTier = 'exam' | 'practice';
 
-const automaticDecisionCache = new WeakMap<
-  DatabaseSync,
-  { signature: string; byId: Map<string, QuestionQcResult> }
->();
+interface AutomaticDecisionCacheEntry {
+  signature: string;
+  bankVersion: number;
+  byId: Map<string, QuestionQcResult>;
+  source: 'memory' | 'persistent' | 'audit';
+  computedAtMs: number;
+}
 
+const automaticDecisionCache = new WeakMap<DatabaseSync, AutomaticDecisionCacheEntry>();
+const automaticCacheTablesReady = new WeakSet<DatabaseSync>();
+
+/**
+ * Compact persistent form of one automatic decision. Selection paths only
+ * need eligibility + decision class; the full audit report is regenerated
+ * on demand by the admin QC report, so persisting every flag/evidence
+ * string for 7,020 rows would only slow boot hydration.
+ * Tuple: [id, decisionCode, examEligible, practiceEligible, status,
+ * deterministicVerified, nearDuplicateOf, exactDuplicateOf, evidenceScore]
+ */
+type CompactAutomaticDecision = [
+  string,
+  number,
+  number,
+  number,
+  string,
+  number,
+  string | null,
+  string | null,
+  number,
+];
+
+const AUTOMATIC_DECISION_BY_CODE: AutomaticQuestionDecision[] = [
+  'QUARANTINE',
+  'PRACTICE_ONLY',
+  'EXAM_ELIGIBLE_CONSENSUS',
+  'EXAM_ELIGIBLE_DETERMINISTIC',
+];
+
+function ensureAutomaticQcCacheTables(db: DatabaseSync): void {
+  if (automaticCacheTablesReady.has(db)) return;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS automatic_qc_cache (
+      signature TEXT PRIMARY KEY,
+      decisions_json TEXT NOT NULL,
+      question_count INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS question_bank_version (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      version INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO question_bank_version (id, version) VALUES (1, 0);
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_insert
+    AFTER INSERT ON protected_questions BEGIN
+      UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_update
+    AFTER UPDATE ON protected_questions BEGIN
+      UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_delete
+    AFTER DELETE ON protected_questions BEGIN
+      UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+    END;
+  `);
+  automaticCacheTablesReady.add(db);
+}
+
+function questionBankVersion(db: DatabaseSync): number {
+  ensureAutomaticQcCacheTables(db);
+  const row = db
+    .prepare('SELECT version FROM question_bank_version WHERE id = 1')
+    .get() as { version: number } | undefined;
+  return Number(row?.version ?? 0);
+}
+
+/**
+ * Deterministic content signature of the whole bank. Volatile timestamps
+ * are excluded on purpose: seeding/overrides rewrite updated_at on every
+ * boot, and including it made the signature change after every restart,
+ * forcing a full-bank audit on the first Daily of the day. Two independent
+ * FNV-1a passes over every field the audit reads make an accidental
+ * collision negligible while staying far cheaper than the audit itself.
+ */
 function automaticDecisionSignature(db: DatabaseSync): string {
+  const rows = db
+    .prepare(
+      `SELECT id, code, subject, topic, subtopic, difficulty, grade_level,
+              question_type, question_text, choices_json, correct_index,
+              accepted_answers_json, explanation, hint, active,
+              illustration_type, illustration_data_json, qc_status
+       FROM protected_questions ORDER BY id ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
+  let h1 = 2166136261;
+  let h2 = 4246732601;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= c + i;
+      h2 = Math.imul(h2, 16777619);
+    }
+    h1 ^= 0x1f;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= 0x1f;
+    h2 = Math.imul(h2, 16777619);
+  };
+  for (const row of rows) {
+    mix(
+      [
+        row.id, row.code, row.subject, row.topic, row.subtopic, row.difficulty,
+        row.grade_level, row.question_type, row.question_text, row.choices_json,
+        row.correct_index, row.accepted_answers_json, row.explanation, row.hint,
+        row.active, row.illustration_type, row.illustration_data_json, row.qc_status,
+      ]
+        .map((v) => (v === null || v === undefined ? '' : String(v)))
+        .join('\u001e')
+    );
+  }
+  return `v2:${rows.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+function compactAutomaticDecisions(
+  byId: Map<string, QuestionQcResult>
+): CompactAutomaticDecision[] {
+  return [...byId.values()].map((r) => [
+    r.questionId,
+    Math.max(0, AUTOMATIC_DECISION_BY_CODE.indexOf(r.automaticDecision)),
+    r.examEligible ? 1 : 0,
+    r.practiceEligible ? 1 : 0,
+    r.status,
+    r.deterministicVerified ? 1 : 0,
+    r.nearDuplicateOf,
+    r.exactDuplicateOf,
+    r.evidenceScore,
+  ]);
+}
+
+function expandCompactAutomaticDecisions(
+  db: DatabaseSync,
+  compact: CompactAutomaticDecision[]
+): Map<string, QuestionQcResult> {
+  const metaRows = db
+    .prepare(
+      `SELECT id, code, subject, topic, subtopic, difficulty, illustration_type
+       FROM protected_questions`
+    )
+    .all() as Array<Record<string, unknown>>;
+  const meta = new Map(metaRows.map((r) => [String(r.id), r]));
+  const byId = new Map<string, QuestionQcResult>();
+  for (const tuple of compact) {
+    if (!Array.isArray(tuple) || typeof tuple[0] !== 'string') continue;
+    const m = meta.get(tuple[0]);
+    if (!m) continue;
+    byId.set(tuple[0], {
+      questionId: tuple[0],
+      code: String(m.code ?? ''),
+      subject: m.subject as SubjectKey,
+      topic: String(m.topic ?? ''),
+      subtopic: String(m.subtopic ?? ''),
+      difficulty: m.difficulty as Difficulty,
+      illustrationType: (m.illustration_type || 'none') as IllustrationType,
+      templateId: '',
+      status: (tuple[4] || 'REVIEW_REQUIRED') as AcademicQcStatus,
+      deterministicVerified: tuple[5] === 1,
+      structuralPassed: tuple[2] === 1 || tuple[3] === 1,
+      diagramConsistent: true,
+      topicConsistent: true,
+      subtopicConsistent: true,
+      answerVerified: tuple[5] === 1 ? true : null,
+      nearDuplicateOf: tuple[6] ?? null,
+      exactDuplicateOf: tuple[7] ?? null,
+      issueCategories: [],
+      flags: [],
+      validatorEvidence: 'automatic decision restored from signature cache',
+      automaticDecision: AUTOMATIC_DECISION_BY_CODE[tuple[1]] ?? 'QUARANTINE',
+      examEligible: tuple[2] === 1,
+      practiceEligible: tuple[3] === 1,
+      evidenceScore: Number(tuple[8] ?? 0),
+      evidence: [],
+      automaticReasonTh: 'ผลตรวจคุณภาพอัตโนมัติจากแคชลายเซ็นคลัง ไม่ใช่การตรวจโดยครู',
+    });
+  }
+  return byId;
+}
+
+function readPersistentAutomaticDecisions(
+  db: DatabaseSync,
+  signature: string
+): Map<string, QuestionQcResult> | null {
   try {
     const row = db
       .prepare(
-        `SELECT COUNT(*) AS total,
-                COALESCE(MAX(updated_at), '') AS max_updated,
-                COALESCE(SUM(active), 0) AS active_total,
-                COALESCE(SUM(CASE WHEN qc_status = 'REJECTED' THEN 1 ELSE 0 END), 0) AS rejected_total,
-                COALESCE(SUM(LENGTH(question_text) + LENGTH(choices_json) + LENGTH(explanation) + LENGTH(hint) + correct_index), 0) AS content_size
-         FROM protected_questions`
+        'SELECT decisions_json, question_count FROM automatic_qc_cache WHERE signature = ?'
       )
-      .get() as { total: number; max_updated: string; active_total: number; rejected_total: number; content_size: number };
-    return `${row.total}|${row.max_updated}|${row.active_total}|${row.rejected_total}|${row.content_size}`;
+      .get(signature) as { decisions_json: string; question_count: number } | undefined;
+    if (!row) return null;
+    const compact = JSON.parse(row.decisions_json) as CompactAutomaticDecision[];
+    if (!Array.isArray(compact) || compact.length !== Number(row.question_count)) return null;
+    const byId = expandCompactAutomaticDecisions(db, compact);
+    return byId.size === compact.length ? byId : null;
   } catch {
-    return 'unavailable';
+    return null;
+  }
+}
+
+function persistAutomaticDecisions(
+  db: DatabaseSync,
+  signature: string,
+  byId: Map<string, QuestionQcResult>
+): void {
+  try {
+    // Keep only the current signature: older banks can never match again
+    // once content changes, and one row keeps the Turso snapshot small.
+    db.prepare('DELETE FROM automatic_qc_cache WHERE signature != ?').run(signature);
+    db.prepare(
+      `INSERT INTO automatic_qc_cache (signature, decisions_json, question_count, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(signature) DO UPDATE SET
+         decisions_json = excluded.decisions_json,
+         question_count = excluded.question_count,
+         updated_at = excluded.updated_at`
+    ).run(
+      signature,
+      JSON.stringify(compactAutomaticDecisions(byId)),
+      byId.size,
+      new Date().toISOString()
+    );
+  } catch {
+    // Cache persistence must never block serving a set.
   }
 }
 
@@ -2324,38 +2536,93 @@ function automaticDecisionSignature(db: DatabaseSync): string {
  * One automatic decision for every row currently in the bank. Legacy
  * APPROVED/PUBLISHED values are inputs to the audit only; they never count
  * as teacher review and never open an important exam by themselves.
+ *
+ * Fast path order: in-memory entry while the bank version counter is
+ * unchanged -> persistent signature cache restored from Turso after a
+ * restart -> full audit only when the bank content actually changed.
  */
 export function getAutomaticQuestionDecisions(
   db: DatabaseSync
 ): Map<string, QuestionQcResult> {
   ensureProtectedQuestionBankSeeded(db);
-  const signature = automaticDecisionSignature(db);
+  ensureAutomaticQcCacheTables(db);
+  const version = questionBankVersion(db);
   const cached = automaticDecisionCache.get(db);
-  if (cached && cached.signature === signature) return cached.byId;
+  if (cached && cached.bankVersion === version) return cached.byId;
+
+  const signature = automaticDecisionSignature(db);
+  if (cached && cached.signature === signature) {
+    cached.bankVersion = version;
+    return cached.byId;
+  }
+
+  const persistent = readPersistentAutomaticDecisions(db, signature);
+  if (persistent) {
+    automaticDecisionCache.set(db, {
+      signature,
+      bankVersion: version,
+      byId: persistent,
+      source: 'persistent',
+      computedAtMs: Date.now(),
+    });
+    return persistent;
+  }
+
+  const startedAt = Date.now();
   const rows = db
     .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
     .all() as unknown as ProtectedQuestionRow[];
   const questions = rows.map(rowToProtectedQuestion);
   const audit = runAcademicQualityControlAudit(questions);
   const byId = new Map(audit.results.map((r) => [r.questionId, r]));
-  automaticDecisionCache.set(db, { signature, byId });
+  // The audit itself does not write questions, but re-read the version so
+  // a write that landed during selection is not masked by this entry.
+  automaticDecisionCache.set(db, {
+    signature,
+    bankVersion: questionBankVersion(db),
+    byId,
+    source: 'audit',
+    computedAtMs: Date.now(),
+  });
+  persistAutomaticDecisions(db, signature, byId);
+  console.log(
+    `[qc-cache] full automatic audit ${byId.size} questions in ${Date.now() - startedAt}ms (signature ${signature})`
+  );
   return byId;
+}
+
+/** Warm the decision cache at boot so the first Daily never pays for it. */
+export function prewarmAutomaticQuestionDecisions(db: DatabaseSync): {
+  questions: number;
+  source: string;
+  elapsedMs: number;
+} {
+  const startedAt = Date.now();
+  const byId = getAutomaticQuestionDecisions(db);
+  const entry = automaticDecisionCache.get(db);
+  return {
+    questions: byId.size,
+    source: entry?.source ?? 'memory',
+    elapsedMs: Date.now() - startedAt,
+  };
 }
 
 export function automaticDecisionForQuestion(
   db: DatabaseSync,
-  question: Pick<ProtectedQuestion, 'id' | 'active' | 'qcStatus'>
+  question: Pick<ProtectedQuestion, 'id' | 'active' | 'qcStatus'>,
+  decisions?: Map<string, QuestionQcResult>
 ): QuestionQcResult | null {
   if (!question.active || question.qcStatus === 'REJECTED') return null;
-  return getAutomaticQuestionDecisions(db).get(question.id) ?? null;
+  return (decisions ?? getAutomaticQuestionDecisions(db)).get(question.id) ?? null;
 }
 
 export function isQuestionAllowedForUsage(
   db: DatabaseSync,
   question: Pick<ProtectedQuestion, 'id' | 'active' | 'qcStatus'>,
-  tier: QuestionUsageTier
+  tier: QuestionUsageTier,
+  decisions?: Map<string, QuestionQcResult>
 ): boolean {
-  const decision = automaticDecisionForQuestion(db, question);
+  const decision = automaticDecisionForQuestion(db, question, decisions);
   if (!decision) return false;
   return tier === 'exam' ? decision.examEligible : decision.practiceEligible;
 }
@@ -2363,14 +2630,32 @@ export function isQuestionAllowedForUsage(
 export function filterQuestionsByAutomaticPolicy<T extends ProtectedQuestion>(
   db: DatabaseSync,
   questions: T[],
-  tier: QuestionUsageTier
+  tier: QuestionUsageTier,
+  decisions?: Map<string, QuestionQcResult>
 ): T[] {
-  const decisions = getAutomaticQuestionDecisions(db);
+  const resolved = decisions ?? getAutomaticQuestionDecisions(db);
   return questions.filter((q) => {
     if (!q.active || q.qcStatus === 'REJECTED') return false;
-    const d = decisions.get(q.id);
+    const d = resolved.get(q.id);
     return Boolean(d && (tier === 'exam' ? d.examEligible : d.practiceEligible));
   });
+}
+
+/** Load full protected rows for a small picked set in one query. */
+export function getProtectedQuestionsByIds(
+  db: DatabaseSync,
+  ids: string[]
+): ProtectedQuestion[] {
+  if (ids.length === 0) return [];
+  ensureProtectedQuestionBankSeeded(db);
+  const placeholders = ids.map(() => '?').join(', ');
+  const rows = db
+    .prepare(`SELECT * FROM protected_questions WHERE id IN (${placeholders})`)
+    .all(...ids) as unknown as ProtectedQuestionRow[];
+  const byId = new Map(rows.map((row) => [row.id, rowToProtectedQuestion(row)]));
+  return ids
+    .map((id) => byId.get(id))
+    .filter((q): q is ProtectedQuestion => Boolean(q));
 }
 
 export function normalizeQuestionStemForDedupe(text: string): string {

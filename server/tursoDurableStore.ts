@@ -55,6 +55,9 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'learning_draw_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
   { table: 'funlab_stage_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
   { table: 'student_seen_questions', orderBy: 'last_seen_at DESC', maxRows: 50000 },
+  // Compact automatic-QC decision cache keyed by bank content signature:
+  // restoring it after a restart avoids a full-bank audit on first Daily.
+  { table: 'automatic_qc_cache', maxRows: 1 },
   // Activity monitor (screenshots are large: keep the latest 100 rows total)
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },
   { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000 },
@@ -381,6 +384,13 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
     seen_count INTEGER NOT NULL DEFAULT 1,
     last_seen_at TEXT NOT NULL,
     PRIMARY KEY (owner_user_id, question_id)
+  )`);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS automatic_qc_cache (
+    signature TEXT PRIMARY KEY,
+    decisions_json TEXT NOT NULL,
+    question_count INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
   )`);
 
   db.exec(`CREATE TABLE IF NOT EXISTS bandwidth_daily (

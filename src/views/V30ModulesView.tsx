@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Flame,
@@ -42,7 +42,11 @@ import {
   generateAdaptivePracticeSet,
   getLocalDateKey,
 } from '../lib/adaptiveEngine';
-import { useExamReconnecting } from '../lib/useExamReconnecting';
+import {
+  examCreateProgressLabelTh,
+  useExamCreateProgress,
+  useExamReconnecting,
+} from '../lib/useExamReconnecting';
 import {
   PlannerTopicCategory,
   StudyPlanAdjustmentPreview,
@@ -89,14 +93,32 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
   );
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [dailyLaunching, setDailyLaunching] = useState(false);
+  const [dailyLaunchStartedAt, setDailyLaunchStartedAt] = useState<number | null>(null);
+  const [dailyLaunchElapsedSec, setDailyLaunchElapsedSec] = useState(0);
   const examReconnecting = useExamReconnecting();
-  const startDaily = async (count: number) => {
-    if (dailyLaunching) return;
+  const examCreateProgress = useExamCreateProgress();
+  useEffect(() => {
+    if (!dailyLaunching || dailyLaunchStartedAt === null) return;
+    const tick = () =>
+      setDailyLaunchElapsedSec(Math.max(0, Math.floor((Date.now() - dailyLaunchStartedAt) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [dailyLaunching, dailyLaunchStartedAt]);
+  const startDaily = async (count: number, joinExisting = false) => {
+    if (dailyLaunching && !joinExisting) return;
     setDailyLaunching(true);
+    if (!joinExisting) {
+      setDailyLaunchStartedAt(Date.now());
+      setDailyLaunchElapsedSec(0);
+    }
     try {
+      // Retry while launching joins the in-flight create in App (same
+      // clientRequestId), so it can never mint a duplicate Daily set.
       await onStartDailyPretest(count);
     } finally {
       setDailyLaunching(false);
+      setDailyLaunchStartedAt(null);
     }
   };
   const [pendingConfirm, setPendingConfirm] = useState<{
@@ -217,6 +239,28 @@ export const DailyPretestView: React.FC<DailyPretestViewProps> = ({
           </button>
         </div>
       </div>
+
+      {dailyLaunching && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-950"
+        >
+          <span className="inline-flex items-center gap-2">
+            <RefreshCw className="h-4 w-4 animate-spin" />
+            {examCreateProgressLabelTh(examCreateProgress, dailyLaunchElapsedSec)}
+          </span>
+          {dailyLaunchElapsedSec >= 12 && (
+            <button
+              type="button"
+              onClick={() => void startDaily(selectedCount, true)}
+              className="min-h-[40px] rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63]"
+            >
+              ลองใหม่ด้วยคำขอเดิม
+            </button>
+          )}
+        </div>
+      )}
 
       {!govPassedToday && selectedCount < requiredTotalQuestions && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
