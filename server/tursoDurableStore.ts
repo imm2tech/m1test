@@ -5,6 +5,7 @@ import {
   flushQuestionOverrideSync,
   scheduleQuestionOverrideSync,
 } from './tursoQuestionQcStore.ts';
+import { recordTursoOutbound } from './bandwidthStats.ts';
 
 /**
  * Durable mirror for legacy SQLite tables that still hold user-visible state
@@ -41,53 +42,64 @@ export const DURABLE_TABLES: DurableTableSpec[] = [
   { table: 'system_announcements' },
   { table: 'user_wallets' },
   { table: 'user_coin_ledger', orderBy: 'created_at DESC', maxRows: 5000 },
-  { table: 'user_coin_adjustments', orderBy: 'created_at DESC', maxRows: 2000 },
-  { table: 'economy_idempotency', orderBy: 'created_at DESC', maxRows: 5000 },
+  { table: 'user_coin_adjustments', orderBy: 'created_at DESC', maxRows: 2000, perRow: true },
+  { table: 'economy_idempotency', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
   { table: 'daily_pretest_passes', orderBy: 'created_at DESC', maxRows: 5000 },
   { table: 'student_grade_records' },
   { table: 'parent_curfew_pins' },
-  { table: 'curfew_unlocks', orderBy: 'created_at DESC', maxRows: 2000 },
+  { table: 'curfew_unlocks', orderBy: 'created_at DESC', maxRows: 2000, perRow: true },
   { table: 'student_curfew_settings' },
   { table: 'daily_pretest_schedule' },
   { table: 'user_controls' },
   // Learning progress
   { table: 'user_learning_suite' },
-  { table: 'learning_draw_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
-  { table: 'funlab_stage_sessions', orderBy: 'created_at DESC', maxRows: 5000 },
-  { table: 'student_seen_questions', orderBy: 'last_seen_at DESC', maxRows: 50000 },
+  { table: 'learning_draw_sessions', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
+  { table: 'funlab_stage_sessions', orderBy: 'created_at DESC', maxRows: 5000, perRow: true },
+  { table: 'student_seen_questions', orderBy: 'last_seen_at DESC', maxRows: 50000, perRow: true },
   // Compact automatic-QC decision cache keyed by bank content signature:
   // restoring it after a restart avoids a full-bank audit on first Daily.
   { table: 'automatic_qc_cache', maxRows: 1 },
   // Activity monitor (screenshots are large: keep the latest 100 rows total)
   { table: 'user_screen_snapshots', orderBy: 'captured_at DESC', maxRows: 40, perRow: true },
-  { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000 },
+  { table: 'user_activity_events', orderBy: 'created_at DESC', maxRows: 2000, perRow: true },
   { table: 'bandwidth_daily', orderBy: 'date DESC', maxRows: 400 },
   // Original explanations backed up before the custom-math upgrade;
   // kept so the upgrade can be rolled back row by row.
-  { table: 'explanation_upgrade_backup', orderBy: 'backed_up_at DESC', maxRows: 10000 },
+  { table: 'explanation_upgrade_backup', orderBy: 'backed_up_at DESC', maxRows: 10000, perRow: true },
   // user_presence is ephemeral heartbeat state (written every ~15s per
   // user): mirroring it only burns CPU/network on the free instance and
   // restoring stale presence after a deploy is wrong, so it is excluded.
-  { table: 'anti_speed_alerts', orderBy: 'created_at DESC', maxRows: 1000 },
+  { table: 'anti_speed_alerts', orderBy: 'created_at DESC', maxRows: 1000, perRow: true },
   // Audit + game records
-  { table: 'audit_logs', orderBy: 'timestamp DESC', maxRows: 5000 },
-  { table: 'user_game_runs', orderBy: 'completed_at DESC', maxRows: 2000 },
-  { table: 'server_game_sessions', orderBy: 'updated_at DESC', maxRows: 500 },
+  { table: 'audit_logs', orderBy: 'timestamp DESC', maxRows: 5000, perRow: true },
+  { table: 'user_game_runs', orderBy: 'completed_at DESC', maxRows: 2000, perRow: true },
+  { table: 'server_game_sessions', orderBy: 'updated_at DESC', maxRows: 500, perRow: true },
   { table: 'multiplayer_leaderboard' },
 ];
 
 const DURABLE_TABLE_NAMES = new Set(DURABLE_TABLES.map((s) => s.table));
-const CHUNK_MAX_CHARS = 400_000;
+// Small chunks + stable primary-key ordering: a mirror sends only the
+// chunks whose hash changed. The old 400k chunks in latest-first order
+// re-sent whole multi-MB tables (student_seen_questions ~9k rows,
+// explanation_upgrade_backup ~3k rows, user_activity_events) on every
+// debounced write, which is what burned Render service-initiated
+// bandwidth (1.44 GB of the 1.45 GB used by 2027-01-02).
+const CHUNK_MAX_CHARS = 8_192;
 const DEBOUNCE_MS = 1200;
 // Large/frequently-written tables mirror less often: heartbeat-driven
 // activity/snapshot writes must not queue full-table snapshots back to
 // back on a 0.1-CPU free instance (event-loop stalls -> proxy 502s).
 const TABLE_DEBOUNCE_MS: Record<string, number> = {
   user_screen_snapshots: 30_000,
-  user_activity_events: 20_000,
+  // Non-critical history: a crash loses at most this window, and chunk
+  // diffing keeps each send small. Critical money/Daily tables keep the
+  // fast default debounce.
+  user_activity_events: 60_000,
   bandwidth_daily: 60_000,
-  audit_logs: 10_000,
-  student_seen_questions: 10_000,
+  audit_logs: 30_000,
+  student_seen_questions: 60_000,
+  explanation_upgrade_backup: 60_000,
+  automatic_qc_cache: 30_000,
 };
 
 export function durableMirrorEnabled(): boolean {
@@ -154,6 +166,77 @@ function localTableExists(db: DatabaseSync, table: string): boolean {
 
 const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+
+/* ---------- chunk-diff snapshot write ---------- */
+
+// Hash of every chunk last known to be in Turso, per table. Seeded from
+// hydration (Turso content == hydrated rows) and updated after each
+// successful mirror, so unchanged chunks are never re-sent and a mirror
+// with no net change sends nothing at all.
+const lastChunkHashes = new Map<string, string[]>();
+
+export function primaryKeyColumns(db: DatabaseSync, table: string): string[] {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string; pk: number;
+  }>;
+  return cols.filter((c) => Number(c.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
+    .map((c) => c.name);
+}
+
+/** Stable order so one changed row dirties one chunk, not every chunk. */
+export function sortRowsStable(
+  rows: Array<Record<string, unknown>>,
+  pkColumns: string[],
+): Array<Record<string, unknown>> {
+  const keyOf = (row: Record<string, unknown>) => pkColumns.length
+    ? pkColumns.map((c) => String(row[c] ?? '')).join('\u0000')
+    : JSON.stringify(row);
+  return rows
+    .map((row) => ({ row, key: keyOf(row) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((x) => x.row);
+}
+
+export function buildSnapshotChunks(
+  rows: Array<Record<string, unknown>>,
+): string[] {
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let currentChars = 2;
+  for (const row of rows) {
+    const encoded: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
+    const json = JSON.stringify(encoded);
+    if (current.length > 0 && currentChars + json.length + 1 > CHUNK_MAX_CHARS) {
+      chunks.push(`[${current.join(',')}]`);
+      current = [];
+      currentChars = 2;
+    }
+    current.push(json);
+    currentChars += json.length + 1;
+  }
+  chunks.push(`[${current.join(',')}]`);
+  return chunks;
+}
+
+export const chunkHash = (chunk: string) =>
+  crypto.createHash('sha256').update(chunk).digest('hex');
+
+/** Indexes of chunks that differ from what Turso already holds. */
+export function changedChunkIndexes(
+  previousHashes: string[] | undefined,
+  chunks: string[],
+): number[] {
+  const changed: number[] = [];
+  chunks.forEach((chunk, index) => {
+    if (!previousHashes || previousHashes[index] !== chunkHash(chunk)) {
+      changed.push(index);
+    }
+  });
+  return changed;
+}
+
 async function mirrorTableNow(db: DatabaseSync, spec: DurableTableSpec): Promise<void> {
   if (!localTableExists(db, spec.table)) return;
   const order = spec.orderBy ? ` ORDER BY ${spec.orderBy}` : '';
@@ -167,45 +250,36 @@ async function mirrorTableNow(db: DatabaseSync, spec: DurableTableSpec): Promise
     return;
   }
 
-  const chunks: string[] = [];
-  let current: string[] = [];
-  let currentChars = 2;
-  let rowsSinceYield = 0;
-  for (const row of rows) {
-    if (++rowsSinceYield >= 200) {
-      rowsSinceYield = 0;
-      await yieldEventLoop();
-    }
-    const encoded: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
-    const json = JSON.stringify(encoded);
-    if (current.length > 0 && currentChars + json.length + 1 > CHUNK_MAX_CHARS) {
-      chunks.push(`[${current.join(',')}]`);
-      current = [];
-      currentChars = 2;
-    }
-    current.push(json);
-    currentChars += json.length + 1;
-  }
-  chunks.push(`[${current.join(',')}]`);
+  const sorted = sortRowsStable(rows, primaryKeyColumns(db, spec.table));
+  const chunks = buildSnapshotChunks(sorted);
+  const previous = lastChunkHashes.get(spec.table);
+  const changed = changedChunkIndexes(previous, chunks);
+  const shrank = previous !== undefined && previous.length > chunks.length;
+  if (changed.length === 0 && !shrank) return; // nothing new for Turso
 
   const now = new Date().toISOString();
-  db.exec(`CREATE TABLE IF NOT EXISTS explanation_upgrade_backup (
-    question_id TEXT PRIMARY KEY,
-    migration_key TEXT NOT NULL,
-    old_explanation TEXT NOT NULL,
-    backed_up_at TEXT NOT NULL
-  )`);
-
   const client = getTursoClient();
-  const statements: Array<{ sql: string; args: unknown[] }> = [
-    { sql: 'DELETE FROM durable_snapshots WHERE table_name = ?', args: [spec.table] },
-    ...chunks.map((rowsJson, index) => ({
-      sql: 'INSERT INTO durable_snapshots (table_name, chunk_index, rows_json, row_count, updated_at) VALUES (?, ?, ?, ?, ?)',
-      args: [spec.table, index, rowsJson, rows.length, now],
-    })),
-  ];
+  const statements: Array<{ sql: string; args: unknown[] }> = changed.map((index) => ({
+    sql: `INSERT INTO durable_snapshots (table_name, chunk_index, rows_json, row_count, updated_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(table_name, chunk_index) DO UPDATE SET
+            rows_json = excluded.rows_json, row_count = excluded.row_count,
+            updated_at = excluded.updated_at`,
+    args: [spec.table, index, chunks[index], rows.length, now],
+  }));
+  if (shrank) {
+    statements.push({
+      sql: 'DELETE FROM durable_snapshots WHERE table_name = ? AND chunk_index >= ?',
+      args: [spec.table, chunks.length],
+    });
+  }
   await client.batch(statements as never, 'write');
+  lastChunkHashes.set(spec.table, chunks.map(chunkHash));
+  recordTursoOutbound(
+    'turso_mirror',
+    changed.reduce((sum, i) => sum + Buffer.byteLength(chunks[i]), 0),
+    spec.table,
+  );
 }
 
 async function mirrorTablePerRow(
@@ -229,19 +303,21 @@ async function mirrorTablePerRow(
       String(r.row_hash),
     ])
   );
+  const pkColumns = primaryKeyColumns(db, spec.table);
   const encodedRows: Array<{ rowKey: string; rowHash: string; json: string }> = [];
+  let rowsSinceYield = 0;
   for (const row of rows) {
-    const rowKey = row.id != null ? String(row.id) : null;
-    if (rowKey && existing.has(rowKey)) {
-      encodedRows.push({ rowKey, rowHash: existing.get(rowKey) as string, json: '' });
-      continue;
-    }
+    // Rows can mutate (seen_count, game session state): always hash and
+    // compare, send only rows whose hash actually changed.
     const encoded: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
     const json = JSON.stringify(encoded);
     const rowHash = crypto.createHash('sha256').update(json).digest('hex');
-    encodedRows.push({ rowKey: rowKey ?? rowHash, rowHash, json });
-    await yieldEventLoop();
+    const rowKey = pkColumns.length
+      ? pkColumns.map((c) => String(row[c] ?? '')).join('\u0000')
+      : rowHash;
+    encodedRows.push({ rowKey, rowHash, json });
+    if (++rowsSinceYield >= 200) { rowsSinceYield = 0; await yieldEventLoop(); }
   }
   const now = new Date().toISOString();
   const statements: Array<{ sql: string; args: unknown[] }> = [];
@@ -265,7 +341,17 @@ async function mirrorTablePerRow(
       args: [spec.table, row.rowKey, row.rowHash, row.json, now],
     });
   }
-  if (statements.length > 0) await client.batch(statements as never, 'write');
+  if (statements.length > 0) {
+    await client.batch(statements as never, 'write');
+    recordTursoOutbound(
+      'turso_mirror',
+      statements.reduce(
+        (sum, st) => sum + st.args.reduce(
+          (a, v) => a + (typeof v === 'string' ? Buffer.byteLength(v) : 0), 0),
+        0),
+      spec.table,
+    );
+  }
 }
 
 /** Schedule a debounced snapshot of one table; writes coalesce. */
@@ -402,7 +488,13 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
     heartbeat_count INTEGER NOT NULL DEFAULT 0,
     heartbeat_bytes INTEGER NOT NULL DEFAULT 0,
     api_other_bytes_in INTEGER NOT NULL DEFAULT 0,
-    api_other_bytes_out INTEGER NOT NULL DEFAULT 0
+    api_other_bytes_out INTEGER NOT NULL DEFAULT 0,
+    turso_mirror_count INTEGER NOT NULL DEFAULT 0,
+    turso_mirror_bytes INTEGER NOT NULL DEFAULT 0,
+    turso_qc_count INTEGER NOT NULL DEFAULT 0,
+    turso_qc_bytes INTEGER NOT NULL DEFAULT 0,
+    turso_other_count INTEGER NOT NULL DEFAULT 0,
+    turso_other_bytes INTEGER NOT NULL DEFAULT 0
   )`);
 
   const client = getTursoClient();
@@ -433,6 +525,15 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
             args: [spec.table],
           });
       chunks = rs.rows as unknown as Array<Record<string, unknown>>;
+      if (spec.perRow && chunks.length === 0) {
+        // Tables migrated from chunk snapshots to per-row mirror: the
+        // pre-migration copy still lives in durable_snapshots.
+        const legacy = await client.execute({
+          sql: 'SELECT rows_json FROM durable_snapshots WHERE table_name = ? ORDER BY chunk_index ASC',
+          args: [spec.table],
+        });
+        chunks = legacy.rows as unknown as Array<Record<string, unknown>>;
+      }
     } catch (err) {
       console.error(
         `[durable] hydrate ${spec.table} read failed:`,
@@ -491,6 +592,22 @@ export async function hydrateDurableTables(db: DatabaseSync): Promise<HydrateSum
       continue;
     }
     summary.restored[spec.table] = inserted;
+    if (!spec.perRow && Number(countRow.c) === 0) {
+      // Turso already holds exactly these rows: seed chunk hashes from
+      // the local copy so the first mirror after boot sends only real
+      // changes instead of re-uploading the whole table.
+      try {
+        const order = spec.orderBy ? ` ORDER BY ${spec.orderBy}` : '';
+        const limit = spec.maxRows ? ` LIMIT ${spec.maxRows}` : '';
+        const localRows = db.prepare(
+          `SELECT * FROM ${spec.table}${order}${limit}`,
+        ).all() as Array<Record<string, unknown>>;
+        const localChunks = buildSnapshotChunks(
+          sortRowsStable(localRows, primaryKeyColumns(db, spec.table)),
+        );
+        lastChunkHashes.set(spec.table, localChunks.map(chunkHash));
+      } catch { /* first mirror will send full table once */ }
+    }
     if (mergeDailyPasses && Number(countRow.c) > 0) {
       // Persist the union back so the snapshot can never shrink to the
       // partial local table that existed before this boot.

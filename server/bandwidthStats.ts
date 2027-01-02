@@ -11,20 +11,54 @@ export type BandwidthCategory =
   | 'snapshot_upload'
   | 'snapshot_download'
   | 'heartbeat'
-  | 'api_other';
+  | 'api_other'
+  | 'turso_mirror'
+  | 'turso_qc_override'
+  | 'turso_other';
 
 interface DayCounters {
   snapshotUploadCount: number; snapshotUploadBytes: number;
   snapshotDownloadCount: number; snapshotDownloadBytes: number;
   heartbeatCount: number; heartbeatBytes: number;
   apiOtherBytesIn: number; apiOtherBytesOut: number;
+  tursoMirrorCount: number; tursoMirrorBytes: number;
+  tursoQcCount: number; tursoQcBytes: number;
+  tursoOtherCount: number; tursoOtherBytes: number;
 }
 const empty = (): DayCounters => ({
   snapshotUploadCount: 0, snapshotUploadBytes: 0,
   snapshotDownloadCount: 0, snapshotDownloadBytes: 0,
   heartbeatCount: 0, heartbeatBytes: 0,
   apiOtherBytesIn: 0, apiOtherBytesOut: 0,
+  tursoMirrorCount: 0, tursoMirrorBytes: 0,
+  tursoQcCount: 0, tursoQcBytes: 0,
+  tursoOtherCount: 0, tursoOtherBytes: 0,
 });
+
+// Outbound bytes to Turso by durable table since this process booted, so
+// the quota panel can name the mirror table actually burning bandwidth.
+const outboundByTable = new Map<string, { count: number; bytes: number }>();
+export function outboundByTableSinceBoot(): Array<{ table: string; count: number; bytes: number }> {
+  return [...outboundByTable.entries()]
+    .map(([table, v]) => ({ table, ...v }))
+    .sort((a, b) => b.bytes - a.bytes);
+}
+export function recordTursoOutbound(
+  category: 'turso_mirror' | 'turso_qc_override',
+  bytes: number,
+  table?: string,
+): void {
+  if (!Number.isFinite(bytes) || bytes <= 0) return;
+  // Daily counters are recorded once at the Turso fetch layer
+  // (tursoDb.closeFetch) for every outbound request; this call only
+  // attributes bytes to a table for the quota panel ranking.
+  void category;
+  if (table) {
+    const cur = outboundByTable.get(table) ?? { count: 0, bytes: 0 };
+    cur.count += 1; cur.bytes += bytes;
+    outboundByTable.set(table, cur);
+  }
+}
 
 export function thaiDateKey(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -45,8 +79,24 @@ export function ensureBandwidthTable(db: DatabaseSync): void {
     heartbeat_count INTEGER NOT NULL DEFAULT 0,
     heartbeat_bytes INTEGER NOT NULL DEFAULT 0,
     api_other_bytes_in INTEGER NOT NULL DEFAULT 0,
-    api_other_bytes_out INTEGER NOT NULL DEFAULT 0
+    api_other_bytes_out INTEGER NOT NULL DEFAULT 0,
+    turso_mirror_count INTEGER NOT NULL DEFAULT 0,
+    turso_mirror_bytes INTEGER NOT NULL DEFAULT 0,
+    turso_qc_count INTEGER NOT NULL DEFAULT 0,
+    turso_qc_bytes INTEGER NOT NULL DEFAULT 0,
+    turso_other_count INTEGER NOT NULL DEFAULT 0,
+    turso_other_bytes INTEGER NOT NULL DEFAULT 0
   )`);
+  // Older local/hydrated tables predate the outbound columns.
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(bandwidth_daily)').all() as Array<{ name: string }>)
+      .map((c) => c.name),
+  );
+  for (const col of ['turso_mirror_count', 'turso_mirror_bytes', 'turso_qc_count', 'turso_qc_bytes', 'turso_other_count', 'turso_other_bytes']) {
+    if (!cols.has(col)) {
+      db.exec(`ALTER TABLE bandwidth_daily ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
 }
 
 export function recordBandwidth(
@@ -57,6 +107,9 @@ export function recordBandwidth(
   if (category === 'snapshot_upload') { c.snapshotUploadCount += 1; c.snapshotUploadBytes += bytesIn; }
   else if (category === 'snapshot_download') { c.snapshotDownloadCount += 1; c.snapshotDownloadBytes += bytesOut; }
   else if (category === 'heartbeat') { c.heartbeatCount += 1; c.heartbeatBytes += bytesIn + bytesOut; }
+  else if (category === 'turso_mirror') { c.tursoMirrorCount += 1; c.tursoMirrorBytes += bytesOut; }
+  else if (category === 'turso_qc_override') { c.tursoQcCount += 1; c.tursoQcBytes += bytesOut; }
+  else if (category === 'turso_other') { c.tursoOtherCount += 1; c.tursoOtherBytes += bytesOut; }
   else { c.apiOtherBytesIn += bytesIn; c.apiOtherBytesOut += bytesOut; }
   pending.set(dateKey, c);
 }
@@ -64,7 +117,13 @@ export function recordBandwidth(
 export function flushBandwidth(db: DatabaseSync): void {
   if (pending.size === 0) return;
   ensureBandwidthTable(db);
-  const stmt = db.prepare(`INSERT INTO bandwidth_daily VALUES (?,?,?,?,?,?,?,?,?)
+  const stmt = db.prepare(`INSERT INTO bandwidth_daily
+      (date, snapshot_upload_count, snapshot_upload_bytes, snapshot_download_count,
+       snapshot_download_bytes, heartbeat_count, heartbeat_bytes,
+       api_other_bytes_in, api_other_bytes_out,
+       turso_mirror_count, turso_mirror_bytes, turso_qc_count, turso_qc_bytes,
+       turso_other_count, turso_other_bytes)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(date) DO UPDATE SET
       snapshot_upload_count = snapshot_upload_count + excluded.snapshot_upload_count,
       snapshot_upload_bytes = snapshot_upload_bytes + excluded.snapshot_upload_bytes,
@@ -73,11 +132,19 @@ export function flushBandwidth(db: DatabaseSync): void {
       heartbeat_count = heartbeat_count + excluded.heartbeat_count,
       heartbeat_bytes = heartbeat_bytes + excluded.heartbeat_bytes,
       api_other_bytes_in = api_other_bytes_in + excluded.api_other_bytes_in,
-      api_other_bytes_out = api_other_bytes_out + excluded.api_other_bytes_out`);
+      api_other_bytes_out = api_other_bytes_out + excluded.api_other_bytes_out,
+      turso_mirror_count = turso_mirror_count + excluded.turso_mirror_count,
+      turso_mirror_bytes = turso_mirror_bytes + excluded.turso_mirror_bytes,
+      turso_qc_count = turso_qc_count + excluded.turso_qc_count,
+      turso_qc_bytes = turso_qc_bytes + excluded.turso_qc_bytes,
+      turso_other_count = turso_other_count + excluded.turso_other_count,
+      turso_other_bytes = turso_other_bytes + excluded.turso_other_bytes`);
   for (const [date, c] of pending) {
     stmt.run(date, c.snapshotUploadCount, c.snapshotUploadBytes,
       c.snapshotDownloadCount, c.snapshotDownloadBytes,
-      c.heartbeatCount, c.heartbeatBytes, c.apiOtherBytesIn, c.apiOtherBytesOut);
+      c.heartbeatCount, c.heartbeatBytes, c.apiOtherBytesIn, c.apiOtherBytesOut,
+      c.tursoMirrorCount, c.tursoMirrorBytes, c.tursoQcCount, c.tursoQcBytes,
+      c.tursoOtherCount, c.tursoOtherBytes);
   }
   pending = new Map();
 }
@@ -143,7 +210,8 @@ export interface BandwidthSummary {
 
 const totalOf = (c: DayCounters) =>
   c.snapshotUploadBytes + c.snapshotDownloadBytes + c.heartbeatBytes +
-  c.apiOtherBytesIn + c.apiOtherBytesOut;
+  c.apiOtherBytesIn + c.apiOtherBytesOut +
+  c.tursoMirrorBytes + c.tursoQcBytes + c.tursoOtherBytes;
 
 export function bandwidthSummary(db: DatabaseSync, now = new Date()): BandwidthSummary {
   flushBandwidth(db);
@@ -169,6 +237,12 @@ export function bandwidthSummary(db: DatabaseSync, now = new Date()): BandwidthS
       c.heartbeatBytes += Number(r.heartbeat_bytes || 0);
       c.apiOtherBytesIn += Number(r.api_other_bytes_in || 0);
       c.apiOtherBytesOut += Number(r.api_other_bytes_out || 0);
+      c.tursoMirrorCount += Number(r.turso_mirror_count || 0);
+      c.tursoMirrorBytes += Number(r.turso_mirror_bytes || 0);
+      c.tursoQcCount += Number(r.turso_qc_count || 0);
+      c.tursoQcBytes += Number(r.turso_qc_bytes || 0);
+      c.tursoOtherCount += Number(r.turso_other_count || 0);
+      c.tursoOtherBytes += Number(r.turso_other_bytes || 0);
     }
     return c;
   };

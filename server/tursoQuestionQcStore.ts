@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { getTursoClient } from './tursoDb.ts';
+import { recordTursoOutbound } from './bandwidthStats.ts';
 
 /**
  * Durable admin QC overrides for `protected_questions`.
@@ -23,7 +24,10 @@ import { getTursoClient } from './tursoDb.ts';
  */
 
 const TABLE = 'protected_questions';
-const DEBOUNCE_MS = 1200;
+// Generated questions arrive in bursts during set creation; coalesce
+// for 15s so one sync writes the whole burst. Admin edits persist with
+// the same delay, still far inside one sitting.
+const DEBOUNCE_MS = 15_000;
 /**
  * Cap on persisted auto-generated questions (latest first). Generation is
  * on-demand and unbounded over time; without a cap the override table and
@@ -64,6 +68,8 @@ let baseline: Map<string, Row> | null = null;
 let baselineTrusted = false;
 /** True only after overrides were read from Turso and applied this boot. */
 let overridesApplied = false;
+/** Hashes Turso already holds, cached after apply/sync (single instance). */
+let knownOverrideHashes: Map<string, string> | null = null;
 
 function localTableExists(db: DatabaseSync): boolean {
   const row = db
@@ -98,6 +104,7 @@ export function resetQuestionQcStateForTests(): void {
   baseline = null;
   baselineTrusted = false;
   overridesApplied = false;
+  knownOverrideHashes = null;
   if (pendingTimer) clearTimeout(pendingTimer);
   pendingTimer = null;
 }
@@ -196,6 +203,9 @@ export async function applyQuestionOverrides(
 
   const overrides = await readOverrides();
   overridesApplied = true;
+  knownOverrideHashes = new Map(
+    [...overrides.entries()].map(([id, v]) => [id, v.hash]),
+  );
   if (overrides.size === 0) return summary;
 
   const localColumns = new Set(
@@ -289,7 +299,12 @@ function diffAgainstBaseline(row: Row): OverridePayload | null {
 
 async function syncOverridesNow(db: DatabaseSync): Promise<void> {
   if (!baseline || !localTableExists(db)) return;
-  const existing = await readOverrides();
+  // Reuse hashes from boot apply / last sync instead of re-reading all
+  // ~3,000 override rows from Turso on every generated-question burst.
+  const existing: Map<string, { payload: OverridePayload; hash: string }> =
+    knownOverrideHashes
+      ? new Map([...knownOverrideHashes.entries()].map(([id, hash]) => [id, { payload: {}, hash }]))
+      : await readOverrides();
   const now = new Date().toISOString();
   const statements: Array<{ sql: string; args: unknown[] }> = [];
   const seen = new Set<string>();
@@ -355,7 +370,23 @@ async function syncOverridesNow(db: DatabaseSync): Promise<void> {
 
   if (statements.length > 0) {
     await getTursoClient().batch(statements as never, 'write');
+    recordTursoOutbound(
+      'turso_qc_override',
+      statements.reduce(
+        (sum, st) => sum + st.args.reduce(
+          (a, v) => a + (typeof v === 'string' ? Buffer.byteLength(v) : 0), 0),
+        0),
+      'protected_question_overrides',
+    );
     console.log(`[qc-durable] synced ${statements.length} admin override change(s) to Turso`);
+  }
+  // Refresh the hash cache from what we just proved Turso holds.
+  knownOverrideHashes = new Map(
+    [...existing.entries()].map(([id, v]) => [id, v.hash]),
+  );
+  for (const st of statements) {
+    if (st.sql.startsWith('DELETE')) knownOverrideHashes.delete(String(st.args[0]));
+    else knownOverrideHashes.set(String(st.args[0]), String(st.args[2]));
   }
 }
 

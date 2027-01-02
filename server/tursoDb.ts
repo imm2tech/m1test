@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
+import { recordBandwidth } from './bandwidthStats.ts';
 import type { Client } from '@libsql/client';
 
 /**
@@ -24,6 +25,19 @@ export function getTursoClient(): Client {
       const req = input as unknown as Request;
       const headers = new Headers(init?.headers ?? req.headers);
       headers.set('connection', 'close');
+      // Count every outbound Turso request body by class: this is the
+      // Render service-initiated egress the quota panel must explain.
+      try {
+        const body = typeof init?.body === 'string' ? init.body : '';
+        if (body) {
+          const category = body.includes('durable_snapshots') || body.includes('durable_rows')
+            ? 'turso_mirror'
+            : body.includes('protected_question_overrides')
+              ? 'turso_qc_override'
+              : 'turso_other';
+          recordBandwidth(category, 0, Buffer.byteLength(body));
+        }
+      } catch { /* counting must never break a query */ }
       return fetch(new Request(req, { ...init, headers }));
     };
     client = createClient(

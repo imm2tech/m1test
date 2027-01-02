@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { bandwidthSummary, thaiDateKey } from './bandwidthStats.ts';
+import { bandwidthSummary, outboundByTableSinceBoot, thaiDateKey } from './bandwidthStats.ts';
 import { getTursoClient } from './tursoDb.ts';
 
 /**
@@ -263,6 +263,8 @@ export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): P
     'GEMINI_API_KEY', 'APP_URL', 'DEPLOYMENT_OWNER_EMAIL', 'OWNER_SETUP_CODE',
     'INITIAL_SUPER_ADMIN_BOOTSTRAP_SECRET', 'AUTH_DB_PATH', 'DURABLE_MIRROR'];
   const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
+  const outboundTop = outboundByTableSinceBoot().slice(0, 5)
+    .map((t) => `${t.table} ${(t.bytes / MB).toFixed(2)} MB/${t.count} ครั้ง`).join(' · ');
   const requestsToday = bw.today.snapshotUploadCount + bw.today.snapshotDownloadCount + bw.today.heartbeatCount;
   const rowsDetail = turso.rows.length
     ? turso.rows.map((r) => `${r.table} ${r.rows.toLocaleString('th-TH')} แถว`).join(' · ')
@@ -270,7 +272,7 @@ export async function buildQuotaDashboard(db: DatabaseSync, now = new Date()): P
 
   const groups: QuotaGroup[] = [
     { id: 'render', title: 'Render (เว็บเซิร์ฟเวอร์)', note: 'เพดานที่แสดงคือแผน Free/Hobby ถ้าเปลี่ยนเป็นแผนเสียเงิน ตัวเลขเพดานจริงให้ยึด Render dashboard ยอด billing จริงระบบดึงเองไม่ได้', items: [
-      quotaItem({ id: 'render-bandwidth', label: 'Bandwidth เดือนนี้ (ระบบนับเองโดยประมาณ)', used: bw.monthTotals.totalBytes, limit: 5 * GB, unit: 'bytes', resetLabel: monthReset, source: 'ตัวนับในแอป (bandwidth_daily) ไม่ใช่ยอดทางการของ Render', status: bw.todayRateExceedsQuota ? 'warn' : undefined, detail: `วันนี้ ${(bw.today.totalBytes / MB).toFixed(2)} MB (ภาพขึ้น ${(bw.today.snapshotUploadBytes / MB).toFixed(2)} MB · ภาพลง ${(bw.today.snapshotDownloadBytes / MB).toFixed(2)} MB · heartbeat ${(bw.today.heartbeatBytes / MB).toFixed(2)} MB · API อื่น ${((bw.today.apiOtherBytesIn + bw.today.apiOtherBytesOut) / MB).toFixed(2)} MB) · ${bw.trailing7Days > 0 ? `เฉลี่ย 7 วันล่าสุด ${(bw.trailing7AvgBytesPerDay / MB).toFixed(2)} MB/วัน (${bw.trailing7Days} วัน) · คาดการณ์สิ้นเดือน ${(bw.forecastMonthBytes / GB).toFixed(2)} GB` : 'ยังไม่มีข้อมูลวันก่อนหน้า คาดการณ์สิ้นเดือนยังไม่แสดงแบบขยายวันเดียว'}${bw.todayRateExceedsQuota ? ' · ⚠️ อัตราวันนี้ถ้าใช้เท่านี้ทุกวันจะเกินเพดาน 5 GB' : ''} · ${bw.note}` }),
+      quotaItem({ id: 'render-bandwidth', label: 'Bandwidth เดือนนี้ (ระบบนับเองโดยประมาณ)', used: bw.monthTotals.totalBytes, limit: 5 * GB, unit: 'bytes', resetLabel: monthReset, source: 'ตัวนับในแอป (bandwidth_daily) ไม่ใช่ยอดทางการของ Render', status: bw.todayRateExceedsQuota ? 'warn' : undefined, detail: `วันนี้ ${(bw.today.totalBytes / MB).toFixed(2)} MB (ภาพขึ้น ${(bw.today.snapshotUploadBytes / MB).toFixed(2)} MB · ภาพลง ${(bw.today.snapshotDownloadBytes / MB).toFixed(2)} MB · heartbeat ${(bw.today.heartbeatBytes / MB).toFixed(2)} MB · API อื่น ${((bw.today.apiOtherBytesIn + bw.today.apiOtherBytesOut) / MB).toFixed(2)} MB · ส่งไป Turso mirror ${(bw.today.tursoMirrorBytes / MB).toFixed(2)} MB/${bw.today.tursoMirrorCount} ครั้ง · QC override ${(bw.today.tursoQcBytes / MB).toFixed(2)} MB/${bw.today.tursoQcCount} ครั้ง · เดือนนี้ mirror ${(bw.monthTotals.tursoMirrorBytes / MB).toFixed(2)} MB QC ${(bw.monthTotals.tursoQcBytes / MB).toFixed(2)} MB · Turso อื่นวันนี้ ${(bw.today.tursoOtherBytes / MB).toFixed(2)} MB/${bw.today.tursoOtherCount} ครั้ง${outboundTop ? ` · ตารางที่ส่งมากสุดตั้งแต่เปิดเครื่อง: ${outboundTop}` : ''}) · ${bw.trailing7Days > 0 ? `เฉลี่ย 7 วันล่าสุด ${(bw.trailing7AvgBytesPerDay / MB).toFixed(2)} MB/วัน (${bw.trailing7Days} วัน) · คาดการณ์สิ้นเดือน ${(bw.forecastMonthBytes / GB).toFixed(2)} GB` : 'ยังไม่มีข้อมูลวันก่อนหน้า คาดการณ์สิ้นเดือนยังไม่แสดงแบบขยายวันเดียว'}${bw.todayRateExceedsQuota ? ' · ⚠️ อัตราวันนี้ถ้าใช้เท่านี้ทุกวันจะเกินเพดาน 5 GB' : ''} · ${bw.note}` }),
       quotaItem({ id: 'render-instance-hours', label: 'ชั่วโมง instance ต่อเดือน (Free)', used: null, limit: 750, unit: 'ชั่วโมง', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: `โปรเซสปัจจุบันทำงานต่อเนื่อง ${uptimeSec.toLocaleString('th-TH')} วินาที แต่ยอดสะสมทั้ง workspace เดือนนี้แอปไม่ทราบ` }),
       quotaItem({ id: 'render-build-minutes', label: 'Build minutes ต่อเดือน (Hobby)', used: null, limit: 500, unit: 'นาที', resetLabel: monthReset, source: 'Render dashboard เท่านั้น', detail: 'จำนวน deploy/build ที่ใช้ไปจริงแอปไม่ทราบ' }),
       quotaItem({ id: 'render-memory', label: 'หน่วยความจำโปรเซสตอนนี้ (RSS) เทียบเพดาน Free 512 MB', used: mem.rss, limit: 512 * MB, unit: 'bytes', resetLabel: 'ค่าขณะนี้ ไม่รีเซ็ต', source: 'วัดจากโปรเซส Node', detail: `heap ใช้ ${(mem.heapUsed / MB).toFixed(1)} MB / heap รวม ${(mem.heapTotal / MB).toFixed(1)} MB · external ${(mem.external / MB).toFixed(1)} MB` }),
