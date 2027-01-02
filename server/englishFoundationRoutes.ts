@@ -559,8 +559,8 @@ export function createEnglishFoundationRouter(
       const rawAnswers = body.answers && typeof body.answers === 'object' ? body.answers : {};
       const hintsUsed = Math.max(0, Math.min(120, Math.floor(Number(body.hintsUsed) || 0)));
 
-    // ชุดใหม่: คะแนนจาก session ที่เซิร์ฟเวอร์ออกให้เท่านั้น (ข้อจากคลังหลักรวมอยู่ด้วย)
-    // ชุดเก่า (client รุ่นก่อน): ตรวจแบบ deterministic เดิมเฉพาะชุดไม่เกิน 10 ข้อ
+    // คะแนนจาก session ที่เซิร์ฟเวอร์ออกให้เท่านั้น คำตอบแรกถูกล็อกตอน stage-check
+    // ไม่มี drawSessionId = ไม่คิดคะแนน (กันส่งคำตอบรวดเดียวหลังจำเฉลย/รีเฟรช)
     let gradeLevel = await resolveFunLabGradeLevel(db, p, body.gradeLevel);
     let correctCount = 0;
     let totalQuestions = 0;
@@ -580,32 +580,10 @@ export function createEnglishFoundationRouter(
       questionResults = scored.score.questionResults;
       gradeLevel = scored.score.gradeLevel;
     } else {
-      if (normalizeFunLabQuestionCount(body.questionCount) > 10) {
-        return res.status(400).json({
-          error: 'ชุดข้อมากกว่า 10 ข้อต้องเริ่มจากชุดที่เซิร์ฟเวอร์ออกให้ กรุณารีเฟรชหน้าเว็บแล้วเริ่มด่านใหม่',
-        });
-      }
-      const useExpanded = body.questionCount !== undefined && body.questionCount !== null;
-      const activeQuestions =
-        useExpanded || gradeLevel === 'P4'
-          ? buildEnglishStageQuestions(
-              stageId,
-              normalizeFunLabQuestionCount(body.questionCount),
-              normalizeFunLabSessionSeed(body.sessionSeed),
-              gradeLevel
-            )
-          : stageMeta.questions;
-      passMinCorrect =
-        useExpanded || gradeLevel === 'P4'
-          ? computeFunLabPassMinCorrect(activeQuestions.length)
-          : stageMeta.passMinCorrect;
-      for (const q of activeQuestions) {
-        const submitted = Number(rawAnswers[q.id]);
-        const isCorrect = Number.isInteger(submitted) && submitted === q.correctIndex;
-        questionResults[q.id] = isCorrect;
-        if (isCorrect) correctCount += 1;
-      }
-      totalQuestions = activeQuestions.length;
+      return res.status(400).json({
+        error: 'ต้องเริ่มด่านจากชุดที่เซิร์ฟเวอร์ออกให้ก่อน กรุณารีเฟรชหน้าเว็บแล้วเริ่มด่านใหม่',
+        code: 'DRAW_SESSION_REQUIRED',
+      });
     }
     const passedNow = correctCount >= passMinCorrect;
       const nowIso = new Date().toISOString();

@@ -33,6 +33,7 @@ import {
   ASSIGNMENT_GRADE_SHORT_LABELS,
   EXTRA_FUN_LAB_STAGE_IDS,
   FORMULA_FLASHCARDS,
+  MISTAKE_FIXER_FALLBACK_ITEMS,
   SCIENCE_ALL_LABS_BONUS_COINS,
   SCIENCE_LAB_REWARD_COINS,
   SCIENCE_VISUAL_LABS,
@@ -1358,7 +1359,7 @@ export function createLearningSuiteRouter(
     (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const body = (req.body ?? {}) as {
-        results?: Array<{ questionId?: unknown; correct?: unknown }>;
+        results?: Array<{ questionId?: unknown; selectedChoiceText?: unknown }>;
       };
 
       if (!Array.isArray(body.results) || body.results.length === 0 || body.results.length > 20) {
@@ -1376,17 +1377,49 @@ export function createLearningSuiteRouter(
         const mp = { ...current.mistakeProgress };
         const gradSet = new Set(current.graduatedMistakeIds);
 
+        // เซิร์ฟเวอร์ตรวจคำตอบเองจากข้อความตัวเลือกที่เด็กกดครั้งแรก
+        // ไม่เชื่อค่า correct จาก client และข้อเดียวกันในคำขอเดียวคิดครั้งเดียว
+        // (เดิมส่งข้อเดิมซ้ำ 2 รายการ = ถูกติดกัน 2 รอบ ปิดจุดอ่อน+รับเหรียญทันที)
+        const seenInRequest = new Set<string>();
+        const bankForJudge = getProtectedQuestionsByIds(
+          db,
+          body.results
+            .map((r) => (typeof r.questionId === 'string' ? r.questionId.trim().slice(0, 120) : ''))
+            .filter(Boolean)
+        );
+        const fallbackById = new Map(MISTAKE_FIXER_FALLBACK_ITEMS.map((f) => [f.questionId, f]));
         for (const item of body.results) {
           const qid = typeof item.questionId === 'string' ? item.questionId.trim().slice(0, 120) : '';
-          if (!qid) continue;
-          const isCorrect = Boolean(item.correct);
+          if (!qid || seenInRequest.has(qid)) continue;
+          seenInRequest.add(qid);
+          const selectedText =
+            typeof item.selectedChoiceText === 'string' ? item.selectedChoiceText.trim() : '';
+          if (!selectedText) continue;
+          const bankQ = bankForJudge.get(qid);
+          const fallbackQ = fallbackById.get(qid);
+          const correctText = bankQ
+            ? String(bankQ.choices[bankQ.correctIndex] ?? '').trim()
+            : fallbackQ
+              ? String(fallbackQ.choices[fallbackQ.correctIndex] ?? '').trim()
+              : '';
+          if (!correctText) continue;
+          const isCorrect = selectedText === correctText;
           const prev = mp[qid] ?? {
             consecutiveCorrect: 0,
             totalAttempts: 0,
             graduated: gradSet.has(qid),
             lastPracticedAt: '',
           };
-          const nextConsec = isCorrect ? prev.consecutiveCorrect + 1 : 0;
+          // ปิดจุดอ่อนต้องถูกติดกันคนละวัน (เว้นระยะจริง) รีเฟรชจำเฉลยมาตอบซ้ำวันเดียวกันไม่นับเพิ่ม
+          const lastDateKey = prev.lastPracticedAt
+            ? getBangkokDateKey(new Date(prev.lastPracticedAt))
+            : '';
+          const sameDayRepeat = isCorrect && prev.consecutiveCorrect > 0 && lastDateKey === getBangkokDateKey();
+          const nextConsec = isCorrect
+            ? sameDayRepeat
+              ? prev.consecutiveCorrect
+              : prev.consecutiveCorrect + 1
+            : 0;
           const wasGrad = prev.graduated || gradSet.has(qid);
           const nowGrad = wasGrad || nextConsec >= 2;
           if (nowGrad && !wasGrad) {

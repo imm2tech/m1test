@@ -51,7 +51,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [hintLevel, setHintLevel] = useState(0);
   const [answered, setAnswered] = useState(false);
-  const [sessionResults, setSessionResults] = useState<Array<{ questionId: string; correct: boolean }>>([]);
+  const [sessionResults, setSessionResults] = useState<Array<{ questionId: string; selectedChoiceText: string }>>([]);
   const [saving, setSaving] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -176,7 +176,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
     if (!currentItem || selectedChoice === null || answered) return;
     const isCorrect = selectedChoice === currentItem.correctIndex;
     setAnswered(true);
-    setSessionResults((prev) => [...prev, { questionId: currentItem.questionId, correct: isCorrect }]);
+    setSessionResults((prev) => [...prev, { questionId: currentItem.questionId, selectedChoiceText: currentItem.choices[selectedChoice] }]);
     if (isCorrect) playCorrectChime(2);
     else playWrongBuzz();
   };
@@ -208,7 +208,7 @@ export const SmartMistakeFixerPanel: React.FC<SmartMistakeFixerPanelProps> = ({
       }
       playVictoryFanfare();
       setSummary({
-        correctCount: sessionResults.filter((r) => r.correct).length,
+        correctCount: sessionResults.filter((r) => { const it = missionQueue.find((m) => m.questionId === r.questionId); return it && r.selectedChoiceText === it.choices[it.correctIndex]; }).length,
         total: sessionResults.length,
         newlyGraduated: res.newlyGraduatedCount,
         coinsAwarded: res.coinsAwarded,

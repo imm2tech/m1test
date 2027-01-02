@@ -176,7 +176,7 @@ export async function finishMentalMathSprint(payload: {
 }
 
 export async function recordMistakeFixerResults(
-  results: Array<{ questionId: string; correct: boolean }>
+  results: Array<{ questionId: string; selectedChoiceText: string }>
 ): Promise<{
   ok: boolean;
   progress: UserLearningSuiteProgress;

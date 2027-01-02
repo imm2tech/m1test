@@ -90,7 +90,7 @@ export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: stri
 
   return (
     <div data-snapshot-ignore="true">
-      <button type="button" onClick={() => setOpen(true)} className="fixed bottom-20 right-3 z-40 inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100">
+      <button type="button" onClick={() => setOpen(true)} className="fixed bottom-24 right-3 z-40 inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100 sm:bottom-20 sm:px-3.5">
         <TriangleAlert className="h-4 w-4" /> แจ้งปัญหา
       </button>
       {open && (
