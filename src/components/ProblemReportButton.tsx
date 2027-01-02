@@ -11,21 +11,33 @@ const CATEGORIES: Array<{ id: ProblemCategory; label: string }> = [
   { id: 'other', label: 'อื่น ๆ' },
 ];
 
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_IMAGE_FILE_BYTES = 8 * 1024 * 1024;
+
 async function shrink(dataUrl: string, maxWidth = 900, quality = 0.62): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
+      if (!img.naturalWidth || !img.naturalHeight) {
+        reject(new Error('ภาพนี้อ่านไม่ได้หรือไฟล์ภาพเสีย กรุณาเลือกภาพอื่น'));
+        return;
+      }
       const scale = Math.min(1, maxWidth / Math.max(1, img.width));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(img.width * scale));
       canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext('2d');
-      if (!ctx) return resolve(dataUrl);
+      if (!ctx) {
+        reject(new Error('ภาพนี้อ่านไม่ได้หรือไฟล์ภาพเสีย กรุณาเลือกภาพอื่น'));
+        return;
+      }
       ctx.fillStyle = '#f8fafc'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       resolve(canvas.toDataURL('image/jpeg', quality));
     };
-    img.onerror = () => resolve(dataUrl);
+    // Never pass the raw dataUrl through: a corrupt/forged file must
+    // surface as an error here, not be uploaded as-is.
+    img.onerror = () => reject(new Error('ภาพนี้อ่านไม่ได้หรือไฟล์ภาพเสีย กรุณาเลือกภาพอื่น'));
     img.src = dataUrl;
   });
 }
@@ -69,14 +81,27 @@ export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: stri
   };
   const chooseFile = async (file: File | undefined) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) { setError('เลือกไฟล์ภาพเท่านั้น'); return; }
-    const raw = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('อ่านภาพไม่สำเร็จ'));
-      reader.readAsDataURL(file);
-    }).catch((e) => { setError(e.message); return ''; });
-    if (raw) setScreenshot(await compress(raw));
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      setError('รองรับเฉพาะภาพ PNG, JPG หรือ WebP เท่านั้น');
+      return;
+    }
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
+      setError('ภาพใหญ่เกิน 8 MB กรุณาเลือกภาพที่เล็กกว่า');
+      return;
+    }
+    setError('');
+    try {
+      const raw = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('อ่านภาพไม่สำเร็จ'));
+        reader.readAsDataURL(file);
+      });
+      if (!raw) throw new Error('อ่านภาพไม่สำเร็จ');
+      setScreenshot(await compress(raw));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'อ่านภาพไม่สำเร็จ');
+    }
   };
   const send = async () => {
     setBusy(true); setError(''); setDone('');
@@ -107,7 +132,7 @@ export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: stri
             <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, 500))} rows={3} placeholder="เขียนสั้น ๆ ว่าเกิดอะไรขึ้น (ไม่บังคับ)" className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-base outline-none focus:border-[#0F4C81] sm:text-sm" />
             <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" disabled={busy} onClick={() => void capture()} className="inline-flex min-h-[44px] min-w-[140px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 sm:flex-none"><Camera className="h-4 w-4" /> จับภาพหน้าปัจจุบัน</button>
-              <label className="inline-flex min-h-[44px] min-w-[140px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 sm:flex-none"><ImagePlus className="h-4 w-4" /> เลือกภาพจากเครื่อง<input type="file" accept="image/*" className="hidden" onChange={(e) => void chooseFile(e.target.files?.[0])} /></label>
+              <label className="inline-flex min-h-[44px] min-w-[140px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 sm:flex-none"><ImagePlus className="h-4 w-4" /> เลือกภาพจากเครื่อง<input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { void chooseFile(e.target.files?.[0]); e.target.value = ''; }} /></label>
             </div>
             <p className="mt-2 text-[11px] text-slate-500">ภาพไม่บังคับ ระบบบีบขนาดภาพและไม่จับช่องรหัสผ่าน ตรวจภาพตัวอย่างก่อนส่งได้</p>
             {screenshot && <div className="mt-3"><img src={screenshot} alt="ภาพหน้าจอที่จะแนบ" className="max-h-64 w-full rounded-xl border border-slate-200 object-contain" />

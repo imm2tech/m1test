@@ -1375,6 +1375,42 @@ export interface SecureExamRouterOptions {
   firebasePrincipalResolver?: typeof resolveFirebaseBearerPrincipal;
 }
 
+/**
+ * Run `fn` inside a single BEGIN IMMEDIATE transaction on the shared
+ * synchronous SQLite connection.
+ *
+ * - `fn` MUST be fully synchronous: never `await` inside the transaction,
+ *   otherwise the write lock is held across event-loop turns and other
+ *   requests on this connection would join the open transaction.
+ * - Every normal return commits, including early 4xx returns that wrote
+ *   nothing and the lockedAfterReveal paths that UPDATE evidence and then
+ *   answer ok:true (that write must persist, never be rolled back).
+ * - A throw rolls back everything written by `fn` and rethrows.
+ * - Re-entrant calls (already inside a transaction on this connection)
+ *   just run `fn`; the outermost caller owns COMMIT/ROLLBACK.
+ */
+function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+  } catch {
+    // best-effort only; BEGIN IMMEDIATE below is the real guard
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // transaction may already be closed (e.g. COMMIT partially applied)
+    }
+    throw err;
+  }
+}
+
 export function createSecureExamRouter(
   db: DatabaseSync,
   options: SecureExamRouterOptions
@@ -3189,7 +3225,7 @@ export function createSecureExamRouter(
   });
 
   // 4. Save answer (supports MCQ + Numeric/Short-Answer; rejects client score tampering; reveals ONLY in Practice/Learning after answering)
-  router.post('/exam/sessions/:id/answer', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  const handleExamAnswer = (req: SecureExamRequest, res: Response) => {
     const principal = req.verifiedPrincipal!;
     const tampered = detectClientTamperFields(req.body);
     if (tampered.length > 0) {
@@ -3690,7 +3726,10 @@ export function createSecureExamRouter(
       ...(adaptiveStateOut ? { adaptiveState: adaptiveStateOut } : {}),
       ...(adaptiveUpdateOut ? { adaptiveUpdate: adaptiveUpdateOut } : {}),
     });
-  });
+  };
+  router.post('/exam/sessions/:id/answer', requireVerifiedUser(), (req: SecureExamRequest, res) =>
+    withImmediateTransaction(db, () => handleExamAnswer(req, res))
+  );
 
   // 4b. Practice-only 50:50 lifeline (strictly blocked in secure exam modes)
   router.post(
@@ -3745,7 +3784,7 @@ export function createSecureExamRouter(
   );
 
   // 5. Skip question
-  router.post('/exam/sessions/:id/skip', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  const handleExamSkip = (req: SecureExamRequest, res: Response) => {
     const principal = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id, 128);
     const row = db
@@ -3826,10 +3865,13 @@ export function createSecureExamRouter(
     `).run(JSON.stringify(attempts), nextIndex, elapsedSec, nowIso, sessionId);
 
     return res.json({ ok: true, attempt: attempts[questionId], currentIndex: nextIndex });
-  });
+  };
+  router.post('/exam/sessions/:id/skip', requireVerifiedUser(), (req: SecureExamRequest, res) =>
+    withImmediateTransaction(db, () => handleExamSkip(req, res))
+  );
 
   // 6. Mark Unknown Answer ("ไม่ทราบคำตอบ")
-  router.post('/exam/sessions/:id/unknown', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+  const handleExamUnknown = (req: SecureExamRequest, res: Response) => {
     const principal = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id, 128);
     const row = db
@@ -3901,7 +3943,10 @@ export function createSecureExamRouter(
     `).run(JSON.stringify(attempts), elapsedSec, nowIso, sessionId);
 
     return res.json({ ok: true, attempt: attempts[questionId] });
-  });
+  };
+  router.post('/exam/sessions/:id/unknown', requireVerifiedUser(), (req: SecureExamRequest, res) =>
+    withImmediateTransaction(db, () => handleExamUnknown(req, res))
+  );
 
   // 7. Save elapsed time, current index, pause state, and question flag (Resume support)
   router.patch('/exam/sessions/:id/progress', requireVerifiedUser(), (req: SecureExamRequest, res) => {

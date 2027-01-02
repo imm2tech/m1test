@@ -68,6 +68,11 @@ import {
 } from './dailyPretestSchedule.ts';
 import type { DailyPretestPresetKey } from './dailyPretestSchedule.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
+import { getGlobalLiveControlFromDb, getUserControlFromDb } from './userControlRoutes.ts';
+import {
+  mapLoggedGameModeToToggleKey,
+  resolveEffectiveGameAccess,
+} from '../src/lib/userControlTypes.ts';
 
 interface GovRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -110,6 +115,51 @@ function escapeCsvCell(val: unknown): string {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
+}
+
+interface JsonResult {
+  status: number;
+  body: unknown;
+}
+
+function jsonResult(status: number, body: unknown): JsonResult {
+  return { status, body };
+}
+
+/**
+ * Run a synchronous unit of work inside BEGIN IMMEDIATE so the
+ * read-check-write sequences in the economy / game-session handlers
+ * (idempotency check + wallet write, session read + answer append,
+ * finish status flip + reward grant) are atomic against concurrent
+ * requests on the same connection pool. Same pattern as
+ * server/activitySessionService.ts: re-entrant when already inside a
+ * transaction, best-effort busy_timeout, callback MUST be sync
+ * (never await inside the transaction), COMMIT on success and
+ * ROLLBACK on throw. Handlers return a JsonResult instead of writing
+ * the response themselves, so the COMMIT always happens before the
+ * response is sent and a thrown error rolls back every partial write
+ * instead of being caught inside the transaction and committed.
+ */
+function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+  } catch {
+    // best-effort only; BEGIN IMMEDIATE below is the real guard
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // transaction may already be gone; surface the original error
+    }
+    throw err;
+  }
 }
 
 export function createGovernanceEconomyRouter(
@@ -191,6 +241,26 @@ export function createGovernanceEconomyRouter(
     }
     return next();
   };
+
+  /**
+   * Wrap a synchronous handler in an immediate transaction. The handler
+   * returns { status, body }; the response is written only after COMMIT.
+   * A thrown error rolls back, then maps to the same 400 + Thai message
+   * the handler used to produce in its own catch block. Pass
+   * fallbackErrorTh = null to rethrow (preserves the previous
+   * bubble-to-Express behaviour for handlers that had no catch block).
+   */
+  const transactional =
+    (handler: (req: GovRequest) => JsonResult, fallbackErrorTh: string | null) =>
+    (req: GovRequest, res: Response) => {
+      try {
+        const out = withImmediateTransaction(db, () => handler(req));
+        return res.status(out.status).json(out.body);
+      } catch (err) {
+        if (fallbackErrorTh === null) throw err;
+        return res.status(400).json({ error: publicErrorMessage(err, fallbackErrorTh) });
+      }
+    };
 
   /* ==================== GOVERNANCE: STATUS, GRADE LOCK, CURFEW & SETTINGS ==================== */
 
@@ -724,6 +794,19 @@ export function createGovernanceEconomyRouter(
 
   router.post('/economy/reward', requireVerifiedUser, (req: GovRequest, res) => {
     const p = req.verifiedPrincipal!;
+    // Anti-cheat: requestedCoins/requestedXp come from the caller, so this
+    // endpoint must never be reachable by students (or parents) — a student
+    // could otherwise mint coins up to the caps without playing. Real game
+    // rewards are computed server-side (/api/activity/game-run,
+    // /api/activity/coin-ledger, game-session finish). Admins keep access
+    // for manual adjustment tooling.
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({
+        error:
+          'นักเรียนรับรางวัลผ่านช่องทางนี้ไม่ได้ รางวัลเหรียญและ XP ต้องมาจากเซิร์ฟเวอร์คำนวณให้เองจากการเล่นจริงเท่านั้น',
+        code: 'CLIENT_REWARD_FORBIDDEN',
+      });
+    }
     const body = (req.body ?? {}) as {
       idempotencyKey?: string;
       sourceType?: string;
@@ -765,80 +848,85 @@ export function createGovernanceEconomyRouter(
     }
   });
 
-  router.post('/economy/shop/buy', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleShopBuy = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as { itemId?: string; idempotencyKey?: string; priceCoins?: number };
     // Never trust body.priceCoins — server catalog is authoritative!
-    try {
-      const result = purchaseShopItemServer(db, {
-        userId: p.id,
-        displayName: p.displayName,
-        itemId: sanitizeText(body.itemId || '', 64),
-        idempotencyKey: body.idempotencyKey ? sanitizeText(body.idempotencyKey, 100) : undefined,
-      });
-      return res.json(result);
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'ซื้อไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
-    }
-  });
+    const result = purchaseShopItemServer(db, {
+      userId: p.id,
+      displayName: p.displayName,
+      itemId: sanitizeText(body.itemId || '', 64),
+      idempotencyKey: body.idempotencyKey ? sanitizeText(body.idempotencyKey, 100) : undefined,
+    });
+    return jsonResult(200, result);
+  };
+  router.post(
+    '/economy/shop/buy',
+    requireVerifiedUser,
+    transactional(handleShopBuy, 'ซื้อไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
 
-  router.post('/economy/cosmetic/equip', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleCosmeticEquip = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as { slot?: string; itemId?: string };
     const slot = body.slot as keyof WalletEquipped;
     if (slot !== 'skin' && slot !== 'frame' && slot !== 'pet') {
-      return res.status(400).json({ error: 'Invalid cosmetic slot' });
+      return jsonResult(400, { error: 'Invalid cosmetic slot' });
     }
-    try {
-      const wallet = equipCosmeticServer(db, p.id, slot, sanitizeText(body.itemId || '', 64));
-      return res.json({ ok: true, wallet });
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'สวมใส่ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
-    }
-  });
+    const wallet = equipCosmeticServer(db, p.id, slot, sanitizeText(body.itemId || '', 64));
+    return jsonResult(200, { ok: true, wallet });
+  };
+  router.post(
+    '/economy/cosmetic/equip',
+    requireVerifiedUser,
+    transactional(handleCosmeticEquip, 'สวมใส่ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
 
-  router.post('/economy/powerup/consume', requireVerifiedUser, (req: GovRequest, res) => {
+  const handlePowerupConsume = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as { powerupKey?: string };
     const key = body.powerupKey as keyof WalletInventory;
     if (!['fiftyFifty', 'timeFreeze', 'hintRadar', 'shield'].includes(key)) {
-      return res.status(400).json({ error: 'Invalid powerupKey' });
+      return jsonResult(400, { error: 'Invalid powerupKey' });
     }
-    try {
-      const result = consumeServerPowerup(db, p.id, key);
-      return res.json(result);
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'ใช้ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
-    }
-  });
+    const result = consumeServerPowerup(db, p.id, key);
+    return jsonResult(200, result);
+  };
+  router.post(
+    '/economy/powerup/consume',
+    requireVerifiedUser,
+    transactional(handlePowerupConsume, 'ใช้ไอเทมไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
 
-  router.post('/economy/chest/open', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleChestOpen = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
-    try {
-      const result = openServerTreasureChest(db, {
-        userId: p.id,
-        displayName: p.displayName,
-      });
-      return res.json(result);
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'เปิดหีบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
-    }
-  });
+    const result = openServerTreasureChest(db, {
+      userId: p.id,
+      displayName: p.displayName,
+    });
+    return jsonResult(200, result);
+  };
+  router.post(
+    '/economy/chest/open',
+    requireVerifiedUser,
+    transactional(handleChestOpen, 'เปิดหีบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
 
-  router.post('/economy/quest/claim', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleQuestClaim = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const body = (req.body ?? {}) as { questId?: string };
-    try {
-      const result = claimServerDailyQuest(db, {
-        userId: p.id,
-        displayName: p.displayName,
-        questId: sanitizeText(body.questId || '', 64),
-      });
-      return res.json(result);
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'รับรางวัลภารกิจไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
-    }
-  });
+    const result = claimServerDailyQuest(db, {
+      userId: p.id,
+      displayName: p.displayName,
+      questId: sanitizeText(body.questId || '', 64),
+    });
+    return jsonResult(200, result);
+  };
+  router.post(
+    '/economy/quest/claim',
+    requireVerifiedUser,
+    transactional(handleQuestClaim, 'รับรางวัลภารกิจไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
 
   /* ==================== SERVER-JUDGED SINGLE-PLAYER GAME SESSIONS ==================== */
   const parseGameChoiceOrders = (
@@ -903,8 +991,44 @@ export function createGovernanceEconomyRouter(
     };
     const gameMode = sanitizeText(body.gameMode || 'boss_battle', 40);
     const subjectFilter = (body.subject || 'all') as SubjectKey | 'all';
-    const count = Math.min(30, Math.max(5, Number(body.count ?? 12)));
+    const requestedCount = Number(body.count ?? 12);
+    const count = Math.min(30, Math.max(5, Number.isFinite(requestedCount) ? requestedCount : 12));
     const grade = getStudentGradeRecord(db, p.id);
+
+    // The mode itself must be a known toggle key and must be enabled for
+    // this student's grade/account (same effective-access resolution the
+    // multiplayer routes use). Unknown modes used to start a session and
+    // earn rewards under an unregulated sourceType; disabled modes could
+    // be started by calling this endpoint directly. Admins are exempt
+    // from the disabled check (resolveEffectiveGameAccess already exempts
+    // them from locks/kill-switches; the explicit check here also covers
+    // a globally-off toggle so admins can still test a closed mode).
+    const toggleKey = mapLoggedGameModeToToggleKey(gameMode);
+    if (!toggleKey) {
+      return res.status(400).json({
+        error: 'โหมดเกมไม่ถูกต้อง กรุณาเลือกโหมดเกมจากลานเกมอีกครั้ง',
+        code: 'INVALID_GAME_MODE',
+      });
+    }
+    if (p.role !== 'ADMIN' && p.role !== 'SUPER_ADMIN') {
+      const settings = getSystemSettings(db);
+      const effective = resolveEffectiveGameAccess({
+        role: p.role,
+        globalModes: settings.enabledGameModes,
+        userControl: getUserControlFromDb(db, p.id),
+        globalControl: getGlobalLiveControlFromDb(db),
+        gradeLevel: grade.effectiveGrade,
+        gradeGamePolicies: settings.gradeGamePolicies,
+      });
+      if (!effective.gameArenaAllowed || !effective.enabledModes[toggleKey]) {
+        return res.status(403).json({
+          error:
+            effective.blockReasonTh ||
+            'ผู้ดูแลระบบปิดโหมดเกมนี้สำหรับระดับชั้นหรือบัญชีของคุณชั่วคราว กรุณาเลือกโหมดอื่นหรือทำแบบฝึกหัดก่อนครับ',
+          code: 'MODE_DISABLED',
+        });
+      }
+    }
 
     const exposureMap = getStudentQuestionExposureMap(db, p.id);
     const seenQuestionIds = new Set(exposureMap.keys());
@@ -958,7 +1082,7 @@ export function createGovernanceEconomyRouter(
     });
   });
 
-  router.post('/game-session/:id/answer', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleGameSessionAnswer = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id || '', 80);
     const body = (req.body ?? {}) as { questionIndex?: number; selectedIndex?: number };
@@ -968,23 +1092,23 @@ export function createGovernanceEconomyRouter(
       .get(sessionId, p.id) as Record<string, unknown> | undefined;
 
     if (!row) {
-      return res.status(404).json({ error: 'ไม่พบรอบเกมที่ระบุ (อาจถูกรีเซ็ตจากเซิร์ฟเวอร์)' });
+      return jsonResult(404, { error: 'ไม่พบรอบเกมที่ระบุ (อาจถูกรีเซ็ตจากเซิร์ฟเวอร์)' });
     }
     if (row.status !== 'in_progress') {
-      return res.status(409).json({ error: 'รอบเกมนี้จบไปแล้ว ไม่สามารถตอบซ้ำได้' });
+      return jsonResult(409, { error: 'รอบเกมนี้จบไปแล้ว ไม่สามารถตอบซ้ำได้' });
     }
 
     const questionIds = JSON.parse(String(row.question_ids_json)) as string[];
     const currentIndex = Number(row.current_index);
     if (typeof body.questionIndex === 'number' && body.questionIndex !== currentIndex) {
-      return res.status(409).json({ error: 'ลำดับข้อไม่ตรงกัน ห้ามตอบซ้ำหรือข้ามข้อ' });
+      return jsonResult(409, { error: 'ลำดับข้อไม่ตรงกัน ห้ามตอบซ้ำหรือข้ามข้อ' });
     }
 
     const qId = questionIds[currentIndex];
     const qMap = getProtectedQuestionsByIds(db, [qId]);
     const question = qMap.get(qId);
     if (!question) {
-      return res.status(404).json({ error: 'Question not found' });
+      return jsonResult(404, { error: 'Question not found' });
     }
 
     const nowMs = Date.now();
@@ -1029,10 +1153,10 @@ export function createGovernanceEconomyRouter(
     db.prepare(`
       UPDATE server_game_sessions
       SET current_index = ?, question_sent_at_ms = ?, answers_json = ?, speed_alerts = ?, updated_at = ?
-      WHERE id = ?
-    `).run(nextIndex, nowMs, JSON.stringify(answers), speedAlerts, new Date(nowMs).toISOString(), sessionId);
+      WHERE id = ? AND status = 'in_progress' AND current_index = ?
+    `).run(nextIndex, nowMs, JSON.stringify(answers), speedAlerts, new Date(nowMs).toISOString(), sessionId, currentIndex);
 
-    return res.json({
+    return jsonResult(200, {
       isCorrect,
       speedFlagged,
       elapsedMs,
@@ -1045,68 +1169,74 @@ export function createGovernanceEconomyRouter(
         : null,
       speedAlerts,
     });
-  });
+  };
+  router.post(
+    '/game-session/:id/answer',
+    requireVerifiedUser,
+    transactional(handleGameSessionAnswer, null)
+  );
 
-  router.post('/game-session/:id/powerup', requireVerifiedUser, (req: GovRequest, res) => {
+  const handleGameSessionPowerup = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id || '', 80);
     const body = (req.body ?? {}) as { powerupKey?: string };
     const key = body.powerupKey as keyof WalletInventory;
     if (!['fiftyFifty', 'timeFreeze', 'hintRadar', 'shield'].includes(key)) {
-      return res.status(400).json({ error: 'Invalid powerupKey' });
+      return jsonResult(400, { error: 'Invalid powerupKey' });
     }
 
     const row = db
       .prepare('SELECT * FROM server_game_sessions WHERE id = ? AND user_id = ?')
       .get(sessionId, p.id) as Record<string, unknown> | undefined;
     if (!row || row.status !== 'in_progress') {
-      return res.status(404).json({ error: 'ไม่พบรอบเกมที่กำลังเล่นอยู่' });
+      return jsonResult(404, { error: 'ไม่พบรอบเกมที่กำลังเล่นอยู่' });
     }
 
     const used = JSON.parse(String(row.powerups_used_json || '[]')) as string[];
     if (used.includes(key)) {
-      return res.status(409).json({ error: 'ใช้ตัวช่วยนี้ครบโควตา 1 ครั้ง/รอบแล้ว' });
+      return jsonResult(409, { error: 'ใช้ตัวช่วยนี้ครบโควตา 1 ครั้ง/รอบแล้ว' });
     }
 
-    try {
-      const consumed = consumeServerPowerup(db, p.id, key);
-      used.push(key);
-      db.prepare('UPDATE server_game_sessions SET powerups_used_json = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify(used),
-        new Date().toISOString(),
-        sessionId
+    // Consume + record-used commit or roll back together: a failure after
+    // consuming must not eat the item without recording it (or vice versa).
+    const consumed = consumeServerPowerup(db, p.id, key);
+    used.push(key);
+    db.prepare(
+      "UPDATE server_game_sessions SET powerups_used_json = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'"
+    ).run(JSON.stringify(used), new Date().toISOString(), sessionId);
+
+    const questionIds = JSON.parse(String(row.question_ids_json)) as string[];
+    const currentQId = questionIds[Number(row.current_index)];
+    const currentQ = currentQId ? getProtectedQuestionsByIds(db, [currentQId]).get(currentQId) : undefined;
+
+    let eliminatedIndices: number[] | undefined;
+    let hint: string | undefined;
+    if (key === 'fiftyFifty' && currentQ) {
+      const orders = parseGameChoiceOrders(row.choice_orders_json);
+      const wrongs = [0, 1, 2, 3].filter(
+        (idx) => idx !== gameDisplayedCorrect(currentQ, orders)
       );
-
-      const questionIds = JSON.parse(String(row.question_ids_json)) as string[];
-      const currentQId = questionIds[Number(row.current_index)];
-      const currentQ = currentQId ? getProtectedQuestionsByIds(db, [currentQId]).get(currentQId) : undefined;
-
-      let eliminatedIndices: number[] | undefined;
-      let hint: string | undefined;
-      if (key === 'fiftyFifty' && currentQ) {
-        const orders = parseGameChoiceOrders(row.choice_orders_json);
-        const wrongs = [0, 1, 2, 3].filter(
-          (idx) => idx !== gameDisplayedCorrect(currentQ, orders)
-        );
-        eliminatedIndices = wrongs.slice(0, 2);
-      }
-      if (key === 'hintRadar' && currentQ) {
-        hint = sanitizeHint(currentQ.id, currentQ.hint || '', currentQ.choices[currentQ.correctIndex], currentQ.subject, currentQ.question);
-      }
-
-      return res.json({
-        ok: true,
-        powerupKey: key,
-        eliminatedIndices,
-        hint,
-        wallet: consumed.wallet,
-      });
-    } catch (err) {
-      return res.status(400).json({ error: publicErrorMessage(err, 'ใช้ตัวช่วยไม่สำเร็จ กรุณาลองใหม่อีกครั้ง') });
+      eliminatedIndices = wrongs.slice(0, 2);
     }
-  });
+    if (key === 'hintRadar' && currentQ) {
+      hint = sanitizeHint(currentQ.id, currentQ.hint || '', currentQ.choices[currentQ.correctIndex], currentQ.subject, currentQ.question);
+    }
 
-  router.post('/game-session/:id/finish', requireVerifiedUser, (req: GovRequest, res) => {
+    return jsonResult(200, {
+      ok: true,
+      powerupKey: key,
+      eliminatedIndices,
+      hint,
+      wallet: consumed.wallet,
+    });
+  };
+  router.post(
+    '/game-session/:id/powerup',
+    requireVerifiedUser,
+    transactional(handleGameSessionPowerup, 'ใช้ตัวช่วยไม่สำเร็จ กรุณาลองใหม่อีกครั้ง')
+  );
+
+  const handleGameSessionFinish = (req: GovRequest): JsonResult => {
     const p = req.verifiedPrincipal!;
     const sessionId = sanitizeText(req.params.id || '', 80);
     const body = (req.body ?? {}) as { abandoned?: boolean };
@@ -1115,7 +1245,7 @@ export function createGovernanceEconomyRouter(
       .prepare('SELECT * FROM server_game_sessions WHERE id = ? AND user_id = ?')
       .get(sessionId, p.id) as Record<string, unknown> | undefined;
     if (!row) {
-      return res.status(404).json({ error: 'ไม่พบรอบเกมที่ระบุ' });
+      return jsonResult(404, { error: 'ไม่พบรอบเกมที่ระบุ' });
     }
 
     const answers = JSON.parse(String(row.answers_json || '[]')) as Array<{
@@ -1124,18 +1254,38 @@ export function createGovernanceEconomyRouter(
     }>;
     const correctCount = answers.filter((a) => a.isCorrect).length;
     const startedMs = Date.parse(String(row.started_at));
-    const activeSec = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
-    const abandoned = Boolean(body.abandoned);
     const speedAlerts = Number(row.speed_alerts || 0);
 
-    db.prepare(
-      'UPDATE server_game_sessions SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?'
-    ).run(
-      abandoned ? 'abandoned' : 'completed',
-      new Date().toISOString(),
-      new Date().toISOString(),
-      sessionId
-    );
+    // Idempotent finish: a session that already ended keeps its stored
+    // status forever (a retry can no longer flip completed <-> abandoned)
+    // and the reward is re-read through the same idempotency key, so the
+    // client gets the original result (reward.duplicate === true) without
+    // any second payment. Amounts derive from the STORED status, not the
+    // retry body, so an abandoned round can never be upgraded to a paid
+    // completion. Status flip + grant commit in one transaction, so an
+    // ended session always has its grant recorded.
+    const alreadyFinished = row.status !== 'in_progress';
+    if (alreadyFinished && row.status !== 'completed' && row.status !== 'abandoned') {
+      return jsonResult(409, {
+        error: 'รอบเกมนี้จบไปแล้ว ไม่สามารถจบซ้ำได้',
+        code: 'SESSION_ALREADY_FINISHED',
+      });
+    }
+    const abandoned = alreadyFinished ? row.status === 'abandoned' : Boolean(body.abandoned);
+    const completedMs = alreadyFinished ? Date.parse(String(row.completed_at || '')) : NaN;
+    const endMs = Number.isFinite(completedMs) ? completedMs : Date.now();
+    const activeSec = Math.max(0, Math.round((endMs - startedMs) / 1000));
+
+    if (!alreadyFinished) {
+      db.prepare(
+        "UPDATE server_game_sessions SET status = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'"
+      ).run(
+        abandoned ? 'abandoned' : 'completed',
+        new Date().toISOString(),
+        new Date().toISOString(),
+        sessionId
+      );
+    }
 
     const requestedCoins = abandoned ? 0 : correctCount * 6 + (correctCount >= 8 ? 15 : 0);
     const requestedXp = abandoned ? 0 : correctCount * 9 + (correctCount >= 8 ? 20 : 0);
@@ -1156,16 +1306,23 @@ export function createGovernanceEconomyRouter(
       speedAlerts,
     });
 
-    return res.json({
+    return jsonResult(200, {
       ok: true,
       sessionId,
+      status: abandoned ? 'abandoned' : 'completed',
+      alreadyFinished,
       correctCount,
       answeredCount: answers.length,
       activeSec,
       speedAlerts,
       reward,
     });
-  });
+  };
+  router.post(
+    '/game-session/:id/finish',
+    requireVerifiedUser,
+    transactional(handleGameSessionFinish, null)
+  );
 
   return router;
 }

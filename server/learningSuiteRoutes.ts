@@ -11,6 +11,8 @@ import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
 import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
 import { adminListActiveSessions } from './tursoAuth.ts';
+import { defaultAdminHidden, resolveAdminHidden } from './tursoStore.ts';
+import { verifyBase64FileSignature } from './problemReportImage.ts';
 import {
   assignmentTargetsStudent,
   homeworkTotalsForStudents,
@@ -90,6 +92,37 @@ const ALLOWED_SUBJECTS = new Set<LearningSubjectFilter>([
   'all',
 ]);
 const ALLOWED_ASSIGNMENT_GRADES = new Set<AssignmentGradeTarget>(['ALL', 'P4', 'P5', 'P6']);
+
+/**
+ * Run a fully synchronous read-check-write section under BEGIN IMMEDIATE
+ * so two concurrent requests (even from another process sharing the DB
+ * file) cannot both read the same stale state and then both write.
+ * Re-entrancy-safe: when a transaction is already open on this
+ * connection the callback just runs inside it (no nested BEGIN, and the
+ * outer owner keeps commit/rollback). The callback MUST NOT await.
+ * Every return path commits; a throw rolls back and rethrows.
+ */
+export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+  } catch {
+    // Best effort only; BEGIN IMMEDIATE below still serializes writers.
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Transaction may already be finished (e.g. COMMIT itself failed).
+    }
+    throw err;
+  }
+}
 
 function normalizeAssignmentGradeTarget(raw: unknown): AssignmentGradeTarget {
   if (typeof raw !== 'string') return 'ALL';
@@ -2656,61 +2689,90 @@ export function createLearningSuiteRouter(
     async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const drawSessionId = (req.params.drawSessionId || '').trim();
-      const session = loadDrawSession(drawSessionId, user.id);
-      if (!session) {
+      // Peek only to learn the session kind for the async grade gate;
+      // the authoritative state is reloaded inside the transaction
+      // below, after the await, so a concurrent request that locked
+      // an answer in the meantime always wins.
+      const peek = loadDrawSession(drawSessionId, user.id);
+      if (!peek) {
         return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
-      if (session.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
+      if (peek.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
       const body = (req.body ?? {}) as { questionId?: unknown; selectedIndex?: unknown };
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
       const selectedIndex = Number(body.selectedIndex);
       if (!questionId || !Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
         return res.status(400).json({ error: 'คำตอบไม่ถูกต้อง' });
       }
-      if (!session.questionIds.includes(questionId)) {
-        return res.status(400).json({ error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' });
-      }
-      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-      if (!q || !q.active) {
-        return res.status(404).json({ error: 'ไม่พบข้อสอบนี้ในคลัง' });
-      }
+      const outcome = withImmediateTransaction(
+        db,
+        (): { status: number; body: Record<string, unknown> } => {
+          const session = loadDrawSession(drawSessionId, user.id);
+          if (!session) {
+            return {
+              status: 400,
+              body: { error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' },
+            };
+          }
+          if (!session.questionIds.includes(questionId)) {
+            return {
+              status: 400,
+              body: { error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' },
+            };
+          }
+          const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
+          if (!q || !q.active) {
+            return { status: 404, body: { error: 'ไม่พบข้อสอบนี้ในคลัง' } };
+          }
 
-      const existing = session.answers[questionId];
-      if (existing?.locked) {
-        return res.json({
-          ok: true,
-          questionId,
-          selectedIndex: existing.selectedIndex,
-          isCorrect: existing.isCorrect,
-          correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
-          explanation: q.explanation || '',
-          alreadyAnswered: true,
-        });
-      }
+          const existing = session.answers[questionId];
+          if (existing?.locked) {
+            // First locked answer always wins, even against a
+            // concurrent duplicate request with a different choice.
+            return {
+              status: 200,
+              body: {
+                ok: true,
+                questionId,
+                selectedIndex: existing.selectedIndex,
+                isCorrect: existing.isCorrect,
+                correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
+                explanation: q.explanation || '',
+                alreadyAnswered: true,
+              },
+            };
+          }
 
-      const isCorrect = selectedIndex === displayedCorrectIndex(session, questionId, q.correctIndex);
-      const nowIso = new Date().toISOString();
-      session.answers[questionId] = {
-        selectedIndex,
-        isCorrect,
-        attempts: 1,
-        eliminatedChoices: isCorrect ? [] : [selectedIndex],
-        locked: true,
-        answeredAt: nowIso,
-      };
-      saveDrawSessionAnswers(session.id, session.answers);
-      if (!isCorrect) {
-        recordWrongEvidence(user.id, [questionId]);
-      }
+          const isCorrect =
+            selectedIndex === displayedCorrectIndex(session, questionId, q.correctIndex);
+          const nowIso = new Date().toISOString();
+          session.answers[questionId] = {
+            selectedIndex,
+            isCorrect,
+            attempts: 1,
+            eliminatedChoices: isCorrect ? [] : [selectedIndex],
+            locked: true,
+            answeredAt: nowIso,
+          };
+          saveDrawSessionAnswers(session.id, session.answers);
+          if (!isCorrect) {
+            recordWrongEvidence(user.id, [questionId]);
+          }
 
-      return res.json({
-        ok: true,
-        questionId,
-        selectedIndex,
-        isCorrect,
-        correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
-        explanation: q.explanation || '',
-      });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              questionId,
+              selectedIndex,
+              isCorrect,
+              correctIndex: displayedCorrectIndex(session, questionId, q.correctIndex),
+              explanation: q.explanation || '',
+            },
+          };
+        }
+      );
+      return res.status(outcome.status).json(outcome.body);
     }
   );
 
@@ -2721,42 +2783,71 @@ export function createLearningSuiteRouter(
     async (req: SuiteReq, res: Response) => {
       const user = req.verifiedPrincipal!;
       const drawSessionId = (req.params.drawSessionId || '').trim();
-      const session = loadDrawSession(drawSessionId, user.id);
-      if (!session) {
+      // Peek only for the async grade gate; authoritative state is
+      // reloaded inside the transaction after the await, so the
+      // 50/50 can be claimed exactly once per session even when two
+      // requests race on different questions.
+      const peek = loadDrawSession(drawSessionId, user.id);
+      if (!peek) {
         return res.status(400).json({ error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' });
       }
-      if (session.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
+      if (peek.kind === 'sprint30' && !(await sprint30GradeAllowed(req, res))) return;
       const body = (req.body ?? {}) as { questionId?: unknown };
       const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
-      if (!questionId || !session.questionIds.includes(questionId)) {
+      if (!questionId) {
         return res.status(400).json({ error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' });
       }
-      if (session.lifelineUsedQuestionId) {
-        return res.status(409).json({ error: 'ใช้ตัวช่วย 50/50 ในรอบนี้ไปแล้ว' });
-      }
-      if (session.answers[questionId]?.locked) {
-        return res.status(409).json({ error: 'ตอบข้อนี้ไปแล้ว ไม่สามารถใช้ตัวช่วยได้' });
-      }
-      const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
-      if (!q || !q.active) {
-        return res.status(404).json({ error: 'ไม่พบข้อสอบนี้ในคลัง' });
-      }
-      const wrongIndices = secureShuffle(
-        [0, 1, 2, 3].filter(
-          (idx) => idx !== displayedCorrectIndex(session, questionId, q.correctIndex)
-        )
-      )
-        .slice(0, 2)
-        .sort((a, b) => a - b);
-      db.prepare(
-        'UPDATE learning_suite_draw_sessions SET lifeline_used_question_id = ? WHERE id = ?'
-      ).run(questionId, session.id);
+      const outcome = withImmediateTransaction(
+        db,
+        (): { status: number; body: Record<string, unknown> } => {
+          const session = loadDrawSession(drawSessionId, user.id);
+          if (!session) {
+            return {
+              status: 400,
+              body: { error: 'ไม่พบชุดคำถามที่ระบบสุ่มให้หรือเซสชันหมดอายุแล้ว' },
+            };
+          }
+          if (!session.questionIds.includes(questionId)) {
+            return {
+              status: 400,
+              body: { error: 'ข้อสอบนี้ไม่ได้อยู่ในชุดคำถามที่ระบบสุ่มให้' },
+            };
+          }
+          if (session.lifelineUsedQuestionId) {
+            return { status: 409, body: { error: 'ใช้ตัวช่วย 50/50 ในรอบนี้ไปแล้ว' } };
+          }
+          if (session.answers[questionId]?.locked) {
+            return {
+              status: 409,
+              body: { error: 'ตอบข้อนี้ไปแล้ว ไม่สามารถใช้ตัวช่วยได้' },
+            };
+          }
+          const q = getProtectedQuestionsByIds(db, [questionId]).get(questionId);
+          if (!q || !q.active) {
+            return { status: 404, body: { error: 'ไม่พบข้อสอบนี้ในคลัง' } };
+          }
+          const wrongIndices = secureShuffle(
+            [0, 1, 2, 3].filter(
+              (idx) => idx !== displayedCorrectIndex(session, questionId, q.correctIndex)
+            )
+          )
+            .slice(0, 2)
+            .sort((a, b) => a - b);
+          db.prepare(
+            'UPDATE learning_suite_draw_sessions SET lifeline_used_question_id = ? WHERE id = ?'
+          ).run(questionId, session.id);
 
-      return res.json({
-        ok: true,
-        questionId,
-        eliminatedIndices: wrongIndices,
-      });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              questionId,
+              eliminatedIndices: wrongIndices,
+            },
+          };
+        }
+      );
+      return res.status(outcome.status).json(outcome.body);
     }
   );
 
@@ -3543,11 +3634,16 @@ export function createLearningSuiteRouter(
     ).rows as unknown as RawAssignmentRow[];
 
     // Students live in Turso now; legacy SQLite users table is empty after deploy.
+    // Do NOT filter admin_hidden in SQL with COALESCE(admin_hidden, 0):
+    // a NULL flag means "use the default" (test accounts hidden), not
+    // "visible". Fetch every active student and apply the same
+    // resolveAdminHidden rule the other admin panels use, so an
+    // explicit admin_hidden = 0 (admin chose to show) still wins over
+    // the name-based default.
     const sqliteStudents = (
       await tdb.execute(
-        `SELECT uid AS id, username, display_name, grade_level FROM users
+        `SELECT uid AS id, username, display_name, grade_level, role, admin_hidden FROM users
          WHERE role = 'STUDENT' AND status = 'ACTIVE'
-           AND COALESCE(admin_hidden, 0) = 0
          ORDER BY display_name ASC`
       )
     ).rows as unknown as Array<{
@@ -3555,7 +3651,20 @@ export function createLearningSuiteRouter(
       username: string;
       display_name: string;
       grade_level?: string | null;
+      role?: string | null;
+      admin_hidden?: number | null;
     }>;
+    const hiddenStudentIds = new Set<string>();
+    const visibleStudents = sqliteStudents.filter((st) => {
+      const hidden = resolveAdminHidden({
+        username: st.username,
+        display_name: st.display_name,
+        role: st.role ?? 'STUDENT',
+        admin_hidden: st.admin_hidden ?? null,
+      } as unknown as Parameters<typeof resolveAdminHidden>[0]);
+      if (hidden) hiddenStudentIds.add(st.id);
+      return !hidden;
+    });
 
     // Presence is auxiliary online decoration only. The local table is
     // ephemeral (empty after every deploy); if it is missing or fails,
@@ -3609,7 +3718,7 @@ export function createLearningSuiteRouter(
       }
     >();
 
-    for (const s of sqliteStudents) {
+    for (const s of visibleStudents) {
       const p = presenceByUid.get(s.id);
       const isOnline = isAdminOnline({
         nowMs,
@@ -3642,6 +3751,23 @@ export function createLearningSuiteRouter(
       const normalizedRole = String(p.role || 'STUDENT').toUpperCase();
       if (normalizedRole !== 'STUDENT') continue;
       if (studentMap.has(p.user_id)) continue;
+      // Presence must never resurrect an account the admin-hidden
+      // rule removed from the Turso student list above.
+      if (hiddenStudentIds.has(p.user_id)) continue;
+      // A presence-only account with no Turso row has no explicit
+      // admin_hidden flag, so the same default applies: test
+      // accounts stay out of the visible-student totals.
+      const presenceEmailLocal =
+        p.email && p.email.includes('@') ? p.email.split('@')[0] : p.email || '';
+      if (
+        defaultAdminHidden(
+          presenceEmailLocal,
+          (p.display_name || '').trim(),
+          normalizedRole
+        )
+      ) {
+        continue;
+      }
       const isOnline = isAdminOnline({
         nowMs,
         presenceSeenAt: p.last_seen_at,
@@ -4233,8 +4359,25 @@ export function createLearningSuiteRouter(
       return res.status(400).json({ error: 'เลือกประเภทปัญหาก่อนส่ง' });
     }
     const screenshot = typeof body.screenshotDataUrl === 'string' ? body.screenshotDataUrl : '';
-    if (screenshot && (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(screenshot) || screenshot.length > 360000)) {
+    if (screenshot && screenshot.length > 360000) {
       return res.status(400).json({ error: 'ภาพหน้าจอใหญ่เกินไป กรุณาลบภาพหรือเลือกภาพที่เล็กกว่า' });
+    }
+    if (screenshot) {
+      const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(screenshot);
+      if (!match) {
+        // A data URL claiming some other type is a type problem;
+        // anything else malformed is simply not a valid image file.
+        if (/^data:[^;,]+;base64,/.test(screenshot)) {
+          return res.status(400).json({
+            error: 'ชนิดไฟล์ภาพไม่รองรับ รองรับเฉพาะภาพ PNG, JPG หรือ WebP เท่านั้น',
+          });
+        }
+        return res.status(400).json({ error: 'ไฟล์ภาพไม่ถูกต้อง กรุณาเลือกภาพใหม่อีกครั้ง' });
+      }
+      const claimedType = match[1] as 'jpeg' | 'png' | 'webp';
+      if (!verifyBase64FileSignature(match[2], claimedType)) {
+        return res.status(400).json({ error: 'ไฟล์ภาพไม่ถูกต้อง กรุณาเลือกภาพใหม่อีกครั้ง' });
+      }
     }
     const tdb = await turso();
     const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -4263,7 +4406,15 @@ export function createLearningSuiteRouter(
              page_label, session_id, question_id, screenshot_data_url, status, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
       args: [
-        id, user.id, sanitizeText(user.displayName, 80), sanitizeText(user.username, 80), grade,
+        id, user.id, sanitizeText(user.displayName, 80),
+        sanitizeText(
+          (user as { username?: string }).username ||
+            (typeof user.email === 'string' && user.email.includes('@')
+              ? user.email.split('@')[0]
+              : user.email || ''),
+          80
+        ),
+        grade,
         category, message, sanitizeText(body.pageLabel, 120).trim(),
         sanitizeText(body.sessionId, 128).trim(), sanitizeText(body.questionId, 128).trim(),
         screenshot || null, nowIso, nowIso,

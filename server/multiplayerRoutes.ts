@@ -779,7 +779,14 @@ export function createMultiplayerHub(
       return res.status(access.status).json({ error: access.error });
     }
     const subject = (body.subject || 'all') as SubjectKey | 'all';
-    const count = Math.min(20, Math.max(5, Number(body.questionCount ?? 10)));
+    // Math.min/max propagate NaN, so a non-numeric questionCount used to
+    // poison requestedQuestionCount and question selection. Fall back to
+    // the default 10 for NaN/Infinity/non-numeric input before clamping.
+    const rawQuestionCount = Number(body.questionCount ?? 10);
+    const count = Math.min(
+      20,
+      Math.max(5, Number.isFinite(rawQuestionCount) ? rawQuestionCount : 10)
+    );
     const grade = { effectiveGrade: access.gradeLevel };
     const aiTier: AiBossTier | undefined =
       mode === 'ai_boss_coop'
@@ -886,7 +893,12 @@ export function createMultiplayerHub(
     if (room.status === 'finished') {
       return res.status(409).json({ error: 'การแข่งขันในห้องนี้จบลงแล้ว' });
     }
-    if (room.status === 'playing' && room.mode !== 'classroom_tournament') {
+    // A player already in the room (e.g. reconnecting after a refresh or
+    // dropped socket) may re-enter a playing room and just gets the
+    // current room state below — no duplicate player row, no seen-question
+    // re-record. Outsiders still cannot join mid-game.
+    const alreadyMember = room.players.has(p.id);
+    if (room.status === 'playing' && room.mode !== 'classroom_tournament' && !alreadyMember) {
       return res.status(409).json({ error: 'ห้องนี้เริ่มแข่งขันไปแล้ว (เฉพาะ Classroom Tournament เท่านั้นที่เข้ากลางคันได้)' });
     }
 
