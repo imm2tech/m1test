@@ -113,6 +113,12 @@ function num(v: unknown): number {
 function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
+/** Latest YYYY-MM-DD daily-pass marker from either side (never drops today's pass). */
+function laterDailyDate(a: unknown, b: unknown): string {
+  const da = /^\d{4}-\d{2}-\d{2}$/.test(str(a)) ? str(a) : '';
+  const db = /^\d{4}-\d{2}-\d{2}$/.test(str(b)) ? str(b) : '';
+  return da >= db ? da : db;
+}
 
 /**
  * Merge two progress records without ever losing a pass: labs/stages keep
@@ -131,6 +137,7 @@ export function mergeFunLabProgressData(uid: string, a: Rec, b: Rec): Rec {
       passed: Boolean(la.passed || lb.passed),
       challengesCleared: Math.max(num(la.challengesCleared), num(lb.challengesCleared)),
       passedAt: str(la.passedAt) || str(lb.passedAt),
+      lastDailyPassedDate: laterDailyDate(la.lastDailyPassedDate, lb.lastDailyPassedDate),
     };
   }
   out.labs = labs;
@@ -152,6 +159,7 @@ export function mergeFunLabProgressData(uid: string, a: Rec, b: Rec): Rec {
       attempts: Math.max(num(sa.attempts), num(sb.attempts)),
       hintsUsedTotal: Math.max(num(sa.hintsUsedTotal), num(sb.hintsUsedTotal)),
       passedAt: str(sa.passedAt) || str(sb.passedAt),
+      lastDailyPassedDate: laterDailyDate(sa.lastDailyPassedDate, sb.lastDailyPassedDate),
     };
   }
   out.stages = stages;
@@ -164,8 +172,12 @@ export function mergeFunLabProgressData(uid: string, a: Rec, b: Rec): Rec {
   out.adminBypassAt = str(newer.adminBypassAt);
   out.completionBonusClaimed = Boolean(a.completionBonusClaimed || b.completionBonusClaimed);
   const requiredStages = ['stage_1', 'stage_2', 'stage_3', 'stage_4', 'stage_5'];
+  // Every subject has exactly 3 visual labs; an empty/partial labs map must
+  // not count as "all labs passed" (Array.every on [] is true).
+  const labEntries = Object.values(labs);
   out.completed =
-    Object.values(labs).every((l) => Boolean(asRec(l).passed)) &&
+    labEntries.length >= 3 &&
+    labEntries.every((l) => Boolean(asRec(l).passed)) &&
     requiredStages.every((id) => Boolean(asRec(stages[id]).passed));
   out.completedAt = out.completed
     ? str(a.completedAt) || str(b.completedAt) || new Date().toISOString()

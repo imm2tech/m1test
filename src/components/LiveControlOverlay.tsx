@@ -252,21 +252,20 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
         </div>
       )}
 
-      {/* 2. INSTANT REAL-TIME ALERT POPUP (Appears even above lock overlay or mid-game!) */}
+      {/* 2. INSTANT REAL-TIME ALERT: top banner, never a centre modal and
+          never bottom-right over next/submit. Visible in the current
+          viewport, dismissible via acknowledge, question/choices and
+          submit stay reachable underneath. Lock overlays above stay modal. */}
       {activeAlert && (
         <div
           role="alertdialog"
-          aria-modal={isInActiveExam ? undefined : true}
-          className={
-            isInActiveExam
-              ? 'fixed bottom-3 right-3 z-[115] w-[min(22rem,calc(100vw-1.5rem))] print:hidden'
-              : 'fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs'
-          }
+          aria-modal={false}
+          className="fixed inset-x-3 top-[calc(0.75rem_+_env(safe-area-inset-top))] z-[115] mx-auto w-auto max-w-lg print:hidden"
         >
           {(() => {
             const st = severityStyles[activeAlert.severity];
             return (
-              <div className={`w-full ${isInActiveExam ? 'max-w-none' : 'max-w-lg'} overflow-hidden rounded-2xl border-2 ${st.border} bg-white/95 shadow-2xl backdrop-blur-md`}>
+              <div className={`w-full overflow-hidden rounded-2xl border-2 ${st.border} bg-white/95 shadow-2xl backdrop-blur-md`}>
                 <div className={`flex items-center justify-between gap-3 px-5 py-4 ${st.headerBg}`}>
                   <div className="flex items-center gap-3">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
@@ -283,7 +282,7 @@ export const LiveControlOverlay: React.FC<LiveControlOverlayProps> = ({
                 </div>
 
                 <div className={isInActiveExam ? 'space-y-3 p-4' : 'space-y-4 p-5'}>
-                  <div className="max-h-[40dvh] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-slate-900">
+                  <div className={`${isInActiveExam ? 'max-h-[25dvh]' : 'max-h-[40dvh]'} overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-slate-900`}>
                     {activeAlert.body}
                   </div>
 

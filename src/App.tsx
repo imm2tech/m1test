@@ -66,6 +66,7 @@ import {
   createInitialDatabase,
   createLogEntry,
   finalizeExamSession,
+  preserveSecretsOnRestore,
   runWatchdogAndRepair,
 } from './lib/storageEngine';
 import { APP_BRAND_NAME, APP_VERSION_TAG } from './lib/appVersion';
@@ -3906,9 +3907,11 @@ export default function App() {
     }
     const safetySnap = await buildBackupSnapshot(db, 'local');
     const restored = JSON.parse(target.payloadJson);
+    const keptSecrets = preserveSecretsOnRestore(db, restored);
     setDb((prev) => ({
       ...prev,
-      profile: restored.profile ?? prev.profile,
+      profile: keptSecrets.profile,
+      adminSecurity: keptSecrets.adminSecurity,
       questions: restored.questions ?? prev.questions,
       activeSessions: restored.activeSessions ?? [],
       history: restored.history ?? [],
@@ -3924,7 +3927,7 @@ export default function App() {
           'SUCCESS',
           'Recovery',
           'ROLLBACK_COMPLETE',
-          `กู้คืนข้อมูลจาก ${snapshotId} สำเร็จ (สร้างจุดสำรองก่อนกู้คืน ${safetySnap.id})`
+          `กู้คืนข้อมูลจาก ${snapshotId} สำเร็จ (สร้างจุดสำรองก่อนกู้คืน ${safetySnap.id}) ${keptSecrets.noteTh}`
         ),
         ...prev.logs,
       ].slice(0, 300),
@@ -3957,7 +3960,7 @@ export default function App() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-3 right-3 z-[96] flex max-w-[calc(100vw-1.5rem)] items-start gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs font-semibold text-amber-950 shadow-lg backdrop-blur-md print:hidden"
+      className="fixed bottom-[calc(0.75rem_+_env(safe-area-inset-bottom))] left-3 z-[96] flex max-w-[calc(100vw-1.5rem)] items-start gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs font-semibold text-amber-950 shadow-lg backdrop-blur-md print:hidden"
     >
       <span>{updateFailedWarning}</span>
       <button
@@ -5312,6 +5315,7 @@ export default function App() {
 
       {!isAdminRole && <StudentComfortTools username={authUser.username} />}
       <ProblemReportButton
+        isInActiveExam={Boolean(runningSessionId)}
         pageLabel={runningSession ? `กำลังทำชุด: ${runningSession.title}` : activeModule}
         sessionId={runningSession?.id}
         questionId={runningSession?.questionIds?.[runningSession.currentIndex]}

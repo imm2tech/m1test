@@ -1226,7 +1226,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
+      <div role="tablist" aria-label="หมวด Admin Center" className="flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 [-webkit-overflow-scrolling:touch] sm:w-fit sm:flex-wrap sm:overflow-x-visible">
         {(
           [
             {
@@ -1246,7 +1246,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             {
               key: 'sub_admins',
               label: isSuperAdmin
-                ? `แอดมินหลัก & แอดมินรอง (${managedUsers.filter((u) => u.role === 'ADMIN').length})`
+                ? `แอดมินหลัก & แอดมินรอง (${visibleManagedUsers.filter((u) => u.role === 'ADMIN').length})`
                 : 'สิทธิ์แอดมินรองของคุณ',
             },
             {
@@ -1261,8 +1261,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               key: 'users',
               label:
                 pendingApprovalUsers.length > 0
-                  ? `Users & Roles (${managedUsers.length}) · รออนุมัติ ${pendingApprovalUsers.length}`
-                  : `Users & Roles (${managedUsers.length})`,
+                  ? `Users & Roles (${visibleManagedUsers.length}${hiddenManagedUsersCount ? ` · ซ่อน ${hiddenManagedUsersCount}` : ''}) · รออนุมัติ ${pendingApprovalUsers.length}`
+                  : `Users & Roles (${visibleManagedUsers.length}${hiddenManagedUsersCount ? ` · ซ่อน ${hiddenManagedUsersCount}` : ''})`,
             },
             { key: 'academic_qc', label: 'Academic Quality Control' },
             { key: 'mastery_policy', label: 'Mastery Policy (P3)' },
@@ -1275,8 +1275,10 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
           <button
             key={item.key}
             type="button"
+            role="tab"
+            aria-selected={tab === item.key}
             onClick={() => setTab(item.key)}
-            className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+            className={`min-h-[38px] shrink-0 rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
               tab === item.key
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1842,13 +1844,15 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
 
                               <button
                                 type="button"
-                                disabled={adminBusy}
+                                disabled={adminBusy || (!u.adminHidden && u.role === 'SUPER_ADMIN' && u.id !== authUser.id)}
                                 onClick={() => void handleToggleAdminHidden(u)}
                                 className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
                                 title={
                                   u.adminHidden
                                     ? 'แสดงบัญชีนี้ในแผงแอดมินอีกครั้ง'
-                                    : 'ซ่อนจากแผงนักเรียน/ตัวนับ (แอดมินยังเข้า Admin Center ได้ บัญชีอื่นปิดเข้าใช้ ข้อมูลไม่ลบ)'
+                                    : u.role === 'SUPER_ADMIN' && u.id !== authUser.id
+                                      ? 'ซ่อนบัญชีแอดมินหลัก/เจ้าของระบบไม่ได้'
+                                      : 'ซ่อนจากแผงนักเรียน/ตัวนับ (แอดมินยังเข้า Admin Center ได้ บัญชีอื่นปิดเข้าใช้ ข้อมูลไม่ลบ)'
                                 }
                               >
                                 {u.adminHidden ? 'แสดงบัญชี' : 'ซ่อนบัญชี'}
@@ -2084,10 +2088,15 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="text-xs text-slate-500">บัญชีผู้ใช้ทั้งหมด</div>
+              <div className="text-xs text-slate-500">บัญชีที่แสดง (ไม่รวมซ่อน)</div>
               <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
                 {securityData?.summary.totalUsers ?? 0}
               </div>
+              {(securityData?.summary.hiddenUsers ?? 0) > 0 && (
+                <div className="mt-1 text-[11px] text-slate-500">
+                  ซ่อน/ทดสอบ {securityData?.summary.hiddenUsers} บัญชี (ไม่นับในยอดนี้)
+                </div>
+              )}
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-xs text-slate-500">เซสชันออนไลน์</div>

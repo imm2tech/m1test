@@ -269,16 +269,16 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
           <div className="mt-0.5 text-[11px] text-slate-500">พร้อมใช้แลกตัวช่วยทำข้อสอบ</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs text-slate-500">เหรียญที่ได้รับสะสม</div>
+          <div className="text-xs text-slate-500">เหรียญที่ได้รับ (รายการล่าสุดที่แสดง)</div>
           <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
             +{summary.totalEarned}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            จาก {summary.transactionCount} รายการในสมุดบัญชี
+            จาก {summary.transactionCount} รายการล่าสุดในสมุดบัญชี (แสดงสูงสุด 250 รายการ)
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs text-slate-500">เหรียญที่ใช้ไปทั้งหมด</div>
+          <div className="text-xs text-slate-500">เหรียญที่ใช้ไป (รายการล่าสุดที่แสดง)</div>
           <div className="mt-1 font-mono text-2xl font-bold text-rose-700 tabular-nums">
             -{summary.totalSpent}
           </div>
@@ -287,12 +287,12 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs text-slate-500">ประวัติการเล่นเกมทั้งหมด</div>
+          <div className="text-xs text-slate-500">ประวัติการเล่นเกมล่าสุด</div>
           <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {gameRuns.length} รอบ
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            อัตราผ่าน/ชนะ {winRate}% · ตอบถูกสะสม {profile.totalArenaCorrect} ข้อ
+            อัตราผ่าน/ชนะ {winRate}% (สูงสุด 100 รอบล่าสุด) · ตอบถูกสะสม {profile.totalArenaCorrect} ข้อ
           </div>
         </div>
       </div>
@@ -303,7 +303,7 @@ export const GameHistoryLedgerPanel: React.FC<GameHistoryLedgerPanelProps> = ({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900">สรุปแหล่งที่มาของการได้รับเหรียญ</h3>
             <span className="text-xs text-slate-500 tabular-nums">
-              รวมได้รับ +{summary.totalEarned} เหรียญ
+              รวมได้รับ +{summary.totalEarned} เหรียญ จากรายการล่าสุดที่แสดง
             </span>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">

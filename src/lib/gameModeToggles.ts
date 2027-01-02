@@ -353,6 +353,15 @@ export const DEFAULT_GRADE_GAME_POLICIES: GradeGamePolicyMap = {
   },
 };
 
+/** Recommended per-grade policies (P.4 8/16, P.5 13/16, P.6 6/16) used as the
+ * client-side starting point until server governance settings arrive, so the
+ * hub never invites a grade into modes outside its recommended set. */
+export const RECOMMENDED_GRADE_GAME_POLICIES: GradeGamePolicyMap = {
+  P4: { enabled: true, modes: { ...RECOMMENDED_P4_GAME_MODES }, lockReasonTh: '' },
+  P5: { enabled: true, modes: { ...RECOMMENDED_P5_GAME_MODES }, lockReasonTh: '' },
+  P6: { enabled: true, modes: { ...RECOMMENDED_P6_GAME_MODES }, lockReasonTh: '' },
+};
+
 export function getRecommendedModesForGrade(grade: GameGradeKey): EnabledGameModesMap {
   if (grade === 'P4') return { ...RECOMMENDED_P4_GAME_MODES };
   if (grade === 'P5') return { ...RECOMMENDED_P5_GAME_MODES };

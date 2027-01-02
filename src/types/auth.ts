@@ -1,4 +1,4 @@
-import {
+import type {
   DailyPretestState,
   ExamSession,
   StudentProfile,
@@ -142,12 +142,19 @@ export interface CloudUserMetadataPayload {
 
 export interface AdminSecurityDashboardData {
   summary: {
+    /** Visible accounts only; hidden/test accounts are NOT in here. */
     totalUsers: number;
+    /** Hidden accounts, reported separately so nothing is double-counted. */
+    hiddenUsers: number;
+    /** totalUsers + hiddenUsers, for reconciliation only. */
+    totalUsersIncludingHidden: number;
     suspendedUsers: number;
     activeSessions: number;
     activeLinks: number;
     blockedEvents24h: number;
+    /** Visible accounts only, same basis as totalUsers. */
     roleCounts: Array<{ role: UserRole; count: number }>;
+    hiddenRoleCounts: Array<{ role: UserRole; count: number }>;
   };
   cloudSyncMetadata: CloudUserMetadataPayload;
 }

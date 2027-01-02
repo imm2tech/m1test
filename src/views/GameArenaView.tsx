@@ -114,7 +114,7 @@ import {
 } from '../lib/gameSoundFx';
 import {
   DEFAULT_ENABLED_GAME_MODES,
-  DEFAULT_GRADE_GAME_POLICIES,
+  RECOMMENDED_GRADE_GAME_POLICIES,
   EnabledGameModesMap,
   GAME_MODE_TOGGLE_CATALOG,
   GameModeToggleKey,
@@ -532,8 +532,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [globalEnabledGameModes, setGlobalEnabledGameModes] = useState<EnabledGameModesMap>(
     DEFAULT_ENABLED_GAME_MODES
   );
+  // Start from the recommended per-grade set (P.4 8 / P.5 13 / P.6 6), not
+  // all 16, so closed modes are never shown before server settings arrive
+  // (or while offline). Server governance settings replace this on load.
   const [gradeGamePolicies, setGradeGamePolicies] = useState<GradeGamePolicyMap>(
-    DEFAULT_GRADE_GAME_POLICIES
+    RECOMMENDED_GRADE_GAME_POLICIES
   );
   const gradePacing = useMemo(() => resolveGradeGamePacing(currentGrade), [currentGrade]);
   const effectiveMaxHearts = MAX_HEARTS + gradePacing.extraHearts;
@@ -752,7 +755,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             setGlobalEnabledGameModes(normalizeEnabledGameModes(res.settings.enabledGameModes));
           }
           if (res.settings.gradeGamePolicies) {
-            setGradeGamePolicies(normalizeGradeGamePolicies(res.settings.gradeGamePolicies));
+            setGradeGamePolicies(
+              normalizeGradeGamePolicies(
+                res.settings.gradeGamePolicies,
+                RECOMMENDED_GRADE_GAME_POLICIES
+              )
+            );
           }
           if (res.settings.antiGuessingPolicy) {
             setAntiGuessingPolicy(normalizeAntiGuessingPolicy(res.settings.antiGuessingPolicy));
@@ -5030,6 +5038,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   </h2>
                   <p className="mt-1 text-xs text-slate-300">
                     เปิดฟรีวันละ 1 ครั้ง + ใช้ {CHEST_SPIN_COST} เหรียญเปิดเพิ่มได้สูงสุด 2 ครั้ง/วัน (จำกัดรวม {MAX_DAILY_CHEST_OPENS} ครั้ง/วัน เพื่อความสมดุล)
+                  </p>
+                  <p className="mt-1 text-xs font-semibold text-amber-200">
+                    ใช้เฉพาะเหรียญในเกมที่ได้จากการเรียนเท่านั้น ไม่ใช้เงินจริง และซื้อเหรียญด้วยเงินจริงไม่ได้ รางวัลจากหีบใช้ในเกมเท่านั้น
                   </p>
                 </div>
               </div>

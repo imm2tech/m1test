@@ -48,7 +48,7 @@ async function compress(dataUrl: string): Promise<string> {
   return out;
 }
 
-export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: string; questionId?: string }> = ({ pageLabel, sessionId, questionId }) => {
+export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: string; questionId?: string; isInActiveExam?: boolean }> = ({ pageLabel, sessionId, questionId, isInActiveExam = false }) => {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<ProblemCategory>('other');
   const [message, setMessage] = useState('');
@@ -115,7 +115,10 @@ export const ProblemReportButton: React.FC<{ pageLabel: string; sessionId?: stri
 
   return (
     <div data-snapshot-ignore="true">
-      <button type="button" onClick={() => setOpen(true)} className="fixed bottom-[calc(6.75rem_+_env(safe-area-inset-bottom))] right-3 z-40 inline-flex min-h-[44px] max-w-[calc(100vw_-_1.5rem)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100 sm:bottom-[calc(5.5rem_+_env(safe-area-inset-bottom))] sm:px-3.5">
+      {/* During an exam on mobile the next/submit controls sit bottom-right;
+          move to bottom-left (same height above the bottom nav) so this
+          button never covers them. Desktop (sm:) keeps bottom-right. */}
+      <button type="button" onClick={() => setOpen(true)} className={`fixed bottom-[calc(6.75rem_+_env(safe-area-inset-bottom))] z-40 ${isInActiveExam ? 'left-3 sm:left-auto sm:right-3' : 'right-3'} inline-flex min-h-[44px] max-w-[calc(100vw_-_1.5rem)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-bold text-amber-900 shadow-lg hover:bg-amber-100 sm:bottom-[calc(5.5rem_+_env(safe-area-inset-bottom))] sm:px-3.5`}>
         <TriangleAlert className="h-4 w-4" /> แจ้งปัญหา
       </button>
       {open && (

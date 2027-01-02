@@ -111,6 +111,29 @@ function assertCanManageTarget(actor: TursoAuthUser, target: TursoAuthUser): voi
   }
 }
 
+/**
+ * Hiding is a visibility/counter tool, not a way to sideline the main
+ * admin: nobody may hide a SUPER_ADMIN or the deployment owner except
+ * that account itself (self-hiding from student panels/counters stays
+ * allowed, and un-hiding is always allowed so a mistaken hide can be
+ * undone by any admin). Enforced here on the server, not just by
+ * hiding the button. Pure/exported so tests can prove the rule.
+ */
+export function assertCanSetAdminHidden(
+  actor: Pick<TursoAuthUser, 'id' | 'role'>,
+  target: Pick<TursoAuthUser, 'id' | 'role' | 'email'>,
+  hidden: boolean,
+  targetIsOwner: boolean = isOwnerEmail(target.email)
+): void {
+  if (!hidden) return;
+  if (actor.id === target.id) return;
+  if (target.role === 'SUPER_ADMIN' || targetIsOwner) {
+    throw new Error(
+      'ไม่สามารถซ่อนบัญชีแอดมินหลักหรือเจ้าของระบบได้ (ซ่อนได้เฉพาะบัญชีของตนเองเท่านั้น)'
+    );
+  }
+}
+
 async function countActiveSuperAdmins(db: Client): Promise<number> {
   const res = await db.execute(
     "SELECT COUNT(*) AS c FROM users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'"
@@ -192,10 +215,13 @@ export async function adminSetUserAdminHidden(
   await ensureTursoSchema(db);
   if (typeof hidden !== 'boolean') throw new Error('ค่าซ่อน/แสดงบัญชีไม่ถูกต้อง');
   const target = await requireTarget(targetUid, db);
-  // Any admin may toggle visibility of any account (including admins and
-  // themselves): hiding never blocks an ADMIN/SUPER_ADMIN login, it only
-  // removes the account from student panels/counters. For non-admin
-  // accounts hiding also closes sign-in until shown again; data is kept.
+  // Any admin may toggle visibility of student/parent/test accounts and
+  // of themselves: hiding never blocks an ADMIN/SUPER_ADMIN login, it
+  // only removes the account from student panels/counters. For
+  // non-admin accounts hiding also closes sign-in until shown again;
+  // data is kept. A SUPER_ADMIN / the deployment owner can only be
+  // hidden by themselves (see assertCanSetAdminHidden).
+  assertCanSetAdminHidden(actor, target, hidden);
   const now = nowIso();
   await db.execute({
     sql: 'UPDATE users SET admin_hidden = ?, updated_at = ? WHERE uid = ?',
@@ -676,6 +702,44 @@ export async function adminSetParentLinkStatus(
   return { ok: true };
 }
 
+/** One counting basis for the security summary: visible accounts are
+ * the headline numbers, hidden/test accounts are reported separately
+ * and never added into them (no double count, nothing deleted).
+ * Pure/exported so tests can prove the split without a database. */
+export function summarizeAdminSecurityUsers<
+  T extends Pick<TursoAuthUser, 'id' | 'role' | 'status' | 'adminHidden'>,
+>(
+  users: T[],
+  links: Array<{ parentUid: string; studentUid: string; status: string }>
+) {
+  const visible = users.filter((u) => !u.adminHidden);
+  const hidden = users.filter((u) => u.adminHidden);
+  const hiddenIds = new Set(hidden.map((u) => u.id));
+  const countRoles = (list: T[]) =>
+    (['SUPER_ADMIN', 'ADMIN', 'PARENT', 'STUDENT'] as TursoRole[]).map((role) => ({
+      role,
+      count: list.filter((u) => u.role === role).length,
+    }));
+  return {
+    visibleUsers: visible,
+    hiddenUsers: hidden,
+    summary: {
+      totalUsers: visible.length,
+      hiddenUsers: hidden.length,
+      totalUsersIncludingHidden: users.length,
+      suspendedUsers: visible.filter((u) => u.status === 'SUSPENDED').length,
+      activeSessions: visible.filter((u) => u.status === 'ACTIVE').length,
+      // A link to a hidden/test account is not a live family link.
+      activeLinks: links.filter(
+        (l) =>
+          l.status === 'ACTIVE' && !hiddenIds.has(l.parentUid) && !hiddenIds.has(l.studentUid)
+      ).length,
+      roleCounts: countRoles(visible),
+      hiddenRoleCounts: countRoles(hidden),
+    },
+  };
+}
+
 export async function adminGetSecuritySummary(db: Client = getTursoClient()) {
   await ensureTursoSchema(db);
   const [{ users }, { logs }, { links }] = await Promise.all([
@@ -686,30 +750,20 @@ export async function adminGetSecuritySummary(db: Client = getTursoClient()) {
   const states = await db.execute(
     'SELECT uid, legacy_claimed_at, updated_at FROM student_states ORDER BY updated_at DESC LIMIT 200'
   );
-  const roleMap = new Map<string, number>();
-  let suspendedUsers = 0;
-  for (const u of users) {
-    roleMap.set(u.role, (roleMap.get(u.role) ?? 0) + 1);
-    if (u.status === 'SUSPENDED') suspendedUsers += 1;
-  }
+  const { visibleUsers, summary } = summarizeAdminSecurityUsers(users, links);
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
   const blockedEvents24h = logs.filter(
     (l) => l.status === 'BLOCKED' && new Date(l.timestamp).getTime() >= cutoff24h
   ).length;
   return {
     summary: {
-      totalUsers: users.length,
-      suspendedUsers,
-      activeSessions: users.filter((u) => u.status === 'ACTIVE').length,
-      activeLinks: links.filter((l) => l.status === 'ACTIVE').length,
+      ...summary,
       blockedEvents24h,
-      roleCounts: (['SUPER_ADMIN', 'ADMIN', 'PARENT', 'STUDENT'] as TursoRole[]).map((role) => ({
-        role,
-        count: roleMap.get(role) ?? 0,
-      })),
     },
     cloudSyncMetadata: {
-      usersDirectory: users.map((u) => ({
+      // Hidden/test accounts stay out of the exported directory too;
+      // only their count travels, in summary.hiddenUsers.
+      usersDirectory: visibleUsers.map((u) => ({
         userId: u.id,
         username: u.username,
         displayName: u.displayName,

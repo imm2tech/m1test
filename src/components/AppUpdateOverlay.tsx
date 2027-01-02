@@ -92,13 +92,15 @@ export const AppUpdateOverlay: React.FC<AppUpdateOverlayProps> = ({
   //    the next boot check; never escalate to a blocking modal.
   if (isDeferredByUser) return null;
 
-  // 3. Signed in and idle: quiet floating chip, applies on the next
+  // 3. Signed in and idle: quiet floating chip at bottom-LEFT (bottom-right
+  //    is the help/comfort stack + problem-report button on mobile, which
+  //    this chip used to cover). Applies on the next
   //    page navigation or right away when tapped. No deadline.
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-3 right-3 z-[95] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-white/95 px-3.5 py-2.5 text-slate-800 shadow-lg backdrop-blur-md print:hidden"
+      className="fixed bottom-[calc(0.75rem_+_env(safe-area-inset-bottom))] left-3 z-[95] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-white/95 px-3.5 py-2.5 text-slate-800 shadow-lg backdrop-blur-md print:hidden"
     >
       <span className="flex items-center gap-2 text-xs font-semibold">
         <Sparkles className="h-4 w-4 shrink-0 text-[#0F4C81]" />

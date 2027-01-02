@@ -1,5 +1,9 @@
 import { useState } from 'react';
 import { getSessionToken } from '../lib/sessionToken';
+import {
+  BACKUP_SECRETS_EXCLUDED_NOTE_TH,
+  stripSecretsFromBackupValue,
+} from '../lib/storageEngine';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
 
 /**
@@ -93,9 +97,14 @@ export default function FirestoreRestorePanel() {
   const [result, setResult] = useState<Record<string, number> | null>(null);
   const [pastedConfig, setPastedConfig] = useState('');
   const [showPaste, setShowPaste] = useState(false);
+  // Two-step in-page confirmation: the first click only explains what
+  // will happen; nothing signs in, downloads, or merges until the
+  // admin explicitly confirms. No window.confirm.
+  const [confirming, setConfirming] = useState(false);
   const busy = phase !== 'idle' && phase !== 'done' && phase !== 'error';
 
   async function runRestore() {
+    setConfirming(false);
     setResult(null);
     setDetail('');
     try {
@@ -150,11 +159,14 @@ export default function FirestoreRestorePanel() {
       }
       await authMod.signOut(auth).catch(() => undefined);
 
-      const payload = {
+      // Strip passwords/PINs/tokens before BOTH the downloaded backup
+      // file and the merge request: old Firestore docs may still carry
+      // parentPin or password fields, and neither may travel.
+      const payload = stripSecretsFromBackupValue({
         users, admins, studentStates, examHistory, mathFoundation,
         englishFoundation, scienceFoundation, parentLinks, sharedQuestions,
         announcements, dailyAssignments, assignmentSubmissions,
-      };
+      });
       const readCounts = Object.fromEntries(
         Object.entries(payload).map(([k, v]) => [k, (v as unknown[]).length])
       );
@@ -201,9 +213,10 @@ export default function FirestoreRestorePanel() {
       <p className="text-xs leading-relaxed text-slate-600">
         ใช้ครั้งเดียวเพื่อดึงประวัติสอบ ความคืบหน้า Fun Lab การเชื่อมผู้ปกครอง
         คำถามที่แชร์ ประกาศ และการบ้าน จากฐานข้อมูลเดิมก่อนย้ายมา Turso
-        กดแล้วล็อกอิน Google ด้วยบัญชีแอดมินเดิมที่ยืนยันอีเมลแล้ว
+        กดแล้วระบบจะให้ยืนยันก่อน จากนั้นล็อกอิน Google ด้วยบัญชีแอดมินเดิมที่ยืนยันอีเมลแล้ว
         ระบบจะดาวน์โหลดไฟล์สำรองให้เก็บก่อน แล้วรวมเข้า Turso
-        แบบไม่ทับข้อมูลใหม่ของเด็ก กดซ้ำได้ปลอดภัย ไม่ลบข้อมูลต้นฉบับ
+        แบบไม่ทับข้อมูลเดิมของเด็ก (บัญชีและข้อมูลเรียนที่มีอยู่แล้วจะถูกข้าม ไม่เขียนทับ)
+        กดซ้ำได้ปลอดภัย ไม่ลบข้อมูลต้นฉบับ {BACKUP_SECRETS_EXCLUDED_NOTE_TH}
       </p>
       {showPaste ? (
         <div className="space-y-1">
@@ -228,15 +241,46 @@ export default function FirestoreRestorePanel() {
           ถ้าขึ้น api-key-not-valid กดวาง Firebase config เองตรงนี้
         </button>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void runRestore()}
-
-        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
-      >
-        {busy ? PHASE_TH[phase] : 'ล็อกอิน Google และกู้คืนข้อมูลเก่า'}
-      </button>
+      {!confirming ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setConfirming(true)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+        >
+          {busy ? PHASE_TH[phase] : 'ล็อกอิน Google และกู้คืนข้อมูลเก่า'}
+        </button>
+      ) : (
+        <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
+          <p className="text-xs font-semibold text-amber-900">
+            ยืนยันการกู้คืนแบบไม่ทับข้อมูลเดิม?
+          </p>
+          <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-amber-900">
+            <li>บัญชีนักเรียนและข้อมูลเรียนที่มีอยู่ใน Turso แล้วจะไม่ถูกเขียนทับ ระบบเติมเฉพาะส่วนที่ยังไม่มี</li>
+            <li>ก่อนรวมข้อมูล ระบบดาวน์โหลดไฟล์สำรอง JSON ให้เก็บไว้ก่อน</li>
+            <li>{BACKUP_SECRETS_EXCLUDED_NOTE_TH}</li>
+            <li>ยังไม่เริ่มอะไรจนกว่าจะกดปุ่มยืนยันด้านล่าง กดยกเลิกได้โดยไม่มีข้อมูลเปลี่ยน</li>
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runRestore()}
+              className="inline-flex min-h-[40px] items-center rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+            >
+              ยืนยัน กู้คืนแบบไม่ทับข้อมูลเดิม
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+              className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              ยกเลิก ยังไม่กู้คืน
+            </button>
+          </div>
+        </div>
+      )}
       {phase !== 'idle' && (
         <p className={`text-xs ${phase === 'error' ? 'text-red-600' : 'text-slate-600'}`}>
           {PHASE_TH[phase]}{detail ? ` — ${detail}` : ''}
@@ -246,6 +290,7 @@ export default function FirestoreRestorePanel() {
         <div className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">
           รวมเข้า Turso แล้ว:{' '}
           {Object.entries(result).map(([k, v]) => `${k} ${v}`).join(' · ')}
+          {' '}— ข้อมูลเดิมของเด็กไม่ถูกเขียนทับ และรหัสผ่าน/PIN ไม่ได้ตามมากับการกู้คืน ใช้ของเดิมต่อไป
         </div>
       )}
     </div>

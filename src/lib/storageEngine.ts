@@ -44,6 +44,101 @@ export function verifyAdminPin(pin: string, expectedHash: string): boolean {
   return hashAdminPinSync(pin) === expectedHash;
 }
 
+/**
+ * Secrets must never travel inside a backup/export payload: account
+ * passwords, the parent PIN, the admin PIN hash and any token/salt.
+ * A restored backup therefore keeps the CURRENT device's PINs (see
+ * preserveSecretsOnRestore) and account passwords stay on the server;
+ * the UI must say so instead of silently leaving an account unusable.
+ */
+export const BACKUP_SECRETS_EXCLUDED_NOTE_TH =
+  'ไฟล์สำรองนี้ไม่มีรหัสผ่านบัญชี ไม่มี PIN ผู้ปกครอง และไม่มี PIN แอดมิน ' +
+  'เมื่อกู้คืน ระบบจะคง PIN เดิมของเครื่องนี้ไว้ รหัสผ่านบัญชีใช้ของเดิมบนเซิร์ฟเวอร์ ไม่ได้ตามมากับไฟล์สำรอง';
+
+const SECRET_KEY_PATTERN =
+  /(^|_)(password|passwd|parentpin|pinhash|pin|secret|token|salt|recoverycode|credential)s?($|_)/i;
+const SECRET_KEYS = new Set([
+  'adminsecurity',
+  'parentpin',
+  'pinhash',
+  'password',
+  'passwordhash',
+  'password_hash',
+  'passwordsalt',
+  'password_salt',
+  'recoverycode',
+  'sessiontoken',
+  'accesstoken',
+  'refreshtoken',
+]);
+
+function isSecretKey(key: string): boolean {
+  const normalized = key.replace(/[^a-z0-9_]/gi, '').toLowerCase();
+  if (SECRET_KEYS.has(normalized)) return true;
+  // camelCase -> snake_case so parentPin / pinHash / passwordHash match,
+  // while harmless flags such as mustChangePassword (boolean) survive.
+  const snake = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  if (snake === 'must_change_password' || snake === 'pin_required' || snake === 'is_default_pin') {
+    return false;
+  }
+  return SECRET_KEY_PATTERN.test(snake);
+}
+
+/** Deep-copy a value with every secret-named key removed (arrays kept). */
+export function stripSecretsFromBackupValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSecretsFromBackupValue(item)) as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (isSecretKey(key)) continue;
+      out[key] = stripSecretsFromBackupValue(val);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export interface RestoreSecretsResult {
+  profile: AppDatabase['profile'];
+  adminSecurity: AppDatabase['adminSecurity'];
+  /** True when the current parent PIN was kept (the normal path). */
+  parentPinPreserved: boolean;
+  /** True only when there was no usable current PIN to preserve. */
+  parentPinResetToDefault: boolean;
+  noteTh: string;
+}
+
+/**
+ * Merge a restored backup payload into the current database WITHOUT
+ * taking any PIN/password from the backup (new backups contain none;
+ * old backups that still carry them are ignored for these fields).
+ * Callers spreading a restored payload into state must use this for
+ * `profile` and `adminSecurity` so restore never locks the family out.
+ */
+export function preserveSecretsOnRestore(
+  current: Pick<AppDatabase, 'profile' | 'adminSecurity'>,
+  restored: { profile?: Partial<AppDatabase['profile']> | null }
+): RestoreSecretsResult {
+  const currentPin =
+    typeof current.profile?.parentPin === 'string' ? current.profile.parentPin.trim() : '';
+  const restoredProfile = stripSecretsFromBackupValue(restored?.profile ?? {});
+  return {
+    profile: {
+      ...current.profile,
+      ...restoredProfile,
+      parentPin: currentPin || '1234',
+    },
+    adminSecurity: current.adminSecurity,
+    parentPinPreserved: Boolean(currentPin),
+    parentPinResetToDefault: !currentPin,
+    noteTh: currentPin
+      ? BACKUP_SECRETS_EXCLUDED_NOTE_TH
+      : `${BACKUP_SECRETS_EXCLUDED_NOTE_TH} เครื่องนี้ไม่มี PIN เดิมให้คงไว้ จึงตั้ง PIN ผู้ปกครองเป็นค่าเริ่มต้น 1234 ชั่วคราว กรุณาเปลี่ยนทันที`,
+  };
+}
+
 function computeSyncChecksum(input: string): string {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i++) {
@@ -345,7 +440,15 @@ export function loadDatabase(): AppDatabase {
       ...base,
       ...parsed,
       schemaVersion: parsed.schemaVersion || '2.0.0',
-      profile: { ...base.profile, ...(parsed.profile ?? {}) },
+      profile: {
+        ...base.profile,
+        ...(parsed.profile ?? {}),
+        // A backup restored without secrets must not blank the PIN.
+        parentPin:
+          typeof parsed.profile?.parentPin === 'string' && parsed.profile.parentPin.trim()
+            ? parsed.profile.parentPin
+            : base.profile.parentPin,
+      },
       cloud: { ...base.cloud, ...(parsed.cloud ?? {}) },
       questions: [],
       activeSessions: Array.isArray(parsed.activeSessions) ? parsed.activeSessions : [],
@@ -366,7 +469,7 @@ export function loadDatabase(): AppDatabase {
           ? parsed.learningResources
           : base.learningResources,
       expansion: parsed.expansion ? { ...base.expansion, ...parsed.expansion } : base.expansion,
-      adminSecurity: parsed.adminSecurity
+      adminSecurity: parsed.adminSecurity?.pinHash
         ? { ...base.adminSecurity, ...parsed.adminSecurity }
         : base.adminSecurity,
     };
@@ -556,9 +659,16 @@ export async function buildBackupSnapshot(
   source: 'local' | 'google_drive' = 'local'
 ): Promise<BackupSnapshot> {
   const safeDb = sanitizeDatabaseForBrowserStorage(db);
-  const payload = {
+  // No password / parent PIN / admin PIN hash ever leaves in a backup:
+  // this payload is what local snapshots store AND what Drive upload
+  // sends (uploadBackupSnapshotToDrive uploads payloadJson verbatim).
+  const { parentPin: _excludedParentPin, ...profileWithoutPin } = safeDb.profile;
+  void _excludedParentPin;
+  const payload = stripSecretsFromBackupValue({
     schemaVersion: safeDb.schemaVersion,
-    profile: safeDb.profile,
+    sensitiveFieldsOmitted: true,
+    restoreNoteTh: BACKUP_SECRETS_EXCLUDED_NOTE_TH,
+    profile: profileWithoutPin,
     questions: safeDb.questions,
     activeSessions: safeDb.activeSessions,
     history: safeDb.history,
@@ -568,8 +678,9 @@ export async function buildBackupSnapshot(
     targetSchools: safeDb.targetSchools,
     learningResources: safeDb.learningResources,
     expansion: safeDb.expansion,
-    adminSecurity: safeDb.adminSecurity,
-  };
+    // adminSecurity (PIN hash) deliberately omitted; restore keeps the
+    // current device's admin PIN via preserveSecretsOnRestore.
+  });
   const payloadJson = JSON.stringify(payload);
   const checksum = await computeChecksum(payloadJson);
   return {
