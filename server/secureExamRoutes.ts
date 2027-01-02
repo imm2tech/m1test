@@ -1593,11 +1593,19 @@ export function createSecureExamRouter(
     const offset = Number(req.query.offset ?? 0);
     const stats = getQuestionBankAggregateStats(db);
     const items = listQuestionMetadataIndex(db, { limit, offset });
-    res.json({
-      stats,
-      items,
-      serverProtected: true,
-    });
+    const payload = { stats, items, serverProtected: true };
+    // This index (up to 5,000 rows) is fetched on every login/session
+    // restore and rarely changes between deploys. A strong ETag lets
+    // browsers revalidate with a 304 instead of re-downloading the
+    // whole index through Render's 5 GB/month bandwidth quota.
+    const etag = `"${crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=600, stale-while-revalidate=3600');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.json(payload);
   });
 
   // Paginated Question Bank catalog (max 100/page to prevent unauthorized bulk downloads; zero answer keys for non-admins)
