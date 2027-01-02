@@ -265,7 +265,10 @@ export function buildAdminTodayDashboard(
     totalQuestions: number,
     storedPassed?: unknown
   ): boolean => {
-    if (Number(storedPassed) === 1) return true;
+    // Never trust a stored passed=1 flag on its own: it may come from a
+    // lower grade, a lowered admin pass score, or a warm-up set. The
+    // score itself must reach today's grade pass mark for its set size.
+    void storedPassed;
     const grade =
       gradeByUid.get(uid) ??
       (totalQuestions === 12 ? 'P4' : totalQuestions === 18 ? 'P5' : 'P6');
@@ -329,23 +332,8 @@ export function buildAdminTodayDashboard(
         created_at: r.completedAt,
       });
     }
-    if (String(state.passTokenDate || '') === dateKey && typeof state.passToken === 'string') {
-      const already = [...mergedDaily.values()].some(
-        (r) => r.student_user_id === uid && r.passed === 1
-      );
-      if (!already) {
-        // Token date is UTC-sliced in the client, so only trust it when
-        // it also matches the Bangkok date key checked above.
-        addDailyRow({
-          id: `pass-token:${uid}:${dateKey}`,
-          student_user_id: uid,
-          score: 0,
-          total_questions: 0,
-          passed: 1,
-          created_at: '',
-        });
-      }
-    }
+    // passTokenDate alone does not prove today's pass (extra/warm-up
+    // sitting or lower grade); score-bearing rows above are the proof.
   }
   if (tableExists(db, 'student_states')) {
     const rows = db
@@ -608,7 +596,7 @@ export function buildAdminTodayDashboard(
       agg.attempted += x.totalQuestions; agg.correct += x.score; subjectAgg.set(x.subjectFilter, agg);
     }
     const p6 = stu.gradeLevel === 'P6' ? buildP6DailyPlan({
-      dateKey, dailyDone: dailyState === 'passed' || dailyState === 'attempted', weakQuestionsDone,
+      dateKey, dailyDone: dailyState === 'passed', weakQuestionsDone,
       foundationTodayBySubject: Object.fromEntries(foundation.map((f) => [f.subject, f.todayUnits])),
       timedDoneThisWeekend,
       subjectStats: [...subjectAgg.entries()].map(([subject, a]) => ({ subject, attempted: a.attempted, accuracy: a.attempted ? (a.correct / a.attempted) * 100 : 0 })),

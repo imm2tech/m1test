@@ -3278,7 +3278,7 @@ export default function App() {
                 ...(pretestPassToken
                   ? {
                       passToken: pretestPassToken,
-                      passTokenDate: (evaluated.completedAt ?? new Date().toISOString()).slice(0, 10),
+                      passTokenDate: getBangkokDateKeyFromIso(evaluated.completedAt ?? new Date().toISOString()),
                     }
                   : {}),
               }

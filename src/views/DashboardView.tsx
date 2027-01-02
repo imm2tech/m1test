@@ -199,20 +199,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
   const planOverview = buildStudyPlanOverview(db);
   const today = getBangkokDateKey();
-  const dailyDoneToday =
-    db.dailyPretest.lastCompletedDate === today ||
-    db.dailyPretest.passTokenDate === today ||
-    (db.dailyPretest.records ?? []).some((r) => r.date === today) ||
-    (db.history ?? []).some(
-      (h) =>
-        h.mode === 'daily_pretest' &&
-        h.status === 'completed' &&
-        typeof h.completedAt === 'string' &&
-        getBangkokDateKey(new Date(h.completedAt)) === today
-    );
   // Passed (not merely submitted) Daily today: stale unfinished Daily sets
   // must disappear from resume lists and the mission card must move on.
+  // The P.6 plan step and the reminder also key off the real pass, so a
+  // failed sitting still invites a retry instead of showing done/passed.
   const dailyPassedToday = hasPassedDailyPretestToday(db, today);
+  const dailyDoneToday = dailyPassedToday;
   const visibleActiveSessions = getVisibleActiveSessions(
     db.activeSessions,
     dailyPassedToday

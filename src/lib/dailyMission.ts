@@ -17,7 +17,10 @@ export function hasPassedDailyPretestToday(
   today: string = getBangkokDateKey()
 ): boolean {
   const dp = db.dailyPretest;
-  if (dp?.passTokenDate === today) return true;
+  // passTokenDate alone is NOT proof of passing today: the token can be
+  // left over from an extra/warm-up sitting or a lower grade, and its
+  // date was once UTC-sliced. Require a score-bearing record/history
+  // entry for today that reaches the grade pass mark (below).
 
   const policy = getDailyPretestPolicy(db.profile?.grade);
   const reachesPassMark = (score: number, totalQuestions: number): boolean =>

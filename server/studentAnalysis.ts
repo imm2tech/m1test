@@ -19,6 +19,7 @@ import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import type { TodayStudentRow } from './todayDashboard.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
 import { parseAssignmentDueMs } from './adminCounters.ts';
+import { getDailyPretestPolicy, requiredDailyPretestPassScore } from '../src/lib/pretestGradePolicy.ts';
 
 export type AnalysisSubjectKey =
   | 'math'
@@ -246,9 +247,9 @@ function daysUntil(dateKey: string, targetYmd: string): number {
 }
 
 function dailyPassThreshold(grade: 'P4' | 'P5' | 'P6', total: number): number {
-  if (grade === 'P4') return Math.ceil(total * (7 / 12));
-  if (grade === 'P5') return Math.ceil(total * (11 / 18));
-  return Math.ceil(total * 0.7);
+  // Same rule as the live gate: sets shorter than the grade standard
+  // (P4 12 / P5 18 / P6 20) are warm-up only and can never pass.
+  return requiredDailyPretestPassScore(getDailyPretestPolicy(grade), total);
 }
 
 export function analyzeStudent(

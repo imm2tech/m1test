@@ -9,6 +9,7 @@ import {
 import { getBangkokDateKey } from './dateUtils';
 import { computePerformanceAnalytics } from './storageEngine';
 import { buildSmartRevisionPlan } from './smartRevisionEngine';
+import { hasPassedDailyPretestToday } from './dailyMission';
 
 export interface AutopilotStep {
   id: 'daily_pretest' | 'smart_revision' | 'main_mission';
@@ -80,11 +81,10 @@ export function buildDailyAutopilotPlan(db: AppDatabase, now = new Date()): Dail
     (s) => s.status === 'completed' && getBangkokDateKey(new Date(s.completedAt ?? s.startedAt)) === dateKey
   );
 
-  // Step 1: Daily Pretest
-  const pretestDone =
-    db.dailyPretest.lastCompletedDate === dateKey ||
-    db.dailyPretest.records.some((r) => r.date === dateKey) ||
-    todaySessions.some((s) => s.mode === 'daily_pretest');
+  // Step 1: Daily Pretest — the card labels a completed step
+  // "ผ่านแล้ววันนี้", so merely submitting a failed set must NOT
+  // complete it. Only a score reaching today's grade pass mark counts.
+  const pretestDone = hasPassedDailyPretestToday(db, dateKey);
 
   // Step 2: Smart Revision (10-question automated weak-point drill)
   const revisionPlan = buildSmartRevisionPlan(db, 10);
