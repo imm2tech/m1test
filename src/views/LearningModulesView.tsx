@@ -73,6 +73,7 @@ import {
 } from '../components/IntegrityEvidencePanel';
 import { SmartRevisionCard } from '../components/SmartRevisionCard';
 import { useExamReconnecting } from '../lib/useExamReconnecting';
+import { ExamCreateProgressBanner } from '../components/ExamCreateProgressBanner';
 import { ProgressTrendDiagnosisPanel } from '../components/ProgressTrendDiagnosisPanel';
 
 /* ==================== 1. WEAK POINT MODULE ==================== */
@@ -178,6 +179,8 @@ export const WeakPointView: React.FC<WeakPointViewProps> = ({ db, onStartTargete
               : 'เริ่มทำชุดประเมินหาจุดอ่อน (10 ข้อ)'}
         </button>
       </div>
+
+      <ExamCreateProgressBanner active={launchingKey !== null} />
 
       {launchError && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800" role="alert">

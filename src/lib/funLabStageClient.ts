@@ -44,12 +44,43 @@ async function postJson<T>(path: string, body: unknown, fallbackError: string): 
   };
   const token = getSessionToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(path, {
-    method: 'POST',
-    credentials: 'include',
-    headers,
-    body: JSON.stringify(body),
-  });
+  const isDraw = path.endsWith('/stage-draw');
+  const startedAtMs = Date.now();
+  const dispatch = (stage: 'connecting' | 'selecting' | 'done' | 'failed') => {
+    if (isDraw && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('smart-m1:exam-create-progress', {
+          detail: { stage, attempt: 0, startedAtMs, mode: 'funlab_stage_draw' },
+        })
+      );
+    }
+  };
+  dispatch('connecting');
+  const selectingTimer = isDraw
+    ? globalThis.setTimeout(() => dispatch('selecting'), 3000)
+    : null;
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), isDraw ? 12000 : 15000);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    dispatch('failed');
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('เซิร์ฟเวอร์ตอบสนองช้ากว่ากำหนด ชุดยังไม่เริ่ม กรุณากดลองใหม่อีกครั้ง');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (selectingTimer) globalThis.clearTimeout(selectingTimer);
+  }
+  dispatch(res.ok ? 'done' : 'failed');
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) throw new Error(data.error || fallbackError);
   return data;

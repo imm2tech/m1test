@@ -39,6 +39,7 @@ import {
   formatSeconds,
 } from '../lib/storageEngine';
 import { useExamReconnecting } from '../lib/useExamReconnecting';
+import { ExamCreateProgressBanner } from '../components/ExamCreateProgressBanner';
 import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import { APP_VERSION_TAG } from '../lib/appVersion';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -324,12 +325,7 @@ export const ExamCenterView: React.FC<ExamCenterViewProps> = ({
 
   return (
     <fieldset disabled={examLaunching} className="space-y-6 border-0 p-0 m-0 min-w-0">
-      {examLaunching && (
-        <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm font-semibold text-[#0F4C81]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {examReconnecting ? 'กำลังเชื่อมต่อใหม่… เซิร์ฟเวอร์กำลังสลับเวอร์ชัน กรุณารอสักครู่' : 'กำลังสร้างชุดข้อสอบ… กรุณารอสักครู่'}
-        </div>
-      )}
+      <ExamCreateProgressBanner active={examLaunching} />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">

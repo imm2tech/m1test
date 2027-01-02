@@ -5,6 +5,8 @@ import {
   ensureProtectedQuestionBankSeeded,
   getAutomaticQuestionDecisions,
   prewarmAutomaticQuestionDecisions,
+  automaticQuestionDecisionStats,
+  flushAutomaticQcCache,
 } from '../server/secureQuestionStore.ts';
 import { selectDailyPretestQuestions } from '../server/governanceService.ts';
 import { examAutoRetryWaitSec, runExamCreateWithRetry } from '../src/lib/examLaunchRetry.ts';
@@ -62,9 +64,18 @@ assert.equal(
 );
 
 let started = performance.now();
+getAutomaticQuestionDecisions(db);
+const firstCallMs = performance.now() - started;
+// Bootstrap with no cache audits in background slices and must not
+// block the caller with a whole-bank synchronous audit.
+assert.ok(firstCallMs < 5000, `bootstrap call blocked ${firstCallMs}ms`);
+while (automaticQuestionDecisionStats(db).pending > 0) {
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
 const decisions = getAutomaticQuestionDecisions(db);
 const firstAuditMs = performance.now() - started;
 assert.equal(decisions.size, 7020);
+flushAutomaticQcCache(db);
 
 started = performance.now();
 getAutomaticQuestionDecisions(db);
@@ -106,7 +117,8 @@ restarted
   .prepare('INSERT INTO automatic_qc_cache VALUES (?, ?, ?, ?)')
   .run(cacheRow.signature, cacheRow.decisions_json, cacheRow.question_count, cacheRow.updated_at);
 const warmed = prewarmAutomaticQuestionDecisions(restarted);
-assert.equal(warmed.source, 'persistent');
+assert.ok(['persistent', 'incremental'].includes(warmed.source), `restart source ${warmed.source}`);
+assert.equal(warmed.pending, 0);
 assert.equal(warmed.questions, 7020);
 assert.ok(warmed.elapsedMs < firstAuditMs, 'persistent cache must beat a full audit');
 started = performance.now();
@@ -150,7 +162,7 @@ assert.match(
 
 // Source guards for the wiring that simulation cannot see.
 const client = fs.readFileSync(new URL('../src/lib/secureExamClient.ts', import.meta.url), 'utf8');
-assert.match(client, /timeoutMs: 20000/);
+assert.match(client, /timeoutMs: 12000/);
 assert.match(client, /smart-m1:exam-create-progress/);
 assert.match(client, /const body = \{ \.\.\.payload, clientRequestId \}/);
 const dailyView = fs.readFileSync(new URL('../src/views/V30ModulesView.tsx', import.meta.url), 'utf8');

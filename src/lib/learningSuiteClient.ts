@@ -71,16 +71,56 @@ async function getHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
+const DRAW_PATHS = ['/extra-labs/draw', '/sprint30/draw'];
+
+function dispatchDrawProgress(
+  stage: 'connecting' | 'selecting' | 'done' | 'failed',
+  startedAtMs: number
+): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('smart-m1:exam-create-progress', {
+        detail: { stage, attempt: 0, startedAtMs, mode: 'learning_suite_draw' },
+      })
+    );
+  }
+}
+
 async function suiteFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = await getHeaders();
-  const res = await fetch(path, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...headers,
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  });
+  // Every suite request has a bounded timeout; draws (Sprint30,
+  // extra-labs) also emit the shared set-creation progress so their
+  // buttons show stage + elapsed instead of spinning silently.
+  const isDraw = DRAW_PATHS.some((suffix) => path.endsWith(suffix));
+  const startedAtMs = Date.now();
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), isDraw ? 12000 : 15000);
+  if (isDraw) dispatchDrawProgress('connecting', startedAtMs);
+  const selectingTimer = isDraw
+    ? globalThis.setTimeout(() => dispatchDrawProgress('selecting', startedAtMs), 3000)
+    : null;
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      credentials: 'include',
+      signal: controller.signal,
+      headers: {
+        ...headers,
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (err) {
+    if (isDraw) dispatchDrawProgress('failed', startedAtMs);
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('เซิร์ฟเวอร์ตอบสนองช้ากว่ากำหนด ชุดยังไม่เริ่ม กรุณากดลองใหม่อีกครั้ง');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (selectingTimer) globalThis.clearTimeout(selectingTimer);
+  }
+  if (isDraw) dispatchDrawProgress(res.ok ? 'done' : 'failed', startedAtMs);
   const text = await res.text();
   let parsed: unknown = null;
   try {

@@ -3,6 +3,7 @@ import { useExamReconnecting } from '../lib/useExamReconnecting';
 import { AlertTriangle, Clock, Loader2, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { AppDatabase } from '../types/exam';
 import { buildSmartRevisionPlan } from '../lib/smartRevisionEngine';
+import { ExamCreateProgressBanner } from './ExamCreateProgressBanner';
 
 interface SmartRevisionCardProps {
   db: AppDatabase;
@@ -144,6 +145,9 @@ export const SmartRevisionCard: React.FC<SmartRevisionCardProps> = ({
             </button>
           )}
         </div>
+      </div>
+      <div className="mt-3">
+        <ExamCreateProgressBanner active={launching !== null} />
       </div>
       {launchError && (
         <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800" role="alert">

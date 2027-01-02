@@ -68,12 +68,25 @@ export async function generatePrintableExamSheet(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch('/api/printable-exam/generate', {
-    method: 'POST',
-    credentials: 'include',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch('/api/printable-exam/generate', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('เซิร์ฟเวอร์ตอบสนองช้ากว่ากำหนด ชุดพิมพ์ยังไม่ถูกสร้าง กรุณากดลองใหม่อีกครั้ง');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+  }
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & Partial<PrintableExamSheetResponse>;
   if (!res.ok || !data.ok) {

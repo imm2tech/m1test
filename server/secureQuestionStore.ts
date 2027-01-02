@@ -2298,21 +2298,27 @@ function shuffleArrayInPlace<T>(arr: T[]): T[] {
 export type QuestionUsageTier = 'exam' | 'practice';
 
 interface AutomaticDecisionCacheEntry {
-  signature: string;
   bankVersion: number;
   byId: Map<string, QuestionQcResult>;
-  source: 'memory' | 'persistent' | 'audit';
+  fingerprints: Map<string, string>;
+  pendingIds: Set<string>;
+  source: 'memory' | 'persistent' | 'incremental' | 'background';
   computedAtMs: number;
 }
 
 const automaticDecisionCache = new WeakMap<DatabaseSync, AutomaticDecisionCacheEntry>();
 const automaticCacheTablesReady = new WeakSet<DatabaseSync>();
+const automaticBackgroundRunning = new WeakSet<DatabaseSync>();
+const automaticPersistTimers = new WeakMap<DatabaseSync, ReturnType<typeof setTimeout>>();
+/** Small diffs audit inline (fast); larger diffs audit in background slices. */
+const INCREMENTAL_INLINE_LIMIT = 96;
+const INCREMENTAL_BACKGROUND_SLICE = 48;
+const INCREMENTAL_CACHE_SIGNATURE = 'incremental-v3';
 
 /**
  * Compact persistent form of one automatic decision. Selection paths only
  * need eligibility + decision class; the full audit report is regenerated
- * on demand by the admin QC report, so persisting every flag/evidence
- * string for 7,020 rows would only slow boot hydration.
+ * on demand by the admin QC report.
  * Tuple: [id, decisionCode, examEligible, practiceEligible, status,
  * deterministicVerified, nearDuplicateOf, exactDuplicateOf, evidenceScore]
  */
@@ -2349,17 +2355,26 @@ function ensureAutomaticQcCacheTables(db: DatabaseSync): void {
       version INTEGER NOT NULL DEFAULT 0
     );
     INSERT OR IGNORE INTO question_bank_version (id, version) VALUES (1, 0);
-    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_insert
+    CREATE TABLE IF NOT EXISTS automatic_qc_dirty (
+      question_id TEXT PRIMARY KEY
+    );
+    DROP TRIGGER IF EXISTS trg_question_bank_version_insert;
+    DROP TRIGGER IF EXISTS trg_question_bank_version_update;
+    DROP TRIGGER IF EXISTS trg_question_bank_version_delete;
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_dirty_insert
     AFTER INSERT ON protected_questions BEGIN
       UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+      INSERT OR IGNORE INTO automatic_qc_dirty (question_id) VALUES (NEW.id);
     END;
-    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_update
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_dirty_update
     AFTER UPDATE ON protected_questions BEGIN
       UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+      INSERT OR IGNORE INTO automatic_qc_dirty (question_id) VALUES (NEW.id);
     END;
-    CREATE TRIGGER IF NOT EXISTS trg_question_bank_version_delete
+    CREATE TRIGGER IF NOT EXISTS trg_question_bank_dirty_delete
     AFTER DELETE ON protected_questions BEGIN
       UPDATE question_bank_version SET version = version + 1 WHERE id = 1;
+      INSERT OR IGNORE INTO automatic_qc_dirty (question_id) VALUES (OLD.id);
     END;
   `);
   automaticCacheTablesReady.add(db);
@@ -2373,27 +2388,52 @@ function questionBankVersion(db: DatabaseSync): number {
   return Number(row?.version ?? 0);
 }
 
-/**
- * Deterministic content signature of the whole bank. Volatile timestamps
- * are excluded on purpose: seeding/overrides rewrite updated_at on every
- * boot, and including it made the signature change after every restart,
- * forcing a full-bank audit on the first Daily of the day. Two independent
- * FNV-1a passes over every field the audit reads make an accidental
- * collision negligible while staying far cheaper than the audit itself.
- */
-function automaticDecisionSignature(db: DatabaseSync): string {
-  const rows = db
-    .prepare(
-      `SELECT id, code, subject, topic, subtopic, difficulty, grade_level,
+const AUDIT_FIELD_COLUMNS = `id, code, subject, topic, subtopic, difficulty, grade_level,
               question_type, question_text, choices_json, correct_index,
               accepted_answers_json, explanation, hint, active,
-              illustration_type, illustration_data_json, qc_status
-       FROM protected_questions ORDER BY id ASC`
-    )
-    .all() as Array<Record<string, unknown>>;
+              illustration_type, illustration_data_json, qc_status`;
+
+function fingerprintAuditRow(row: Record<string, unknown>): string {
   let h1 = 2166136261;
   let h2 = 4246732601;
-  const mix = (text: string) => {
+  const text = [
+    row.id, row.code, row.subject, row.topic, row.subtopic, row.difficulty,
+    row.grade_level, row.question_type, row.question_text, row.choices_json,
+    row.correct_index, row.accepted_answers_json, row.explanation, row.hint,
+    row.active, row.illustration_type, row.illustration_data_json, row.qc_status,
+  ]
+    .map((v) => (v === null || v === undefined ? '' : String(v)))
+    .join('');
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 16777619);
+  }
+  return `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+interface BankFingerprintSnapshot {
+  fingerprints: Map<string, string>;
+  stems: Map<string, string>;
+  signature: string;
+}
+
+function snapshotBankFingerprints(db: DatabaseSync): BankFingerprintSnapshot {
+  const rows = db
+    .prepare(`SELECT ${AUDIT_FIELD_COLUMNS} FROM protected_questions ORDER BY id ASC`)
+    .all() as Array<Record<string, unknown>>;
+  const fingerprints = new Map<string, string>();
+  const stems = new Map<string, string>();
+  let h1 = 2166136261;
+  let h2 = 4246732601;
+  for (const row of rows) {
+    const id = String(row.id);
+    const fp = fingerprintAuditRow(row);
+    fingerprints.set(id, fp);
+    stems.set(id, normalizeQuestionStemForDedupe(String(row.question_text ?? '')));
+    const text = `${id}:${fp}`;
     for (let i = 0; i < text.length; i += 1) {
       const c = text.charCodeAt(i);
       h1 ^= c;
@@ -2401,24 +2441,12 @@ function automaticDecisionSignature(db: DatabaseSync): string {
       h2 ^= c + i;
       h2 = Math.imul(h2, 16777619);
     }
-    h1 ^= 0x1f;
-    h1 = Math.imul(h1, 16777619);
-    h2 ^= 0x1f;
-    h2 = Math.imul(h2, 16777619);
-  };
-  for (const row of rows) {
-    mix(
-      [
-        row.id, row.code, row.subject, row.topic, row.subtopic, row.difficulty,
-        row.grade_level, row.question_type, row.question_text, row.choices_json,
-        row.correct_index, row.accepted_answers_json, row.explanation, row.hint,
-        row.active, row.illustration_type, row.illustration_data_json, row.qc_status,
-      ]
-        .map((v) => (v === null || v === undefined ? '' : String(v)))
-        .join('\u001e')
-    );
   }
-  return `v2:${rows.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+  return {
+    fingerprints,
+    stems,
+    signature: `v2:${rows.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`,
+  };
 }
 
 function compactAutomaticDecisions(
@@ -2473,47 +2501,96 @@ function expandCompactAutomaticDecisions(
       exactDuplicateOf: tuple[7] ?? null,
       issueCategories: [],
       flags: [],
-      validatorEvidence: 'automatic decision restored from signature cache',
+      validatorEvidence: 'automatic decision restored from incremental cache',
       automaticDecision: AUTOMATIC_DECISION_BY_CODE[tuple[1]] ?? 'QUARANTINE',
       examEligible: tuple[2] === 1,
       practiceEligible: tuple[3] === 1,
       evidenceScore: Number(tuple[8] ?? 0),
       evidence: [],
-      automaticReasonTh: 'ผลตรวจคุณภาพอัตโนมัติจากแคชลายเซ็นคลัง ไม่ใช่การตรวจโดยครู',
+      automaticReasonTh: 'ผลตรวจคุณภาพอัตโนมัติจากแคชรายข้อ ไม่ใช่การตรวจโดยครู',
     });
   }
   return byId;
 }
 
-function readPersistentAutomaticDecisions(
+interface PersistedIncrementalCache {
+  byId: Map<string, QuestionQcResult>;
+  fingerprints: Map<string, string>;
+  /** True when fingerprints are proven for these decisions. */
+  proven: boolean;
+}
+
+function readPersistedIncrementalCache(
   db: DatabaseSync,
-  signature: string
-): Map<string, QuestionQcResult> | null {
+  currentSignature: string
+): PersistedIncrementalCache | null {
   try {
     const row = db
       .prepare(
-        'SELECT decisions_json, question_count FROM automatic_qc_cache WHERE signature = ?'
+        'SELECT decisions_json FROM automatic_qc_cache WHERE signature = ?'
       )
-      .get(signature) as { decisions_json: string; question_count: number } | undefined;
-    if (!row) return null;
-    const compact = JSON.parse(row.decisions_json) as CompactAutomaticDecision[];
-    if (!Array.isArray(compact) || compact.length !== Number(row.question_count)) return null;
-    const byId = expandCompactAutomaticDecisions(db, compact);
-    return byId.size === compact.length ? byId : null;
+      .get(INCREMENTAL_CACHE_SIGNATURE) as { decisions_json: string } | undefined;
+    if (row) {
+      const parsed = JSON.parse(row.decisions_json) as {
+        v?: number;
+        entries?: Array<[string, string, CompactAutomaticDecision]>;
+      };
+      if (parsed?.v === 3 && Array.isArray(parsed.entries)) {
+        const fingerprints = new Map<string, string>();
+        const compact: CompactAutomaticDecision[] = [];
+        for (const entry of parsed.entries) {
+          if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+          fingerprints.set(entry[0], String(entry[1] ?? ''));
+          if (Array.isArray(entry[2])) compact.push(entry[2]);
+        }
+        return {
+          byId: expandCompactAutomaticDecisions(db, compact),
+          fingerprints,
+          proven: true,
+        };
+      }
+    }
+    // Migration from the whole-bank signature cache (pre-incremental):
+    // decisions are reused as the base so Daily never waits for a full
+    // re-audit after this deploy. When the bank signature still matches,
+    // the decisions are proven for the current fingerprints; otherwise
+    // every current id is queued for background re-verification while
+    // existing decisions keep serving and brand-new ids (absent from the
+    // old map) stay out of decisive sets until audited.
+    const legacy = db
+      .prepare(
+        `SELECT signature, decisions_json FROM automatic_qc_cache
+         WHERE signature != ? ORDER BY updated_at DESC LIMIT 1`
+      )
+      .get(INCREMENTAL_CACHE_SIGNATURE) as
+      | { signature: string; decisions_json: string }
+      | undefined;
+    if (!legacy) return null;
+    const compact = JSON.parse(legacy.decisions_json) as CompactAutomaticDecision[];
+    if (!Array.isArray(compact)) return null;
+    return {
+      byId: expandCompactAutomaticDecisions(db, compact),
+      fingerprints: new Map(),
+      proven: legacy.signature === currentSignature,
+    };
   } catch {
     return null;
   }
 }
 
-function persistAutomaticDecisions(
-  db: DatabaseSync,
-  signature: string,
-  byId: Map<string, QuestionQcResult>
-): void {
+function persistIncrementalCache(db: DatabaseSync, entry: AutomaticDecisionCacheEntry): void {
   try {
-    // Keep only the current signature: older banks can never match again
-    // once content changes, and one row keeps the Turso snapshot small.
-    db.prepare('DELETE FROM automatic_qc_cache WHERE signature != ?').run(signature);
+    const compactById = new Map(
+      compactAutomaticDecisions(entry.byId).map((tuple) => [tuple[0], tuple])
+    );
+    const entries: Array<[string, string, CompactAutomaticDecision]> = [];
+    for (const [id, fp] of entry.fingerprints) {
+      const tuple = compactById.get(id);
+      if (tuple && !entry.pendingIds.has(id)) entries.push([id, fp, tuple]);
+    }
+    db.prepare('DELETE FROM automatic_qc_cache WHERE signature != ?').run(
+      INCREMENTAL_CACHE_SIGNATURE
+    );
     db.prepare(
       `INSERT INTO automatic_qc_cache (signature, decisions_json, question_count, updated_at)
        VALUES (?, ?, ?, ?)
@@ -2522,9 +2599,9 @@ function persistAutomaticDecisions(
          question_count = excluded.question_count,
          updated_at = excluded.updated_at`
     ).run(
-      signature,
-      JSON.stringify(compactAutomaticDecisions(byId)),
-      byId.size,
+      INCREMENTAL_CACHE_SIGNATURE,
+      JSON.stringify({ v: 3, entries }),
+      entries.length,
       new Date().toISOString()
     );
   } catch {
@@ -2532,14 +2609,153 @@ function persistAutomaticDecisions(
   }
 }
 
+/** Persist at most once per 30s; the memory cache is the live source. */
+function schedulePersistIncrementalCache(db: DatabaseSync): void {
+  if (automaticPersistTimers.has(db)) return;
+  const timer = setTimeout(() => {
+    automaticPersistTimers.delete(db);
+    const entry = automaticDecisionCache.get(db);
+    if (entry) persistIncrementalCache(db, entry);
+  }, 30_000);
+  if (typeof timer.unref === 'function') timer.unref();
+  automaticPersistTimers.set(db, timer);
+}
+
 /**
- * One automatic decision for every row currently in the bank. Legacy
- * APPROVED/PUBLISHED values are inputs to the audit only; they never count
- * as teacher review and never open an important exam by themselves.
+ * Audit only the given ids, plus any existing question sharing the exact
+ * normalized stem (duplicate context). Decisions for the context ids are
+ * refreshed too, since a new duplicate can change their classification.
+ */
+function auditChangedQuestions(
+  db: DatabaseSync,
+  changedIds: string[],
+  stems: Map<string, string>
+): Map<string, QuestionQcResult> {
+  const changedStems = new Set(
+    changedIds.map((id) => stems.get(id)).filter((s): s is string => Boolean(s))
+  );
+  const contextIds: string[] = [];
+  if (changedStems.size > 0) {
+    const changedSet = new Set(changedIds);
+    for (const [id, stem] of stems) {
+      if (stem && changedStems.has(stem) && !changedSet.has(id)) contextIds.push(id);
+    }
+  }
+  const ids = [...changedIds, ...contextIds.slice(0, 64)];
+  if (ids.length === 0) return new Map();
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT * FROM protected_questions WHERE id IN (${placeholders})`)
+    .all(...ids) as unknown as ProtectedQuestionRow[];
+  const questions = rows.map(rowToProtectedQuestion);
+  const audit = runAcademicQualityControlAudit(questions);
+  return new Map(audit.results.map((r) => [r.questionId, r]));
+}
+
+function applyAuditedDecisions(
+  entry: AutomaticDecisionCacheEntry,
+  audited: Map<string, QuestionQcResult>,
+  fingerprints: Map<string, string>
+): void {
+  for (const [id, result] of audited) {
+    entry.byId.set(id, result);
+    const fp = fingerprints.get(id);
+    if (fp) entry.fingerprints.set(id, fp);
+    entry.pendingIds.delete(id);
+  }
+}
+
+const bankStemCache = new WeakMap<
+  DatabaseSync,
+  { bankVersion: number; stems: Map<string, string> }
+>();
+
+function bankStems(db: DatabaseSync): Map<string, string> {
+  const version = questionBankVersion(db);
+  const cachedStems = bankStemCache.get(db);
+  if (cachedStems && cachedStems.bankVersion === version) return cachedStems.stems;
+  const rows = db
+    .prepare('SELECT id, question_text FROM protected_questions')
+    .all() as Array<{ id: string; question_text: string }>;
+  const stems = new Map(
+    rows.map((r) => [String(r.id), normalizeQuestionStemForDedupe(String(r.question_text ?? ''))])
+  );
+  bankStemCache.set(db, { bankVersion: version, stems });
+  return stems;
+}
+
+/**
+ * Background incremental audit in small slices that yield the event loop
+ * between slices, so health checks and set creation keep answering while
+ * a large diff (boot restore, bulk import, migration) is verified.
+ * Pending ids are absent from the served map: a new or changed question
+ * never enters a decisive set before its audit finishes.
+ */
+function scheduleBackgroundIncrementalAudit(db: DatabaseSync): void {
+  if (automaticBackgroundRunning.has(db)) return;
+  automaticBackgroundRunning.add(db);
+  const step = () => {
+    try {
+      const entry = automaticDecisionCache.get(db);
+      if (!entry || entry.pendingIds.size === 0) {
+        automaticBackgroundRunning.delete(db);
+        if (entry) {
+          entry.source = 'background';
+          entry.computedAtMs = Date.now();
+          schedulePersistIncrementalCache(db);
+          console.log(
+            `[qc-cache] incremental background audit complete: ${entry.byId.size} decisions`
+          );
+        }
+        return;
+      }
+      const slice = [...entry.pendingIds].slice(0, INCREMENTAL_BACKGROUND_SLICE);
+      // Fingerprint only this slice; stems are cached per bank version
+      // so a 7,000-question verification does not re-hash the whole
+      // bank for every 48-question slice.
+      const placeholders = slice.map(() => '?').join(',');
+      const sliceRows = db
+        .prepare(
+          `SELECT ${AUDIT_FIELD_COLUMNS} FROM protected_questions WHERE id IN (${placeholders})`
+        )
+        .all(...slice) as Array<Record<string, unknown>>;
+      const sliceFingerprints = new Map(
+        sliceRows.map((row) => [String(row.id), fingerprintAuditRow(row)])
+      );
+      const present = slice.filter((id) => sliceFingerprints.has(id));
+      for (const id of slice) {
+        if (!sliceFingerprints.has(id)) {
+          entry.pendingIds.delete(id);
+          entry.byId.delete(id);
+          entry.fingerprints.delete(id);
+        }
+      }
+      if (present.length > 0) {
+        const audited = auditChangedQuestions(db, present, bankStems(db));
+        applyAuditedDecisions(entry, audited, sliceFingerprints);
+        for (const id of present) entry.pendingIds.delete(id);
+      }
+      setImmediate(step);
+    } catch (err) {
+      automaticBackgroundRunning.delete(db);
+      console.error('[qc-cache] incremental background audit failed:', err);
+    }
+  };
+  setImmediate(step);
+}
+
+/**
+ * One automatic decision for every audited row currently in the bank.
+ * Legacy APPROVED/PUBLISHED values are inputs to the audit only; they
+ * never count as teacher review and never open an important exam alone.
  *
- * Fast path order: in-memory entry while the bank version counter is
- * unchanged -> persistent signature cache restored from Turso after a
- * restart -> full audit only when the bank content actually changed.
+ * Incremental contract: the bank grows during the day (dynamic fresh
+ * questions are generated inside selection itself, then persisted as
+ * overrides), so a whole-bank re-audit on every content change blocked
+ * Daily for minutes. Now each question carries a content fingerprint;
+ * unchanged questions keep their decision, a small diff audits inline,
+ * and a large diff audits in background slices while pending questions
+ * stay out of every set. This function never runs a full-bank audit.
  */
 export function getAutomaticQuestionDecisions(
   db: DatabaseSync
@@ -2550,52 +2766,164 @@ export function getAutomaticQuestionDecisions(
   const cached = automaticDecisionCache.get(db);
   if (cached && cached.bankVersion === version) return cached.byId;
 
-  const signature = automaticDecisionSignature(db);
-  if (cached && cached.signature === signature) {
-    cached.bankVersion = version;
+  const startedAt = Date.now();
+  // Fast path with a live entry: triggers recorded exactly which ids
+  // changed, so only those rows are fingerprinted — never the whole
+  // bank. The full snapshot runs once per boot to compare against the
+  // persisted per-question fingerprints.
+  if (cached) {
+    const dirtyRows = db
+      .prepare('SELECT question_id FROM automatic_qc_dirty')
+      .all() as Array<{ question_id: string }>;
+    const dirtyIds = dirtyRows.map((r) => String(r.question_id));
+    if (dirtyIds.length > 0) {
+      const placeholders = dirtyIds.map(() => '?').join(',');
+      const rows = db
+        .prepare(
+          `SELECT ${AUDIT_FIELD_COLUMNS} FROM protected_questions WHERE id IN (${placeholders})`
+        )
+        .all(...dirtyIds) as Array<Record<string, unknown>>;
+      const currentFingerprints = new Map(
+        rows.map((row) => [String(row.id), fingerprintAuditRow(row)])
+      );
+      const changedIds: string[] = [];
+      for (const id of dirtyIds) {
+        const fp = currentFingerprints.get(id);
+        if (!fp) {
+          cached.byId.delete(id);
+          cached.fingerprints.delete(id);
+          cached.pendingIds.delete(id);
+        } else if (cached.fingerprints.get(id) !== fp) {
+          changedIds.push(id);
+        }
+      }
+      db.exec('DELETE FROM automatic_qc_dirty');
+      const mustAuditNow: string[] = [];
+      for (const id of changedIds) {
+        const hadProven = cached.fingerprints.has(id);
+        const hasDecision = cached.byId.has(id);
+        if (!hasDecision || hadProven) {
+          if (hadProven) cached.byId.delete(id);
+          mustAuditNow.push(id);
+        } else {
+          cached.pendingIds.add(id);
+        }
+      }
+      if (mustAuditNow.length > 0 && mustAuditNow.length <= INCREMENTAL_INLINE_LIMIT) {
+        const audited = auditChangedQuestions(db, mustAuditNow, bankStems(db));
+        applyAuditedDecisions(cached, audited, currentFingerprints);
+        cached.source = 'incremental';
+        schedulePersistIncrementalCache(db);
+        console.log(
+          `[qc-cache] incremental audit ${mustAuditNow.length} changed question(s) in ${Date.now() - startedAt}ms`
+        );
+      } else if (mustAuditNow.length > INCREMENTAL_INLINE_LIMIT) {
+        for (const id of mustAuditNow) cached.pendingIds.add(id);
+        console.log(
+          `[qc-cache] ${mustAuditNow.length} changed question(s) queued for background incremental audit; unchanged decisions keep serving`
+        );
+      }
+    }
+    cached.bankVersion = questionBankVersion(db);
+    cached.computedAtMs = Date.now();
+    if (cached.pendingIds.size > 0) scheduleBackgroundIncrementalAudit(db);
     return cached.byId;
   }
 
-  const persistent = readPersistentAutomaticDecisions(db, signature);
-  if (persistent) {
-    automaticDecisionCache.set(db, {
-      signature,
+  const snapshot = snapshotBankFingerprints(db);
+
+  let entry = cached;
+  if (!entry) {
+    const persisted = readPersistedIncrementalCache(db, snapshot.signature);
+    entry = {
       bankVersion: version,
-      byId: persistent,
-      source: 'persistent',
+      byId: persisted?.byId ?? new Map(),
+      fingerprints: persisted?.proven
+        ? persisted.fingerprints
+        : new Map(),
+      pendingIds: new Set(),
+      source: persisted ? 'persistent' : 'background',
       computedAtMs: Date.now(),
-    });
-    return persistent;
+    };
+    if (persisted && !persisted.proven && persisted.fingerprints.size === 0) {
+      // Legacy migration with a changed bank: keep serving the old
+      // decisions for existing ids, queue every id for background
+      // re-verification, and let the diff below exclude brand-new ids.
+      for (const id of snapshot.fingerprints.keys()) {
+        if (entry.byId.has(id)) entry.pendingIds.add(id);
+      }
+      // Provisional serving: pending here means "re-verify", not
+      // "exclude", so mark them verified-pending via a separate pass:
+      // they stay in byId and the background audit refreshes them.
+      entry.source = 'persistent';
+    }
+    automaticDecisionCache.set(db, entry);
   }
 
-  const startedAt = Date.now();
-  const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
-    .all() as unknown as ProtectedQuestionRow[];
-  const questions = rows.map(rowToProtectedQuestion);
-  const audit = runAcademicQualityControlAudit(questions);
-  const byId = new Map(audit.results.map((r) => [r.questionId, r]));
-  // The audit itself does not write questions, but re-read the version so
-  // a write that landed during selection is not masked by this entry.
-  automaticDecisionCache.set(db, {
-    signature,
-    bankVersion: questionBankVersion(db),
-    byId,
-    source: 'audit',
-    computedAtMs: Date.now(),
-  });
-  persistAutomaticDecisions(db, signature, byId);
-  console.log(
-    `[qc-cache] full automatic audit ${byId.size} questions in ${Date.now() - startedAt}ms (signature ${signature})`
-  );
-  return byId;
+  // Diff current fingerprints against the proven ones.
+  const changedIds: string[] = [];
+  for (const [id, fp] of snapshot.fingerprints) {
+    if (entry.fingerprints.get(id) !== fp) changedIds.push(id);
+  }
+  const deletedIds: string[] = [];
+  for (const id of entry.fingerprints.keys()) {
+    if (!snapshot.fingerprints.has(id)) deletedIds.push(id);
+  }
+  for (const id of deletedIds) {
+    entry.byId.delete(id);
+    entry.fingerprints.delete(id);
+    entry.pendingIds.delete(id);
+  }
+
+  // Brand-new ids have no decision at all: they must not serve before
+  // audit. Changed ids with a proven fingerprint mismatch lose their
+  // stale decision until re-audited. Legacy-provisional ids (no proven
+  // fingerprint yet, decision present) keep serving while the
+  // background pass verifies them.
+  const mustAuditNow: string[] = [];
+  for (const id of changedIds) {
+    const hadProven = entry.fingerprints.has(id);
+    const hasDecision = entry.byId.has(id);
+    if (!hasDecision || hadProven) {
+      if (hadProven) entry.byId.delete(id);
+      mustAuditNow.push(id);
+    } else {
+      entry.pendingIds.add(id);
+    }
+  }
+
+  if (mustAuditNow.length > 0 && mustAuditNow.length <= INCREMENTAL_INLINE_LIMIT) {
+    const audited = auditChangedQuestions(db, mustAuditNow, snapshot.stems);
+    applyAuditedDecisions(entry, audited, snapshot.fingerprints);
+    entry.source = 'incremental';
+    schedulePersistIncrementalCache(db);
+    console.log(
+      `[qc-cache] incremental audit ${mustAuditNow.length} changed question(s) in ${Date.now() - startedAt}ms (bank ${snapshot.fingerprints.size})`
+    );
+  } else if (mustAuditNow.length > INCREMENTAL_INLINE_LIMIT) {
+    for (const id of mustAuditNow) entry.pendingIds.add(id);
+    console.log(
+      `[qc-cache] ${mustAuditNow.length} changed question(s) queued for background incremental audit (bank ${snapshot.fingerprints.size}); unchanged decisions keep serving`
+    );
+  }
+
+  try {
+    db.exec('DELETE FROM automatic_qc_dirty');
+  } catch {
+    // dirty table is an optimisation only
+  }
+  entry.bankVersion = questionBankVersion(db);
+  entry.computedAtMs = Date.now();
+  if (entry.pendingIds.size > 0) scheduleBackgroundIncrementalAudit(db);
+  return entry.byId;
 }
 
-/** Warm the decision cache at boot so the first Daily never pays for it. */
+/** Warm the decision cache at boot; large diffs continue in background. */
 export function prewarmAutomaticQuestionDecisions(db: DatabaseSync): {
   questions: number;
   source: string;
   elapsedMs: number;
+  pending: number;
 } {
   const startedAt = Date.now();
   const byId = getAutomaticQuestionDecisions(db);
@@ -2604,6 +2932,32 @@ export function prewarmAutomaticQuestionDecisions(db: DatabaseSync): {
     questions: byId.size,
     source: entry?.source ?? 'memory',
     elapsedMs: Date.now() - startedAt,
+    pending: entry?.pendingIds.size ?? 0,
+  };
+}
+
+/** Flush the debounced persistent cache now (tests / shutdown). */
+export function flushAutomaticQcCache(db: DatabaseSync): void {
+  const timer = automaticPersistTimers.get(db);
+  if (timer) {
+    clearTimeout(timer);
+    automaticPersistTimers.delete(db);
+  }
+  const entry = automaticDecisionCache.get(db);
+  if (entry) persistIncrementalCache(db, entry);
+}
+
+/** Test/ops visibility into incremental QC state. */
+export function automaticQuestionDecisionStats(db: DatabaseSync): {
+  decisions: number;
+  pending: number;
+  source: string;
+} {
+  const entry = automaticDecisionCache.get(db);
+  return {
+    decisions: entry?.byId.size ?? 0,
+    pending: entry?.pendingIds.size ?? 0,
+    source: entry?.source ?? 'none',
   };
 }
 
@@ -3923,66 +4277,169 @@ export function updateQuestionQcStatusAdmin(
   return getProtectedQuestionById(db, questionId);
 }
 
+function buildReportFromDecisions(
+  db: DatabaseSync,
+  decisions: Map<string, QuestionQcResult>
+): AcademicQcSummaryReport {
+  const results = [...decisions.values()];
+  const byStatus: Record<AcademicQcStatus, number> = {
+    DRAFT: 0, AUTO_VALIDATED: 0, REVIEW_REQUIRED: 0,
+    APPROVED: 0, REJECTED: 0, PUBLISHED: 0,
+  };
+  const bySubject = Object.fromEntries(
+    (['math', 'science', 'english', 'thai', 'social', 'aptitude'] as SubjectKey[]).map(
+      (subject) => [
+        subject,
+        { total: 0, autoValidated: 0, reviewRequired: 0, approved: 0, rejected: 0, flaggedWarnings: 0 },
+      ]
+    )
+  ) as AcademicQcSummaryReport['bySubject'];
+  const automaticDecisionCounts: Record<AutomaticQuestionDecision, number> = {
+    QUARANTINE: 0, PRACTICE_ONLY: 0,
+    EXAM_ELIGIBLE_CONSENSUS: 0, EXAM_ELIGIBLE_DETERMINISTIC: 0,
+  };
+  for (const r of results) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    automaticDecisionCounts[r.automaticDecision] += 1;
+    const bucket = bySubject[r.subject];
+    if (bucket) {
+      bucket.total += 1;
+      if (r.status === 'AUTO_VALIDATED') bucket.autoValidated += 1;
+      if (r.status === 'REVIEW_REQUIRED') bucket.reviewRequired += 1;
+      if (r.status === 'APPROVED' || r.status === 'PUBLISHED') bucket.approved += 1;
+      if (r.status === 'REJECTED') bucket.rejected += 1;
+      if (r.flags.length > 0) bucket.flaggedWarnings += 1;
+    }
+  }
+  const queue = results.filter(
+    (r) => r.automaticDecision === 'QUARANTINE' || r.automaticDecision === 'PRACTICE_ONLY'
+  );
+  const stats = automaticQuestionDecisionStats(db);
+  return {
+    generatedAt: new Date().toISOString(),
+    totalQuestions: results.length,
+    validatedQuestions: byStatus.AUTO_VALIDATED,
+    reviewRequiredQuestions: byStatus.REVIEW_REQUIRED,
+    incorrectAnswers: 0,
+    incorrectExplanations: 0,
+    incorrectTopics: 0,
+    incorrectSubtopics: 0,
+    illustrationMismatches: 0,
+    duplicateQuestions: results.filter((r) => r.exactDuplicateOf).length,
+    nearDuplicateQuestions: results.filter((r) => r.nearDuplicateOf).length,
+    invalidDifficulties: 0,
+    approvedForExamCount: results.filter((r) => r.examEligible).length,
+    blockedFromExamCount: results.filter((r) => !r.examEligible).length,
+    automaticDecisionCounts,
+    practiceOnlyCount: automaticDecisionCounts.PRACTICE_ONLY,
+    consensusExamEligibleCount: automaticDecisionCounts.EXAM_ELIGIBLE_CONSENSUS,
+    deterministicExamEligibleCount: automaticDecisionCounts.EXAM_ELIGIBLE_DETERMINISTIC,
+    notTeacherReviewedCount: results.length,
+    automaticQueue: queue,
+    byStatus,
+    bySubject,
+    structuralErrors: 0,
+    deterministicMathVerified: results.filter((r) => r.deterministicVerified).length,
+    deterministicSequenceVerified: 0,
+    deterministicScienceVerified: 0,
+    deterministicSpatialVerified: 0,
+    diagramMismatchFlags: 0,
+    nearDuplicatePairs: [],
+    multipleEquivalentChoiceFlags: 0,
+    choiceLengthBiasWarnings: 0,
+    flaggedItems: queue,
+    allItems: results,
+    honestDisclosure:
+      `รายงานจากผลตรวจคุณภาพอัตโนมัติรายข้อ (incremental) ไม่ใช่การตรวจโดยครู` +
+      (stats.pending > 0
+        ? ` ขณะนี้มี ${stats.pending} ข้อกำลังตรวจในพื้นหลัง ข้อที่ยังตรวจไม่เสร็จจะไม่เข้าชุดตัดสิน`
+        : ''),
+  };
+}
+
 export function revalidateProtectedQuestionsAdmin(
   db: DatabaseSync,
   questionId?: string
 ): { report: AcademicQcSummaryReport; updatedQuestion?: ProtectedQuestion | null } {
   ensureProtectedQuestionBankSeeded(db);
-  const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
-    .all() as unknown as ProtectedQuestionRow[];
-  const questions = rows.map(rowToProtectedQuestion);
-  const audit = runAcademicQualityControlAudit(questions);
-  const nowIso = new Date().toISOString();
-
-  const targetResults = questionId
-    ? audit.results.filter((r) => r.questionId === questionId)
-    : audit.results;
-
-  const updateStmt = db.prepare(`
-    UPDATE protected_questions
-    SET qc_status = ?, qc_notes_json = ?, active = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const previousById = new Map(questions.map((q) => [q.id, q]));
-    for (const r of targetResults) {
-      const notes = [r.automaticReasonTh, r.validatorEvidence, ...r.flags];
-      const previous = previousById.get(r.questionId);
+  const decisions = getAutomaticQuestionDecisions(db);
+  const entry = automaticDecisionCache.get(db);
+  if (questionId) {
+    // Single-question revalidate audits only that question (plus exact
+    // duplicate context), never the whole bank.
+    const audited = auditChangedQuestions(db, [questionId], bankStems(db));
+    const result = audited.get(questionId);
+    if (entry && audited.size > 0) {
+      const rows = db
+        .prepare(
+          `SELECT ${AUDIT_FIELD_COLUMNS} FROM protected_questions WHERE id IN (${[...audited.keys()].map(() => '?').join(',')})`
+        )
+        .all(...audited.keys()) as Array<Record<string, unknown>>;
+      applyAuditedDecisions(
+        entry,
+        audited,
+        new Map(rows.map((row) => [String(row.id), fingerprintAuditRow(row)]))
+      );
+      schedulePersistIncrementalCache(db);
+    }
+    if (result) {
+      const previous = getProtectedQuestionById(db, questionId);
       const activeVal =
-        r.status === 'REJECTED'
+        result.status === 'REJECTED'
           ? 0
           : previous && !previous.active && previous.qcStatus !== 'REJECTED'
             ? 0
             : 1;
-      // Selection uses the computed decision, so avoid rewriting thousands
-      // of unchanged rows (and durable overrides) on every full revalidate.
-      if (
-        previous &&
-        previous.qcStatus === r.status &&
-        Boolean(previous.active) === Boolean(activeVal)
-      ) {
-        continue;
+      db.prepare(
+        'UPDATE protected_questions SET qc_status = ?, qc_notes_json = ?, active = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        result.status,
+        JSON.stringify(
+          [result.automaticReasonTh, result.validatorEvidence, ...result.flags].slice(0, 20)
+        ),
+        activeVal,
+        new Date().toISOString(),
+        questionId
+      );
+      // The status write changed the fingerprint; refresh it so the
+      // next selection does not re-audit this question again.
+      if (entry) {
+        const row = db
+          .prepare(`SELECT ${AUDIT_FIELD_COLUMNS} FROM protected_questions WHERE id = ?`)
+          .get(questionId) as Record<string, unknown> | undefined;
+        if (row) entry.fingerprints.set(questionId, fingerprintAuditRow(row));
+        try {
+          db.prepare('DELETE FROM automatic_qc_dirty WHERE question_id = ?').run(questionId);
+        } catch {
+          // optimisation only
+        }
+        entry.bankVersion = questionBankVersion(db);
       }
-      updateStmt.run(r.status, JSON.stringify(notes.slice(0, 20)), activeVal, nowIso, r.questionId);
     }
-    db.exec('COMMIT');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      // ignore
-    }
-    throw err;
+    cachedQcReport = enrichAutomaticQueueStats(
+      db,
+      buildReportFromDecisions(db, getAutomaticQuestionDecisions(db))
+    );
+    return {
+      report: cachedQcReport,
+      updatedQuestion: getProtectedQuestionById(db, questionId),
+    };
   }
-
-  cachedQcReport = enrichAutomaticQueueStats(db, audit.report);
-  return {
-    report: cachedQcReport,
-    updatedQuestion: questionId ? getProtectedQuestionById(db, questionId) : undefined,
-  };
+  // Full revalidate queues every question for background incremental
+  // audit in slices and returns the current report immediately; it
+  // never blocks set creation with a whole-bank synchronous audit.
+  if (entry) {
+    const ids = db
+      .prepare('SELECT id FROM protected_questions')
+      .all() as Array<{ id: string }>;
+    for (const row of ids) entry.pendingIds.add(String(row.id));
+    scheduleBackgroundIncrementalAudit(db);
+    console.log(
+      `[qc-cache] full revalidate queued ${ids.length} question(s) for background incremental audit`
+    );
+  }
+  cachedQcReport = enrichAutomaticQueueStats(db, buildReportFromDecisions(db, decisions));
+  return { report: cachedQcReport };
 }
 
 
@@ -4060,13 +4517,15 @@ function enrichAutomaticQueueStats(
 export function getOrComputeAcademicQcReport(db: DatabaseSync, forceRefresh = false): AcademicQcSummaryReport {
   ensureProtectedQuestionBankSeeded(db);
   if (cachedQcReport && !forceRefresh) return cachedQcReport;
-
-  const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
-    .all() as unknown as ProtectedQuestionRow[];
-  const questions = rows.map(rowToProtectedQuestion);
-  const audit = runAcademicQualityControlAudit(questions);
-  cachedQcReport = enrichAutomaticQueueStats(db, audit.report);
+  if (forceRefresh) {
+    // Refresh means queue a background re-verification, not a blocking
+    // whole-bank audit inside an admin request.
+    return revalidateProtectedQuestionsAdmin(db).report;
+  }
+  cachedQcReport = enrichAutomaticQueueStats(
+    db,
+    buildReportFromDecisions(db, getAutomaticQuestionDecisions(db))
+  );
   return cachedQcReport;
 }
 

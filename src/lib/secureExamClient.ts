@@ -467,15 +467,18 @@ export async function createSecureExamSession(payload: {
   targetBlueprintLabel?: string;
   subjectQuotas?: Partial<Record<SubjectKey, number>>;
   subjectWeights?: Partial<Record<SubjectKey, number>>;
+  /** Reuse on manual retry so the server returns the same set. */
+  clientRequestId?: string;
 }): Promise<{ session: ExamSession; questions: Question[] }> {
   // One request id per launch: the server returns the already-created
   // set for a repeated id, so bounded 429/502/503/504 retries below can
   // never mint a duplicate set in any mode (Daily/mock/Gifted/EP/Weak
   // Point included). Answer/reward submissions do not retry here.
   const clientRequestId =
-    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    payload.clientRequestId ||
+    (typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
-      : `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      : `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`);
   const body = { ...payload, clientRequestId };
   const dispatchReconnecting = (reconnecting: boolean) => {
     if (typeof window !== 'undefined') {
@@ -511,7 +514,7 @@ export async function createSecureExamSession(payload: {
         apiJson('/api/exam/sessions', {
           method: 'POST',
           body,
-          timeoutMs: 20000,
+          timeoutMs: 12000,
         }),
       { onRetry: (info) => {
           dispatchReconnecting(true);

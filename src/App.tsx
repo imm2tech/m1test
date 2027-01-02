@@ -2512,6 +2512,7 @@ export default function App() {
         subjectQuotas?: Partial<Record<SubjectKey, number>>;
         subjectWeights?: Partial<Record<SubjectKey, number>>;
         excludeQuestionIds?: string[];
+        clientRequestId?: string;
       },
       shortfallResolution?: UnseenShortfallResolution
     ): Promise<boolean> => {
@@ -2554,9 +2555,15 @@ export default function App() {
         return true;
       }
 
+      const launchClientRequestId =
+        effectiveParams.clientRequestId ||
+        (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`);
       try {
         const res = await createSecureExamSession({
           ...effectiveParams,
+          clientRequestId: launchClientRequestId,
           ...(clientSeenIds && clientSeenIds.length > 0 ? { seenQuestionIds: clientSeenIds } : {}),
           ...(shortfallResolution ? { shortfallResolution } : {}),
         });
@@ -2622,7 +2629,13 @@ export default function App() {
         const msg = rawMsg || 'ไม่สามารถสร้างชุดข้อสอบจากเซิร์ฟเวอร์ได้';
         setExamErrorBanner(msg);
         setExamLaunchRetry(() => () => {
-          void launchServerExam(params, shortfallResolution);
+          // Manual retry reuses the same clientRequestId: if the first
+          // attempt actually created the set server-side, the server
+          // returns that set instead of minting a duplicate.
+          void launchServerExam(
+            { ...params, clientRequestId: launchClientRequestId },
+            shortfallResolution
+          );
         });
         appendLog('ERROR', 'SecureExamEngine', 'START_SESSION_FAIL', msg);
         return false;

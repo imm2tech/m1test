@@ -355,6 +355,7 @@ export async function fetchOfflinePackSummary(): Promise<OfflinePackServerSummar
     method: 'GET',
     headers,
     credentials: 'include',
+    signal: AbortSignal.timeout(15000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -384,6 +385,7 @@ export async function fetchOfflinePackBundleFromServer(params: {
     method: 'POST',
     headers,
     credentials: 'include',
+    signal: AbortSignal.timeout(30000),
     body: JSON.stringify({
       preset: params.preset,
       grade: params.grade,
