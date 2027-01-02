@@ -10,6 +10,12 @@ import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import { checkAdminPermissionAsync } from './secondaryAdminService.ts';
 import { getStudentGradeRecord } from './governanceService.ts';
 import { ensureTursoSchema, getTursoClient } from './tursoDb.ts';
+import { adminListActiveSessions } from './tursoAuth.ts';
+import {
+  homeworkCountsForStudent,
+  isAdminOnline,
+  parseAssignmentDueMs,
+} from './adminCounters.ts';
 import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import {
   areQuestionStemsNearDuplicates,
@@ -410,16 +416,6 @@ function rowToAssignment(row: RawAssignmentRow): DailyAssignmentRecord {
 
 /** Homework data lives in Turso so assignments survive Render deploys.
  *  Legacy SQLite only keeps wallet/progress/audit for now. */
-/** dueAt is a datetime-local string entered in Asia/Bangkok; parse it as +07:00. */
-function parseAssignmentDueMs(dueAt: string): number | null {
-  if (!dueAt) return null;
-  const raw = dueAt.trim();
-  const withTz = /(Z|[+-]\d{2}:?\d{2})$/.test(raw)
-    ? raw
-    : `${raw.length === 10 ? `${raw}T23:59:59` : raw}+07:00`;
-  const ms = Date.parse(withTz);
-  return Number.isFinite(ms) ? ms : null;
-}
 
 async function turso() {
   const client = getTursoClient();
@@ -2771,9 +2767,11 @@ export function createLearningSuiteRouter(
     }
     const tdb = await turso();
     await ensureTodayAutoHomework(db, tdb);
+    // Same window as per-student analysis: every active assignment
+    // must be visible here, or open/pending counts disagree.
     const rows = (
       await tdb.execute(
-        'SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 60'
+        'SELECT * FROM daily_assignments ORDER BY active DESC, created_at DESC LIMIT 500'
       )
     ).rows as unknown as RawAssignmentRow[];
 
@@ -2781,7 +2779,9 @@ export function createLearningSuiteRouter(
     const sqliteStudents = (
       await tdb.execute(
         `SELECT uid AS id, username, display_name, grade_level FROM users
-         WHERE role = 'STUDENT' AND status = 'ACTIVE' ORDER BY display_name ASC`
+         WHERE role = 'STUDENT' AND status = 'ACTIVE'
+           AND COALESCE(admin_hidden, 0) = 0
+         ORDER BY display_name ASC`
       )
     ).rows as unknown as Array<{
       id: string;
@@ -2807,7 +2807,18 @@ export function createLearningSuiteRouter(
     }>;
 
     const nowMs = Date.now();
-    const ONLINE_WINDOW_MS = 90_000;
+    // Online truth matches the today panel: Turso auth session seen
+    // within 5 minutes counts even when the ephemeral local presence
+    // table is empty after a deploy.
+    const sessionSeenByUid = new Map<string, string>();
+    try {
+      for (const sess of await adminListActiveSessions()) {
+        const prev = sessionSeenByUid.get(sess.userId);
+        if (!prev || sess.lastSeenAt > prev) sessionSeenByUid.set(sess.userId, sess.lastSeenAt);
+      }
+    } catch {
+      // Presence heartbeat alone still drives the online count.
+    }
 
     const presenceByUid = new Map(presenceRows.map((p) => [p.user_id, p]));
     const studentMap = new Map<
@@ -2825,8 +2836,11 @@ export function createLearningSuiteRouter(
 
     for (const s of sqliteStudents) {
       const p = presenceByUid.get(s.id);
-      const lastSeenMs = p?.last_seen_at ? Date.parse(p.last_seen_at) : NaN;
-      const isOnline = Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ONLINE_WINDOW_MS;
+      const isOnline = isAdminOnline({
+        nowMs,
+        presenceSeenAt: p?.last_seen_at,
+        sessionSeenAt: sessionSeenByUid.get(s.id),
+      });
       const resolvedGrade = s.grade_level
         ? normalizeStudentGradeOrDefault(s.grade_level, 'P6')
         : getStudentGradeRecord(db, s.id).effectiveGrade;
@@ -2846,8 +2860,11 @@ export function createLearningSuiteRouter(
       const normalizedRole = String(p.role || 'STUDENT').toUpperCase();
       if (normalizedRole !== 'STUDENT') continue;
       if (studentMap.has(p.user_id)) continue;
-      const lastSeenMs = p.last_seen_at ? Date.parse(p.last_seen_at) : NaN;
-      const isOnline = Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ONLINE_WINDOW_MS;
+      const isOnline = isAdminOnline({
+        nowMs,
+        presenceSeenAt: p.last_seen_at,
+        sessionSeenAt: sessionSeenByUid.get(p.user_id),
+      });
       const emailLocal = p.email && p.email.includes('@') ? p.email.split('@')[0] : p.email || p.user_id.slice(0, 10);
       studentMap.set(p.user_id, {
         id: p.user_id,
@@ -2945,7 +2962,39 @@ export function createLearningSuiteRouter(
       };
     });
 
+    const assignmentLikes = assignments.map((a) => ({
+      id: a.id,
+      active: a.active,
+      dueAt: a.dueAt,
+      targetStudentIds: a.targetStudentIds,
+      targetGradeLevels: (a.targetGradeLevels ?? []) as string[],
+      targetGradeLevel: a.targetGradeLevel,
+    }));
+    const submittedByStudent = new Map<string, Set<string>>();
+    for (const sub of subs) {
+      if (!submittedByStudent.has(sub.student_id)) {
+        submittedByStudent.set(sub.student_id, new Set());
+      }
+      submittedByStudent.get(sub.student_id)!.add(sub.assignment_id);
+    }
+    const homeworkSummary = activeStudents.map((st) => ({
+      studentId: st.id,
+      displayName: st.display_name,
+      username: st.username,
+      gradeLevel: st.gradeLevel,
+      isOnline: st.isOnline,
+      ...homeworkCountsForStudent(
+        assignmentLikes,
+        submittedByStudent.get(st.id) ?? new Set<string>(),
+        st.id,
+        st.gradeLevel,
+        nowMs
+      ),
+    }));
+
     return res.json({
+      homeworkSummary,
+      onlineNow: activeStudents.filter((st) => st.isOnline).length,
       assignments,
       students: activeStudents.map((s) => ({
         id: s.id,

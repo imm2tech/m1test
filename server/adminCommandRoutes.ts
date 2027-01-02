@@ -9,11 +9,11 @@ import { sanitizeText, sha256Hex } from './authCrypto.ts';
 import { verifyFirebaseGoogleIdToken } from './googleTokenVerify.ts';
 import { resolveFirebaseBearerPrincipal } from './firebaseFirestoreAuthCheck.ts';
 import type { VerifiedExamPrincipal } from './firebaseFirestoreAuthCheck.ts';
-import {
-  evaluateMathFoundationGate,
-  normalizeMathFoundationProgress,
-} from '../src/lib/mathFunLabTypes.ts';
 import { adminListUsers as adminListTursoUsers } from './tursoAdminStore.ts';
+import { adminListActiveSessions } from './tursoAuth.ts';
+import { listFunLabProgressRows } from './tursoFunLabStore.ts';
+import { foundationCountsForStudent, isAdminOnline } from './adminCounters.ts';
+import { getBangkokDateKey } from '../src/lib/dateUtils.ts';
 import { serverErrorMessage } from './publicError.ts';
 import {
   getGlobalLiveControlFromDb,
@@ -98,7 +98,6 @@ interface ParsedExamEntry {
 async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string) {
   const nowMs = Date.now();
   const twentyFourHoursAgoMs = nowMs - 24 * 60 * 60 * 1000;
-  const fiveMinutesAgoMs = nowMs - 5 * 60 * 1000;
   const threeDaysAgoMs = nowMs - 3 * 24 * 60 * 60 * 1000;
   const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
   const nowIso = new Date(nowMs).toISOString();
@@ -214,16 +213,51 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
   let totalSpeedAlerts7d = 0;
   for (const r of speedAlertRows) totalSpeedAlerts7d += Number(r.cnt || 0);
 
-  const mathFoundRows = db
-    .prepare('SELECT uid, data_json FROM user_math_foundation')
-    .all() as Array<{ uid: string; data_json: string }>;
-  const mathFoundMap = new Map<string, ReturnType<typeof normalizeMathFoundationProgress>>();
-  for (const r of mathFoundRows) {
-    try {
-      mathFoundMap.set(r.uid, normalizeMathFoundationProgress(r.uid, JSON.parse(r.data_json)));
-    } catch {
-      mathFoundMap.set(r.uid, normalizeMathFoundationProgress(r.uid, null));
+  // Foundation truth is Turso funlab_progress (same rows the today
+  // panel reads). Local user_*_foundation tables are ephemeral and
+  // empty after deploy, which showed 0/8 for students at 24/24; they
+  // remain only as a per-row fallback when Turso has no row.
+  const tursoFoundationData = new Map<string, unknown>();
+  try {
+    for (const subject of ['math', 'english', 'science'] as const) {
+      for (const row of await listFunLabProgressRows(subject)) {
+        tursoFoundationData.set(`${subject}:${row.uid}`, row.data);
+      }
     }
+  } catch {
+    // Local fallback below still applies.
+  }
+  const localFoundationData = new Map<string, unknown>();
+  for (const [subject, table] of [
+    ['math', 'user_math_foundation'],
+    ['english', 'user_english_foundation'],
+    ['science', 'user_science_foundation'],
+  ] as const) {
+    try {
+      const rows = db.prepare(`SELECT uid, data_json FROM ${table}`).all() as Array<{
+        uid: string;
+        data_json: string;
+      }>;
+      for (const r of rows) {
+        try {
+          localFoundationData.set(`${subject}:${r.uid}`, JSON.parse(r.data_json));
+        } catch {
+          // ignore malformed mirror row
+        }
+      }
+    } catch {
+      // table may not exist in a fresh local DB
+    }
+  }
+  const foundationTodayKey = getBangkokDateKey(new Date(nowMs));
+  const sessionSeenByUid = new Map<string, string>();
+  try {
+    for (const sess of await adminListActiveSessions()) {
+      const prev = sessionSeenByUid.get(sess.userId);
+      if (!prev || sess.lastSeenAt > prev) sessionSeenByUid.set(sess.userId, sess.lastSeenAt);
+    }
+  } catch {
+    // Presence heartbeat alone still drives the online count.
   }
 
   // Gather exam histories from student_states AND completed secure_exam_sessions
@@ -317,9 +351,21 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
     const pres = presenceMap.get(u.id);
     const lastActiveStr = pres?.last_seen_at || u.last_login_at || '';
     const lastActiveMs = lastActiveStr ? Date.parse(lastActiveStr) : NaN;
-    if (Number.isFinite(lastActiveMs)) {
-      if (lastActiveMs >= twentyFourHoursAgoMs) activeLast24h++;
-      if (lastActiveMs >= fiveMinutesAgoMs) onlineNow++;
+    if (Number.isFinite(lastActiveMs) && lastActiveMs >= twentyFourHoursAgoMs) {
+      activeLast24h++;
+    }
+    // Same online definition as the today panel and homework tab:
+    // fresh presence OR Turso session seen within 5 minutes. Last
+    // login alone never counts as online.
+    if (
+      isAdminOnline({
+        nowMs,
+        presenceSeenAt: pres?.last_seen_at,
+        presenceState: pres?.activity_state,
+        sessionSeenAt: sessionSeenByUid.get(u.id),
+      })
+    ) {
+      onlineNow++;
     }
   }
 
@@ -335,13 +381,16 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
     const isLocked = Boolean(control.lockScope !== 'NONE' || u.status === 'SUSPENDED');
     if (isLocked && !u.admin_hidden) lockedAccountsCount++;
 
-    const mfProgress = mathFoundMap.get(u.id) ?? normalizeMathFoundationProgress(u.id, null);
-    const mfGate = evaluateMathFoundationGate({
-      role: 'STUDENT',
-      progress: mfProgress,
-      mandatoryEnabled: globalControl.mathFoundationMandatory,
-      mandatoryMessageTh: globalControl.mathFoundationMessageTh,
-    });
+    const foundation = foundationCountsForStudent(
+      tursoFoundationData,
+      localFoundationData,
+      u.id,
+      foundationTodayKey
+    );
+    const mfGate = {
+      isPassed: foundation.math.completed,
+      totalPassedUnits: foundation.math.permanentUnits,
+    };
     if (mfGate.isPassed && !u.admin_hidden) mathFoundationPassedCount++;
 
     // Per-student exam & subject accuracy calculation
@@ -511,9 +560,23 @@ async function computeCohortSnapshot(db: DatabaseSync, currentSessionId?: string
       avgAccuracyPct,
       mathAccuracyPct: subjectAccuracies.math,
       subjectAccuracies,
-      mathFoundationPassedUnits: mfGate.totalPassedUnits,
-      mathFoundationCompleted: mfGate.isPassed,
-      mathFoundationBypassed: Boolean(mfProgress.adminBypassed),
+      mathFoundationPassedUnits: foundation.math.permanentUnits,
+      mathFoundationCompleted: foundation.math.completed,
+      mathFoundationBypassed: foundation.math.bypassed,
+      englishFoundationPassedUnits: foundation.english.permanentUnits,
+      englishFoundationCompleted: foundation.english.completed,
+      englishFoundationBypassed: foundation.english.bypassed,
+      scienceFoundationPassedUnits: foundation.science.permanentUnits,
+      scienceFoundationCompleted: foundation.science.completed,
+      scienceFoundationBypassed: foundation.science.bypassed,
+      foundationPermanentUnits:
+        foundation.math.permanentUnits +
+        foundation.english.permanentUnits +
+        foundation.science.permanentUnits,
+      foundationTodayUnits:
+        foundation.math.todayUnits + foundation.english.todayUnits + foundation.science.todayUnits,
+      allFoundationsPassed:
+        foundation.math.completed && foundation.english.completed && foundation.science.completed,
       gameRunsCount: gameRunMap.get(u.id) ?? 0,
       coins: Number(wallet?.coins ?? 0),
       level: Number(wallet?.level ?? 1),

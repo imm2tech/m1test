@@ -18,6 +18,7 @@ import { getProtectedQuestionsByIds } from './secureQuestionStore.ts';
 import { buildAdminTodayDashboardLive } from './todayDashboard.ts';
 import type { TodayStudentRow } from './todayDashboard.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
+import { parseAssignmentDueMs } from './adminCounters.ts';
 
 export type AnalysisSubjectKey =
   | 'math'
@@ -330,9 +331,12 @@ export function analyzeStudent(
   ) || foundationTarget.total;
 
   const pendingHomework = input.homework.filter((h) => !h.submitted);
-  const overdueHomework = pendingHomework.filter(
-    (h) => h.dueAt && Date.parse(h.dueAt) < nowMs
-  );
+  // Due times are Bangkok wall-clock; the homework tab parses them
+  // the same way, so overdue counts agree across panels.
+  const overdueHomework = pendingHomework.filter((h) => {
+    const dueMs = parseAssignmentDueMs(h.dueAt);
+    return dueMs !== null && dueMs < nowMs;
+  });
 
   // ---- Readiness (transparent weighted estimate, null when thin) ----
   const overallAccuracy = pct(overallCorrect, attempts.length);
@@ -815,7 +819,7 @@ export async function buildStudentAnalysisLive(
     const assignments = await client.execute(
       `SELECT id, title, subject, topic, due_at, target_questions,
               target_student_ids_json, target_grade_levels_json, target_grade_level
-       FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 100`
+       FROM daily_assignments WHERE active = 1 ORDER BY created_at DESC LIMIT 500`
     );
     const submissions = await client.execute({
       sql: `SELECT assignment_id, passed, accuracy_pct FROM assignment_submissions

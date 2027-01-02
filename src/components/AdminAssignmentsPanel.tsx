@@ -217,7 +217,7 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
     // 2. Merge all active Firestore STUDENT accounts from AdminCenterView
     for (const u of users) {
-      if (u.role !== 'STUDENT' || u.status !== 'ACTIVE') continue;
+      if (u.role !== 'STUDENT' || u.status !== 'ACTIVE' || u.adminHidden) continue;
       const existing = map.get(u.id);
       const fallbackUsername =
         u.username || (u.email && u.email.includes('@') ? u.email.split('@')[0] : u.id.slice(0, 10));
@@ -451,6 +451,28 @@ export const AdminAssignmentsPanel: React.FC<AdminAssignmentsPanelProps> = ({ us
 
   return (
     <div className="space-y-6">
+      {/* Per-student homework truth: same counts as student analysis */}
+      {(data?.homeworkSummary?.length ?? 0) > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="text-xs font-semibold text-slate-700">
+            สรุปการบ้านรายคน · ออนไลน์ตอนนี้ {data?.onlineNow ?? 0} คน
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {data!.homeworkSummary!.map((row) => (
+              <span
+                key={row.studentId}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-slate-700"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${row.isOnline ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                />
+                {row.displayName} · เปิด {row.open} · ค้าง {row.pending}
+                {row.overdue > 0 ? ` (เกินกำหนด ${row.overdue})` : ''} · ส่งแล้ว {row.submitted}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Grade-Level Homework Overview Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {gradeOverviewStats.map((item) => {

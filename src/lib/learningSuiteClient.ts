@@ -33,6 +33,19 @@ export interface AdminAssignmentWithStats extends DailyAssignmentRecord {
 }
 
 export interface AdminAssignmentsOverviewResponse {
+  /** Per-student counts with the same definition as student analysis. */
+  homeworkSummary?: Array<{
+    studentId: string;
+    displayName: string;
+    username: string;
+    gradeLevel?: GradeLevel;
+    isOnline: boolean;
+    open: number;
+    pending: number;
+    overdue: number;
+    submitted: number;
+  }>;
+  onlineNow?: number;
   assignments: AdminAssignmentWithStats[];
   students: Array<{
     id: string;

@@ -18,6 +18,7 @@ import {
 import { getCurfewStatus } from './curfewService.ts';
 import { foundationDailyTarget } from '../src/lib/foundationDailyTarget.ts';
 import { buildP6DailyPlan } from '../src/lib/p6DailyPlan.ts';
+import { isAdminOnline } from './adminCounters.ts';
 import {
   normalizeMathFoundationProgress,
   evaluateMathFoundationGate,
@@ -556,16 +557,15 @@ export function buildAdminTodayDashboard(
       ? nowMs - Date.parse(presenceSeenAt)
       : Number.POSITIVE_INFINITY;
     const presenceFresh = msSincePresence <= (rawState === 'PAUSED' ? 150_000 : 65_000);
-    // Presence heartbeat rows are ephemeral and vanish on deploy; the
-    // cohort panel therefore treats a Turso auth session seen within
-    // 5 minutes as online. Use the same truth here so the two panels
-    // agree on the online count.
+    // One online definition for every admin panel (adminCounters):
+    // fresh presence OR Turso auth session seen within 5 minutes.
     const sessionSeenAt = source.sessionLastSeenByUid?.get(stu.id) ?? '';
-    const msSinceSession = sessionSeenAt
-      ? nowMs - Date.parse(sessionSeenAt)
-      : Number.POSITIVE_INFINITY;
-    const sessionFresh = msSinceSession <= 5 * 60_000;
-    const isOnline = presenceFresh || sessionFresh;
+    const isOnline = isAdminOnline({
+      nowMs,
+      presenceSeenAt,
+      presenceState: rawState,
+      sessionSeenAt,
+    });
     const lastSeenAt =
       [presenceSeenAt, sessionSeenAt].filter(Boolean).sort().pop() ?? null;
     const presenceState: TodayStudentRow['presence']['state'] = !isOnline
