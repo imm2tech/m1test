@@ -2641,23 +2641,6 @@ export function filterQuestionsByAutomaticPolicy<T extends ProtectedQuestion>(
   });
 }
 
-/** Load full protected rows for a small picked set in one query. */
-export function getProtectedQuestionsByIds(
-  db: DatabaseSync,
-  ids: string[]
-): ProtectedQuestion[] {
-  if (ids.length === 0) return [];
-  ensureProtectedQuestionBankSeeded(db);
-  const placeholders = ids.map(() => '?').join(', ');
-  const rows = db
-    .prepare(`SELECT * FROM protected_questions WHERE id IN (${placeholders})`)
-    .all(...ids) as unknown as ProtectedQuestionRow[];
-  const byId = new Map(rows.map((row) => [row.id, rowToProtectedQuestion(row)]));
-  return ids
-    .map((id) => byId.get(id))
-    .filter((q): q is ProtectedQuestion => Boolean(q));
-}
-
 export function normalizeQuestionStemForDedupe(text: string): string {
   return String(text || '')
     .normalize('NFKC')

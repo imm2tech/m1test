@@ -990,10 +990,11 @@ export function selectDailyPretestQuestions(
   // Full rows only for the picked set, in one query. Seen-recording is
   // done by the create route after the session row exists, so a failed
   // insert never marks questions as seen and never double-writes.
-  const full = getProtectedQuestionsByIds(
-    db,
-    picked.map((q) => q.id)
-  );
+  const pickedQuestionIds = picked.map((q) => q.id);
+  const fullById = getProtectedQuestionsByIds(db, pickedQuestionIds);
+  const full = pickedQuestionIds
+    .map((id) => fullById.get(id))
+    .filter((q): q is ProtectedQuestion => Boolean(q));
   return shuffleInPlace(full);
 }
 
